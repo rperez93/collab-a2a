@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -468,7 +469,7 @@ def test_a_line_is_not_typed_into_an_editor_that_an_agent_opened(pane, monkeypat
     pane(*(["other"] if program == "codex" else []))
     monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),), Program(8, "vim")))
     code, said = wake.send_keys("a", WAKE_LINE, program=program)
-    assert code == wake.TRY_AGAIN and said.startswith(wake.NOT_FREE) and "vim" in said
+    assert code == wake.TRY_AGAIN and said.startswith(wake.PROGRAM_OVER) and "vim" in said and wake.what_waits(said) == "over"
     assert pane.held(0.3) == [] and pane.submitted(0) == []
     monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),)))
     assert wake.send_keys("a", "/compact", program=program)[0] == 0 and pane.submitted() == ["/compact"]
@@ -483,3 +484,23 @@ def test_a_program_that_is_not_known_as_an_agent_is_typed_into_as_before(pane, m
     pane("other")
     monkeypatch.setattr(pane_front, "look", lambda tty: front and Front((), Program(9, "my-agent")))
     assert wake.send_keys("a", "a line", program="my-agent")[0] == 0 and pane.submitted() == ["a line"]
+
+
+@needs_tmux
+@pytest.mark.parametrize("record, typed", [("another time", False), ("its own", True), ("none", True), ("another pane", True), ("damaged", True)])
+def test_a_pane_whose_number_came_round_again_is_not_typed_into(pane, tmp_path, record, typed):
+    """After a restart the panes are counted from %0 again and so are the processes: the number alone was a stranger's. BUT
+    WHERE THE RECORD CANNOT SAY, the wake goes on as it did: an older one must not stop it."""
+    from collab.client import thread_binding
+    from collab.client.exclusive import stamp_for
+    pane("other")
+    pid = wake.pane_identity("a")[0]
+    own, older = stamp_for(int(pid)).encode(), replace(stamp_for(int(pid)), started="1").encode()
+    target = {"adapter": "tmux-pane", "pane": "b" if record == "another pane" else "a", "pid": int(pid), "command": "x",
+              **({} if record == "none" else {"stamp": own if record == "its own" else older})}
+    (tmp_path / "binding.json").write_text("{" if record == "damaged" else json.dumps({"handle": "th_1", "generation": 1, "target": target}))
+    stamp = thread_binding.stamp_of(tmp_path, "a", pid)
+    code, said = wake.deliver_to_tmux("a", "/x/prompt-1.txt", expect_pid=pid, expect_stamp=stamp)
+    assert (code == 0) is typed and bool(pane.held(3 if typed else 0.3)) is typed, said   # this stand-in holds so long a line
+    if not typed:
+        assert code == wake.NOT_SENT and "a different terminal" in said, "for good, and not «not now»"

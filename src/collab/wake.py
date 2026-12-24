@@ -447,7 +447,7 @@ def _in_front(group: int) -> Iterable[int]:
 
 
 def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
-                        expect_command: str = "") -> tuple[bool, str]:
+                        expect_command: str = "", expect_stamp: str = "") -> tuple[bool, str]:
     """Is the thing we armed against still the thing in this pane?
 
     Asked as “is it still what it was”, not “is it not a shell”. The denylist
@@ -464,6 +464,10 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     server, so a stale target names a stranger's terminal rather than failing.
     The command catches the agent having been replaced inside a pane whose own
     process never changed, which is every editor, pager and `sudo` prompt.
+
+    A NUMBER COMES ROUND AGAIN, after a restart above all, when the panes are counted from `%0` anew too: `expect_stamp`
+    is the start and boot of the process it was armed on (`thread_binding.stamp_of`). Only one that is known to be
+    ANOTHER is refused; where either side cannot tell, the number decides, as before.
     """
     pid, in_mode, what = pane_identity(target, runner)
     if not pid:
@@ -471,6 +475,9 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     if expect_pid and pid != expect_pid:
         return False, (f"pane {target} is process {pid} now, not {expect_pid} —"
                        " this id belongs to a different terminal")
+    if _another_process(expect_stamp, pid):
+        return False, (f"pane {target} is process {pid} again, but another one by that number: it was started at"
+                       " another time — this id belongs to a different terminal")
     if in_mode == "1":
         # tmux's own copy mode eats the keys as copy-mode commands: the line
         # never reaches the application, and nothing says so.
@@ -487,6 +494,16 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     return True, what
 
 
+def _another_process(expected: str, pid: str) -> bool:
+    """Is the process of this number now KNOWN to be another than the one on record? False where either cannot say."""
+    if not expected or not pid.isdecimal():
+        return False
+    from .client.exclusive import decode, stamp_for
+    recorded, now = decode(expected), stamp_for(int(pid))
+    whole = all(one is not None and one.started and one.boot for one in (recorded, now))
+    return whole and not recorded.same_as(now)
+
+
 #: «Could not deliver this time; ask again later, and do not hold it against
 #: the wake.» `pane_current_command` reports the FOREGROUND process, so an
 #: agent that shells out mid-turn reads as a bare shell for as long as that
@@ -499,6 +516,7 @@ TRY_AGAIN = 75
 QUESTION_OPEN = "nothing typed: a question is open"
 NOT_FREE = "nothing typed: the agent's prompt is not free"
 DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
+PROGRAM_OVER = f"{NOT_FREE}; another program is open over it"
 
 #: What it says while something else goes in, a person's words from the dashboard or a line of another command of ours:
 #: over in a moment, and nothing to act on.
@@ -513,9 +531,10 @@ IN_THE_WAY_FOR = 15 * 60.0
 
 
 def what_waits(said: str) -> str:
-    """What a «not now» waits for: "question", "draft", "unknown" – what the pane shows is not known –, or "" for
-    anything that is not the agent's own prompt."""
-    return ("question" if QUESTION_OPEN in said else "draft" if DRAFT_THERE in said else "unknown" if NOT_FREE in said else "")
+    """What a «not now» waits for: "question", "draft", "over" – another program has the keys there –, "unknown" – what the
+    pane shows is not known –, or "" for anything that is not the agent's own prompt."""
+    return ("question" if QUESTION_OPEN in said else "draft" if DRAFT_THERE in said else "over" if PROGRAM_OVER in said
+            else "unknown" if NOT_FREE in said else "")
 
 
 def note_in_the_way(directory: Path | str, what: str, *, now: float | None = None) -> None:
@@ -550,6 +569,7 @@ def said_in_the_way(row: Any) -> str:
         "question": f"your agent has shown a question in its pane since {since}: messages and goals wait until you answer it there",
         "draft": f"something has been written in your agent's prompt since {since} (or a suggestion of its own stands there, without "
                  "colours to tell): messages and goals wait until you send or delete it",
+        "over": f"another program has been open over your agent in its pane since {since}: messages and goals wait until you close it",
         "unknown": f"collab has not known what your agent's pane shows since {since}: messages and goals wait until its prompt is back",
     }.get(row.get("what"), "")
 
@@ -561,7 +581,7 @@ def in_the_way(directory: Path | str, *, now: float | None = None) -> list[dict[
         what, since, at = kept["what"], float(kept["since"]), float(kept["at"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return []
-    if what not in ("question", "draft", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
+    if what not in ("question", "draft", "over", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
         return []
     return [{"what": what, "since": since}]
 
@@ -576,7 +596,7 @@ NOT_SENT = 78
 
 
 def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
-                    expect_pid: str = "", expect_command: str = "",
+                    expect_pid: str = "", expect_command: str = "", expect_stamp: str = "",
                     about: str = "messages arrived") -> tuple[int, str]:
     """Type one line into the pane, having checked what is in it.
 
@@ -588,7 +608,7 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
     if not target:
         return NOT_SENT, "no pane to deliver to"
     holds, what = pane_holds_an_agent(target, runner, expect_pid=expect_pid,
-                                      expect_command=expect_command)
+                                      expect_command=expect_command, expect_stamp=expect_stamp)
     if not holds:
         # Something in front of the agent — a pager, copy mode — passes, and is
         # gone in a moment. The pane being gone, or belonging to somebody else
@@ -798,7 +818,7 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
         if ours is False:
             return TRY_AGAIN, SOMEBODY_TYPES
         if over := _over_the_agent(tty):
-            return TRY_AGAIN, f"{NOT_FREE}; {over} is open over it, and would take the line for its own"
+            return TRY_AGAIN, f"{PROGRAM_OVER} and would take the line for its own ({over})"
         return _type_line(target, line, program=program, runner=runner, first=first)
 
 

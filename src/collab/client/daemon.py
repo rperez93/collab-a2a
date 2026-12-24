@@ -4283,6 +4283,7 @@ class Daemon:
         # WHAT IS IN THE WAY, IN COLLAB'S OWN WORDS, never what the pane shows.
         why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
                else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
+               else "another program is open over it in its pane" if wake.PROGRAM_OVER in detail
                else "collab does not know what its pane shows" if wake.NOT_FREE in detail
                else "its pane was in copy mode, or showed something else than the agent")
         self._wake_note = (f"nothing could be typed for over an hour — nothing is reaching me. {detail[:120]}" if put_off else
