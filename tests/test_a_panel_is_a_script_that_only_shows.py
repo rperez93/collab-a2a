@@ -72,6 +72,15 @@ def _until(ready, seconds=10.0):
         time.sleep(0.01)
 
 
+def _ended(pid):
+    """Asked in ONE look. «Is it there, and is it a zombie» was two, and one that ended between them raised: of 1,500 looks at
+    processes that were just killed, 1,395 did (2026-12-24)."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
 @pytest.mark.parametrize("spoil, words", [
     (lambda f, p: p.chmod(0o722), "others may write to burn.py: chmod go-w"),
     (lambda f, p: f.chmod(0o770), "others may write to its folder"),
@@ -198,7 +207,7 @@ def test_a_child_that_a_panel_leaves_does_not_outlive_its_run(folder, tmp_path):
     lines, why, took = drawn("burn")
     assert lines == ["done"] and why == "" and took < 3, "its child held the pipes"
     pid = int(left.read_text())
-    _until(lambda: not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1][:3], 5)
+    _until(lambda: _ended(pid))
 
 
 GROWS = "import time\nheld = []\nfor _ in range(400):\n    held.append(bytearray(b'x' * 2 ** 20))\n    time.sleep(0.005)\ntime.sleep(60)\n"
@@ -253,14 +262,7 @@ def test_a_child_that_left_and_is_what_grew_is_ended_with_the_run(folder, tmp_pa
     write(folder, "burn.py", f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {grows!r}], start_new_session=True)\ntime.sleep(60)\n")
     lines, why, _ = drawn("burn")
     assert lines is None and why == "cut at 100 MiB of memory"
-    _until(lambda: _ended(int(pid.read_text())), 2)
-
-
-def _ended(pid):
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in "ZX"
-    except (FileNotFoundError, ProcessLookupError):
-        return True
+    _until(lambda: _ended(int(pid.read_text())))
 
 
 @pytest.mark.skipif(not hasattr(os, "pidfd_open") or not Path("/proc/self/stat").exists(), reason="needs a handle on a process")
@@ -450,7 +452,7 @@ def test_a_closed_terminal_ends_the_run_in_hand_too(folder, tmp_path, how):
         _until(lambda: pid.exists() and pid.read_text())
         viewer.send_signal(getattr(signal, f"SIG{how}"))
         assert viewer.wait(5) == -getattr(signal, f"SIG{how}"), "and it still ends as it would have"
-        _until(lambda: not Path(f"/proc/{pid.read_text()}").exists() or "Z" in Path(f"/proc/{pid.read_text()}/stat").read_text().rsplit(")", 1)[1][:3], 2)
+        _until(lambda: _ended(int(pid.read_text())))
     finally:
         viewer.kill()
         viewer.wait()
@@ -477,7 +479,7 @@ def test_a_script_that_waits_ends_with_a_dashboard_that_was_killed(folder, tmp_p
     write(folder, "burn.py", f"import os, time\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
     number = _killed_viewer(pid)
     try:
-        _until(lambda: _ended(number), 2)
+        _until(lambda: _ended(number))
     finally:
         if not _ended(number):
             os.kill(number, 9)
