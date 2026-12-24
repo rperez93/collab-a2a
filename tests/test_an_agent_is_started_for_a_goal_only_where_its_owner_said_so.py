@@ -13,13 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from collab import runtime_settings, wake
+from collab import orchestration_schema, runtime_settings, wake
 from collab.client import auto_start as A
 from collab.client import goal_delivery, station_ipc, thread_binding
 from collab.client import station as station_mod
 from collab.client.daemon_files import DaemonPaths
 from collab.client.station_ipc import StationRefused
-from collab.config import SessionProfile
+from collab.client.operations import Outbox
+from collab.config import SessionProfile, state_root
 from test_the_station_launches_once import SESSION, _execute, _launch, _wake, station  # noqa: F401 – a fixture
 
 GONE = "4194297\x1f1\x1fgone"
@@ -35,6 +36,7 @@ class World:
             assert _execute(st, _launch({"slot": slot}))["state"] == "joined"
             self.leaves(slot)
         self.profile = self.of("builder")
+        self.hal = self.person("p_hal")
         monkeypatch.setattr("collab.client.daemon_files.is_running", lambda profile: 1)
         self.policy, self.refusal = {"legacy": True}, ""
         monkeypatch.setattr("collab.client.station_forward.session_policy", lambda profile: self.policy)
@@ -81,8 +83,30 @@ class World:
         self.answer = _by(self.st, op, profile.participant_id, self.policy)
         return ""
 
+    def person(self, who):
+        """A participant that this user joined by hand, in a private home of their own."""
+        home = state_root() / "repositories" / who / ".collab"
+        home.mkdir(parents=True)
+        home.chmod(0o700)
+        made = SessionProfile(session_id=SESSION, url="http://127.0.0.1:1", name=who[2:], host_name="h", token="t", home=str(home), participant_id=who)
+        made.save(make_current=False)
+        return made
+
+    def sends(self, who, kind, body, to="", made=None):
+        """As that participant's own command leaves it in its outbox; `made`: what the hub answered."""
+        op = {"op_id": orchestration_schema.new_op_id(), "kind": kind, "session": SESSION, "body": body,
+              **({"target": {"participant": to}} if to else {})}
+        box = Outbox(who.dir)
+        box.enqueue(op)
+        if made:
+            box.settle(op["op_id"], "recorded", {"operation": made})
+        return op["op_id"]
+
     def goal(self, goal_id="g_1", slot="builder", **more):
+        """Given by hal, who is of this side, unless `issuer` or `op_id` say otherwise."""
         box = goal_delivery.Deliveries(self.of(slot).dir)
+        if not {"issuer", "op_id"} & set(more):
+            more["op_id"] = self.sends(self.hal, "goal.set", {"objective": "x", "acceptance": []}, to=f"p_{slot}")
         box.note(**{**dict(goal_id=goal_id, revision=1, handle="", generation=0, seq=1, issuer="p_hal", objective="x", checks=[],
                            intake={}, unbound=True), **more})
         return box
@@ -373,7 +397,7 @@ def test_in_single_mode_the_hub_takes_it_from_the_orchestrator_alone(client, ses
     ann, hal = (_join(client, session, n) for n in ("ann", "hal"))
     session["store"].set_policy("single", set_by="test", orchestrator_id=ann["id"])
     said = _send(client, hal, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": "s_test", "target": {"participant": hal["id"]},
-                               "body": {"reason": "goal", "goal_id": "g_1"}})
+                               "body": {"reason": "goal"}})
     assert said.status_code == 403 and said.json()["detail"]["code"] == "not_orchestrator"
 
 
@@ -495,6 +519,271 @@ def test_with_no_goal_that_waits_there_the_station_starts_nothing(world, body, s
     op = {**_wake("p_builder"), "body": body}
     said = _by(world.st, op, "p_builder")
     assert said["state"] == "needs_local_action" and "no goal waits there" in said["detail"] and not world.runs()
+
+
+# --- whose goal it is --------------------------------------------------------------------------
+
+GUEST = "op_" + "9" * 32
+
+
+def _starts(world):
+    world.look()
+    ran = world.runs()
+    assert ran == bool(world.asked)
+    if not ran:
+        # AND THE STATION, asked past the listener.
+        world.asks(world.profile, "op_" + "8" * 32, "g_1")
+        assert world.answer["state"] == "needs_local_action" and "own side" in world.answer["detail"] and not world.runs()
+    return ran
+
+
+@pytest.fixture
+def told(monkeypatch):
+    said = []
+    monkeypatch.setattr(goal_delivery, "say_stopped", lambda profile, goal, revision, note: said.append((goal, revision, note)))
+    return said
+
+
+def test_a_guests_goal_starts_nothing_and_waits_for_a_person_who_is_told_as_is_whoever_set_it(world, told):
+    """Any member may set a goal. A start for each of them was a launch from another machine without its owner's key."""
+    box = world.goal(issuer="p_gus", op_id=GUEST)
+    assert not _starts(world)
+    for _ in range(100):
+        assert "not given and last worded by your own side" in world.look(60)
+    [(goal, revision, note)] = told
+    assert (goal, revision) == ("g_1", 1) and "its person can start the agent" in note and len(note) <= 500, "told once, with the way on"
+    assert goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0) == [] and len(box.pending()) == 1, "it waits, and is not lost"
+    # ON THE PERSON'S OWN DASHBOARD, which is not that of the agent that has gone.
+    waits = {"goal_id": "g_1", "revision": 1, "by": "p_gus", "participant": "p_builder", "name": "builder"}
+    assert goal_delivery.figures(world.hal)["to_start"] == [waits]
+    box.cancel("g_1")
+    assert "to_start" not in goal_delivery.figures(world.hal)
+
+
+def test_one_key_starts_it_and_the_agent_is_the_persons(world, told, monkeypatch):
+    from types import SimpleNamespace
+
+    from collab import launch_cli
+    from collab.client import dashboard, panels
+    world.goal(issuer="p_gus", op_id=GUEST)
+    world.look()
+    ctx = SimpleNamespace(held_goals=goal_delivery.figures(world.hal), snapshot={"participants": [{"id": "p_gus", "name": "gus"}]})
+    from collab.client.panels import needs_you
+    [line] = needs_you.held(ctx)
+    assert line.startswith("s starts builder: goal g_1 from gus, not of your own side, waits for it") and "collab bring --wake builder" in line
+    asked = []
+
+    def request(profile, op):
+        asked.append(op)
+        done = _by(world.st, op, profile.participant_id)
+        return done["state"], f"{done['state']}: {done.get('detail', '')}"
+    monkeypatch.setattr(launch_cli, "request", request)
+    monkeypatch.setattr(launch_cli, "_with_policy", lambda profile, op: op)
+    tui = SimpleNamespace(dash=dashboard.State(), model=SimpleNamespace(profile=world.hal))
+    assert dashboard.handle(tui, ord("s")) is False, "nothing waits there, so it is no key of the dashboard's"
+    tui.dash.held_goals = {"to_start": ctx.held_goals["to_start"]}
+    assert dashboard.handle(tui, ord("s")) is True
+    import time
+    until = time.monotonic() + 10
+    while tui.dash.going and time.monotonic() < until:
+        time.sleep(0.02)
+    [op] = asked
+    assert (op["target"], op["body"]) == ({"participant": "p_builder"}, {"reason": "human", "goal_id": "g_1"})
+    assert world.runs() and tui.dash.notice.startswith("joined") and "auto" not in world.st.slots.get("builder")
+    goal_delivery.settle_unbound(world.profile)
+    assert "to_start" not in goal_delivery.figures(world.hal)
+    # NOR DOES IT HOLD THE ONE PLACE: a goal of the person's own starts the other.
+    world.goal("g_2", slot="second")
+    world.asks(world.of("second"), "op_" + "7" * 32, "g_2")
+    assert world.runs("second")
+
+
+def _revised(world, revision, *, by, body, to="", confirm=False, fetch=True):
+    """That revision as it comes from the feed: made by `by`, or by somebody whose outbox is not here."""
+    op_id = world.sends(by, "goal.revise", {"goal_id": "g_1", **body}, to=to) if by else f"op_{revision:032d}"
+    goal_delivery.Deliveries(world.profile.dir).note(goal_id="g_1", revision=revision, handle="", generation=0, seq=revision, issuer="p_x",
+                                                     intake={}, objective="", checks=[], fetch=fetch, confirm=not to, unbound=True, op_id=op_id)
+
+
+WORDS = {"objective": "y", "acceptance": ["z"]}
+
+
+@pytest.mark.parametrize("revisions, starts", [
+    ([], True),
+    ([("gus", WORDS, "")], False),                                       # a guest's words under the person's goal
+    ([("gus", {"acceptance": ["z"]}, "")], False),
+    ([("gus", {}, "p_builder")], False),                                 # given on by a guest, in the person's words
+    ([("hal", {"acceptance": ["z"]}, "")], True),                        # the person's own change of a part of it
+    ([("gus", WORDS, ""), ("hal", {"acceptance": ["z"]}, "")], False),   # the guest's objective still stands
+    ([("gus", WORDS, ""), ("hal", WORDS, "p_builder")], True),
+    ([("hal", WORDS, "p_builder"), ("gus", {"objective": "w"}, "")], False)])
+def test_it_is_the_last_word_that_counts_and_whoever_gave_it(world, told, revisions, starts):
+    world.goal()
+    for n, (who, body, to) in enumerate(revisions, 2):
+        _revised(world, n, by=world.hal if who == "hal" else None, body=body, to=to)
+    assert _starts(world) is starts
+    assert bool(told) is not starts
+
+
+def test_a_guests_goal_that_the_person_only_reworded_was_still_given_by_the_guest(world, told):
+    world.goal(issuer="p_gus", op_id=GUEST)
+    _revised(world, 2, by=world.hal, body=WORDS)
+    assert not _starts(world)
+
+
+@pytest.mark.parametrize("case", ["named by the hub alone", "other words", "for somebody else", "refused by the hub", "a home that others can look into",
+                                  "its own listener", "an agent a guest had launched", "slots that cannot be read"])
+def test_the_hubs_word_that_it_is_ours_is_not_enough(world, told, case):
+    if case == "named by the hub alone":
+        world.goal(op_id=GUEST)
+    elif case == "other words":
+        world.goal(op_id=world.sends(world.hal, "goal.set", {"objective": "something else", "acceptance": []}, to="p_builder"))
+    elif case == "for somebody else":
+        world.goal(op_id=world.sends(world.hal, "goal.set", {"objective": "x", "acceptance": []}, to="p_second"))
+    elif case == "its own listener":
+        # A REQUEST OF ANYBODY'S, settled by a model with nobody looking (`orchestration_refine`); the agent itself is ours.
+        world.st.slots.put("builder", {**world.st.slots.get("builder"), "side": "own"})
+        world.goal(issuer="p_builder", op_id=world.sends(world.profile, "goal.set", {"objective": "x", "acceptance": []}, to="p_builder"))
+    elif case == "an agent a guest had launched":
+        world.goal(issuer="p_second", op_id=world.sends(world.of("second"), "goal.set", {"objective": "x", "acceptance": []}, to="p_builder"))
+    else:
+        world.goal()
+        if case == "refused by the hub":
+            import sqlite3
+            with sqlite3.connect(world.hal.dir / "operations.db") as db:
+                db.execute("UPDATE ops SET state='refused'")
+        elif case == "a home that others can look into":
+            Path(world.hal.home).chmod(0o755)
+        else:
+            from collab.client import own_side, who_speaks
+            monkeypatched = world.monkeypatch
+
+            def broken(*a):
+                raise ValueError("slots.json")
+            monkeypatched.setattr(who_speaks, "_of_the_station", broken)
+            assert own_side.members(SESSION) == {}
+    assert not _starts(world)
+
+
+def test_an_agent_that_the_person_had_launched_is_of_their_side_and_stays_so(world, told):
+    """By the record of its launch, written as it was launched: the asker's outbox keeps a day."""
+    body = {"slot": "second"}
+    op_id = world.sends(world.hal, "launch.request", body)
+    op = next(op for op, _ in __import__("collab.client.own_side", fromlist=["x"])._sent(world.hal.dir, ("launch.request",)))
+    assert op["op_id"] == op_id and _by(world.st, op, "p_hal")["state"] == "joined"
+    assert world.st.slots.get("second")["side"] == "own"
+    (world.hal.dir / "operations.db").unlink()
+    world.leaves("second")
+    assert _by(world.st, _wake("p_second"), "p_gus")["state"] == "joined" and world.st.slots.get("second")["side"] == "own"
+    world.goal(issuer="p_second", op_id=world.sends(world.of("second"), "goal.set", {"objective": "x", "acceptance": []}, to="p_builder"))
+    assert _starts(world)
+    # LAUNCHED AGAIN BY A GUEST it is theirs.
+    world.leaves("second")
+    assert _execute(world.st, _launch({"slot": "second"}))["state"] == "joined" and "side" not in world.st.slots.get("second")
+
+
+def test_a_goal_the_person_set_for_nobody_and_gave_to_it_later_is_theirs(world):
+    """The first of the two never came to this agent: the hub's answer in the outbox says which revision it made."""
+    world.sends(world.hal, "goal.set", {"objective": "x", "acceptance": []}, made={"goal_id": "g_1", "revision": 1})
+    _revised(world, 2, by=world.hal, body={}, to="p_builder")
+    assert _starts(world)
+
+
+@pytest.mark.parametrize("to, starts", [("p_builder", True), ("p_second", False)])
+def test_a_part_that_the_person_cut_for_it_is_theirs(world, told, to, starts):
+    op_id = world.sends(world.hal, "goal.split", {"goal_id": "g_0", "parts": [{"part": "a", "objective": "x", "acceptance": [], "to": to}]})
+    world.goal(op_id=op_id, fetch=True, objective="", part={"of": "g_0", "did": "made"})
+    assert _starts(world) is starts
+
+
+def test_a_guests_goal_before_it_does_not_keep_the_persons_own_waiting(world, told):
+    world.goal("g_0", issuer="p_gus", op_id=GUEST)
+    world.goal("g_1", seq=2)
+    world.look()
+    assert [goal for _, goal in world.asked] == ["g_1"] and world.runs() and [goal for goal, *_ in told] == ["g_0"]
+
+
+def test_a_guests_goal_goes_on_waiting_where_the_persons_own_beside_it_is_given_up_on(world, told, monkeypatch):
+    from collab.client.station_ipc import StationNotRunning
+
+    def none(cls, session):
+        raise StationNotRunning(session)
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(none))
+    world.goal("g_0", issuer="p_gus", op_id=GUEST)
+    world.goal("g_1", seq=2)
+    assert "no station runs" in world.look()
+    assert [row["goal_id"] for row in A.for_a_person(world.hal)] == ["g_0"], "and not our own, which waits for something else"
+    assert [row["goal_id"] for row in goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0)] == ["g_1"]
+
+
+def test_a_guests_goal_given_to_it_while_it_runs_does_not_keep_it_from_the_next_of_the_persons_own(at_work):
+    """It was typed to the agent that our goal had started, and that agent then had the one place for as long as it stood."""
+    world = at_work
+    world.goal("g_9", seq=2, issuer="p_gus", op_id=GUEST)
+    goal_delivery.settle_unbound(world.profile)
+    assert world.box.begin_typing("g_9", 1) == "" and world.box.move("g_9", 1, frm="typing", to="delivered")
+    world.goal("g_8", seq=3, issuer="p_gus", op_id="op_" + "5" * 32)
+    goal_delivery.settle_unbound(world.profile)
+    for n in range(20):                                       # AT WORK on it, it is not ended
+        world.screen = f"working {n}"
+        world.look(60)
+    assert world.runs()
+    world.box.finished("g_1", 1, "reported")
+    for _ in range(8):
+        line = world.look(60)
+    assert "ended: its goal is done" in line or not world.runs()
+    assert [goal for goal, _ in world.stopped][:1] == ["g_9"]
+    # AND THE ONE THAT WAS NOT TYPED YET waits again, for a person, and is not bound to the thread that has gone.
+    world.look(60)
+    assert [(row["goal_id"], row["handle"]) for row in world.box.pending()] == [("g_8", "")]
+    assert [row["goal_id"] for row in A.for_a_person(world.hal)] == ["g_8"]
+
+
+def test_a_goal_that_names_the_agent_that_has_gone_is_refused_at_once_and_starts_no_other(world, told):
+    """Set in the moment before its end was known at the hub, it had the next one started for it, which then refused it."""
+    op = {"op_id": GUEST, "kind": "goal.set", "body": {"objective": "x", "acceptance": []}, "intake": {"id": "in_1", "revision": 1},
+          "target": {"participant": "p_builder", "thread": "th_1", "generation": 2}}
+    env = type("Env", (), {"seq": 9, "body": {"op": op, "issuer": "p_hal", "outcome": {"result": "committed", "goal_id": "g_1", "revision": 1}}})()
+    assert goal_delivery._apply_event(world.profile, env) == "other_thread"
+    goal_delivery.report_other_thread(world.profile, "g_1", 1)
+    assert "set again, it goes to the next" in told[0][2]
+    assert world.look() == "" and world.asked == []
+
+
+def test_work_of_the_persons_own_keeps_it_though_the_outbox_forgets_after_a_day(at_work):
+    world = at_work
+    world.goal("g_2", seq=2)
+    for _ in range(8):
+        world.look(60)
+    assert world.runs()
+    (world.hal.dir / "operations.db").unlink()
+    world.box.finished("g_1", 1, "reported")
+    for n in range(20):
+        world.screen = str(n // 8)
+        world.look(60)
+    assert world.runs()
+
+
+def test_as_many_goals_as_a_guest_likes_cost_one_look_through_the_outboxes_and_one_question_each(world, told, monkeypatch):
+    from collab.client import own_side
+    read, asked, real = [], [], own_side.sent
+    monkeypatch.setattr(own_side, "sent", lambda profile: read.append(1) or real(profile))
+    for n in range(40):
+        world.goal(f"g_{n}", seq=n + 1, issuer="p_gus", op_id=f"op_{n:032d}")
+    for _ in range(5):
+        world.look(60, holds=lambda row: asked.append(row["goal_id"]) or "")
+    assert len(read) == 5 and len(asked) == 40 == len(told)
+
+
+def test_a_guests_goal_that_the_hub_holds_back_asks_nothing_of_anybody_yet(world, told):
+    world.goal(issuer="p_gus", op_id=GUEST)
+    assert world.look(holds=lambda row: "it waits for g_0") == "it waits for g_0" and told == [] and A.for_a_person(world.hal) == []
+
+
+def test_where_nothing_is_started_by_itself_no_file_of_anybodys_is_opened_for_it(world, monkeypatch):
+    world.says(assign="running")
+    monkeypatch.setattr(A, "slots", lambda session: pytest.fail("looked"))
+    assert A.for_a_person(world.hal) == []
 
 
 # --- what stands still -------------------------------------------------------------------------

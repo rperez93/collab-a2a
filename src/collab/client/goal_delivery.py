@@ -380,6 +380,19 @@ class Deliveries:
         with self._db() as db:
             return self._ended(db, goal_id, revision)
 
+    def brought_by(self, goal_id: str) -> dict[int, str]:
+        """The operation that brought each of its revisions that came here."""
+        with self._db() as db:
+            return {int(r["revision"]): r["op_id"] for r in db.execute("SELECT revision, op_id FROM goal_ops WHERE goal_id=?", (goal_id,))}
+
+    def unbound(self) -> list[dict[str, Any]]:
+        """Those that wait for a thread to be bound. To be READ, by whoever's listener it is not: creates nothing."""
+        if not self.path.exists():
+            return []
+        with contextlib.closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)) as db:
+            rows = db.execute("SELECT goal_id, revision, issuer, brief FROM goals WHERE state='pending' ORDER BY seq LIMIT 64").fetchall()
+        return [{"goal_id": g, "revision": r, "issuer": who} for g, r, who, brief in rows if json.loads(brief).get("unbound")]
+
     def unfinished(self) -> list[str]:
         """The goals this agent still has: given to it and neither let go, cancelled nor reported, in their newest revision."""
         with self._db() as db:
@@ -443,6 +456,15 @@ class Deliveries:
             return db.execute("UPDATE goals SET state='pending', reason='', handle='', generation=0, brief=?, updated_at=?"
                               " WHERE goal_id=? AND revision=?", (json.dumps(brief), time.time(), goal_id, revision)).rowcount == 1
 
+    def unbind(self, goal_id: str) -> None:
+        """Take back `adopt` where the goal was not typed: its agent was ended. One that NAMES a thread keeps it."""
+        with self._db() as db:
+            for row in db.execute("SELECT revision, brief FROM goals WHERE goal_id=? AND state='pending'", (goal_id,)).fetchall():
+                brief = json.loads(row["brief"])
+                if brief.pop("adopted", None):
+                    db.execute("UPDATE goals SET handle='', generation=0, brief=?, updated_at=? WHERE goal_id=? AND revision=?",
+                               (json.dumps({**brief, "unbound": True}), time.time(), goal_id, row["revision"]))
+
     def supersede(self, goal_id: str, revision: int) -> None:
         """Every undelivered revision below `revision` stops: never typed –
         nor retyped, if its delivery was uncertain (F10)."""
@@ -462,6 +484,8 @@ class Deliveries:
                 return                      # cancelled or superseded meanwhile
             brief = json.loads(row["brief"])
             brief.pop("unbound", None)
+            if not row["handle"]:
+                brief["adopted"] = True         # given a thread here, and not by whoever set it (`unbind`)
             db.execute("UPDATE goals SET brief=? WHERE goal_id=? AND revision=?",
                        (json.dumps(brief), goal_id, revision))
             if not row["handle"]:
@@ -1036,7 +1060,7 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
 
 
 def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
-    from . import thread_binding
+    from . import auto_start, thread_binding
     body = env.body if isinstance(getattr(env, "body", None), dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     kind = op.get("kind")
@@ -1074,7 +1098,6 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
         goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
         revision = (op.get("body") or {}).get("revision")
         if goal_id and type(revision) is int and box.path.exists():
-            from . import auto_start
             box.sent_back(goal_id, revision)
             if auto_start.away(profile):
                 # ITS AGENT WAS ENDED ONCE IT HAD REPORTED, as a rule before anybody had checked that. Put back to
@@ -1147,7 +1170,10 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
                     fetch=bool(goal.get("fetch")), confirm=confirm, op_id=str(op.get("op_id") or "")):
             return "unsupported"
         return False
-    if bound is None:
+    # IT NAMES THE THREAD OF THE AGENT THAT HAS GONE, set in the moment before that was known at the hub. Kept waiting, it
+    # had the next agent started for it, and was refused by that one: a start for nothing.
+    gone = bound is None and bool(target.get("thread")) and auto_start.away(profile)
+    if bound is None and not gone:
         # NOT BOUND YET, which is not «cannot be» (6d): held as pending, under
         # the thread it names if it names one, until `settle_unbound` finds a
         # binding or gives up on one.
@@ -1158,7 +1184,7 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
         # ARRIVES — still revalidated at the moment of typing, so an agent
         # replaced between arrival and typing is refused all the same.
         target = {**target, "thread": bound["handle"], "generation": bound["generation"]}
-    elif target.get("thread") != bound["handle"]:
+    elif gone or target.get("thread") != bound["handle"]:
         # FOR US, BUT FOR ANOTHER THREAD: the binding file was lost and a new
         # handle minted, or the issuer read an old one. Used to return here in
         # silence — nothing typed, nobody told, the goal left «active». Now a
@@ -1698,6 +1724,9 @@ def figures(profile: Any) -> dict[str, Any]:
              "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0}
     if unwoken := left_waiting(profile)[:FIGURES_NAMED]:    # not only this participant's: of every slot here with a list that holds back
         empty["unwoken"] = unwoken
+    from .auto_start import for_a_person
+    if to_start := for_a_person(profile)[:FIGURES_NAMED]:   # the same
+        empty["to_start"] = to_start
     if not path.exists():
         return empty
     try:
@@ -1767,7 +1796,9 @@ OTHER_THREAD = "stale_target: the goal names another thread than the one bound h
 
 
 def report_other_thread(profile: Any, goal_id: str, revision: int) -> None:
-    say_stopped(profile, goal_id, revision, OTHER_THREAD)
+    from . import auto_start
+    say_stopped(profile, goal_id, revision, OTHER_THREAD + ("; the agent that had that one has gone: set again, it goes to the next"
+                                                            if auto_start.away(profile) else ""))
 
 
 def listen_line(row: dict[str, Any]) -> str:

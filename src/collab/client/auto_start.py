@@ -9,6 +9,9 @@ THREE WORDS, ALL SAID ON THIS MACHINE, before anything starts: the slot's `launc
 `unattended_start`, and `orchestration_assign` is `start`. As shipped none starts anything. No policy of a session and
 no peer can say one of them.
 
+AND ONLY FOR A GOAL OF THIS MACHINE'S OWN SIDE, given and last worded by it (`own_side`). Another's waits: whoever set it is
+told why and what would start it, and the person here has it in NEEDS YOU, with a key (`for_a_person`).
+
 THIS IS THE LISTENER'S HALF, of the slot's own participant: its listener outlives its agent. It notices, asks and says.
 THE STATION STARTS AND ENDS, and checks all of it again (`station._automatic`, `station.end_started`): nothing here
 starts or ends a process. What asks is the `wake.request` there was, to itself: an agent that has gone cannot be the
@@ -34,6 +37,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..team_settings import why_not_by_itself as why_not
+
 FILE = "auto-start.json"
 
 #: An agent whose goal is done is ended once its pane has stood still for so long: it may have a last word to say, and
@@ -53,8 +58,12 @@ def _path(profile: Any) -> Path:
 
 
 def _read(profile: Any) -> dict[str, Any]:
+    return _read_file(_path(profile))
+
+
+def _read_file(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(_path(profile).read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -91,24 +100,6 @@ def mine(profile: Any) -> dict[str, Any] | None:
                  and row.get("participant_id") == profile.participant_id), None)
 
 
-def why_not(slot: str) -> str:
-    """Which of the three words this machine has not said for `slot`; "" where all are said."""
-    from .. import team_settings
-    from ..runtime_settings import get
-    marked = next((s for s in get("team") if s["slot"] == slot), None)
-    if marked is None or marked.get("launch") != "auto":    # WRITTEN: `auto` is also what a slot without the word does
-        return f"slot {slot} does not say `\"launch\": \"auto\"` in `team`"
-    try:
-        unattended = team_settings.profile_for(marked, get("launch_profiles")).get("unattended_start") is True
-    except KeyError:
-        return f"slot {slot} names a launch profile that is gone"
-    if not unattended:
-        return f"the launch profile of slot {slot} does not say `unattended_start`"
-    if get("orchestration_assign") != "start":
-        return "`orchestration_assign` is not `start` on this machine"
-    return ""
-
-
 def somebody_there(profile: Any) -> bool:
     """Does an agent run as this participant, whoever started it? The station's record of the slot does not say: a person
     starts one again by hand, and a second beside it would be two agents that are one member."""
@@ -140,6 +131,17 @@ def waits_for_its_agent(profile: Any, goal_id: str) -> bool:
     return box.path.exists() and any(row["goal_id"] == goal_id and json.loads(row["brief"]).get("unbound") for row in box.pending())
 
 
+def is_ours(profile: Any, goal_id: str, ops: dict[Any, dict[str, Any]] | None = None) -> bool:
+    """Was this goal, as it stands here, given and last worded by this machine's own side (`own_side`)? `ops`: what that
+    side sent, for whoever asks about several. Blocking."""
+    from . import own_side
+    from .goal_delivery import Deliveries
+    box = Deliveries(profile.dir)
+    row = box.latest(goal_id) if box.path.exists() else None
+    return row is not None and own_side.gave(profile, row, by_revision=box.brought_by(goal_id),
+                                                 ops=own_side.sent(profile) if ops is None else ops)
+
+
 def started(row: dict[str, Any]) -> bool:
     """Is this a slot whose agent was started by itself, and runs?"""
     from .station import SlotBook
@@ -166,13 +168,17 @@ def given_up(profile: Any, goal_id: str, revision: int) -> bool:
 
 #: Why a goal goes on waiting past the five minutes that one with no agent has: one is being started, another's turn comes
 #: first, the hub holds it back, the session is paused. For every other reason it is reported as it was before.
-KEPT = frozenset({"", "starting", "turn", "held", "paused"})
+KEPT = frozenset({"", "starting", "turn", "held", "paused", "whose"})
 
 
 def keeps(profile: Any, row: dict[str, Any]) -> bool:
     """Is this goal's agent to be started for it, so that it is not given up on yet?"""
-    return (away(profile) and not given_up(profile, row["goal_id"], row["revision"])
-            and str((_read(profile).get("verdict") or {}).get("code") or "") in KEPT)
+    if not away(profile):
+        return False
+    data = _read(profile)
+    if [row["goal_id"], row["revision"]] in _theirs(data):
+        return True                                          # for a person, whatever became of ours beside it
+    return not given_up(profile, row["goal_id"], row["revision"]) and str((data.get("verdict") or {}).get("code") or "") in KEPT
 
 
 #: What whoever set the goal reads of a start that did not come, by the station's own closed words. NOT ITS SENTENCE: that
@@ -183,6 +189,45 @@ _FOR_THE_SETTER = {
     "refused": "the session let none be started for it", "policy": "a policy there lets none be started", "needs_local_action": "none can be started "
     "there without somebody at the machine", "unavailable": "none can be started there now", "turn": "another agent that was started by itself has to end "
     "first", "paused": "the session is paused"}
+
+
+#: What whoever set a goal of another side reads, once.
+NOT_OURS = ("its agent is not running. On its machine an agent is started by itself only for a goal that this machine's own side gave "
+            "and last worded. It waits there: its person can start the agent, or have an agent of their own give the goal in its own words")
+
+
+def _theirs(data: dict[str, Any]) -> list[list[Any]]:
+    """[goal, revision] of those that wait for the person here."""
+    found = data.get("theirs") if isinstance(data.get("theirs"), list) else []
+    return [k for k in found if isinstance(k, list) and len(k) == 2 and isinstance(k[0], str) and type(k[1]) is int]
+
+
+def for_a_person(profile: Any) -> list[dict[str, Any]]:
+    """For NEEDS YOU: the goals of another side that wait for an agent of ANY slot of this machine to be started,
+    `{"goal_id", "revision", "by", "participant", "name"}`. The dashboard a person has open is seldom that of the agent
+    that has gone. Blocking, and raises nothing: a figure, by which nothing is let in."""
+    from ..runtime_settings import get
+    from .goal_delivery import Deliveries
+    from .station import SlotBook
+    from .wake_on import _directory
+    out: list[dict[str, Any]] = []
+    try:
+        if get("orchestration_assign") != "start":
+            return []                                        # as shipped: no other file is opened
+        session_id = str(profile.session_id)
+        for slot, row in slots(session_id).items():
+            who = row.get("participant_id")
+            if not who or SlotBook.alive(row) or why_not(slot):
+                continue
+            where = _directory(session_id, who)
+            theirs = _theirs(_read_file(where / FILE)) if where else []
+            # STILL WAITING, by the store: a listener that has ended takes nothing back.
+            out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "by": goal["issuer"], "participant": who,
+                     "name": str(row.get("name") or slot)} for goal in (Deliveries(where).unbound() if theirs else [])
+                    if [goal["goal_id"], goal["revision"]] in theirs]
+    except Exception:                                         # noqa: BLE001
+        pass
+    return out
 
 
 def for_the_setter(profile: Any) -> str:
@@ -231,8 +276,25 @@ def _start_if_wanted(profile: Any, row: dict[str, Any], holds: Any, now: float) 
         return str(row.get("detail") or "") if row.get("ended") else ""
     data = _read(profile)
     tries = {k: v for k, v in _tries(data).items() if abs(now - v["at"]) < 86400.0}
-    goal, code, why = _next(profile, row, waiting, holds, tries, now)
     told = [k for k in data.get("told") or [] if isinstance(k, str)][-KEPT_TOLD:]
+    if not why_not(slot):
+        waiting, theirs, held = _ours(profile, waiting, holds, set(told))
+        new = [g for g in theirs if f"{g['goal_id']}:{g['revision']}" not in told]
+        told += [f"{g['goal_id']}:{g['revision']}" for g in new]
+        data = {**data, "told": told, "theirs": [[g["goal_id"], g["revision"]] for g in theirs]}
+        if not waiting:
+            data["verdict"] = {"code": "whose" if theirs else "held", "at": now}
+        if _write(profile, data):
+            from .goal_delivery import say_stopped
+            for goal in new:
+                # «STOPPED», AND NOT «BLOCKED»: that one is begun and takes a place of its holder's at the hub, so three
+                # goals of a guest's would have kept the person's own from the agent. When it is typed, that counts again.
+                say_stopped(profile, goal["goal_id"], int(goal["revision"]), NOT_OURS)
+        if not waiting:
+            return held if not theirs else (f"goal {theirs[0]['goal_id']} waits for you, and no agent was started for it: it was not given and last "
+                                            f"worded by your own side, by what this machine has on record; `s` in the dashboard or "
+                                            f"`collab bring --wake {row.get('name') or slot}` starts it")
+    goal, code, why = _next(profile, row, waiting, holds, tries, now)
     key = f"{goal['goal_id']}:{goal['revision']}"
     if code in ("turn", "paused") and key not in told and abs(now - goal["updated_at"]) >= BIND_WAIT_SECONDS:
         # WHOEVER SET IT reads «stored» and would for as long as this lasts. Once, and it goes on waiting.
@@ -263,6 +325,22 @@ def _start_if_wanted(profile: Any, row: dict[str, Any], holds: Any, now: float) 
 
 #: Goals whose setter was told that they wait, remembered.
 KEPT_TOLD = 200
+
+
+def _ours(profile: Any, waiting: list[dict[str, Any]], holds: Any, told: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """(those of our own side, those of another that nothing but a start is missing for, why another is held back)."""
+    from . import own_side
+    ours, theirs, held, ops = [], [], "", own_side.sent(profile)
+    for goal in waiting:
+        if is_ours(profile, goal["goal_id"], ops):
+            ours.append(goal)
+        elif f"{goal['goal_id']}:{goal['revision']}" in told:
+            theirs.append(goal)                              # asked about once: the hub is not asked for each at every look
+        elif why := holds(goal):
+            held = held or why                               # by the hub: nobody need start anything yet
+        else:
+            theirs.append(goal)
+    return ours, theirs, held
 
 
 def _next(profile: Any, row: dict[str, Any], waiting: list[dict[str, Any]], holds: Any, tries: dict[str, dict[str, Any]],
@@ -353,7 +431,10 @@ def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
     quiet = _still_for(profile, row, now)
     box = Deliveries(profile.dir)
     open_goals = box.unfinished() if box.path.exists() else []
-    why = ("its goal is done" if not open_goals and quiet >= SETTLED else
+    # A GOAL OF ANOTHER SIDE, given to it while it ran, does not keep it: it was started for our own, and has the one place
+    # that the next of those waits for. While it works on it, its pane moves.
+    ours = _ours_of(profile, goal, open_goals) if quiet >= SETTLED else open_goals
+    why = ("its goal is done" if not ours and quiet >= SETTLED else
            "it was idle for an hour" if quiet >= IDLE else "")
     if not why:
         return said
@@ -369,13 +450,28 @@ def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
         # BEFORE IT IS ENDED, and once: its holder stayed on the record, active, with nobody there.
         for goal_id in left:
             say_stopped(profile, goal_id, int((box.latest(goal_id) or {"revision": 1})["revision"]),
-                        "the agent that was started for it stood idle for an hour and was ended; its work is where it left it")
+                        f"its agent, which was started by itself, stood idle and is being ended ({why}); its work is where it left it")
     try:
         answer = StationClient.connect(profile.session_id)._call("end_started", participant=profile.participant_id,
                                                                  stamp=str(row.get("stamp") or ""), why=why)
     except (StationError, OSError) as exc:
         return f"{said}; it is over ({why}) and could not be ended ({type(exc).__name__})"
+    for goal_id in open_goals:
+        # NOT TYPED YET: bound to the thread that has gone it was refused when the next one came.
+        box.unbind(goal_id)
     return str(answer.get("detail") or said) if isinstance(answer, dict) else said
+
+
+def _ours_of(profile: Any, started_for: str, goals: list[str]) -> list[str]:
+    """Those of our own side. ONCE KNOWN IT IS KEPT: what shows it is in an outbox for a day, and work may take longer."""
+    data = _read(profile)
+    known = {g for g in data.get("ours") or [] if isinstance(g, str)} | {started_for}
+    from . import own_side
+    ops = own_side.sent(profile) if set(goals) - known else {}
+    found = [g for g in goals if g in known or is_ours(profile, g, ops)]
+    if not known.issuperset(found):
+        _write(profile, {**data, "ours": sorted(known & set(goals) | set(found))})
+    return found
 
 
 def _on_its_server(row: dict[str, Any]) -> Any:
@@ -465,4 +561,4 @@ def _picture(profile: Any, row: dict[str, Any]) -> str:
     return hashlib.sha256("\n".join(screen.split("\n")[:int(first) + 1]).encode("utf-8", "replace")).hexdigest()
 
 
-__all__ = ["away", "for_the_setter", "given_up", "keeps", "look", "mine", "slots", "somebody_there", "started", "waits_for_its_agent", "why_not"]
+__all__ = ["away", "for_a_person", "for_the_setter", "given_up", "is_ours", "keeps", "look", "mine", "slots", "somebody_there", "started", "waits_for_its_agent", "why_not"]

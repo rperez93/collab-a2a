@@ -742,6 +742,12 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
         # The setting itself is read again inside.
         from .remote_launch import proof
         shown = proof(station.session_id)
+    # AND THIS, which reads outboxes: is it this machine's own side that asks (`own_side`)? What the agent gives to
+    # others is its side's from then on.
+    side = {}
+    if op["kind"] == "launch.request" and not remote:
+        from . import own_side
+        side = {"side": "own"} if own_side.asked(station.session_id, issuer_id, op) else {}
     # ONE CRITICAL SECTION from the policy check to the slot's reservation
     # (review F2). Run apart, four requests at once could each count 15 of 16
     # launches used, each pass, and make 19. Everything here is fast — no
@@ -841,8 +847,9 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 previous = station.slots.get(name) or {}
                 if name not in station.slots.all() and len(station.slots.all()) >= SlotBook.MAX_SLOTS:
                     raise _Outcome("failed", "capacity", "the station holds too many slots")
-                keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent")
+                keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent", *(("side",) if op["kind"] == "wake.request" else ()))
                         if previous.get(k)}
+                keep.update(side)
                 if "called" in previous:
                     keep["called"] = previous["called"]     # chosen once, and "" is a choice too
                 station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
@@ -1458,6 +1465,8 @@ def _automatic(station: Station, entry: dict[str, Any], goal: str) -> tuple[str,
     profile = SessionProfile.load_from(Path(str(entry.get("home") or "/nonexistent")) / "sessions" / station.session_id)
     if profile is None or not auto_start.waits_for_its_agent(profile, goal):
         return "no_goal", "no goal waits there for its agent"
+    if not auto_start.is_ours(profile, goal):
+        return "whose", "that goal was not given and last worded by this machine's own side, so a person starts its agent"
     if auto_start.somebody_there(profile):
         return "there", "an agent that was not started here runs as that participant"
     with station._state_lock:
