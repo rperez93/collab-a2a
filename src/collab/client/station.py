@@ -1583,6 +1583,31 @@ def _stop_listener(home: str, session_id: str) -> bool | None:
     return _listener_pid(home, session_id) != pid
 
 
+def _arm_if_nobody_did(station: Station, slot: str) -> None:
+    """The last step of a launch, for an agent found running after a crash: it may be the one that was cut off. Called
+    joined without it, it had no thread that a goal could be typed into for as long as it ran.
+
+    WHAT IT ARRANGED ITSELF SINCE STAYS: armed only where nothing is, or where it is a pane whose process is gone.
+    Never raises: it runs, whatever becomes of this."""
+    from .. import wake
+    from ..config import SessionProfile
+    from . import thread_binding
+    from .daemon_files import DaemonPaths
+    from .terminal_backend import WindowIdentity
+    try:
+        entry = station.slots.get(slot) or {}
+        profile = SessionProfile.load_from(Path(entry["home"]) / "sessions" / station.session_id)
+        if profile is None:
+            return
+        if command := list(wake.read_config(DaemonPaths(profile.dir).root).command or ()):
+            armed = thread_binding.decode(command)          # raises for what is no thread: its own arrangement
+            if armed["adapter"] != "tmux-pane" or thread_binding._alive(thread_binding._pins(armed)):
+                return
+        _arm_wake(station, profile, WindowIdentity.from_dict(entry["window"]))
+    except Exception as exc:                                  # noqa: BLE001
+        logger.warning("the wake of %s was not armed after a restart (%s)", slot, type(exc).__name__)
+
+
 def stop_orphan_listeners(station: Station, *, slots: set[str] | None = None) -> tuple[list[str], list[str]]:
     """Stop listeners of station-made homes whose slot is KNOWN to have no agent.
 
@@ -1695,6 +1720,7 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
                                                 "socket": getattr(backend, "socket", ""),
                                                 "window": pane.window, "pane": pane.pane,
                                                 "pid": pane.pid, "stamp": pane.stamp}})
+            _arm_if_nobody_did(station, slot)
             settled.append({"op_id": entry.op_id, "outcome": "acknowledged", "slot": slot})
     return settled
 
