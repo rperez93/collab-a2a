@@ -35,8 +35,7 @@ def test_a_team_round_trips_through_the_registry(home):
     setting.write(setting.parse(json.dumps(TEAM)))
     read = runtime_settings.get("team")
     assert [slot["slot"] for slot in read] == ["claude-1", "codex-1", "agy-1"]
-    assert read[2] == {"slot": "agy-1", "agent": "antigravity", "launch": "on_demand",
-                       "wake_on": team_settings.DEFAULT_WAKE_ON}
+    assert read[2] == {"slot": "agy-1", "agent": "antigravity", "launch": "on_demand"}, "a list nobody wrote would hold messages back"
 
 
 def test_no_team_is_the_default_so_nothing_starts_unasked(home):

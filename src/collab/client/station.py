@@ -1000,8 +1000,7 @@ def _choose_slot(station: Station, body: dict[str, Any]) -> dict[str, Any]:
     number = next((n for n in range(1, 100) if f"{short}-{n}" not in taken), None)
     if number is None:
         raise _Outcome("failed", "capacity", f"no free name for another {kind}")
-    return {"slot": f"{short}-{number}", "agent": kind, "launch": "on_demand",
-            "wake_on": list(team_settings.DEFAULT_WAKE_ON)}
+    return {"slot": f"{short}-{number}", "agent": kind, "launch": "on_demand"}
 
 
 def _local_route(session_id: str) -> tuple[str, str]:

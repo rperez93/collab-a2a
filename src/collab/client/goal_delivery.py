@@ -1632,9 +1632,12 @@ def figures(profile: Any) -> dict[str, Any]:
     (`Deliveries.prune`), not every goal there ever was.
     """
     from ..wake import in_the_way
+    from .wake_on import left_waiting
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0}
+             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0,
+             # NOT ONLY THIS PARTICIPANT'S: of every slot here whose list has no «goal».
+             "unwoken": left_waiting(profile)[:FIGURES_NAMED]}
     if not path.exists():
         return empty
     try:

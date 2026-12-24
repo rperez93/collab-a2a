@@ -1,0 +1,284 @@
+"""`wake_on` narrows what wakes the agent of a team slot, and loses nothing.
+
+It was accepted and kept, and nothing read it. The faults this file prevents are the quiet ones of a thing that holds back:
+a line dropped instead of kept, a list that nobody wrote, an alarm that waits because it was not on the list, and a room's
+talk that wakes the agent anyway through the back door of the turn before.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import pytest
+
+from collab import runtime_settings, wake
+from collab.client import followup_notices as N
+from collab.client import goal_delivery, wake_on
+from collab.client.panels import Context, needs_you
+from collab.client.station_ipc import station_dir
+from collab.config import SessionProfile
+from collab.protocol import Envelope
+from test_a_goal_arrives_once_without_approval import _goal, _noted, agent, daemon, profile  # noqa: F401 – fixtures
+from test_a_reviewers_question_reaches_its_agent_once import me  # noqa: F401 – a fixture
+from test_worker_notices import configured, decision
+
+
+def slot(session, participant, wakes, *, name="ann-slot", **row):
+    """The slot `name` of this machine, held by `participant`; its list, or None for a slot without one."""
+    runtime_settings.set_value("team", [{"slot": name, "agent": "codex", **({} if wakes is None else {"wake_on": wakes})}])
+    (station_dir(session) / "slots.json").write_text(json.dumps({name: {"participant_id": participant, "name": "ann", **row}}))
+
+
+@pytest.fixture
+def ann(tmp_path):
+    """`ann.say(text)` is one arrival; `ann.due()` the answer, ten minutes later, of a wake that nobody attends."""
+    who = SessionProfile(session_id="s_w", url="http://127.0.0.1:1", name="ann", host_name="h", token="t",
+                         home=str(tmp_path / "ann"), participant_id="p_ann")
+    who.save(make_current=False)
+    wake.write_config(who.dir, wake.WakeConfig(command=["true"], delivery="full"))
+    clock = [1000.0]
+    waker = wake.Waker(who.dir, "s_w", attended=lambda: False, now=lambda: clock[0])
+
+    class Ann:
+        profile, now = who, clock
+        wake = waker
+
+        def say(self, text="hello", kind="chat", **kw):
+            clock[0] += 1
+            assert waker.note(Envelope(kind=kind, sender="bob", text=text, **kw), own_name="ann")
+
+        def due(self):
+            clock[0] += 600
+            return waker.due()
+
+        def woken(self, batch=None, reminder="", lasts=0):
+            waker.write_prompt(batch, reminder)
+            clock[0] += lasts
+            waker.succeeded(batch)
+    return Ann()
+
+
+ALARM = {"kind": "system", "body": {"event": "approval-security"}}
+
+
+@pytest.mark.parametrize("wakes, what, said", [
+    (["direct"], {"to_id": "p_ann"}, True), (["mention"], {"to_id": "p_ann"}, False),
+    (["mention"], {"text": "have a look, @ann."}, True), (["mention"], {"text": "@Ann"}, True),
+    (["mention"], {"text": "@ann-2 has it"}, False), (["mention"], {"text": "ann has it, bob@ann"}, False),
+    (["direct"], {"text": "@ann"}, False), (["direct", "mention"], {}, False), (["none"], {"to_id": "p_ann"}, False),
+    (["none"], ALARM, True), (["none"], {"kind": "request"}, True), (None, {}, True)],
+    ids=["direct", "direct, not listed", "mention", "in capitals", "another's name", "no mention", "mention, not listed", "the room",
+         "none", "the alarm", "not known", "no list"])
+def test_a_message_wakes_by_its_form(ann, wakes, what, said):
+    slot("s_w", "p_ann", wakes)
+    ann.say(**what)
+    due, why = ann.due()
+    assert due is said, why
+    assert said or ("1 unread" in why and "next wake" in why)
+
+
+def test_what_is_held_back_goes_along_with_the_next_that_wakes(ann):
+    slot("s_w", "p_ann", ["direct"])
+    ann.say("the room talks")
+    assert not ann.due()[0] and ann.wake.waiting() == 1
+    ann.say("for you", to_id="p_ann")
+    assert ann.due()[0]
+    assert [e["text"] for e in ann.wake.take().events()] == ["the room talks", "for you"]
+
+
+def test_and_after_a_line_of_collabs_own_that_woke_it(ann):
+    """Such a line carries no messages: they waited behind it for one that names the agent, maybe for days."""
+    slot("s_w", "p_ann", ["goal"])
+    ann.say("the room talks")
+    assert not ann.due()[0]
+    ann.woken(reminder="Collab goal g_1 …")
+    assert ann.due()[0]
+
+
+def test_what_a_room_says_during_a_turn_is_not_let_through_by_its_end(ann):
+    """Some deliveries last the whole turn. Compared with their end, a busy room woke the agent again after each."""
+    slot("s_w", "p_ann", ["direct"])
+    ann.wake.write_prompt(None, "Collab goal g_1 …")
+    ann.say("said while it works")
+    ann.now[0] += 300
+    ann.wake.succeeded(None)
+    assert not ann.due()[0]
+
+
+def test_a_list_that_cannot_be_told_holds_nothing_back(ann):
+    """In doubt it wakes: another's slot, two slots, a book that is no JSON, a participant without one."""
+    slot("s_w", "p_ann", ["none"])
+    ann.say()
+    assert not ann.due()[0], "the control"
+    book = station_dir("s_w") / "slots.json"
+    for text in ('{"ann-slot": {"participant_id": "p_bob"}}', '{"ann-slot": {"participant_id": "p_ann"}, "b": {"participant_id": "p_ann"}}', "{", "[]"):
+        book.write_text(text)
+        assert ann.due()[0], text
+
+
+def test_a_changed_list_holds_at_once(ann):
+    slot("s_w", "p_ann", ["none"])
+    ann.say()
+    assert not ann.due()[0]
+    slot("s_w", "p_ann", None)
+    assert ann.due()[0]
+
+
+def test_a_queue_that_was_cut_still_says_that_one_was_for_this_agent(ann):
+    """The marker «earlier messages not shown» is of the kind that the alarm is: it woke whoever listed nothing."""
+    slot("s_w", "p_ann", ["direct"])
+    for _ in range(wake.MAX_BATCH + 5):
+        ann.say()
+    assert "dropped" in ann.wake.pending.read_text() and not ann.due()[0]
+    ann.say("for you", to_id="p_ann")
+    for _ in range(wake.MAX_BATCH + 5):
+        ann.say()
+    assert "for you" not in ann.wake.pending.read_text() and ann.due()[0]
+
+
+def test_the_standing_reminder_still_comes(ann, monkeypatch):
+    """It is asked for only where nothing is unread, and what is held back is unread for as long as it is held."""
+    slot("s_w", "p_ann", ["none"])
+    ann.say()
+    monkeypatch.setattr(ann.wake, "reminder_due", lambda **kw: True)
+    assert ann.due() == (True, "a reminder is due")
+
+
+# -- goals -------------------------------------------------------------------------------------
+
+async def _beat(daemon):  # noqa: F811
+    daemon.clock[0] += 60
+    if began := await daemon._maybe_deliver_goal():
+        await daemon._waking
+        daemon._waking = None
+    return began
+
+
+@pytest.mark.asyncio
+async def test_a_goal_waits_for_the_next_wake_and_is_then_typed_once(daemon):  # noqa: F811
+    """Held BEFORE it is moved to «typing»: after that nobody would type it again."""
+    slot("s_goal", "p_ann", ["direct"])
+    daemon.clock[0] = time.time()
+    await _noted(daemon, _goal(daemon))
+    assert not await _beat(daemon) and not await _beat(daemon) and daemon.typed == []
+    row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
+    assert row["state"] == "pending" and daemon.reported == [], "given, and not refused"
+    assert "1 goal(s) wait too" in daemon.waker.explain()["why"]
+    daemon.waker.succeeded(None)
+    assert await _beat(daemon) and not await _beat(daemon) and len(daemon.typed) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_is_listed_is_typed_as_before(daemon):  # noqa: F811
+    slot("s_goal", "p_ann", ["goal"])
+    daemon.clock[0] = time.time()
+    await _noted(daemon, _goal(daemon))
+    assert await _beat(daemon) and len(daemon.typed) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_was_let_through_and_met_a_busy_pane_is_not_new_again(daemon):  # noqa: F811
+    slot("s_goal", "p_ann", ["direct"])
+    daemon.clock[0] = time.time()
+    await _noted(daemon, _goal(daemon))
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    with box._db() as db:
+        db.execute("UPDATE goals SET reason='not sent (not_now); tried again', updated_at=?", (time.time() + 9999,))
+    assert await _beat(daemon) and len(daemon.typed) == 1
+
+
+@pytest.mark.asyncio
+async def test_after_fifteen_minutes_every_dashboard_here_says_so(daemon, tmp_path):  # noqa: F811
+    """Not the sleeping agent's alone: a person seldom has that one open."""
+    os.chmod(daemon.profile.home, 0o700)
+    from collab.client.exclusive import stamp_for
+    slot("s_goal", "p_ann", ["direct"], stamp=stamp_for(os.getpid()).encode())
+    await _noted(daemon, _goal(daemon))
+    hal = SessionProfile(session_id="s_goal", url="http://127.0.0.1:1", name="hal", host_name="h", token="t",
+                         home=str(tmp_path / "hal"), participant_id="p_hal")
+    hal.save(make_current=False)
+    from collab import routes
+    routes_found = [type("R", (), {"participant_id": "p_ann", "home": daemon.profile.home})()]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(routes, "private_records", lambda session: routes_found)
+        assert wake_on.left_waiting(hal) == [], "not at once"
+        [row] = wake_on.left_waiting(hal, time.time() + wake_on.TOLD_AFTER + 1)
+        assert row == {"goal_id": "g_1", "revision": 1, "name": "ann"}
+        slot("s_goal", "p_ann", ["goal"], stamp=stamp_for(os.getpid()).encode())
+        assert wake_on.left_waiting(hal, time.time() + 9999) == [], "that one wakes"
+    [said] = needs_you.held(type("C", (), {"held_goals": {"unwoken": [row]}})())
+    assert "g_1" in said and "ann" in said and "wake_on" in said
+
+
+# -- Collab's other lines ------------------------------------------------------------------------
+
+def _holds(*kinds):
+    rule = wake_on.Rule(frozenset(kinds))
+    return lambda row, since: rule.holds(wake_on.line(row))
+
+
+def test_a_question_that_is_held_back_is_not_marked_as_shown(me):  # noqa: F811
+    """`next_line` marks what it returns: held after that, it was lost."""
+    me.ask()
+    N.note(me.profile, me.box)
+    assert N.next_line(me.profile, me.box, _holds("direct")) is None
+    assert "Collab question" in N.next_line(me.profile, me.box, _holds("direct", "blocker"))[1]
+
+
+@pytest.mark.parametrize("kind, of", [(N.SENT_BACK, "review"), (N.CANCELLED, ""), (N.MOVED, ""), (N.SPLIT, ""), (N.HOLD, "blocker"),
+                                      (N.DECIDES, "blocker"), (N.LEFT, "blocker"), ("goal", "blocker")])
+def test_work_that_is_to_stop_always_wakes(kind, of):
+    """An agent that wants to hear of direct messages alone would work on at a goal that was cancelled."""
+    assert wake_on.line({"kind": kind}) == of
+
+
+@pytest.mark.asyncio
+async def test_a_decision_its_worker_needs_waits_and_a_worker_that_fails_does_not(daemon, codex_participant):  # noqa: F811
+    from collab import worker_notices
+    slot("s_goal", "p_ann", ["direct"])
+    daemon.clock[0] = time.time()
+    store = configured(daemon.profile.dir)
+    decision(store)
+    delivered = []
+
+    async def deliver(notice):
+        delivered.append(notice)
+    daemon._deliver_worker_notice = deliver
+    await daemon._maybe_worker_notice()
+    assert daemon._waking is None and "decision" in daemon._wake_note
+    assert worker_notices.claim(daemon.profile.dir) is not None, "nothing was claimed for it"
+    daemon.clock[0] += 60
+    daemon.waker.succeeded(None)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(worker_notices, "claim", lambda *a, **kw: {"token": "t", "text": "Collab worker: …"})
+        daemon.waker._set(attempted_at=0.0)
+        await daemon._maybe_worker_notice()
+        await daemon._waking
+    assert len(delivered) == 1
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(worker_notices, "_due", lambda *a, **kw: ({}, [{"id": "e1"}], "it fails", "f"))
+        assert worker_notices.only_decisions(daemon.profile.dir) == ()
+
+
+# -- what it costs -------------------------------------------------------------------------------
+
+def test_holding_back_costs_a_beat_next_to_nothing(ann):
+    """Asked at every beat for as long as anything is held, which may be all day."""
+    def cost():
+        began = time.process_time()
+        for _ in range(200):
+            ann.wake.due()
+        return (time.process_time() - began) / 200
+    slot("s_w", "p_ann", None)
+    ann.say()
+    ann.wake.pending.write_text("")
+    without = cost()
+    slot("s_w", "p_ann", ["none"])
+    for _ in range(wake.MAX_BATCH):
+        ann.say("x" * 4000)
+    ann.now[0] += 600
+    assert not ann.wake.due()[0]
+    held = cost()
+    print(f"\na beat: {without * 1000:.2f} ms with nothing unread, {held * 1000:.2f} ms with {wake.MAX_BATCH} messages of 4,000 characters held")
+    assert held < 0.02

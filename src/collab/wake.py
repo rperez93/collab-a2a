@@ -1474,6 +1474,8 @@ class Waker:
             oldest = self.now()
         earlier = json.dumps({"at": oldest, "kind": "system",
                               "from": "collab", "dropped": dropped,
+                              # One to this participant among them still counts as that (`wake_on`, `direct_pending`).
+                              **({"direct": True} if any(_direct_line(line) for line in lines[:-keep]) else {}),
                               "text": f"[{dropped} earlier message(s) not shown"
                                       " — `collab recv`, oldest first, has them]"},
                              ensure_ascii=False)
@@ -1607,6 +1609,9 @@ class Waker:
             return False, "somebody is already reading"
         if outstanding if for_main_only else self.outstanding():
             return True, "a batch is waiting to be delivered"
+        if not for_main_only and (held := self.held_back()):
+            # The reminder goes on: what is held back had stopped it for good, and they ride along with it.
+            return (True, "a reminder is due") if self.reminder_due(start=start_clock) else (False, held)
         if for_main_only:
             events = Batch(selected, for_main_only=True).events()
             oldest = min((float(event.get("at") or now) for event in events), default=now)
@@ -1881,6 +1886,9 @@ class Waker:
         waited = now - self.failed_at
         remind = self.reminder()
         due, why = self.due(config, start_clock=False)
+        from .client.wake_on import held_goals
+        if goals := held_goals(self.root, self.session_id, self):
+            why += f"; {len(goals)} goal(s) wait too, since this slot's wake_on has no «goal»: they come with the next wake"
         return {
             "armed": config.enabled,
             "settle": config.settle,
@@ -2102,6 +2110,7 @@ class Waker:
         is always the right one to read.
         """
         self.ensure()
+        self._began = self.now()            # every delivery begins here, and what comes from now on is not in it
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
                 else self.home / (_notice_name(reminder) if notice_kind(reminder)
                                   else "reminder.txt"))
@@ -2160,7 +2169,7 @@ class Waker:
         """
         self.ensure()
         now = self.now()
-        self._set(attempted_at=now, delivered_at=now, failed_at=0.0,
+        self._set(attempted_at=now, delivered_at=now, woke_from=self._began or now, failed_at=0.0,
                   failures=0.0, deferred_since=0.0, alarmed=0.0,
                   **self._gap_spent_by(batch, now))
         if batch is None:
@@ -2304,6 +2313,7 @@ class Waker:
         "messaged_at": 0.0,     # when one carrying MESSAGES was: `min_gap`'s
         "failed_at": 0.0,       # when it last failed, driving the backoff
         "delivered_at": 0.0,    # when a delivery last actually SUCCEEDED
+        "woke_from": 0.0,       # when that one BEGAN: what came before it is let through (`wake_on`)
         "deferred_since": 0.0,  # when a run of «not now» answers began
         "turn_ended": 0.0,      # when the last woken turn finished
         "alarmed": 0.0,         # whether the room has been told already
@@ -2450,6 +2460,29 @@ class Waker:
         person reading `collab wake show` for exactly that reassurance.
         """
         return self._state["delivered_at"]
+
+    #: When the delivery now under way began.
+    _began = 0.0
+
+    def came_through(self, at: float) -> bool:
+        """Has the agent been woken by a delivery that BEGAN after `at`? Then what came at `at` goes along (`wake_on`)."""
+        return self._state["woke_from"] > at
+
+    def held_back(self) -> str:
+        """Why the messages waiting do not wake this agent, "" where they do: its slot's `wake_on` names none of them, and
+        nothing has woken it since the oldest came. Read-only."""
+        from .client import wake_on
+        rule = wake_on.rule(self.root, self.session_id)
+        if rule is None:
+            return ""
+        try:
+            with self.pending.open(encoding="utf-8") as fh:
+                lines = [line for line in fh if line.strip()]
+        except OSError:
+            return ""
+        if not lines or any(not rule.holds(wake_on.message(line, rule.name)) for line in lines) or self.came_through(self.oldest_pending_at()):
+            return ""
+        return f"{len(lines)} unread, and none that this slot's wake_on ({rule.said()}) wakes for: they come with the next wake"
 
     @property
     def failed_at(self) -> float:

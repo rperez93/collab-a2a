@@ -116,7 +116,8 @@ collab config team '[{"slot": "claude-1", "agent": "claude-code"},
 
 Each slot's `launch` says what a bare `collab` does with it: `auto` starts it
 (the default), `attach` only ever uses one that is already running, `on_demand`
-waits until you ask, and `disabled` leaves it alone.
+waits until you ask, and `disabled` leaves it alone. A slot can also say what may
+wake its agent, with [`wake_on`](concepts.md#what-may-wake-the-agent-of-one-slot).
 
 Then, inside tmux:
 

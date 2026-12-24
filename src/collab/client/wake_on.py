@@ -1,0 +1,180 @@
+"""What may wake the agent of a team slot that names it: `wake_on`.
+
+IT ONLY NARROWS, and only where somebody wrote the list. A slot without one, a participant whose slot cannot be told, a
+list that cannot be read: as before. Nothing is dropped. What does not wake is kept where it always was – a message in the
+queue, a goal in its store, a line in its file – and goes along once something has woken the agent: when a delivery that
+BEGAN after it came has arrived (`wake.Waker.came_through`). Not «ended»: some deliveries last the whole turn, and all that
+a room said meanwhile would have woken the agent again as it ended.
+
+BY FORM ALONE, asked of no model:
+
+    direct   a message addressed to this participant
+    mention  one to the room with `@` and this participant's whole name in it
+    goal     a goal it is given, or a new revision of one
+    review   that a report of its own was rejected
+    blocker  what stands in the way: a question about its work, a dispute it is in or is to decide, a goal left waiting
+             for one that was cancelled, a decision its conversation worker needs
+
+WHAT ALWAYS WAKES, whatever the list, has the kind "" here: the hub's security alarm, a remote request and its outcome, a
+private request and its questions, that work is to STOP (a goal cancelled, given to somebody else, split), and whatever is
+not known. IN DOUBT IT WAKES: a turn too many costs a turn, and one too few costs what somebody waited for."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .. import attention
+
+#: What is said to everybody there, where neither of the two below holds. Not in the setting: it is what a list leaves out.
+ROOM = "room"
+
+#: How long a goal may wait for something else to wake its agent before the person here is told (NEEDS YOU).
+TOLD_AFTER = 15 * 60.0
+
+#: The events that are somebody's talk. Another kind is not known here, and wakes.
+_TALK = ("chat", "task", "project")
+
+
+@dataclass(frozen=True)
+class Rule:
+    kinds: frozenset[str]
+    name: str = ""
+
+    def holds(self, kind: str) -> bool:
+        """Does something of this kind wait for another to wake the agent?"""
+        return bool(kind) and kind not in self.kinds
+
+    def said(self) -> str:
+        return ", ".join(sorted(self.kinds)) or "none"
+
+
+def _lists() -> dict[str, frozenset[str]]:
+    from ..runtime_settings import get
+    return {slot["slot"]: frozenset(slot["wake_on"]) for slot in get("team") if "wake_on" in slot}
+
+
+def _slots(session_id: str) -> dict[str, dict[str, Any]]:
+    from .station_ipc import station_dir
+    found = json.loads((station_dir(session_id, create=False) / "slots.json").read_text(encoding="utf-8"))
+    return {name: row for name, row in found.items() if isinstance(row, dict)}
+
+
+def rule(directory: Path | str, session_id: str) -> Rule | None:
+    """What the slot of the participant kept in `directory` says; None: nothing is held back. READ ANEW each time, so that
+    a changed list holds at once; without any list only the settings are looked at. Blocking, and raises nothing."""
+    try:
+        lists = _lists()
+        if not lists:
+            return None
+        me = json.loads((Path(directory) / "profile.json").read_text(encoding="utf-8"))
+        mine = [name for name, row in _slots(session_id).items() if me["participant_id"] and row.get("participant_id") == me["participant_id"]]
+        return Rule(lists[mine[0]], str(me.get("name") or "")) if len(mine) == 1 and mine[0] in lists else None
+    except Exception:                                         # noqa: BLE001 – whatever it is: as without a list
+        return None
+
+
+def mentioned(text: str, name: str) -> bool:
+    """`@` and the whole name. Not by `\\b`: names have dashes in them, and «@ann-2» is not «ann»."""
+    from ..names import key
+    name = key(name).casefold()
+    return bool(name) and re.search(rf"(?<![\w@]){re.escape('@' + name)}(?![\w-])", key(text).casefold()) is not None
+
+
+def message(line: str, name: str) -> str:
+    """The kind of one line of the wake's queue."""
+    try:
+        event = json.loads(line)
+        if attention.for_main(event.get("kind"), event.get("body")):
+            return ""
+        if event.get("direct") is True:
+            return "direct"
+        if event.get("dropped"):
+            return ROOM                     # «earlier messages not shown»: of `system`, and yet no news of its own
+        if event.get("kind") not in _TALK:
+            return ""
+        return "mention" if mentioned(str(event.get("text") or ""), name) else ROOM
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return ""
+
+
+def line(row: dict[str, Any]) -> str:
+    """The kind of a row of `followup_notices`, whose line is not made yet: making it marks it as shown."""
+    from . import followup_notices as notices
+    if row.get("kind") in (notices.CANCELLED, notices.MOVED, notices.SPLIT):
+        return ""
+    return "review" if row.get("kind") == notices.SENT_BACK else "blocker"
+
+
+def fresh(goal: dict[str, Any]) -> bool:
+    """Has nobody tried to give this goal, nor asked for it again? EACH WAY BACK to «pending» leaves its reason in the row, and
+    the time of the row moves with it: a goal that was let through and met a pane that was not free was new again, and
+    waited for the next wake after the one it had."""
+    return not goal.get("reason")
+
+
+def goals(directory: Path | str) -> list[dict[str, Any]]:
+    """The goals here that nobody tried to give yet, and that wait for nothing else. Creates nothing."""
+    path = Path(directory) / "goal-deliveries.db"
+    if not path.exists():
+        return []
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    try:
+        rows = db.execute("SELECT goal_id, revision, brief, updated_at FROM goals WHERE state='pending' AND reason='' ORDER BY seq LIMIT 64").fetchall()
+    finally:
+        db.close()
+    waiting = [(goal, revision, json.loads(brief), at) for goal, revision, brief, at in rows]
+    return [{"goal_id": goal, "revision": revision, "at": at} for goal, revision, brief, at in waiting
+            if not (brief.get("waits") or brief.get("unbound"))]
+
+
+def held_goals(directory: Path | str, session_id: str, waker: Any = None) -> list[dict[str, Any]]:
+    """Those of them that `wake_on` holds back now. Blocking, and raises nothing."""
+    try:
+        found = rule(directory, session_id)
+        if found is None or not found.holds("goal"):
+            return []
+        if waker is None:
+            from ..wake import Waker
+            waker = Waker(Path(directory), session_id)
+        return [goal for goal in goals(directory) if not waker.came_through(goal["at"])] if waker.config().enabled else []
+    except Exception:                                         # noqa: BLE001 – a figure, and nothing hangs on it
+        return []
+
+
+def _directory(session_id: str, participant: str) -> Path | None:
+    from .who_speaks import _homes, _own
+    for home in _homes(session_id, participant):
+        record = home / "sessions" / session_id / "profile.json"
+        if record.is_file() and _own(record) and json.loads(record.read_text(encoding="utf-8")).get("participant_id") == participant:
+            return record.parent
+    return None
+
+
+def left_waiting(profile: Any, now: float | None = None) -> list[dict[str, Any]]:
+    """For NEEDS YOU: the goals that have waited for TOLD_AFTER in ANY slot of this machine, `{"goal_id", "revision",
+    "name"}`. Not only in this participant's own: the dashboard a person has open is seldom that of the agent that sleeps.
+    One whose agent has gone is left out, since nothing will wake that. Blocking."""
+    now = time.time() if now is None else now
+    try:
+        lists = _lists()
+        if all("goal" in kinds for kinds in lists.values()):
+            return []                       # no list, or none without goals: no other file is opened
+        from .station import SlotBook
+        session_id, out = str(profile.session_id), []
+        for slot, row in _slots(session_id).items():
+            if "goal" in lists.get(slot, ("goal",)) or not row.get("participant_id") or not SlotBook.alive(row):
+                continue
+            where = _directory(session_id, row["participant_id"])
+            out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "name": str(row.get("name") or slot)}
+                    for goal in (held_goals(where, session_id) if where else []) if now - goal["at"] >= TOLD_AFTER]
+        return out
+    except Exception:                                         # noqa: BLE001 – the same
+        return []
+
+
+__all__ = ["ROOM", "Rule", "TOLD_AFTER", "fresh", "goals", "held_goals", "left_waiting", "line", "mentioned", "message", "rule"]

@@ -586,8 +586,11 @@ class Daemon:
         if ((self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause)
                 or now - self.waker.last_attempt < 15):
             return False
+        from . import wake_on
         from .followup_notices import give_back, next_line
-        found = await asyncio.to_thread(next_line, self.profile, self.inbox)
+        rule = await self._wake_rule()
+        found = await asyncio.to_thread(next_line, self.profile, self.inbox, None if rule is None else (
+            lambda row, since: rule.holds(wake_on.line(row)) and not self.waker.came_through(since)))
         if found is None:
             self._questions_wait = False    # until the next pass finds one
             return False
@@ -602,6 +605,12 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    async def _wake_rule(self) -> Any:
+        """What this agent's slot says may wake it (`wake_on`), None for nothing said. TO BE ASKED BEFORE a line is claimed,
+        marked as shown or moved: after that, holding it back would lose it."""
+        from . import wake_on
+        return await asyncio.to_thread(wake_on.rule, self.profile.dir, getattr(self.profile, "session_id", ""))
 
     async def _maybe_request_notice(self) -> bool:
         """Say one request the daemon settled as not run – or as unknown –
@@ -980,12 +989,18 @@ class Daemon:
         if now - self.waker.last_attempt < 15:
             return False
         rows = await asyncio.to_thread(box.pending)
+        from . import wake_on
+        rule = await self._wake_rule() if rows else None
         row = None
         fetched = 0
         slow = behind = False
         for candidate in rows:
             if json.loads(candidate["brief"]).get("unbound"):
                 continue                    # noted since the settling above: next beat
+            if (rule is not None and rule.holds("goal") and wake_on.fresh(candidate)
+                    and not self.waker.came_through(candidate["updated_at"])):
+                self._wake_note = "a goal waits for the next wake: this slot's wake_on has no «goal»"
+                continue
             # HELD BY THE HUB (R3.12)? Then those behind it do not wait for it. Asked
             # for EVERY goal: what keeps one back can come after its commit.
             if slow:
@@ -3319,6 +3334,9 @@ class Daemon:
             service = self._conversation = Conversation(self)
         await service.tick()
 
+    #: The worker's decisions that wait for the next wake (`wake_on`), and since when.
+    _decisions_held: tuple[tuple[str, ...], float] = ((), 0.0)
+
     async def _maybe_worker_notice(self) -> None:
         from .. import worker_notices
 
@@ -3331,6 +3349,13 @@ class Daemon:
             return
         if now - self.waker.last_attempt < 15:
             return
+        rule = await self._wake_rule()
+        if rule is not None and rule.holds("blocker") and (asked := worker_notices.only_decisions(self.profile.dir)):
+            if asked != self._decisions_held[0]:
+                self._decisions_held = (asked, now)
+            if not self.waker.came_through(self._decisions_held[1]):
+                self._wake_note = "a decision for the worker waits for the next wake: this slot's wake_on has no «blocker»"
+                return
         notice = worker_notices.claim(self.profile.dir, lease=cfg.timeout + 30)
         if notice is None:
             self._wake_note = "conversation worker active; no decision notice due"
