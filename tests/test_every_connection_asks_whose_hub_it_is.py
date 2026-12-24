@@ -28,12 +28,14 @@ import socket
 import ssl
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from collab.client.asks_first import WrongHub, install
 from collab.client.hub_client import HubClient, HubError, SessionUnproven, WrongSession
+from collab.client.light_http import LightError
 from collab.compatibility import advertisement
 
 OURS, PREFIX = "s_ours", "/ext/collab/v1"
@@ -44,7 +46,7 @@ class Server:
 
     def __init__(self, session=OURS, *, close_after_health=False, silent_close=0, chunked=False, tls=None, raw=None, times=-1):
         self.session, self.close, self.chunked, self.raw, self.silent_close = session, close_after_health, chunked, raw, silent_close
-        self.seen, self.connections, self.tls = [], 0, tls
+        self.seen, self.heads, self.connections, self.tls = [], [], 0, tls
         self.times = times                              # how often `raw` answers; always, if below 0
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
@@ -75,6 +77,7 @@ class Server:
                         path = path.partition("?")[0]
                     whose = path.endswith(("/health", "/identity"))
                     self.seen.append((number, path, bool(head.get("authorization"))))
+                    self.heads.append(head)
                     if whose and self.raw and self.times:
                         self.times -= 1
                         return self.raw(conn)
@@ -132,8 +135,6 @@ def test_an_outage_is_told_as_one_and_not_as_another_sessions_hub(status, by_a_r
     with Server(raw=lambda conn: conn.sendall(b"HTTP/1.1 %d Away\r\ncontent-length: 0\r\n\r\n" % status)) as there, \
             HubClient(there.url(), "tok", session=OURS) as hub:
         if by_a_request:
-            if status == 404:
-                pytest.skip("a hub that says so to both questions is one that names no session (`named_session`), and is let be by a request")
             hub._asks = None
             hub._client._transport._pool._network_backend = hub._client._transport._pool._network_backend.inner
         with pytest.raises(SessionUnproven, match="did not say which session it answers for" if by_a_request else f"did not say which session it is.*{status}.*try again") as refused:
@@ -192,7 +193,17 @@ def _approvals(url):
     asyncio.run(run())
 
 
-CALLERS = [_command, _command_that_cannot_ask_its_connections, _listener, _listener_that_cannot, _approvals]
+def _profile(url, session=OURS):
+    return SimpleNamespace(url=url, token="tok", session_id=session, dir=None)
+
+
+def _read(url):
+    """What the dashboard, its panels, the reviews' senders and a standby read with (`light_http`): no httpx in it."""
+    from collab.client import light_http
+    light_http.get_json(_profile(url), PREFIX + "/tasks", maximum=65536)
+
+
+CALLERS = [_command, _command_that_cannot_ask_its_connections, _listener, _listener_that_cannot, _approvals, _read]
 
 
 @pytest.mark.parametrize("who", CALLERS)
@@ -207,7 +218,7 @@ def test_everybody_comes_through_one_bad_answer(who, bad):
 @pytest.mark.parametrize("who", CALLERS)
 def test_an_answer_that_names_another_session_is_not_asked_about_again(who):
     with Server("s_theirs") as there:
-        with pytest.raises((HubError, httpx.ConnectError, WrongHub, ValueError)):
+        with pytest.raises((HubError, httpx.ConnectError, WrongHub, ValueError, LightError)):
             who(there.url())
         assert len([p for _, p, _ in there.seen if p.endswith(("/health", "/identity"))]) == 1 and not any(token for _, _, token in there.seen)
 
@@ -307,6 +318,71 @@ def test_one_connection_that_ended_does_not_stop_the_asking():
         assert hub.tasks() == [] and hub._asks and not hub._asks.apart
 
 
+def _later(url):
+    """The second read of a round, or a piece of a copy: the round's first read has asked who it is."""
+    from collab.client import light_http
+    light_http.get_json(_profile(url), PREFIX + "/tasks", maximum=65536, checked=True)
+    light_http.get_bytes(_profile(url), PREFIX + "/tasks", maximum=65536)
+
+
+def test_a_read_of_the_dashboards_sends_its_token_only_on_a_connection_that_was_asked():
+    """The question went on one connection and the token on the next, and the later reads of a round asked nothing at all:
+    a standby's round may take ten minutes, and the port can be another session's by then."""
+    with Server() as there:
+        _read(there.url()), _later(there.url())
+        carried = [n for n, (_, _, token) in enumerate(there.seen) if token]
+        assert len(carried) == 3, there.seen
+        for n in carried:
+            assert there.seen[n - 1] == (there.seen[n][0], PREFIX + "/health", False), there.seen
+        there.session, there.seen[:] = "s_theirs", []
+        from collab.client import light_http
+        for ask in (lambda **kw: light_http.get_json(_profile(there.url()), PREFIX + "/tasks", checked=True, **kw),
+                    lambda **kw: light_http.get_bytes(_profile(there.url()), PREFIX + "/tasks", **kw)):
+            with pytest.raises(LightError, match="another session") as refused:
+                ask(maximum=65536)
+            assert refused.value.status == 0            # a status is the hub's own answer to the read, and none was asked
+        assert [path for _, path, _ in there.seen] == [PREFIX + "/health"] * 2, there.seen
+
+
+@pytest.mark.parametrize("status", [404, 503])
+def test_a_later_read_is_not_sent_where_nobody_says_whose_hub_it_is(status):
+    from collab.client import light_http
+    with Server(raw=lambda conn: conn.sendall(b"HTTP/1.1 %d Away\r\ncontent-length: 0\r\n\r\n" % status)) as there:
+        with pytest.raises(LightError, match="did not say which session") as refused:
+            light_http.get_json(_profile(there.url()), PREFIX + "/tasks", maximum=65536, checked=True)
+        # Its callers take a 404 for «this hub has no such route», and would have shown an empty list.
+        assert refused.value.status == 0 and not any(token for _, _, token in there.seen)
+
+
+@pytest.mark.parametrize("front", [{"close_after_health": True}, {"silent_close": 1000}, {"silent_close": 1}])
+def test_a_read_comes_through_something_that_ends_connections(front):
+    """Each read had a connection to itself and worked behind any of them; asked on the one it uses, it must go on to."""
+    with Server(**front) as there:
+        _read(there.url()), _later(there.url())
+        carried = [n for n, (_, _, token) in enumerate(there.seen) if token]
+        assert len(carried) == 3 and all(there.seen[n - 1][1].endswith("/health") for n in carried), there.seen
+
+
+def test_a_read_through_a_proxy_of_the_environments_asks_there_too(monkeypatch):
+    """A hub elsewhere, over plain http: the connection is the proxy's, and the question goes the way the token will, with
+    what the proxy itself wants to be shown."""
+    from collab.client import light_http
+    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for session in (OURS, "s_theirs"):
+        with Server(session) as proxy:
+            monkeypatch.setenv("http_proxy", proxy.url().replace("//", "//me:secret@"))
+            read = lambda: light_http.get_json(_profile("http://hub.example/s/x"), PREFIX + "/tasks", maximum=65536, checked=True)
+            if session == OURS:
+                read()
+            else:
+                with pytest.raises(LightError, match="another session"):
+                    read()
+            assert [(path, token) for _, path, token in proxy.seen] == [("http://hub.example/s/x" + PREFIX + "/health", False)] + (
+                [("http://hub.example/s/x" + PREFIX + "/tasks", True)] if session == OURS else []), proxy.seen
+            assert all(head.get("proxy-authorization") for head in proxy.heads), proxy.heads
+
+
 def test_without_a_session_nothing_is_asked():
     with Server("s_theirs") as there, HubClient(there.url()) as hub:
         hub.health()
@@ -368,6 +444,20 @@ def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
         assert not any(token for _, _, token in there.seen)
 
 
+@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_goes_on, 1.5), (_extensions, 1.5), (_single_bytes, 3), (_no_line, 1.5), (_drip, 7), (lambda conn: conn.recv(1), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
+                         ids=["a flood", "hints without an end", "continues without an end", "long extensions", "chunks of a byte", "no line's end", "a drip", "silence", "nonsense"])
+def test_so_does_one_that_answers_a_read_badly(raw, seconds):
+    from collab.client import light_http
+    with Server(raw=raw) as there:
+        before, started = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
+        with pytest.raises(LightError, match="did not say which session"):
+            light_http.get_json(_profile(there.url()), PREFIX + "/tasks", maximum=65536, checked=True)
+        after, took = resource.getrusage(resource.RUSAGE_SELF), time.monotonic() - started
+        print(f"\n{took:.2f} s, {after.ru_utime - before.ru_utime:.3f} s CPU, {(after.ru_maxrss - before.ru_maxrss) / 1024:.1f} MiB more at the highest")
+        assert took < seconds and after.ru_maxrss - before.ru_maxrss < 32 * 1024
+        assert not any(token for _, _, token in there.seen)
+
+
 def test_over_tls_it_is_asked_inside(tmp_path):
     trustme = pytest.importorskip("collab.server.local_tls")
     del trustme
@@ -395,6 +485,14 @@ def test_over_tls_it_is_asked_inside(tmp_path):
                 with pytest.raises(WrongSession):
                     hub.tasks()
                 assert {p for _, p, _ in there.seen} == {PREFIX + "/health"}
+            from collab import routes
+            from collab.client import light_http
+            there.seen.clear()
+            with pytest.MonkeyPatch.context() as patched:
+                patched.setattr(routes, "options", lambda profile: {"verify": trust})
+                with contextlib.nullcontext() if session == OURS else pytest.raises(LightError, match="another session"):
+                    light_http.get_bytes(_profile(there.url()), PREFIX + "/tasks", maximum=65536)
+            assert [p.rsplit("/", 1)[-1] for _, p, _ in there.seen] == ["health"] + ["tasks"] * (session == OURS), there.seen
 
 
 def test_through_a_proxy_of_the_environments_it_is_asked_by_a_request(monkeypatch):
@@ -468,6 +566,7 @@ def test_an_address_of_this_machine_is_gone_to_directly_whatever_proxy_the_envir
         monkeypatch.setenv("http_proxy", proxy.url())
         with HubClient(there.url(), "tok", session=OURS) as hub:
             assert hub._asks and hub.tasks() == []
+        _read(there.url())                      # the dashboard's reads went to the proxy, the host's token with them
         listener = d.Daemon(SessionProfile(OURS, there.url(), "cal", "alice", "tok", home=str(tmp_path / ".collab")))
 
         async def a_while():
