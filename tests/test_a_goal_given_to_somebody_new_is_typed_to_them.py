@@ -185,6 +185,6 @@ def test_what_only_changes_hands_is_the_same_for_the_hub_and_for_the_daemon():
     from pathlib import Path
 
     from collab.server import policy
-    assert policy.CHANGES_HANDS == {"goal_id", "reason", "chosen"}
+    assert policy.CHANGES_HANDS == {"goal_id", "reason", "chosen", "over_report"}
     for module in (policy.__file__, goal_delivery.__file__):
         assert '<= {"goal_id"' not in Path(module).read_text(), "a second list of its own"

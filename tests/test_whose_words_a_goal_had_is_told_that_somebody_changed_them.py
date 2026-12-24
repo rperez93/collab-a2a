@@ -191,3 +191,68 @@ def test_a_report_taken_back_and_checks_rewritten_are_said_to_all_whom_it_concer
     said = {"by": team.people["bob"].id, "revision": 2, "side": ["holder", "reporter"]}
     asked = F._checks_line(team.profiles["ann"], None, said)
     assert asked.startswith(" The checks were last changed by ") and asked.endswith("(r2) – its holder's side.")
+
+
+def test_a_reported_goal_is_given_on_only_knowingly_and_its_reporter_is_told(team, capsys):  # noqa: F811
+    team.join("cal")
+
+    def run(who, *argv):
+        code = goal_cli.run(cli.build_parser().parse_args(["goal", *argv]), team.profiles[who])
+        return code, "".join(capsys.readouterr())
+
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert run("bob", "complete", goal, "--commit", "abc1234")[0] == 0 and run("bob", "release", goal)[0] == 0
+        code, said = run("hal", "give", goal, "--to", "cal")
+        assert code == 1 and "--over-report" in said
+        code, said = run("hal", "give", goal, "--to", "cal", "--over-report")
+        assert code == 0 and "given on, unchanged" in said and "It had been reported done" in said
+        team.until(lambda: team.lines("bob", "and you had reported it done"), "whoever had reported it told")
+
+    team.live_with(life, 200)
+
+
+def test_the_handlers_own_change_names_what_would_go_before_it_is_sent(team, capsys):  # noqa: F811
+    def life(daemons):
+        first = _goal(team, "bob")
+        ann, hal = team.profiles["ann"], team.profiles["hal"]
+        made = intake.create(ann, "zqONE", to=team.people["hal"].id)["id"]
+        intake.claim(hal, made)
+        intake.ready(hal, made, "zqONE", ["c"], [first])
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "set", "--intake", made, "--to", "bob"]), hal) == 0
+        intake.change(ann, made, "zqTWO")
+        intake.ready(hal, made, "zqTWO", ["c"])
+        capsys.readouterr()
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "set", "--intake", made]), hal) == 1
+        assert f"it waits for {first}" in "".join(capsys.readouterr())
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "set", "--intake", made, "--drop"]), hal) == 0
+
+    team.live_with(life, 200)
+
+
+def test_an_agent_that_nothing_is_typed_to_says_which_words_it_worked_on(team, capsys, monkeypatch):  # noqa: F811
+    from collab.client.goal_delivery import Deliveries
+
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert _change(team, goal, "ann") == 0
+        team.until(lambda: any(NEW in x for x in team.lines("bob", "Collab goal")), "the new words before the holder")
+        monkeypatch.setattr(Deliveries, "typed_last", lambda self, goal_id: 0)          # as with `collab listen`
+        capsys.readouterr()
+        argv = ["goal", "complete", goal, "--commit", "abc1234"]
+        assert goal_cli.run(cli.build_parser().parse_args(argv), team.profiles["bob"]) == 1
+        assert "nothing here shows which words you worked on" in "".join(capsys.readouterr())
+        assert goal_cli.run(cli.build_parser().parse_args([*argv, "--revision", "2"]), team.profiles["bob"]) == 0
+        assert "This is of revision 2; its words were last changed at" in "".join(capsys.readouterr())
+
+    team.live_with(life, 200)
+
+
+def test_the_agents_own_goal_says_that_a_report_shown_before_no_longer_counts():
+    """Its judge sees the conversation, and in it the output that said this very goal was reported."""
+    import json
+    from collab.client import native_goal
+    row = {"goal_id": "g_1", "revision": 2, "brief": json.dumps({"objective": "o", "acceptance": []})}
+    assert "no longer counts" not in native_goal.text(row, "you")
+    back = {**row, "brief": json.dumps({"objective": "o", "acceptance": [], "taken_back": "p_eve"})}
+    assert "was of an earlier revision" in native_goal.text(back, "you")
