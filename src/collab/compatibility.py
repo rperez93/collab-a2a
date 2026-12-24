@@ -46,15 +46,15 @@ SESSION_UNPROVEN = ('the saved address did not say which session it answers for;
 
 
 def named_session(status: int, answer: Any) -> str | None:
-    """What one of SESSION_ROUTES said: the session's id, `''` for «a hub that
-    names none», or None for «no answer».
+    """What one of SESSION_ROUTES said: the session's id, `''` for «no session
+    named here», or None for «no answer».
 
-    THE LAST TWO ARE NOT THE SAME (review R6-6). Every reader of these routes
-    took a timeout, a reset or a 5xx for an older hub and sent the bearer –
-    so another session's hub, slow on both, was handed it, and its 401 then
-    settled the queued operation as refused. Only two things show an older
-    hub: a 404, which says the route is not there, and a 200 whose object has
-    no `session_id`. Anything else – a 429 included – has said nothing.
+    THE LAST TWO ARE NOT THE SAME (review R6-6), and neither lets a token go.
+    `''` is a 404, which says the route is not there – `/identity` is not, on a
+    hub from before it, whose `/health` then names the session – and a 200
+    whose object has no `session_id`. Anything else – a 429 included – has said
+    nothing. They differ where a term is remembered (`HostProof.fault`): a host
+    that says it knows none is a former one, a silent one is only silent.
     """
     if status == 404:
         return ''
@@ -88,8 +88,11 @@ class HostProof:
 
     `take` each answer in order until it returns True, then read `fault`:
     `''` (send), `'wrong'` (another session), `'stale'` (this session under a
-    lower term than `known`, the one remembered) or `'unproven'` (no answer).
-    A hub that names no term, or no session, is older than either and goes on as
+    lower term than `known`, the one remembered) or `'unproven'` (no answer, or
+    none that names a session). A 404 to both routes was «an older hub» and was
+    sent the bearer; there is no such hub to be kind to: `/compatibility` asks
+    for 2.0.0, whose `/health` names the session, and 2.4.4 refused it.
+    A hub that names no TERM is older than those and goes on as
     before – UNTIL A TERM ABOVE 1 IS REMEMBERED. The session has then been
     handed over, which only hosts that speak terms can do, so a host that names
     none is a former one, restarted perhaps on an older build, and was sent
@@ -145,7 +148,7 @@ class HostProof:
         if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'
         if self.term is None:
-            return 'stale' if self.known > 1 else ''
+            return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named else ''
         if self.term < self.known:
             return 'stale'
         if self.term > 1 and (self.known or self.token) and self.proved is None:
@@ -164,8 +167,8 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     a listener reconnecting to its saved address, after its hub moved port and
     another session's hub took that one, would otherwise hand its bearer to
     that hub on the first snapshot read. The cases are `HubClient`'s:
-    `/identity`, else `/health`; an older hub, SHOWN to name no session, may
-    proceed, and one that did not answer may not (`named_session`).
+    `/identity`, else `/health`; one that names no session is refused, like one
+    that did not answer (`HostProof.fault`).
 
     `known_term` is the term remembered for the session (`host_term.known`): a
     host answering under a lower one has been replaced and is refused (H6.1),

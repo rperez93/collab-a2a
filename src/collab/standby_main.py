@@ -14,9 +14,11 @@ the copy, it answers two questions, and to everything else it says 503.
   session. That is how the host knows the address leads to the machine its
   human approved.
 
-WHY 503 AND NOT 404, and why `/identity` is refused too. A member takes a 404 on
-`/identity` for an OLDER HUB and sends it its token (`compatibility.HostProof`).
-An address that is not the session's hub yet must never look like one.
+WHY 503 AND NOT 404, and why `/identity` is refused too. A 404 is an answer: a
+member that remembers a term takes one for a former host, and one from before
+2.5.0 could take it for an older hub and send it its token
+(`compatibility.HostProof`). An address that is not the session's hub yet must
+never look like one.
 
 It holds the port and, with a reserved domain, the tunnel that the hub will be
 started on when this machine takes the session over – which it does itself
