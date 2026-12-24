@@ -36,15 +36,23 @@ class World:
             self.leaves(slot)
         self.profile = self.of("builder")
         monkeypatch.setattr("collab.client.daemon_files.is_running", lambda profile: 1)
-        monkeypatch.setattr("collab.client.remote_launch.no_station", lambda session: False)
+        self.policy, self.refusal = {"legacy": True}, ""
+        monkeypatch.setattr("collab.client.station_forward.session_policy", lambda profile: self.policy)
         monkeypatch.setattr(station_mod, "_arm_wake", self.arms)
-        monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: (0, self.screen) if "capture-pane" in args else (1, ""))
+        self.line = ""
+        monkeypatch.setattr(wake, "_tmux", self.draws)
         monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, session: self))
         monkeypatch.setattr(A, "_ask", self.asks)
         self.arms(st, self.profile, None, pid=4194297)
 
+    def draws(self, args, runner=None):
+        """A pane: what the agent shows, its prompt with the cursor in it, and a status line under that."""
+        rows = [*self.screen.split("\n"), "\u276f "]
+        return (0, "\n".join([str(len(rows) - 1), *rows, "  " + self.line])) if "capture-pane" in args else (1, "")
+
     def says(self, *, launch="auto", unattended=True, assign="start"):
-        runtime_settings.set_value("team", [{"slot": s, "agent": "codex", "launch": launch} for s in ("builder", "second")])
+        runtime_settings.set_value("team", [{"slot": s, "agent": "codex", **({"launch": launch} if launch else {})}
+                                            for s in ("builder", "second")])
         runtime_settings.set_value("launch_profiles", {"codex": {"argv": ["fake-codex"], "unattended_start": unattended}})
         runtime_settings.set_value("orchestration_assign", assign)
 
@@ -67,11 +75,14 @@ class World:
     def asks(self, profile, op_id, goal_id):
         """As the hub and the feed bring it to the station: by its issuer, who is whom it is for."""
         self.asked.append((op_id, goal_id))
+        if self.refusal:
+            return self.refusal
         op = {**_wake(profile.participant_id, op_id), "body": {"reason": "goal", "goal_id": goal_id}}
-        self.answer = _by(self.st, op, profile.participant_id)
+        self.answer = _by(self.st, op, profile.participant_id, self.policy)
+        return ""
 
-    def goal(self, goal_id="g_1", **more):
-        box = goal_delivery.Deliveries(self.profile.dir)
+    def goal(self, goal_id="g_1", slot="builder", **more):
+        box = goal_delivery.Deliveries(self.of(slot).dir)
         box.note(**{**dict(goal_id=goal_id, revision=1, handle="", generation=0, seq=1, issuer="p_hal", objective="x", checks=[],
                            intake={}, unbound=True), **more})
         return box
@@ -84,9 +95,9 @@ class World:
         return self.st.slots.alive(self.st.slots.get(slot))
 
 
-def _by(st, op, issuer):
+def _by(st, op, issuer, policy=None):
     import time
-    reply = st.handle({"op": "execute", "operation": op, "issuer_id": issuer, "session_policy": {"legacy": True}})
+    reply = st.handle({"op": "execute", "operation": op, "issuer_id": issuer, "session_policy": policy or {"legacy": True}})
     until = time.monotonic() + 10
     while reply["state"] in ("reserved", "started") and time.monotonic() < until:
         time.sleep(0.02)
@@ -118,7 +129,8 @@ def test_a_goal_starts_its_agent_once_as_the_same_member_and_is_given_to_its_new
 
 
 @pytest.mark.parametrize("said, word", [
-    ({"launch": "on_demand"}, "not set to auto"), ({"launch": "attach"}, "not set to auto"), ({"unattended": False}, "unattended_start"),
+    ({"launch": "on_demand"}, "does not say"), ({"launch": "attach"}, "does not say"), ({"unattended": False}, "unattended_start"),
+    ({"launch": None}, "does not say"),       # `auto` is what it does when the team is started, and nobody SAID it
     ({"assign": "running"}, "orchestration_assign"), ({"assign": "session"}, "orchestration_assign")])
 def test_without_any_one_of_the_three_words_nothing_starts_and_the_person_is_told_which(world, said, word):
     world.says(**said)
@@ -138,6 +150,7 @@ def test_as_shipped_nothing_starts():
 
 
 def test_only_one_is_at_once_and_the_other_waits_its_turn(world):
+    world.goal("g_0", slot="second")
     world.asks(world.of("second"), "op_" + "2" * 32, "g_0")
     assert world.runs("second") and world.st.slots.get("second")["auto"]["goal"] == "g_0"
     world.asked.clear()
@@ -160,6 +173,7 @@ def test_one_that_a_person_started_does_not_count(world):
 
 def test_two_that_ask_at_one_moment_start_one(world):
     from concurrent.futures import ThreadPoolExecutor
+    world.goal(), world.goal(slot="second")
     ops = [{**_wake(f"p_{s}", "op_" + n * 32), "body": {"reason": "goal", "goal_id": "g_1"}} for s, n in (("builder", "4"), ("second", "5"))]
     with ThreadPoolExecutor(2) as pool:
         states = sorted(r["state"] for r in pool.map(lambda op: _by(world.st, op, op["target"]["participant"]), ops))
@@ -176,14 +190,17 @@ def test_a_goal_the_hub_holds_back_starts_nobody_and_one_behind_it_does(world):
 
 def test_a_program_that_ends_at_once_is_started_three_times_and_no_more(world, monkeypatch):
     box = world.goal()
-    monkeypatch.setattr(A.time, "time", lambda: world.now)
-    monkeypatch.setattr(A, "_ask", lambda profile, op_id, goal_id: world.asked.append((op_id, goal_id)))
+    before = len(world.st.fake.opened)
     for _ in range(60):
         line = world.look(20)
-    assert len(world.asked) == A.TRIES == len({op for op, _ in world.asked})
-    assert f"{A.TRIES} starts of slot builder came to nothing" in line
+        if world.runs():
+            world.leaves("builder")
+            world.arms(world.st, world.profile, None, pid=4194297)
+    assert len(world.asked) == A.TRIES == len({op for op, _ in world.asked}) == len(world.st.fake.opened) - before
+    assert f"{A.TRIES} agents were started for it and none stayed" in line
     [row] = goal_delivery.settle_unbound(world.profile, now=box.pending()[0]["updated_at"] + 86_400)
     assert row["goal_id"] == "g_1", "and then it is reported, like any goal that has no agent"
+    assert "three times and did not stay" in _reports(world, monkeypatch)
 
 
 def test_what_cannot_be_written_down_is_not_asked_for(world, monkeypatch):
@@ -206,10 +223,14 @@ def test_no_thread_is_published_while_nobody_is_there(world):
 # --- the end ----------------------------------------------------------------------------------
 
 @pytest.fixture
-def at_work(world):
+def at_work(world, monkeypatch):
     world.box = world.goal()
     world.look()
     goal_delivery.settle_unbound(world.profile)
+    [row] = world.box.pending()
+    assert world.box.begin_typing("g_1", 1) == "" and world.box.move("g_1", 1, frm="typing", to="delivered")
+    world.stopped = []
+    monkeypatch.setattr(goal_delivery, "say_stopped", lambda profile, goal, revision, note: world.stopped.append((goal, note)))
     return world
 
 
@@ -238,10 +259,14 @@ def test_it_is_ended_after_an_hour_of_standing_still_whatever_it_has(at_work):
     for _ in range(int(A.IDLE / 60)):
         world.look(60)
         assert world.runs()
+    assert world.stopped == []
     assert "ended: it was idle for an hour" in world.look(60) and not world.runs()
+    [(goal, note)] = world.stopped
+    assert goal == "g_1" and "idle for an hour" in note, "its holder stayed on the record with nobody there"
 
 
-@pytest.mark.parametrize("works", ["its screen moves", "a sub-agent of its own", "its record says so", "the pane cannot be read", "nobody looked"])
+@pytest.mark.parametrize("works", ["its screen moves", "a sub-agent of its own", "its record says so", "the pane cannot be read", "nobody looked",
+                                  "it runs a job in the background"])
 def test_one_at_work_or_not_seen_is_never_ended(at_work, monkeypatch, works):
     from collab.client import native_goal, own_agents
     world = at_work
@@ -253,6 +278,8 @@ def test_one_at_work_or_not_seen_is_never_ended(at_work, monkeypatch, works):
         monkeypatch.setattr(native_goal, "found", lambda profile, path: {"idle": False})
     elif works == "the pane cannot be read":
         monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: (1, "no server"))
+    elif works == "it runs a job in the background":
+        monkeypatch.setattr(A, "_jobs", lambda row: True)
     for n in range(100):
         world.screen = f"working {n}s" if works == "its screen moves" else world.screen
         world.look(4000 if works == "nobody looked" else 60)
@@ -304,3 +331,282 @@ def test_the_wakes_own_page_says_what_was_started_or_why_nothing_was(tmp_path, m
         wake.write_config(paths.root, wake.WakeConfig(command=["true"]))
     assert cli.main(["wake", "show"]) == 0 and f"by itself {said}" in capsys.readouterr().out
     assert cli.main(["wake", "show", "--json"]) == 0 and json.loads(capsys.readouterr().out)["started"] == said
+
+
+# --- what a refusal is ------------------------------------------------------------------------
+
+def _reports(world, monkeypatch):
+    """What whoever set the goal reads where it is given up on."""
+    said = []
+    monkeypatch.setattr(goal_delivery, "say_stopped", lambda profile, goal, revision, note: said.append(note))
+    goal_delivery.report_unsupported(world.profile, "g_1", 1)
+    return said[0]
+
+
+def test_a_refusal_is_said_with_its_reason_and_is_no_start(world, monkeypatch):
+    """The answer was thrown away, and three of them were «3 starts that came to nothing»."""
+    world.goal()
+    world.refusal = "in single-orchestrator mode only the orchestrator has agents started"
+    for _ in range(200):
+        line = world.look(60)
+    assert 5 <= len(world.asked) <= 12, "asked less and less often, and never given up as if agents had been started"
+    assert "came to nothing" in line or "single-orchestrator" in line
+    [tried] = A._tries(A._read(world.profile)).values()
+    assert tried["n"] == 0
+    assert "the session let none be started" in _reports(world, monkeypatch)
+    assert goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0), "it is reported as any that has no agent"
+
+
+@pytest.mark.parametrize("answer, said", [({"state": "refused", "code": "not_orchestrator"}, "single-orchestrator mode"),
+                                          ({"state": "refused", "code": "x"}, "the hub refused it (x)"), ({"state": "queued"}, ""), ({"state": "recorded"}, "")])
+def test_what_the_hub_answers_is_read(world, monkeypatch, answer, said):
+    from collab.client import operations
+    monkeypatch.undo()
+    monkeypatch.setattr(operations, "submit", lambda profile, op: answer)
+    assert said in A._ask(world.profile, "op_" + "7" * 32, "g_1") and bool(said) == bool(A._ask(world.profile, "op_" + "7" * 32, "g_1"))
+
+
+def test_in_single_mode_the_hub_takes_it_from_the_orchestrator_alone(client, session):
+    """What `_ask` reads as «only the orchestrator» is what a real hub answers a slot's own listener."""
+    from collab import orchestration_schema as schema
+    from test_a_stall_gets_one_follow_up import _join, _send
+    ann, hal = (_join(client, session, n) for n in ("ann", "hal"))
+    session["store"].set_policy("single", set_by="test", orchestrator_id=ann["id"])
+    said = _send(client, hal, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": "s_test", "target": {"participant": hal["id"]},
+                               "body": {"reason": "goal", "goal_id": "g_1"}})
+    assert said.status_code == 403 and said.json()["detail"]["code"] == "not_orchestrator"
+
+
+def test_a_pause_is_waited_out_and_nothing_is_asked_in_it(world):
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    box = world.goal()
+    world.now = box.pending()[0]["updated_at"]
+    world.policy = {"revision": 1, "doc": {**DEFAULT_SESSION_POLICY, "paused": True}}
+    for _ in range(60):
+        line = world.look(60)
+    assert "paused" in line and world.asked == []
+    assert goal_delivery.settle_unbound(world.profile, now=world.now) == [], "given up on while nothing may begin"
+    world.policy = {"revision": 2, "doc": DEFAULT_SESSION_POLICY}
+    world.look(60)
+    assert world.runs()
+
+
+def test_with_no_station_it_is_reported_as_any_goal_without_an_agent(world, monkeypatch):
+    from collab.client.station_ipc import StationNotRunning
+    box = world.goal()
+
+    def none(cls, session):
+        raise StationNotRunning(session)
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(none))
+    assert "no station runs on this machine" in world.look()
+    at = box.pending()[0]["updated_at"]
+    assert goal_delivery.settle_unbound(world.profile, now=at + goal_delivery.BIND_WAIT_SECONDS - 1) == []
+    assert goal_delivery.settle_unbound(world.profile, now=at + goal_delivery.BIND_WAIT_SECONDS)
+    assert "no station runs there" in _reports(world, monkeypatch)
+
+
+def test_whoever_set_a_goal_that_waits_its_turn_is_told_once_after_five_minutes(world, monkeypatch):
+    told = []
+    monkeypatch.setattr(A, "_blocked", lambda profile, goal, why: told.append((goal["goal_id"], why)))
+    world.goal("g_0", slot="second")
+    world.asks(world.of("second"), "op_" + "2" * 32, "g_0")
+    world.now = world.goal().pending()[0]["updated_at"]
+    for _ in range(4):
+        world.look(60)
+    assert told == []
+    for _ in range(30):
+        world.look(60)
+    assert told == [("g_1", "another agent that was started by itself has to end first")]
+    assert goal_delivery.settle_unbound(world.profile, now=world.now) == [], "and it goes on waiting"
+
+
+def test_no_more_are_started_by_themselves_than_a_part_of_what_the_hour_allows(world, monkeypatch):
+    """Sixteen of them left the person's own `collab bring` refused."""
+    monkeypatch.setattr(A, "TRIES", 99)
+    world.goal()
+    for _ in range(40):
+        line = world.look(151)
+        if world.runs():
+            world.leaves("builder")
+            world.arms(world.st, world.profile, None, pid=4194297)
+    assert len(world.asked) == 16 // station_mod.AUTOMATIC_SHARE and "within the hour, and no more are" in line
+    assert _execute(world.st, _launch({"slot": "second"}))["state"] == "joined"
+
+
+# --- whose agent it is ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("asks", ["bring", "wake", "in its own home"])
+def test_once_somebody_asks_for_it_it_is_theirs_and_is_not_ended(at_work, monkeypatch, asks):
+    """`collab bring` answered «already running», and five minutes later, waiting for that person's next word, it was ended."""
+    world = at_work
+    monkeypatch.setattr(station_mod, "_listener_running", lambda home, session: True)
+    if asks == "bring":
+        said = _execute(world.st, _launch({"slot": "builder"}))
+    else:
+        said = _by(world.st, _wake("p_builder"), "p_ann" if asks == "wake" else "p_builder")
+    assert said["state"] == "joined" and "auto" not in world.st.slots.get("builder")
+    world.box.finished("g_1", 1, "reported")
+    for _ in range(100):
+        world.look(60)
+    assert world.runs() and world.st.fake.closed == []
+
+
+def test_a_window_that_was_there_already_is_somebodys(world, monkeypatch):
+    """A station that died before it had written a person's window down: the start finds it, and did not make it."""
+    real = world.st.fake.open
+    monkeypatch.setattr(world.st.fake, "open", lambda *a, **kw: __import__("dataclasses").replace(real(*a, **kw), created=False))
+    world.goal()
+    world.look()
+    assert world.runs() and "auto" not in world.st.slots.get("builder")
+
+
+@pytest.mark.parametrize("how", ["its pane is armed", "it follows the stream", "its own way", "its number is another's now"])
+def test_beside_an_agent_that_a_person_started_again_none_is_started(world, monkeypatch, how):
+    import os
+    from dataclasses import replace
+    from collab.client import daemon_files
+    from collab.client.exclusive import stamp_for
+    if how == "it follows the stream":
+        monkeypatch.setattr(daemon_files, "watchers", lambda profile: [os.getpid()])
+    elif how == "its own way":
+        wake.write_config(DaemonPaths(world.profile.dir).root, wake.WakeConfig(command=["my-own-script"]))
+    else:
+        world.arms(world.st, world.profile, None, pid=os.getpid())
+    if how == "its number is another's now":
+        old = replace(stamp_for(os.getpid()), started="1").encode()
+        thread_binding._save(world.profile, {"handle": "th_1", "generation": 1, "bound_at": 0, "target": {
+            "adapter": "tmux-pane", "pane": "%1", "pid": os.getpid(), "command": "codex", "stamp": old}})
+    world.goal()
+    there = how != "its number is another's now"
+    assert A.away(world.profile) is not there
+    world.look()
+    assert (world.asked == []) is there
+    # AND THE STATION, asked past the listener.
+    if there:
+        before = len(world.st.fake.opened)
+        world.asks(world.profile, "op_" + "6" * 32, "g_1")
+        assert "runs as that participant" in world.answer["detail"] and len(world.st.fake.opened) == before
+
+
+@pytest.mark.parametrize("body, starts", [({"reason": "goal", "goal_id": "g_1"}, False), ({"reason": "goal", "goal_id": "g_9"}, False)])
+def test_with_no_goal_that_waits_there_the_station_starts_nothing(world, body, starts):
+    if body["goal_id"] == "g_1":
+        world.goal().begin_typing("g_1", 1)
+    op = {**_wake("p_builder"), "body": body}
+    said = _by(world.st, op, "p_builder")
+    assert said["state"] == "needs_local_action" and "no goal waits there" in said["detail"] and not world.runs()
+
+
+# --- what stands still -------------------------------------------------------------------------
+
+def test_our_own_status_line_does_not_keep_it_at_work(at_work):
+    """It says since when an activity was declared: another word each minute, for an hour."""
+    from collab.client import statusbar
+    world = at_work
+    world.box.finished("g_1", 1, "reported")
+    lines = set()
+    for n in range(1, 12):
+        world.line = statusbar.activity_segment({"state": "idle", "updated_at": 1000.0}, now=1000.0 + 60 * n + 60)
+        lines.add(world.line)
+        if "ended" in world.look(60):
+            break
+    assert len(lines) > 3 and not world.runs() and n <= A.SETTLED / 60 + 2, "the end waited for our own clock"
+
+
+def test_another_process_with_the_same_picture_stands_still_from_its_own_beginning(at_work):
+    world = at_work
+    world.box.finished("g_1", 1, "reported")
+    for _ in range(3):
+        world.look(60)
+    data = A._read(world.profile)
+    A._write(world.profile, {**data, "still": {**data["still"], "stamp": GONE}})
+    for _ in range(4):
+        world.look(60)
+        assert world.runs()
+
+
+@pytest.mark.parametrize("shown", [wake.ASKING, wake.DRAFT])
+def test_with_something_open_in_its_prompt_a_goal_that_is_done_does_not_end_it_and_the_hour_does(at_work, monkeypatch, shown):
+    world = at_work
+    monkeypatch.setattr(wake, "shows", lambda target, runner=None: shown)
+    world.box.finished("g_1", 1, "reported")
+    for _ in range(int(A.IDLE / 60)):
+        world.look(60)
+        assert world.runs()
+    world.look(60)
+    assert not world.runs()
+
+
+def test_a_job_it_left_running_is_seen_and_what_it_began_with_is_not(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    child = "import subprocess, sys, time; subprocess.Popen(['sleep', '600']); print('up', flush=True); time.sleep(600)"
+    agent = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        assert agent.stdout.readline() == b"up\n"
+        row = {"window": {"pid": agent.pid}}
+        assert A._jobs(row) is False, "what it began with"
+        monkeypatch.setattr(A, "JOB_AFTER", -1.0)
+        assert A._jobs(row) is True
+        assert A._jobs({"window": {"pid": 4194297}}) is False
+    finally:
+        import os
+        import signal
+        os.killpg(agent.pid, signal.SIGKILL)               # its own group, which this test began
+        agent.wait()
+        agent.stdout.close()
+
+
+# --- a goal that comes back ---------------------------------------------------------------------
+
+def test_a_report_that_is_sent_back_after_the_end_starts_it_again(at_work):
+    """«Done» is reported, and not checked: put back to «delivered» the goal was open at the hub, and nobody had it."""
+    world = at_work
+    world.box.finished("g_1", 1, "reported")
+    for _ in range(8):
+        world.look(60)
+    assert not world.runs()
+    world.arms(world.st, world.profile, None, pid=4194297)
+    env = type("Env", (), {"seq": 9, "body": {"op": {"kind": "goal.verify", "body": {"goal_id": "g_1", "revision": 1}},
+                                              "outcome": {"result": "rejected", "goal_id": "g_1"}, "issuer": "p_hal"}})()
+    goal_delivery._apply_event(world.profile, env)
+    [row] = world.box.pending()
+    assert json.loads(row["brief"])["unbound"] is True
+    world.look(60)
+    assert world.runs() and world.box.begin_typing("g_1", 1) == "", "its words are typed to the new one"
+
+
+@pytest.mark.parametrize("over", ["let_go", "cancel"])
+def test_a_goal_let_go_or_taken_back_is_no_longer_one_it_has(at_work, over):
+    world = at_work
+    assert world.box.unfinished() == ["g_1"]
+    world.box.let_go("g_1", "released") if over == "let_go" else world.box.cancel("g_1")
+    assert world.box.unfinished() == []
+
+
+def test_a_slot_that_is_being_started_is_not_ended(at_work):
+    world = at_work
+    world.st._inflight["builder"] = "op_x"
+    try:
+        with pytest.raises(StationRefused) as no:
+            world.st.handle({"op": "end_started", "participant": "p_builder", "stamp": world.st.slots.get("builder")["stamp"], "why": "x"})
+        assert no.value.kind == "busy" and world.runs()
+    finally:
+        del world.st._inflight["builder"]
+
+
+def test_no_goal_is_bound_to_the_one_that_had_gone_while_the_next_is_started(world, monkeypatch):
+    """The slot is stamped and its wake is not armed yet: bound in that moment, a goal was bound to the former process."""
+    monkeypatch.setattr(station_mod, "_arm_wake", lambda *a: None)
+    box = world.goal()
+    world.look()
+    assert world.runs() and A.away(world.profile)
+    goal_delivery.settle_unbound(world.profile)
+    assert json.loads(box.pending()[0]["brief"]).get("unbound") is True
+
+
+def test_one_whose_start_a_crash_cut_off_still_has_the_one_place(world):
+    entry = world.st.slots.get("second")
+    world.st.slots.put("second", {**entry, "state": "started", "auto": {"goal": "g_0"}})
+    world.goal()
+    assert "slot second runs" in world.look() and not world.runs()
