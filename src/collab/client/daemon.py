@@ -1844,6 +1844,8 @@ class Daemon:
             "connected_since": self.connected_since,
             "failures": self.failures,
             "hint": self._hint(),
+            # PAUSED HERE: since when this machine cannot reach the host (`client/away.py`); None while it can.
+            "away": self._away(),
             # Evidence for `collab wake status`: whether a wake is armed, what
             # it last did, and what it is waiting for. A feature that fires
             # invisibly and silently is one nobody can trust.
@@ -2106,6 +2108,20 @@ class Daemon:
             self._batch_delta = None
             return {}
         return {"total_delta": moved, "delta_at": at}
+
+    #: Has this listener ever been live; and the absence that was noted, with the wall-clock time it began. Kept, not
+    #: worked out each time: where the wall clock is stepped, the same absence would begin at another minute each beat.
+    _ever_live: bool = False
+    _away_noted: tuple[float, float] | None = None
+
+    def _away(self) -> dict[str, Any] | None:
+        if self.state != "reconnecting" or self.profile.is_host or self._away_since is None:
+            return None
+        gone = time.monotonic() - self._away_since
+        if self._away_noted is None or self._away_noted[0] != self._away_since:
+            self._away_noted = self._away_since, time.time() - gone
+        from .away import noted
+        return noted(self.profile.dir, gone=gone, since=self._away_noted[1], ever=self._ever_live, seq=self.inbox.last_seq())
 
     def _hint(self) -> str:
         """Something actionable once retrying has clearly stopped helping."""
@@ -5419,7 +5435,7 @@ class Daemon:
             if self.failures:
                 diagnostics.log("reconnected", after_failures=self.failures,
                                 resumed_from=resume)
-            self.failures, self._away_since = 0, None
+            self.failures, self._away_since, self._ever_live = 0, None, True
             self.write_status()
 
             async for event in source.aiter_sse():
