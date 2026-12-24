@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
 ) WITHOUT ROWID;
 -- HOW OFTEN reports on a revision were REJECTED, and when last (R3.12): what a
 -- retry is counted by, and from when its holder has time again. Kept per
--- generation of the holder: whoever is given the goal starts with none.
+-- generation of the holder: whoever is given the goal starts with none, but for
+-- the one who had it before and the agents launched by or for that one (`carry`).
 CREATE TABLE IF NOT EXISTS goal_sent_back (
     goal_id    TEXT NOT NULL,
     revision   INTEGER NOT NULL,
@@ -355,10 +356,12 @@ def checks_by(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
 
 
 def of_the_side(db: sqlite3.Connection, one: str, of: str) -> bool:
-    """Is `one` that member, or an agent of its side: launched by it, for it, or on the machine of its party?"""
-    from ..parties import within
+    """Is `one` that member, or an agent launched by it or for it? NOT whoever launched it, nor another agent of the same
+    machine: with one person and a team on one machine everybody would be everybody's side, and a fresh agent began
+    with the rejections of the one before it."""
+    from ..parties import beneath
     from .launch_invites import host_marks, marks
-    return bool(one and of) and (one == of or within({**host_marks(db), **marks(db)}, one, of))
+    return beneath({**host_marks(db), **marks(db)}, one, of)
 
 
 def checks_said(db: sqlite3.Connection, goal_id: str, **roles: str) -> dict[str, Any]:
@@ -1194,11 +1197,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             past["dropped"] = dropped
         if row["state"] == "reported":
             past["was"] = "reported"
-            has, by = _assignment(db, goal_id), row["reported_by"]
-            if by and by != issuer_id and by not in past.get("changed_for", ()) and not (
-                    has is not None and has["state"] == "active" and has["assignee_id"] == by):
-                # GIVEN ON, its words as they were: nobody's words changed, and whoever had reported it was told nothing.
-                past["taken_from"] = by
+            from .intake import set_by
+            has = _assignment(db, goal_id)
+            # GIVEN ON, its words as they were: nobody's words changed, and whoever had reported it, and whoever set it, were
+            # told nothing.
+            if back := [who for who in dict.fromkeys((row["reported_by"], set_by(db, goal_id))) if who and who != issuer_id
+                        and who not in past.get("changed_for", ()) and not (
+                            has is not None and has["state"] == "active" and has["assignee_id"] == who)]:
+                past["taken_from"] = back
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))

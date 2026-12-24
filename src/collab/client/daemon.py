@@ -1055,7 +1055,13 @@ class Daemon:
                 except Exception as exc:                      # noqa: BLE001
                     # TRANSIENT: no answer, a 5xx. This one waits; the next
                     # row – another goal – is not held behind it (F7).
-                    self._wake_note = f"a revised goal waits for its record ({type(exc).__name__})"
+                    note = f"a revised goal waits for its record ({type(exc).__name__})"
+                    from .hub_client import HubError
+                    if not isinstance(exc, (HubError, OSError)) and note != getattr(self, "_wake_note", ""):
+                        # NO ANSWER OF THE HUB'S OR THE NETWORK'S: a fault of ours, which waiting does not end. One read as
+                        # «no answer yet» kept goals from their holders for ever, and only this note, which nobody reads, had it.
+                        logger.warning("%s: %s of ours, and not the hub's answer", note, type(exc).__name__)
+                    self._wake_note = note
                     continue
                 if candidate is None:
                     continue

@@ -17,7 +17,7 @@ import pytest
 
 from collab import orchestration_schema as schema
 from collab.client import goal_delivery
-from collab.client.hub_client import HubClient
+from collab.client.hub_client import HubClient, HubError
 from collab.protocol import KIND_OP, Envelope
 from test_a_goal_arrives_once_without_approval import (  # noqa: F401  (fixtures)
     HELD_HERE, _goal, _noted, _turn, agent, daemon, profile)
@@ -188,3 +188,17 @@ def test_what_only_changes_hands_is_the_same_for_the_hub_and_for_the_daemon():
     assert policy.CHANGES_HANDS == {"goal_id", "reason", "chosen", "over_report"}
     for module in (policy.__file__, goal_delivery.__file__):
         assert '<= {"goal_id"' not in Path(module).read_text(), "a second list of its own"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault, said", [(TypeError("unexpected keyword argument"), 1), (HubError("no answer"), 0)])
+async def test_a_fault_of_our_own_is_not_taken_in_silence_for_an_answer_that_has_not_come(daemon, record, monkeypatch, caplog, fault, said):
+    """A mark with no place in the store kept every such goal waiting for ever, and the log had nothing of it. Said once,
+    and not at every beat; the network's own silence is none of this."""
+    def fails(profile, row):
+        raise fault
+    monkeypatch.setattr(goal_delivery, "resolve_brief", fails)
+    await _noted(daemon, _given(daemon))
+    assert not await _turn(daemon) and not await _turn(daemon) and daemon.typed == []
+    assert _row(daemon)["state"] == "pending"
+    assert len([r for r in caplog.records if "waits for its record" in r.getMessage()]) == said
