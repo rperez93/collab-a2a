@@ -58,7 +58,7 @@ def run(args, profile):
         if not args.to:
             raise ValueError('targets requires --to')
         with _client(profile) as client:
-            people = client.snapshot().get('participants', [])
+            people = client.bounded_snapshot().get('participants', [])
         matches = [p for p in people if p.get('name') == args.to or p.get('id') == args.to]
         if len(matches) != 1 or not matches[0].get('id'):
             raise ValueError('recipient must identify one authenticated participant')

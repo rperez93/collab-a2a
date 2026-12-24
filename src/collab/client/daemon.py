@@ -1624,14 +1624,20 @@ class Daemon:
             logger.warning("a launch asked for from another machine waits (%s)", type(exc).__name__)
 
     #: Questions being answered at once. A person asks one; a hub that sends more is not answered faster by it.
-    ANSWERS = 2
+    #: AND IN A MINUTE, as many as the hub lets through for one member: two at once is no limit over time, and each is a thread,
+    #: a connection and the owner's record asked for.
+    ANSWERS, ANSWERS_A_MINUTE = 2, 12
     _answering: Any = None
+    _answered: Any = None
 
     def _answer_the_hub(self, data: str) -> None:
         """A question put to THIS LISTENER (`remote_targets`), and not to its agent: not kept, not shown, and nothing is woken."""
         tasks = self._answering = {task for task in (self._answering or ()) if not task.done()}
-        if len(tasks) >= self.ANSWERS or len(data) > 1024:
+        now = time.monotonic()
+        last = self._answered = [at for at in (self._answered or ()) if now - at < 60]
+        if len(tasks) >= self.ANSWERS or len(last) >= self.ANSWERS_A_MINUTE or len(data) > 1024:
             return
+        last.append(now)
 
         async def answer() -> None:
             from . import remote_targets

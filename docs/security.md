@@ -489,11 +489,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   still runs: that agent is yours to close, and both then say which one it is. Once its
   pane is closed, `collab kill SESSION_ID` ends the station, from any folder.
   `collab sessions` names a station whose session has nobody left on this machine.
-  **What `allow` also tells:** a member may then ask which target a remote
-  request to you can name (`collab remote targets`), and your listener answers
-  with the name you bound: the number of a pane or the id of a Codex thread, and
-  nothing else. With `ask` or `off` it is told to nobody. Being told permits
-  nothing; each request still needs your approval.
+  **What `allow` also tells:** every member whom the session lets ask for launches
+  may then ask which target a remote request can name (`collab remote targets`).
+  The listeners of this session on this machine answer, each with the name that is
+  bound for it and nothing else: the number of a pane, the id of a Codex thread, or
+  the name of the tmux session, if you bound it by that, which can be a client's
+  or a person's. It is never a path. The answer passes through the host's hub, which
+  keeps it nowhere and can read it. With `ask` or `off` it is told to nobody. Being
+  told permits nothing; each request still needs your approval.
   **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under
