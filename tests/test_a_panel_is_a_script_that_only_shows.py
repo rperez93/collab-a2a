@@ -158,8 +158,10 @@ GROWS = "import time\nheld = []\nfor _ in range(400):\n    held.append(bytearray
     GROWS, f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {GROWS!r}])\n",
     # The one between ends at once: what grows is nobody's child any more, and holds none of the pipes.
     f"import subprocess, sys, time\nsubprocess.run([sys.executable, '-c', 'import subprocess, sys; subprocess.Popen([sys.executable, \"-c\", sys.argv[1]], "
-    f"stdout=-3, stderr=-3, stdin=-3); __import__(\"time\").sleep(0.3)', {GROWS!r}])\ntime.sleep(60)\n"],
-    ids=["itself", "its child", "a child whose parent has ended"])
+    f"stdout=-3, stderr=-3, stdin=-3); __import__(\"time\").sleep(0.3)', {GROWS!r}])\ntime.sleep(60)\n",
+    # And here before anybody could look: a fork whose parent is gone at once.
+    f"import os, time\nif os.fork() == 0:\n    if os.fork() == 0:\n        exec({GROWS!r})\n    os._exit(0)\nos.wait()\ntime.sleep(60)\n"],
+    ids=["itself", "its child", "a child whose parent has ended", "one whose parent ended between two looks"])
 def test_a_panel_that_grows_is_ended_by_what_it_holds_with_all_it_started(folder, monkeypatch, body):
     """Its address space says nothing: node reserves 16 GiB for one `fetch`, and touches little of it."""
     monkeypatch.setattr(P, "MAX_MEMORY", 100 * 1024 ** 2)
