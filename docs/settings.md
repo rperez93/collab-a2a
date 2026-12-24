@@ -353,7 +353,7 @@ tunnels. On the proxy, a session that served the bare domain before claims it on
 first attach when nobody holds it, so its pre-proxy root links keep working. It is a machine setting: one proxy serves
 the whole machine, so no agent's own layer can set it. A host can override the
 policy with `collab host --tunnel own` or `--tunnel proxy`; `--tunnel auto` returns to
-the setting. `--no-tunnel` wins over all modes. The selected explicit mode is
+the setting. `--no-tunnel` wins over all modes, and holds until a later `--tunnel`. The selected explicit mode is
 saved with the session. Changes apply when the hub starts, not to running hubs.
 See [shared proxy hosting](proxy-hosting.md) for legacy links and recovery.
 

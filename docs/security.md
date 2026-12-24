@@ -795,7 +795,7 @@ Be clear-eyed about the limits.
   `--tunnel proxy` asks for it, or by hand (`collab.proxy_main`) — routes the
   hosted sessions on the machine, but never one kept local: it reads each
   session's own record and skips `--no-tunnel` ones, revived hubs included. A
-  host older than this release records no such choice, so its local-only
+  host older than 2.2.0 records no such choice, so its local-only
   session is routed; upgrade it before running a proxy beside it.
 
 ## Strong approval with Windows Hello (adapter)
