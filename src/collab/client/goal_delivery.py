@@ -1349,7 +1349,10 @@ def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, 
             if auto_start.not_for_it(profile, row):
                 continue                        # the agent there was started by itself, and this is nobody's of ours
             box.adopt(row["goal_id"], row["revision"], bound)
-        return []
+        # TAKEN FROM AN AGENT WHEN SOMEBODY JOINED, and what is armed is that one still: its time runs like any other's.
+        waiting = [row for row in waiting if auto_start.taken_from_one_that_went(profile, row)]
+        if not waiting:
+            return []
     now = time.time() if now is None else now
     # ITS AGENT IS STARTED FOR IT, perhaps after another that runs now: no matter of minutes, and whoever set it is told
     # that it waits (`auto_start`). Where none can be started, it goes the way of any goal that has no agent.

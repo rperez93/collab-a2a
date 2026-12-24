@@ -524,11 +524,17 @@ class Daemon:
         # since. The record of what was shown decides, read now.
         from .intake import known as known_intakes
         refining, at = await self._the_refining(), 0
+        # FROM OUR OWN SIDE ONLY, to an agent that was started by itself: a request of somebody who has been removed since is
+        # still due here, and was the first thing typed to it. It stays due, for an agent that a person brings.
+        from . import wake_on
+        side = await asyncio.to_thread(wake_on.side, self.profile.dir, self.profile.session_id) if Daemon._a_stations(self) else None
         while at < len(self._intake_due):
             intake_id, key, line = self._intake_due[at]
             shown = set((known_intakes(self.profile).get(intake_id) or {}).get("notified") or [])
             if key in shown:
                 self._intake_due.pop(at)
+            elif side is not None and (known_intakes(self.profile).get(intake_id) or {}).get("requester_id") not in side:
+                at += 1
             elif refining is not None and refining.holds(intake_id):
                 at += 1                     # the first pass has it (`refine`); the lines behind it wait for nothing
             else:
@@ -1065,7 +1071,7 @@ class Daemon:
                     continue
                 if candidate is None:
                     continue
-            if self._of_a_station:
+            if Daemon._a_stations(self):
                 # THE AGENT HERE MAY HAVE BEEN STARTED BY ITSELF, for a goal of our own side's: another's is not typed to it.
                 from . import auto_start
                 if await asyncio.to_thread(auto_start.not_for_it, self.profile, candidate):
@@ -1140,7 +1146,7 @@ class Daemon:
                 if how == "native":
                     # AS THE CLI'S OWN GOAL (`native_goal`): it has arrived when the
                     # session's record shows it, and not when tmux took the keys.
-                    said = await asyncio.to_thread(native_goal.give, self.profile, what)
+                    said = "not_now" if await Daemon._alone_with_a_stranger(self) else await asyncio.to_thread(native_goal.give, self.profile, what)
                     self._wake_outcome = "uncertain" if said == "unseen" else said
                     # The waker's own counters, as for any delivery: they space the next one.
                     {"arrived": self.waker.succeeded, "not_now": self.waker.try_again_later}.get(
@@ -3112,6 +3118,9 @@ class Daemon:
                 " it starts you a fresh session and keeps nothing of this one."
                 " If you have, finish that first, and then run it.", proposal)
             return
+        if await Daemon._alone_with_a_stranger(self):
+            await self._say_in_the_room(f"{how}, but this agent is being ended, so nothing was typed at it")
+            return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
         if code == 0:
@@ -3295,6 +3304,8 @@ class Daemon:
         if self._waking is not None and not self._waking.done():
             logger.debug("a turn is in flight; not typing at the pane yet")
             return
+        if await Daemon._alone_with_a_stranger(self):
+            return
         try:
             share = float(read_stats(self.profile).get("context_pct"))
         except (TypeError, ValueError):
@@ -3472,7 +3483,7 @@ class Daemon:
             return                       # a turn is already in flight
         self._drain_wake_result(self._waking)
         self._waking = None
-        if self._of_a_station and await self._alone_with_a_stranger():
+        if await Daemon._alone_with_a_stranger(self):
             return
         try:
             prepared = await asyncio.to_thread(remote_delivery.prepare, self.profile)
@@ -3716,7 +3727,13 @@ class Daemon:
         # LESS restrictive setting lose the one guarantee the design is built
         # around, and the turn ran on the full window with the compaction
         # catching up on a later heartbeat, after the turn it was for.
-        await self._compact_before_the_turn()
+        if not (shut := await Daemon._alone_with_a_stranger(self)):
+            await self._compact_before_the_turn()
+            shut = await Daemon._alone_with_a_stranger(self)
+        if shut:
+            self._wake_outcome = "not_now"                    # provably nothing typed: goal, line and batch are put back
+            self.waker.try_again_later(batch)
+            return
         config = self.waker.config()
         worker_notice = batch is None and reminder.startswith("Collab worker: ")
         task_notice = batch is None and reminder.startswith("Collab batch: ")
@@ -4679,12 +4696,21 @@ class Daemon:
     _unlisted_at: float = 0.0
     _roster_as_of: float = 0.0
 
+    def _heard_from(self, env: Envelope) -> None:
+        """Every event of the feed, before anything is made of it: is it from somebody who is not on the roster we hold?"""
+        if env.sender_id and all(p.get("id") != env.sender_id for p in (self.snapshot or {}).get("participants") or []):
+            self._unlisted_at = time.monotonic()
+
     async def _alone_with_a_stranger(self) -> bool:
-        """Is the agent here one that was started by itself, while somebody else may be in the session? THE ONE PLACE that every
-        line goes through: requests, questions, goals, messages, reminders. Nothing is typed, and the look that ends it comes now.
+        """Is the agent here one that was started by itself, while somebody else may be in the session? Then nothing is typed, and
+        the look that ends it comes now. ASKED AT THE HEAD OF THE BEAT, before anything is chosen, and AGAIN AS THE LAST THING
+        BEFORE A LINE LEAVES: between the two the hub is read, up to fifteen seconds at a time. And before the acts that go to
+        the pane by themselves, `/compact` and a fresh session.
 
         BY THE FEED'S ORDER: whoever joins is heard of on the feed, by a hello, before anything they send, and the roster
         is read a moment later. From the hello until that roster is here, nothing is typed either."""
+        if not Daemon._a_stations(self):
+            return False
         from . import auto_start
         try:
             if not (self._unlisted_at > self._roster_as_of and await asyncio.to_thread(
@@ -4698,12 +4724,17 @@ class Daemon:
         self._beat_auto_start()
         return True
 
-    def _beat_auto_start(self) -> None:
-        """Only for an agent in a home that a station made: no other listener loads anything of this."""
-        if self._of_a_station is None:
+    def _a_stations(self) -> bool:
+        """SETTLED BY WHOEVER ASKS FIRST: the first beat types before the look is scheduled, and «not asked yet» passed for no.
+        Called through the class, as the gate is: stand-ins that borrow one method of this class have neither."""
+        if getattr(self, "_of_a_station", None) is None:
             from ..config import STATION_AGENTS
             self._of_a_station = Path(str(getattr(self.profile, "home", "") or "")).parent.name.startswith(STATION_AGENTS)
-        if self._of_a_station:
+        return self._of_a_station
+
+    def _beat_auto_start(self) -> None:
+        """Only for an agent in a home that a station made: no other listener loads anything of this."""
+        if Daemon._a_stations(self):
             self._schedule_refresh("auto-start", self._look_after_the_slot, interval=self.AUTO_START_EVERY)
 
     async def _look_after_the_slot(self) -> None:
@@ -5595,8 +5626,7 @@ class Daemon:
                     continue
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
-                    if env.sender_id and all(p.get("id") != env.sender_id for p in (self.snapshot or {}).get("participants") or []):
-                        self._unlisted_at = time.monotonic()
+                    self._heard_from(env)
                     self._note_operation(env)
                     self._note_intake(env)
                     self._note_question(env)

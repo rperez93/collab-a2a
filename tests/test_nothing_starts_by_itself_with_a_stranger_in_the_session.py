@@ -30,6 +30,8 @@ def world(station, monkeypatch, tmp_path):  # noqa: F811
     """hal hosts, and builder and second were launched by hal: everybody is ours."""
     made = World(station, monkeypatch, tmp_path)
     monkeypatch.setattr(own_side, "company", COMPANY)
+    made.hal.is_host = True
+    made.hal.save(make_current=False)
     (made.hal.dir / "hub.json").write_text("{}")
     for slot in ("builder", "second"):
         station.slots.put(slot, {**station.slots.get(slot), "side": "own"})
@@ -81,6 +83,27 @@ def test_with_a_stranger_as_the_host_nothing_acts(world):
     world.rows[0]["is_host"] = False
     world.roster({**GUS, "is_host": True})
     _inert(world, "stranger")
+
+
+@pytest.mark.parametrize("trace", ["in its profile", "in the session's file alone"])
+def test_a_session_that_was_handed_over_is_no_longer_ours(world, trace):
+    """The one it went to calls our own participant the host and leaves itself out; and `hub.json` stays behind."""
+    if trace == "in its profile":
+        world.hal.is_host = False
+        world.hal.save(make_current=False)
+    else:
+        import sqlite3
+        with sqlite3.connect(world.hal.dir / "hub.db") as db:
+            from collab.server import authority
+            db.executescript(authority.SCHEMA)
+            db.execute("INSERT OR REPLACE INTO authority (one, state, term) VALUES (1, 'relinquished', 2)")
+    world.roster()
+    _inert(world, "unknown")
+
+
+def test_a_new_name_of_this_machine_does_not_hide_a_stranger_who_is_known(world):
+    world.roster(GUS, {**GUS, "id": "p_new", "machine_id": peers.machine_id(), "joined_at": time.time()})
+    assert own_side.company(world.profile.dir, SESSION)[0] == "stranger"
 
 
 def test_an_agent_that_a_guest_had_launched_here_is_a_stranger(world):
@@ -161,6 +184,58 @@ def test_once_the_stranger_has_left_the_next_is_started_for_the_same_goal(world)
     assert world.runs()
 
 
+@pytest.mark.parametrize("taken", [{"assign": "running"}, {"launch": "on_demand"}, {"unattended": False}])
+def test_with_the_setting_taken_back_a_stranger_still_ends_the_one_that_runs(world, taken):
+    """«How to stop it» on the page was the word that was asked first, and whoever joined after it met an agent nobody ended."""
+    _at_work(world)
+    world.says(**taken)
+    assert not A.shut(world.profile)
+    world.roster(GUS)
+    assert A.shut(world.profile) and "ended: gus joined" in world.look(15) and not world.runs()
+    world.arms(world.st, world.profile, None, pid=4194297)
+    # AND THE PERSON READS IT, though nothing here starts by itself any more; the goal waits while he is there, and then is reported.
+    world.look(200)
+    assert _lines(world)[0].startswith('builder ended: "gus" joined') and goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0) == []
+    world.roster()
+    world.look(200)
+    assert [row["goal_id"] for row in goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0)] == ["g_1"]
+    world.look(200)
+    assert _lines(world) == []
+
+
+def test_a_goal_whose_every_later_start_fails_is_reported_like_any_other(world):
+    """Nothing took it out again: it waited for good, with no line anywhere, and its giver had last read that it waits."""
+    _at_work(world)
+    world.roster(GUS)
+    world.look(15)
+    world.arms(world.st, world.profile, None, pid=4194297)
+    world.record()
+    world.roster()
+    began = len(world.asked)
+    assert goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0) == [], "before the next look, it is not given up on"
+    for _ in range(60):
+        world.look(20)
+        world.roster()
+        if world.runs():
+            world.leaves("builder")
+            world.arms(world.st, world.profile, None, pid=4194297)
+    assert len(world.asked) - began >= A.TRIES - 1
+    assert [row["goal_id"] for row in goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0)] == ["g_1"]
+    goal_delivery.report_unsupported(world.profile, "g_1", 1)
+    assert "three times already" in world.told[-1][1]
+
+
+def test_once_typed_again_it_is_a_goal_like_any_other(world):
+    box = _at_work(world)
+    world.roster(GUS)
+    world.look(15)
+    world.arms(world.st, world.profile, None, pid=4194297)
+    assert A._to_go_on(world.profile) == ["g_1"]
+    assert _by(world.st, _launch({"slot": "builder"}), "p_hal")["state"] == "joined" and _beat(world) == ["g_1"]
+    world.look(15)
+    assert A._to_go_on(world.profile) == [] and box.latest("g_1")["state"] == "pending"
+
+
 def test_while_it_cannot_be_told_the_one_that_runs_is_not_ended_and_nothing_is_typed_to_it(world):
     """A hub that does not answer for a moment is no stranger, and its work is not to be cut off for that."""
     _at_work(world)
@@ -179,6 +254,7 @@ def test_one_whose_window_does_not_close_is_said_and_gets_nothing(world, monkeyp
     for _ in range(3):
         world.roster(GUS)
         assert "could not be ended" in world.look(15) and world.runs() and A.shut(world.profile)
+        assert _lines(world)[0].startswith('close the window of builder: it was started by itself, "gus" joined')
     assert len(world.told) == 1
 
 
@@ -196,30 +272,144 @@ def test_the_answer_is_not_worked_out_at_every_beat_and_a_new_name_is_seen_at_on
 
 # --- the listener -----------------------------------------------------------------------------
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["a stranger", "heard of and not on the list yet", "among ourselves", "a person's agent"])
-async def test_no_line_of_any_kind_is_begun_while_somebody_else_may_be_there(daemon, monkeypatch, case):  # noqa: F811
-    """A guest's request, a reviewer's question, a goal, a message and a reminder each had a way of its own to the pane."""
-    begun = []
+@pytest.fixture
+def listener(daemon, monkeypatch):  # noqa: F811
+    """The listener of a slot whose agent was started by itself. `_of_a_station` is as it is at its first beat: not settled."""
+    monkeypatch.setattr("collab.config.STATION_AGENTS", "test_")          # its home is in a folder of this test's
+    daemon.is_shut, daemon.looked = False, []
+    monkeypatch.setattr(A, "shut", lambda profile: daemon.is_shut)
+    monkeypatch.setattr(A, "mine", lambda profile: {"slot": "builder"})
+    monkeypatch.setattr(A, "started", lambda row: bool(row))
+    monkeypatch.setattr(A, "not_for_it", lambda profile, row: False)
+    monkeypatch.setattr(daemon, "_beat_auto_start", lambda: daemon.looked.append(1), raising=False)
     monkeypatch.setattr("collab.remote_delivery.flush_owed", lambda profile: None)
+    assert daemon._of_a_station is None
+    return daemon
+
+
+def _hello():
+    from collab.protocol import KIND_HELLO, Envelope
+    return Envelope(kind=KIND_HELLO, sender="gus", sender_id="p_gus", text="", seq=99)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["a stranger", "his hello, before he is on the list", "among ourselves", "on the list by now"])
+async def test_no_line_of_any_kind_is_begun_while_somebody_else_may_be_there(listener, monkeypatch, case):
+    """A guest's request, a reviewer's question, a goal, a message and a reminder each had a way of its own to the pane. From
+    the FIRST beat on, and from the hello on: he is on the roster a moment later."""
+    begun = []
     monkeypatch.setattr("collab.remote_delivery.prepare", lambda profile: begun.append("remote") or None)
     for name in ("_maybe_intake_notice", "_maybe_deliver_goal", "_maybe_request_notice", "_maybe_question_notice"):
         async def one(name=name):
             begun.append(name)
             return False
-        monkeypatch.setattr(daemon, name, one, raising=False)
-    looked = []
-    monkeypatch.setattr(daemon, "_beat_auto_start", lambda: looked.append(1), raising=False)
-    daemon._of_a_station = True
-    monkeypatch.setattr(A, "shut", lambda profile: case == "a stranger")
-    monkeypatch.setattr(A, "mine", lambda profile: {"slot": "builder"})
-    monkeypatch.setattr(A, "started", lambda row: case != "a person's agent")
-    if case in ("heard of and not on the list yet", "a person's agent"):
-        daemon._unlisted_at, daemon._roster_as_of = 10.0, 5.0
+        monkeypatch.setattr(listener, name, one, raising=False)
+    listener.is_shut = case == "a stranger"
+    if case in ("his hello, before he is on the list", "on the list by now"):
+        listener._heard_from(_hello())
+    if case == "on the list by now":
+        listener._roster_as_of = time.monotonic()
     try:
-        await daemon._maybe_wake()
+        await listener._maybe_wake()
     except AttributeError:
         pass                                                 # what comes after the four needs more of a daemon than this one is
-    closed = case in ("a stranger", "heard of and not on the list yet")
-    assert (begun == []) is closed and bool(looked) is closed
-    await asyncio.sleep(0)
+    closed = case in ("a stranger", "his hello, before he is on the list")
+    assert (begun == []) is closed and bool(listener.looked) is closed
+
+
+def test_one_of_ours_that_is_heard_shuts_nothing(listener):
+    from collab.protocol import KIND_CHAT, Envelope
+    listener._heard_from(Envelope(kind=KIND_CHAT, sender="hal", sender_id="p_hal", text="x", seq=5))
+    assert listener._unlisted_at == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_hello_that_comes_while_the_line_is_made_still_stops_it(listener, monkeypatch):
+    """The gate stood at the head of the beat, and reads of the hub came after it, up to fifteen seconds at a time."""
+    from collab.client.daemon import Daemon
+    from test_a_goal_arrives_once_without_approval import _goal, _noted, _turn
+    typed = []
+
+    async def spawned(*a, **kw):
+        typed.append(a)
+        raise OSError("not in this test")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawned)
+    monkeypatch.setattr(listener, "_wake", lambda batch, line="": Daemon._wake_once(listener, batch, line), raising=False)
+
+    async def compacts():
+        listener._heard_from(_hello())                        # he joins in the middle of it
+    monkeypatch.setattr(listener, "_compact_before_the_turn", compacts, raising=False)
+    await _noted(listener, _goal(listener))
+    assert await _turn(listener)
+    assert typed == [] and goal_delivery.Deliveries(listener.profile.dir).get("g_1", 1)["state"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_goal_of_the_clis_own_is_not_given_either(listener, monkeypatch):
+    from collab.client import native_goal
+    from test_a_goal_arrives_once_without_approval import _goal, _noted, _turn
+    given = []
+
+    async def way(row, voice, asked, behind):
+        listener._heard_from(_hello())
+        return "native", "do it"
+    monkeypatch.setattr(listener, "_goal_way", way, raising=False)
+    monkeypatch.setattr(type(listener), "_goal_way", lambda self, row, voice, asked, behind: (listener._heard_from(_hello()), ("native", "do it"))[1])
+    monkeypatch.delattr(listener, "_goal_way", raising=False)
+    monkeypatch.setattr(native_goal, "note", lambda *a: None)
+    monkeypatch.setattr(native_goal, "give", lambda *a: given.append(a) or "arrived")
+    await _noted(listener, _goal(listener))
+    assert await _turn(listener)
+    assert given == [] and goal_delivery.Deliveries(listener.profile.dir).get("g_1", 1)["state"] == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shut", [True, False])
+@pytest.mark.parametrize("act", ["compact", "clear"])
+async def test_no_command_is_typed_by_the_beat_itself(listener, monkeypatch, shut, act):
+    """`/compact` at a threshold, and the fresh session that a room agreed to, come after `_maybe_wake` in the beat."""
+    from collections import defaultdict
+
+    from collab import compaction
+    from collab.client import daemon as daemon_module
+    applied = []
+    listener.is_shut = shut
+    monkeypatch.setattr(compaction, "apply", lambda root, what, **kw: applied.append(what) or (1, "x"))
+    monkeypatch.setattr(compaction, "is_claude_code", lambda root: False)
+    monkeypatch.setattr(daemon_module, "read_stats", lambda profile: {"context_pct": 95})
+    monkeypatch.setattr("collab.config.new_enabled", lambda *a, **kw: True)
+
+    async def says(text):
+        return None
+    for name, value in {"_which_act_is_due": lambda share: "compact", "_note_the_typing": lambda *a, **kw: None, "_say_in_the_room": says,
+                        "_tried_at": {"compact": 0.0}, "_acted_at": {"compact": 0.0, "new": 0.0}, "_under_since": {"compact": 0.0, "new": 0.0}}.items():
+        monkeypatch.setattr(listener, name, value, raising=False)
+    if act == "compact":
+        await listener._maybe_type_at_the_agent()
+    else:
+        try:
+            await listener._start_a_fresh_session(defaultdict(set, id="x", by="hal"))
+        except AttributeError:
+            assert applied == ["clear"]                      # what it does once it has typed needs more of a daemon
+    assert applied == ([] if shut else [act]) and bool(listener.looked) is shut
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requester, begins", [("p_gus", False), ("p_hal", True), ("", False)])
+async def test_a_request_of_somebody_who_was_removed_is_not_typed_to_it_and_stays_due(listener, monkeypatch, requester, begins):
+    """Removing somebody withdraws none of their requests: in a session that was ours again it was the first thing typed."""
+    from collab.client import wake_on
+    (listener.profile.dir / "intakes.json").write_text(json.dumps({"in_1": {"requester_id": requester}} if requester else {}))
+    monkeypatch.setattr(wake_on, "side", lambda directory, session: frozenset({"p_hal", "p_ann"}))
+
+    async def none():
+        return None
+    monkeypatch.setattr(listener, "_the_refining", none, raising=False)
+    listener._intake_due = [("in_1", "new:1", "Collab intake in_1: somebody asks you to handle a request.")]
+    listener.clock[0] += 3600
+    assert await listener._maybe_intake_notice() is begins
+    if begins:
+        await listener._waking
+        assert len(listener.typed) == 1
+    else:
+        assert listener.typed == [] and len(listener._intake_due) == 1

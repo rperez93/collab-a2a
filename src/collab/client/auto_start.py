@@ -135,9 +135,15 @@ def somebody_there(profile: Any) -> bool:
 def closed(profile: Any, slot: str) -> tuple[str, str]:
     """(a word for it, why) nothing may be started by itself for `slot` here now, nor kept waiting, nor offered; ("", "") where
     it may: all three words are said, and nobody but our own side is in the session."""
-    from .own_side import company
     if why := why_not(slot):
         return "word", why
+    return others(profile)
+
+
+def others(profile: Any) -> tuple[str, str]:
+    """(«stranger» or «unknown», why), or ("", "") where nobody but our own side is in the session. WITHOUT THE WORDS, for an agent
+    that runs: the word that stops new starts was asked first, and whoever joined after it met an agent that nobody ended."""
+    from .own_side import company
     who, name = company(profile.dir, str(profile.session_id))
     if who == "stranger":
         return "stranger", f"{name} is in the session and not of this machine's own side, and an agent is started by itself only among those"
@@ -148,7 +154,7 @@ def shut(profile: Any) -> bool:
     """Does an agent run here that was started by itself, WHILE SOMEBODY ELSE MAY BE IN THE SESSION? Then nothing at all is typed
     to it: it is ended at the next look, and what is not known yet waits. Asked at every beat, before anything is chosen."""
     slot = mine(profile)
-    return slot is not None and started(slot) and bool(closed(profile, str(slot["slot"]))[0] in ("stranger", "unknown"))
+    return slot is not None and started(slot) and bool(others(profile)[0])
 
 
 def the_goal(profile: Any, goal_id: str) -> dict[str, Any] | None:
@@ -198,13 +204,18 @@ def not_for_it(profile: Any, row: dict[str, Any]) -> bool:
     BY WHAT IS KNOWN ALREADY, since it is asked at every beat: whose a new one is, the next look finds out (`_sort`), a quarter
     of a minute later at most."""
     slot = mine(profile)
-    if slot is not None and not started(slot) and row["goal_id"] in _to_go_on(profile):
-        # TAKEN FROM AN AGENT WHEN SOMEBODY JOINED: for whoever is brought, and not for the one that was ended, whose wake is
-        # still what is armed. Bound to that, it was refused by the next, and the work was lost.
-        return not somebody_there(profile)
+    if taken_from_one_that_went(profile, row):
+        return True
     if slot is None or _known(profile, row) or _let_in(slot, row):
         return False
     return started(slot) or _held_here(profile, slot, row["goal_id"])
+
+
+def taken_from_one_that_went(profile: Any, row: dict[str, Any]) -> bool:
+    """Was its agent ended because somebody joined, and is nobody there yet? It is for whoever is brought, and not for the one
+    that was ended, whose wake is still what is armed: bound to that, it was refused by the next, and the work was lost."""
+    slot = mine(profile)
+    return slot is not None and not started(slot) and row["goal_id"] in _to_go_on(profile) and not somebody_there(profile)
 
 
 def _held_here(profile: Any, slot: dict[str, Any], goal_id: str) -> bool:
@@ -255,7 +266,12 @@ KEPT = frozenset({"", "starting", "turn", "held", "paused", "whose"})
 def keeps(profile: Any, row: dict[str, Any]) -> bool:
     """Is this goal's agent to be started for it, so that it is not given up on yet?"""
     if row["goal_id"] in _to_go_on(profile):
-        return True                                          # our own work, taken from its agent when somebody joined
+        # OUR OWN WORK, taken from its agent when somebody joined. Held while they are there, and NEEDS YOU says so. After that
+        # like any other: it was held for good, though every start had failed or the owner had switched this off.
+        if others(profile)[0]:
+            return True
+        code = str((_read(profile).get("verdict") or {}).get("code") or "")
+        return away(profile) and not given_up(profile, row["goal_id"], row["revision"]) and code in KEPT | {"stranger", "unknown"}
     if not away(profile):
         return False
     data = _read(profile)
@@ -294,20 +310,28 @@ def for_a_person(profile: Any) -> list[dict[str, Any]]:
     that has gone. Blocking, and raises nothing: a figure, by which nothing is let in."""
     from ..runtime_settings import get
     from .goal_delivery import Deliveries
+    from .own_side import company
     from .station import SlotBook
     from .wake_on import _directory
     out: list[dict[str, Any]] = []
     try:
-        if get("orchestration_assign") != "start":
-            return []                                        # as shipped: no other file is opened
-        session_id = str(profile.session_id)
+        session_id, on = str(profile.session_id), get("orchestration_assign") == "start"
         for slot, row in slots(session_id).items():
-            who = row.get("participant_id")
-            if not who or why_not(slot):
+            who, name = row.get("participant_id"), str(row.get("name") or slot)
+            if who and isinstance(row.get("auto"), dict) and SlotBook.alive(row):
+                # IT SHOULD HAVE BEEN ENDED, and could not be: its window does not close, or no station answers.
+                there = _directory(session_id, who)
+                if there is not None and company(there, session_id)[0] == "stranger" and _read_file(there / FILE).get("left") == row.get("stamp"):
+                    out.append({"not_ended": company(there, session_id)[1], "slot": slot, "name": name})
+            if who and isinstance(row.get("joined"), str) and not SlotBook.alive(row):
+                # THE WAY ON, whatever the settings say by now: its agent was ended because somebody joined, and its goal waits.
+                there = _directory(session_id, who)
+                waits = [g for g in _go_on(_read_file(there / FILE)) if any(r["goal_id"] == g for r in Deliveries(there).unbound())] if there else []
+                if waits:
+                    out.append({"ended_for": row["joined"], "goal": waits[0], "slot": slot, "name": name})
+            # As shipped nothing of this is on, and no other file than the station's own is opened.
+            if not on or not who or why_not(slot):
                 continue
-            if isinstance(row.get("joined"), str) and not SlotBook.alive(row):
-                # THE WAY ON, since nothing else says it: its agent was ended because somebody joined.
-                out.append({"ended_for": row["joined"], "goal": str(row.get("was_for") or ""), "slot": slot, "name": str(row.get("name") or slot)})
             if closed(profile, slot)[0]:
                 continue                                     # nothing waits for a key, and none is offered
             where = _directory(session_id, who)
@@ -362,11 +386,13 @@ def look(profile: Any, *, holds: Any, now: float | None = None) -> str:
     if SlotBook.alive(row):
         from .goal_delivery import Deliveries
         if isinstance(row.get("auto"), dict):
-            code, why = closed(profile, str(row["slot"]))
+            code, why = others(profile)
             if code == "stranger":
                 return _somebody_joined(profile, row, why)
             if code == "unknown":
                 return f"slot {row['slot']}: nothing is given to the agent that was started by itself, since {why}"
+        else:
+            _gone_on_with(profile, runs=True)
         by_itself, held_ids = isinstance(row.get("auto"), dict), {one for one, _ in _theirs(_read(profile))}
         if not by_itself and (not held_ids or why_not(str(row["slot"]))):
             return ""
@@ -380,7 +406,9 @@ def look(profile: Any, *, holds: Any, now: float | None = None) -> str:
             _sort(profile, waiting, holds)                   # ours are bound at the next beat, and another's is said
         return _end_if_over(profile, row, now)
     if somebody_there(profile):
+        _gone_on_with(profile, runs=True)
         return ""                                            # a person's own, whom the station has no record of
+    _gone_on_with(profile, runs=False)
     if isinstance(row.get("auto"), dict) and row.get("stamp") and row.get("state") not in ("reserved", "started"):
         _left_behind(profile, row)
     return _start_if_wanted(profile, row, holds, now)
@@ -592,7 +620,26 @@ GO_ON = 64
 
 
 def _to_go_on(profile: Any) -> list[str]:
-    found = _read(profile).get("go_on")
+    return _go_on(_read(profile))
+
+
+def _gone_on_with(profile: Any, *, runs: bool) -> None:
+    """Take out of `go_on` what an agent has again, or what has ended. Once there it was held for good, sent back or not."""
+    from .goal_delivery import Deliveries
+    if not (goals := _to_go_on(profile)):
+        return
+    box = Deliveries(profile.dir)
+    if not runs:
+        for goal_id in goals:
+            if (goal := box.latest(goal_id)) is not None:
+                box.wait_again(goal_id, int(goal["revision"]))      # its end was cut off before it was put back
+    still = {row["goal_id"] for row in box.unbound()}
+    if left := [g for g in goals if g not in still]:
+        _write(profile, {**_read(profile), "go_on": [g for g in goals if g not in left]})
+
+
+def _go_on(data: dict[str, Any]) -> list[str]:
+    found = data.get("go_on")
     return [g for g in found if isinstance(g, str)] if isinstance(found, list) else []
 
 
@@ -782,4 +829,4 @@ def _picture(profile: Any, row: dict[str, Any]) -> str:
 
 
 __all__ = ["away", "for_a_person", "closed", "for_the_setter", "given_up", "is_ours", "keeps", "look", "mine", "not_for_it", "shut", "slots",
-           "somebody_there", "started", "the_goal", "why_not"]
+           "somebody_there", "started", "taken_from_one_that_went", "the_goal", "why_not"]

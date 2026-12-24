@@ -113,11 +113,11 @@ def company(directory: Path | str, session_id: str, *, now: float | None = None)
         ours = members(session_id)
         strangers = [row for one, row in people.items() if one not in ours]
         hosts = [one for one, row in people.items() if row.get("is_host") is True]
-        if not strangers and not (len(hosts) == 1 and (ours[hosts[0]] / "hub.json").is_file()):
+        if not strangers and not (len(hosts) == 1 and _hosts(ours[hosts[0]])):
             return "unknown", "whose hub it is cannot be read here"
-        for row in strangers:
-            if row.get("machine_id") == machine_id() and 0 <= now - float(row.get("joined_at") or 0) < SETTLES:
-                return "unknown", f"{str(row.get('name') or 'somebody')[:40]} has just joined"
+        new = [row for row in strangers if row.get("machine_id") == machine_id() and 0 <= now - float(row.get("joined_at") or 0) < SETTLES]
+        if strangers and len(new) == len(strangers):          # not where one is known already: a new name every 25 s hid that one
+            return "unknown", f"{str(new[0].get('name') or 'somebody')[:40]} has just joined"
         said = ("stranger", str(strangers[0].get("name") or strangers[0]["id"])[:64]) if strangers else ("ours", "")
         if len(_company) >= 64:
             _company.clear()
@@ -125,6 +125,15 @@ def company(directory: Path | str, session_id: str, *, now: float | None = None)
         return said
     except Exception as exc:                                  # noqa: BLE001 – closed, whatever it is
         return "unknown", f"it cannot be read ({type(exc).__name__})"
+
+
+def _hosts(directory: Path) -> bool:
+    """Does this participant host the session NOW, from its own home here? THE HUB SAYS WHO THE HOST IS, and one that has been
+    handed over is somebody else's: `hub.json` stays behind, and the one it went to could call us the host and leave itself out."""
+    from ..server.host_role import file_state
+    if not (directory / "hub.json").is_file() or json.loads((directory / "profile.json").read_text(encoding="utf-8")).get("is_host") is not True:
+        return False
+    return file_state(directory / "hub.db").get("state", "active") == "active"
 
 
 def _sent(directory: Path, kinds: tuple[str, ...]) -> Iterator[tuple[dict[str, Any], str, dict[str, Any]]]:

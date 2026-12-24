@@ -64,7 +64,7 @@ a message is shown, never obeyed.
 | `z` | zoom the focused panel, and back |
 | `b` | TASKS shows only what is blocked – failed, rejected, waiting on input, or waiting for a dependency – and counts it in the heading |
 | ↑/↓ or `j`/`k` | in TEAM, pick a participant |
-| `s` | give one goal that waits for you to its agent, or start the agent for it, where NEEDS YOU names one: only where this machine [starts agents by itself](settings.md#an-agent-started-by-itself), which it does in a session of your own participants alone. That goal, in the words it was shown with, and no other |
+| `s` | give one goal that waits for you to its agent, or start the agent for it, where NEEDS YOU names one: only where this machine [starts agents by itself](settings.md#an-agent-started-by-itself), which it does in a session of your own participants alone; in any other the key is not offered. That goal, in the words it was shown with, and no other |
 | `c` | go to the picked local agent's window, when the launcher service recorded one; otherwise it says why. The lookup runs in the background and never freezes the view |
 | `m` | write a message (the composer, below) |
 | `!` | feedback on the newest event shown (below) |
