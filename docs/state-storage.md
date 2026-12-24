@@ -85,7 +85,7 @@ the others were not (`to_worker`), as counts and never a word of a message;
 with `count` nothing is answered. While `orchestration_reasoner` is on it holds `reasoning`
 lines too: what a turn came to, its figures, and the kinds of the actions it
 proposed with what each was still worth – never a reason or a text. What a
-restart has to know of a turn is in `turns.json` beside it (`turns-debate.json` for a debate's summary, with the summary itself until it is sent): its reservation,
+restart has to know of a turn is in `turns.json` beside it (`turns-debate.json` for a debate's summary, with the summary itself until it is sent, and what its model set aside): its reservation,
 which findings were asked and which a person was told of, by id.
 
 `collab reasoning` shows all of that, with the budget the hub has left for the

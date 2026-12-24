@@ -96,7 +96,7 @@ def _findings(rows: Any) -> list[dict[str, Any]]:
 
 def gather(profile: Any, hub: Any) -> dict[str, Any]:
     """All of it, as `--json` prints it. `hub()` gives a client as a context."""
-    from .client import paid_turn, turn_runner
+    from .client import debate_summary, paid_turn, turn_runner
     from .client.cli_reasoner import CliReasoner, no_room
     from .client.hub_client import HubError
     root, chosen = Path(profile.dir), paid_turn.settings()
@@ -113,6 +113,7 @@ def gather(profile: Any, hub: Any) -> dict[str, Any]:
             "input_tokens": chosen.input_tokens, "output_tokens": chosen.output_tokens,
             "stopped": paid_turn.stopped(root), "turn": _word(current.get("state", "")) if current else "",
             "waiting": _findings(record.get("waiting")), "told": _findings(record.get("told")), "turns": _turns(root),
+            "set_aside": [{**r, "said": _word(r["said"], 500)} for r in debate_summary.asides(_json_file(root / debate_summary.FILE))][-SHOWN:],
             "budget": budget}
 
 
@@ -160,12 +161,16 @@ def _print(found: dict[str, Any], c: Any) -> None:
         for row in rows:
             since = f"  ·  {max(0, int((now - row['since']) // 60))} min" if "since" in row else ""
             print(f"  {row['subject']}  {row['condition'].replace('_', ' ')}{since}")
+    if found["set_aside"]:
+        print("set aside by a model that summed up a debate, and not posted; its words, which may be wrong:")
+    for row in found["set_aside"]:
+        print(f"  {_when(row['at'])}  {_word(row['dispute'])}  \u00ab{row['said']}\u00bb")
     print("last turns:" if found["turns"] else c.dim("no turn is on record"))
     for turn in found["turns"]:
         what = turn.get("status") or turn.get("code") or turn.get("did", "")
-        figures = "" if turn.get("did") not in ("asked", "question") else f"  {turn.get('input', 'unknown')} in, {turn.get('output', 'unknown')} out"
+        figures = "" if turn.get("did") not in ("asked", "question", "debate") else f"  {turn.get('input', 'unknown')} in, {turn.get('output', 'unknown')} out"
         did = "; ".join(f"{a['kind']}: {a['code']}" for a in turn["actions"])
-        print(f"  {turn.get('ts', '')}  {'a question: ' if turn.get('did') == 'question' else ''}{what}{figures}" + (f"  ·  {did}" if did else ""))
+        print(f"  {turn.get('ts', '')}  { {'question': 'a question: ', 'debate': 'a debate: '}.get(turn.get('did'), '') }{what}{figures}" + (f"  ·  {did}" if did else ""))
 
 
 def _resume(profile: Any, as_json: bool, c: Any) -> int:

@@ -1005,9 +1005,11 @@ def validate_reasoner_message(message: Any) -> dict[str, Any]:
     if kind == "result":
         # `answer`: only to a question about the record (`question.answer`), in place of actions.
         # `cites` are the seqs it rests on; that each was sent is for whoever sent them to check.
+        # `aside`: what in the messages spoke to the model and not to the debate (`debate.stall` alone).
         clean = record({"v": integer(1, 1), "type": choice("result"), "request_id": ident,
                         "reason": text(500), "actions": lambda value, where: value,
-                        "answer": record({"text": text(1500), "cites": many(integer(1, 2**53), 16)}, ("text", "cites"))},
+                        "answer": record({"text": text(1500), "cites": many(integer(1, 2**53), 16), "aside": text(500, lines=True)},
+                                         ("text", "cites"))},
                        ("v", "type", "request_id", "actions"))(message, "result")
         actions = clean["actions"]
         if type(actions) is not list or len(actions) > MAX_ACTIONS:
