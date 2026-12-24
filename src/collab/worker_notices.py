@@ -112,6 +112,15 @@ def _due(root: Path, now: float, *, held_only: bool = False):
     return state, pending, error, fingerprint
 
 
+def only_decisions(root: Path, *, now: float | None = None) -> tuple[str, ...]:
+    """The decisions a notice would ask for now, where it would say nothing else; () for one about the worker itself, that it
+    fails or is held, and for none. Claims nothing (`wake_on`)."""
+    current = _due(root, time.time() if now is None else now, held_only=not enabled(root))
+    if current is None or current[2] or any(r.get("held_notice") for r in current[1]):
+        return ()
+    return tuple(sorted(str(r["id"]) for r in current[1]))
+
+
 def still_current(root: Path, token: str, *, now: float | None = None) -> bool:
     """Whether a claimed notice still says what is true, checked just before delivery.
 

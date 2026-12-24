@@ -5,9 +5,9 @@ Three questions that look like one and are kept apart on purpose:
 - **`team`** — which local CLIs belong to my team, and what happens to each
   when I type `collab`: start it, find a running one, wait until asked, or
   leave it alone.
-- **`wake_on`**, inside each slot — which events were to wake that agent once it
-  is connected. ACCEPTED AND KEPT, AND NO EFFECT YET: nothing reads it, and an
-  agent is woken for what `collab wake` and `collab listen` wake anybody for.
+- **`wake_on`**, inside each slot — which events may wake that agent once it is
+  connected. It NARROWS what `collab wake` already allows and never widens it
+  (`client/wake_on.py`), and a slot that names none is woken as before.
 - **`team_remote`** — which teammates I expect to arrive from other machines.
   Display only. It is not a permission: an authorised guest who is not listed
   still joins, and a listed name grants nothing.
@@ -36,7 +36,6 @@ WAKE_EVENTS = ("goal", "direct", "mention", "blocker", "review")
 TERMINAL_BACKENDS = ("auto", "tmux", "ghostty", "none")
 TERMINAL_LAYOUTS = {"tmux": ("windows", "tiled", "focus"), "ghostty": ("tabs", "focus")}
 DEFAULT_TERMINAL_LAYOUT = {"tmux": "windows", "ghostty": "tabs"}
-DEFAULT_WAKE_ON = ["goal", "direct", "blocker"]
 
 #: The agent kinds a slot may name, and the program each one is by default.
 #: The same names `hosttool.detect` and `owner.AGENTS` use, so a running agent
@@ -104,13 +103,15 @@ def parse_team(value: Any) -> list[dict[str, Any]]:
         launch = raw.get("launch", "auto")
         if launch not in LAUNCH_MODES:
             raise ValueError(f"{where}: launch must be one of {', '.join(LAUNCH_MODES)}")
-        wake_on = raw.get("wake_on", DEFAULT_WAKE_ON)
+        # KEPT ONLY WHERE SOMEBODY WROTE IT. A default was filled in here, and saved with the rest: a list that nobody
+        # had typed would have begun to hold messages back.
+        wake_on = raw.get("wake_on", [])
         if wake_on == ["none"] or wake_on == "none":
             wake_on = []
         if (not isinstance(wake_on, list) or len(set(wake_on)) != len(wake_on)
                 or any(event not in WAKE_EVENTS for event in wake_on)):
-            raise ValueError(f"{where}: wake_on takes each of {', '.join(WAKE_EVENTS)} at most once, or none (it is kept, and has no effect yet)")
-        slot = {"slot": name, "agent": agent, "launch": launch, "wake_on": list(wake_on)}
+            raise ValueError(f"{where}: wake_on takes each of {', '.join(WAKE_EVENTS)} at most once, or none")
+        slot = {"slot": name, "agent": agent, "launch": launch, **({"wake_on": list(wake_on)} if "wake_on" in raw else {})}
         if "profile" in raw:
             slot["profile"] = _name(raw["profile"], f"{where}: profile")
         slots.append(slot)

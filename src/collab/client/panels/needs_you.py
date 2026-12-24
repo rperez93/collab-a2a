@@ -39,6 +39,9 @@ that does not report one draws nothing for it, never «none»:
 * A GOAL PAST THE POLICY'S NUMBERS, given on or sent back more often than it allows, shown to
   EVERYBODY: nothing refuses it, so somebody has to look.
 
+* A GOAL THAT WAKES NOBODY (`wake_on.left_waiting`): given to an agent of this machine whose slot's `wake_on` leaves goals
+  out, and nothing else has woken it for fifteen minutes. On every dashboard of this machine.
+
 * STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
   whoever was asked did not answer, or could not be, and nobody may take the
   work without its holder's release. It goes when the evidence moves.
@@ -188,6 +191,10 @@ def held(ctx: Context) -> list[str]:
     found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
     out = []
     out += [said for row in (found.get("in_the_way") or [])[:2] if (said := said_in_the_way(row))]
+    for row in (found.get("unwoken") or [])[:4]:
+        if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
+            goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
+            out.append(f"goal {goal} has waited 15 minutes for something else to wake {name}: that slot's wake_on has no «goal» · write to {name}")
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

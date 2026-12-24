@@ -646,6 +646,38 @@ stored zero — and neither `collab wake show` nor `collab status` starts it.
 An agent polling either of them on a loop would otherwise have pushed its own
 reminder over the horizon on every poll.
 
+### What may wake the agent of one slot
+
+An agent in a slot of your [team](getting-started.md#start-your-team-with-one-command) can be woken for less than
+everything. Say what for, in that slot:
+
+```bash
+collab config team '[{"slot": "codex-1", "agent": "codex", "wake_on": ["goal", "direct"]}]'
+```
+
+| `wake_on` | wakes the agent for |
+|---|---|
+| `goal` | a goal it is given, or a new revision of one |
+| `direct` | a message addressed to it |
+| `mention` | a message to the room with `@` and its whole name |
+| `review` | that a report of its own was rejected |
+| `blocker` | a question about its work, a dispute it is in or is to decide, a goal left waiting for one that was cancelled, a decision its conversation worker needs |
+| `none` | none of these |
+
+A slot without `wake_on` is woken as if it were not there, and the list only ever narrows. It is read again each time, so a
+change holds at once.
+
+**Nothing is lost.** What does not wake the agent waits, goes along with the next thing that does, and `collab recv` has the
+messages meanwhile. `collab wake show` says how much waits and why. A goal that has waited 15 minutes so is said in NEEDS YOU
+on every dashboard of this machine.
+
+**Always woken for**, whatever the list says: the hub's security alarm, a remote request and its outcome, a private request
+and its questions, the end of work it has (a goal cancelled, given to somebody else or split), an open task offered to it, a
+request of its own that was not run, a conversation worker that fails, and anything collab does not recognise. The standing
+reminder comes too, by its own setting.
+
+It has no say over messages for an agent that holds a monitor (`collab listen --follow`), which shows everything as it comes.
+
 ### Which route carried the last reminder
 
 Both routes worked invisibly.

@@ -415,10 +415,13 @@ def _kept(env: Any) -> dict[str, Any] | None:
             "seq": int(env.seq), "at": time.time()}
 
 
-def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
+def next_line(profile: Any, inbox: Any = None, holds: Any = None) -> tuple[str, str] | None:
     """(key, line) of the oldest question that still stands, MARKED AS SHOWN
     already: whoever gets it shows it. None when there is none. Reads local files
-    only; without a question waiting, one small one."""
+    only; without a question waiting, one small one.
+
+    `holds(row, since)`: is this one not to wake the agent (`wake_on`)? ASKED BEFORE IT IS MARKED: it keeps its place,
+    and those behind it do not wait for it."""
     try:
         # Every row has a kind, and one that was shown says so.
         text = _path(profile).read_text(encoding="utf-8")
@@ -438,6 +441,9 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
             standing, seq = _stands(profile, inbox, row)
             if standing is None:
                 continue                    # not known to be ours yet: it keeps its place
+            if standing and holds is not None and holds(row, row.get("held") or time.time()):
+                row.setdefault("held", time.time())     # since when, by THIS clock: `at` may be the hub's
+                continue
             row["shown"] = True             # shown, or never to be
             if standing:
                 return key, (_sent_back_line(profile, inbox, row) if row["kind"] == SENT_BACK else
