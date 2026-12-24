@@ -228,7 +228,7 @@ def held(ctx: Context) -> list[str]:
         elif isinstance(row, dict) and type(row.get("messages")) is int:
             name = " ".join(scrub(str(row.get("name") or "")).split())[:40]
             out.append(f"{name}: {_plural(row['messages'], 'message')} of others wait for its next wake, since nobody was there when it was started")
-    for kind in ("still", "uncertain", "unsupported", "held"):
+    for kind in ("still", "uncertain", "unsupported", "offered", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):
                 continue
@@ -243,6 +243,11 @@ def held(ctx: Context) -> list[str]:
                            f"collab goal retype {goal}")
             elif kind == "unsupported":
                 out.append(f"goal {goal}{rev} cannot be typed here: no thread bound · collab goal show {goal}")
+            elif kind == "offered":
+                # WHOEVER TOLD THIS AGENT OF IT BY HAND has to know: what it reports of the goal does not count until it has it.
+                name = " ".join(scrub(str(ctx.me_name or "")).split())[:40] or "NAME"
+                out.append(f"goal {goal}{rev} could not be typed here and waits for a claim · to do it here: collab goal give {goal} --to {name} "
+                           "(with one orchestrator, they give it)")
             else:
                 out.append(f"goal {goal}{rev}: no agent in the pane · collab goal retype {goal} once it is back")
     return out

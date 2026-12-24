@@ -43,8 +43,8 @@ STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncert
 NOTE_CLASSES = ("stale_target", "unsupported", "paused", "policy_unreadable", "uncertain",
                 "cancelled", "refused")
 
-#: The reason of the release by which a daemon offers a goal that its agent cannot be given (S2.4): the plan's own label.
-#: The hub takes a release with exactly these words for such an offer, and tells whoever gave the goal.
+#: What is said of a goal that its agent's daemon could not give it and let go for a claim (S2.4): the plan's own label.
+#: Words for whoever reads them: what the hub goes by is the release's `undelivered`.
 OFFERED = "exact thread unsupported · awaiting claim"
 
 #: HOW A GOAL WAS GIVEN, one fixed word in its `goal.ack` `submitted`: "native", or why it was typed as a line.
