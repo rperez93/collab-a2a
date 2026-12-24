@@ -307,11 +307,13 @@ The `state` the hub serves is one of four:
 In a shared session any participant may revise any open goal, a guest the host's included. It makes a request, settles it – its own, if it likes – and names it in `goal.revise` beside the goal and the revision it read:
 
 - **What the policy bounds.** The hub refuses the change while the session is paused (`paused`), where the policy's `kinds` leave `goal.revise` out (`kind_not_permitted`), when it was decided under an earlier policy (`stale_policy`), and in single-orchestrator mode from anybody but the orchestrator (`not_orchestrator`). Repositories, excluded paths and tags that need a person are checked by the machine that does the work, against its own three layers. A change of words widens none of them.
-- **What it does not give.** The goal stays with its holder: a new `target` needs a release, as ever. Whoever changed it may not split it: that is for its holder and for whoever handled the request that SET it. A request that is not one's own, or that is not there, is `unknown_intake`, one answer for both.
-- **Who is told.** The holder's daemon hands over the new words, under the name of whoever changed them. The answer and the event have `changed_for`, the participants whose words they were: whoever handled the request that set the goal, and whoever wrote the revision that was replaced, without the holder and without whoever made this change. Their daemons say it once. Who ASKED for the goal is not named: that is between a request's two parties.
-- **What becomes of a disagreement.** Of two changes made at once the second is kept aside (`conflict`). Words that the goal had before, sent again without new evidence, open a dispute (see [Decisions](#decisions)).
+- **What goes with it.** A goal carries what its request settled and nothing else, so whatever the goal had and the new request does not say – `depends_on`, `scope`, `budget`, `ownership`, `subagents` – is gone. `GET /goals/{id}` shows each beforehand, the answer and the event name them in `dropped`, and `collab goal revise` refuses until they are settled again or let go with `--drop`.
+- **What it does not give.** A goal that was given to somebody stays with them: a new `target` needs a release, as ever. (The session's own goal was given to nobody, and may be given with the change.) Whoever changed it may not split it: that is for its holder and for whoever handled the request that SET it. A request that is not one's own, or that is not there, is `unknown_intake`, one answer for both.
+- **Who is told.** The holder's daemon hands over the new words, under the name of whoever changed them. The answer and the event have `changed_for`, the participants whose words they were: whoever handled the request that set the goal, and whoever wrote the words that were replaced – not whoever has only given the goal on since – without the holder and without whoever made this change. Their daemons say it once. Who ASKED for the goal is not named: that is between a request's two parties.
+- **Whose the words are** is `words_by: {by, revision}` in the goal's record; `author` is whoever made the last revision, a hand-over among them. `collab goal show` names whoever changed the words last, and says so where that is the goal's holder.
+- **What becomes of a disagreement.** A change names the revision its author has read (`expected_revision`); made against an earlier one it is kept aside (`conflict`). A change that stands ends an open dispute over the goal, whoever made it. Words that the goal had before, sent again without new evidence, open a dispute (see [Decisions](#decisions)).
 
-`collab goal revise ID --intake ID [--pr NUMBER] [--commit SHA] [--reason TEXT]` sends it.
+`collab goal revise ID --intake ID --revision N [--drop] [--pr NUMBER] [--commit SHA] [--reason TEXT]` sends it. `collab goal set --intake ID` stops too, where another request changed the goal since, until `--revision` says which one was read. `collab goal complete` stops where the words changed after they were put before the agent here.
 
 ### Who holds a goal
 
@@ -359,7 +361,7 @@ So one goal revision writes at most 256 + 64 + 3 progress events. Measured under
 
 A report past its budget is still applied: the goal's stage still moves. It is answered `noted_quietly` with `quiet`, which says why, for example «applied, not written to the log: 64 blocked reports already recorded for this revision». `collab goal show` repeats that line for the current revision.
 
-A new revision starts new budgets. In a shared session the holder may revise its own goal. Three things bound that: the request rate of 24 a minute, 1,000 revisions per goal, and the need for a new ready request revision behind each committed revision.
+A new revision starts new budgets. In a shared session any member may revise a goal, its holder included. Three things bound that: the request rate of 24 a minute, 1,000 revisions per goal, and the need for a new ready request revision behind each committed revision.
 
 ### Checkpoint promises
 

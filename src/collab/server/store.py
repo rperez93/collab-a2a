@@ -1172,7 +1172,9 @@ class Store:
                                             # The parts a goal was split into (R3.12 D): ids and closed words.
                                             "parts", "holder",
                                             # Whose words a goal had until somebody changed them (4.3): ids.
-                                            "changed_for")
+                                            "changed_for",
+                                            # And what a new request left out that the goal had: closed words.
+                                            "dropped")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
