@@ -334,6 +334,15 @@ agent's own among them: it can do worse with what it already holds.
 participant to type into another's terminal: each daemon reaches the pane its
 own wake is armed on and no other.
 
+**`collab config new off` opts out entirely**, and a daemon that has it off says
+so in the room rather than going quiet — a room that agreed to start fresh and
+has one agent that did not is a room where nobody can tell which.
+
+Rate limits bound the nuisance rather than the risk: one proposal open at a
+time per session, and one proposal per participant per five minutes.
+
+### Typing into your agents' panes
+
 **You can type into your agents' panes from the dashboard**, in the composer (`m`), at
 the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
 
@@ -378,13 +387,6 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
 - **Whoever can type into your dashboard can drive your agents with all that they may do.**
   Do not leave it open to somebody else, in a shared tmux session for instance. Any program
   that runs as you could always use tmux itself.
-
-**`collab config new off` opts out entirely**, and a daemon that has it off says
-so in the room rather than going quiet — a room that agreed to start fresh and
-has one agent that did not is a room where nobody can tell which.
-
-Rate limits bound the nuisance rather than the risk: one proposal open at a
-time per session, and one proposal per participant per five minutes.
 
 ### The diagnostic log
 
