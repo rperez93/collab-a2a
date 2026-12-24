@@ -718,7 +718,11 @@ class Composer:
                     self.notice = (f"the message settled as unknown was {receipt.state} after all; "
                                    "do not resend it")
                 continue
-            self._give_back(item, receipt.state, receipt.detail + (" with Ctrl-G" if receipt.anyway else ""), unknown=receipt.unknown)
+            # THE KEY STANDS FIRST. A notice is cut at its END in a narrow terminal, and the one thing a person can do
+            # about a refusal that may be overruled was the last thing it said: there it was the first to go.
+            # `anyway` begins with the name of whatever would read the words (`pane_typing._look`).
+            key = f"Ctrl-G types it into {receipt.anyway.split(':')[0]} all the same, this once · " if receipt.anyway else ""
+            self._give_back(item, receipt.state, key + receipt.detail, unknown=receipt.unknown)
             if receipt.anyway and (self.destination, self.text) == (item.destination, item.text):
                 self._refused = (item.destination, item.text, receipt.anyway)
         now = time.monotonic()

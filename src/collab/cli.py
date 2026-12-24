@@ -5705,8 +5705,16 @@ def _wake_deliver(args: argparse.Namespace, wk) -> int:
         # request somebody had just made (the whole-loop acceptance case
         # found it), which is the opposite of what had happened.
         about = WAKE_ABOUT.get(os.environ.get("COLLAB_WAKE_KIND") or "", "messages arrived")
+        # WHICH process it was armed on, by the binding of the session the daemon names: a pane and a number come
+        # round again. "" where it is not on record or cannot be read – then the number alone decides, as it did,
+        # and nothing is said of it: an older record must not stop a wake.
+        stamp = ""
+        with contextlib.suppress(Exception):
+            from .client.thread_binding import stamp_of
+            if (named := os.environ.get("COLLAB_SESSION")) and (mine := SessionProfile.load(named)) is not None:
+                stamp = stamp_of(mine.dir, target, args.expect_pid or "")
         code, detail = wk.deliver_to_tmux(
-            target, where, expect_pid=args.expect_pid or "",
+            target, where, expect_pid=args.expect_pid or "", expect_stamp=stamp,
             expect_command=args.expect_command or "", about=about)
     elif args.to == "codex":
         code, detail = wk.deliver_to_codex(target, prompt)

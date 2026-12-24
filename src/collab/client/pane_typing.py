@@ -225,8 +225,7 @@ def _look(target: Pane, pane_process: int, tty: str, anyway: str = "") -> str:
         token = f"{now.other.name}:{now.other.pid}"
         if token != anyway:
             whose = f"{now.other.name} has the keys in {target.name}'s pane {pane}" if agent else f"no agent is in pane {pane}, {now.other.name} is"
-            raise NotTyped(f"{whose}, and would take your words for its own. Close it (`c` in the team panel goes there), or have them typed "
-                           f"into {now.other.name}", token)
+            raise NotTyped(f"{whose}, and would take your words for its own. Close it (`c` in the team panel goes there)", token)
         return f"at your word into {now.other.name}, not into {target.name}"
     said, first = agent
     if now.line_mode is not False:
@@ -234,7 +233,7 @@ def _look(target: Pane, pane_process: int, tty: str, anyway: str = "") -> str:
         if token != anyway:
             why = ("takes no keys: your words would wait in the terminal, and the shell would run them as commands when it ends"
                    if now.line_mode else "may take no keys: its terminal does not say")
-            raise NotTyped(f"{first.name} in {target.name}'s pane {pane} {why}. `c` in the team panel goes there, or have them typed all the same", token)
+            raise NotTyped(f"{first.name} in {target.name}'s pane {pane} {why}. `c` in the team panel goes there", token)
         return f"at your word: {first.name} was not seen to take keys"
     return said
 

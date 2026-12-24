@@ -617,10 +617,11 @@ def test_what_was_refused_stays_in_the_composer(composer, unknown, words):
 
 
 def test_a_refusal_that_can_be_overruled_is_by_one_key_for_that_draft_and_once(composer):
-    refused = C.Receipt(False, T.NOT_TYPED, "vim has the keys, or have them typed into vim", anyway="vim:7")
+    refused = C.Receipt(False, T.NOT_TYPED, "vim has the keys", anyway="vim:7")
     composer.typed.answer = refused
     _say(composer, "dd")
-    assert composer.notice.startswith("not typed: vim has the keys") and "into vim with Ctrl-G" in composer.notice and composer.text == "dd"
+    # The key first: the notice is cut at its end in a narrow terminal, and the key was the first thing to go.
+    assert composer.notice.startswith("not typed: Ctrl-G types it into vim all the same, this once · vim has the keys") and composer.text == "dd"
     composer.handle(C.CTRL_G)
     Room.until(lambda: composer.poll() or not composer.busy)
     assert composer.typed[1:] == [("p_c", "dd", "vim:7")]
