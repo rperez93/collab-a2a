@@ -591,8 +591,11 @@ What a participant says about itself at join, resume and reconnect, at most
  "delegation": {"native": true, "max_children": 2},
  "limits": {"goal_bytes": 8000},
  "skills": {"count": 41, "rev": 12, "page_size": 20},
- "share_threads": "work", "review": "periodic", "account": "team-a"}
+ "share_threads": "none", "review": "periodic", "account": "team-a"}
 ```
+
+`share_threads` does nothing in 2.5.0: no participant sends it, nothing reads it, and nothing of a CLI's own
+conversation is shared.
 
 `account` is a label the participant's owner chose for the provider account its
 agents use. Participants of one party that publish the same label share one
