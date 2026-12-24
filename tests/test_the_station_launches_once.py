@@ -270,6 +270,57 @@ def test_an_uncertain_launch_whose_window_never_opened_becomes_safely_retryable(
     assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
 
 
+def test_tried_again_after_it_joined_and_before_its_thread_was_bound_it_is_the_same_member_once(station):
+    """S2.6, «retry after enrollment but before binding»: the window never opened. The next request takes the member there
+    is, and does not join a second one beside it that nobody would ever start."""
+    station.fake.fail_with = RuntimeError("it died once the agent had joined")
+    _execute(station, _launch({"slot": "builder"}))
+    assert len(station.enrolled) == 1
+    station.reconcile()
+    station.fake.fail_with = None
+    again = _execute(station, _launch({"slot": "builder"}))
+    assert (again["state"], again["participant_id"]) == ("joined", "p_builder")
+    assert len(station.enrolled) == 1 and len(station.fake.opened) == 1
+
+
+def test_an_agent_found_running_after_a_crash_has_its_wake_armed_then(station, monkeypatch):
+    """THE STATION DIED BETWEEN THE WINDOW AND THE WAKE. It was found running and called joined, a retry said «already
+    running», and it had no thread a goal could be typed into, for as long as it ran."""
+    armed, dying = [], [True]
+
+    def arm(st, profile, identity):
+        if dying:
+            raise RuntimeError("it died here")
+        armed.append((profile.participant_id, identity.pane, identity.pid))
+    monkeypatch.setattr(station_mod, "_arm_wake", arm)
+    op = _launch({"slot": "builder"})
+    assert _execute(station, op)["state"] == "uncertain" and len(station.fake.opened) == 1
+    dying.clear()
+    child = station.fake.children["builder"]
+    station.fake.panes = [MarkedPane("%1", "@1", SESSION, "builder", "running", child.pid, False, stamp_for(child.pid).encode())]
+    assert station.reconcile()[0]["outcome"] == "acknowledged"
+    assert armed == [("p_builder", "%1", child.pid)]
+    again = _execute(station, _launch({"slot": "builder"}))
+    assert again["already_running"] is True and len(station.fake.opened) == 1 and len(armed) == 1
+
+
+@pytest.mark.parametrize("command, again", [
+    (["collab", "wake", "deliver", "--to", "listen", "--target", "stream"], False), (["my-own-script"], False), (["its pane"], False),
+    (["a pane that is gone"], True), ([], True)])
+def test_what_the_agent_arranged_itself_since_is_left_as_it_is(station, monkeypatch, command, again):
+    from collab import wake
+    from collab.client.daemon_files import DaemonPaths
+    _execute(station, _launch({"slot": "builder"}))
+    child, armed = station.fake.children["builder"], []
+    pane = lambda pid: wake.recipe("tmux").command(target="%1", pid=str(pid), running="codex", collab="collab")  # noqa: E731
+    command = pane(child.pid) if command == ["its pane"] else pane(4194297) if command == ["a pane that is gone"] else command
+    profile = SessionProfile.load_from(Path(station.slots.get("builder")["home"]) / "sessions" / SESSION)
+    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
+    monkeypatch.setattr(station_mod, "_arm_wake", lambda st, who, identity: armed.append(identity.pid))
+    station_mod._arm_if_nobody_did(station, "builder")
+    assert armed == ([child.pid] if again else [])
+
+
 def test_a_crashed_station_leaves_its_half_launch_uncertain_on_restart(station, tmp_path):
     """recover() at open: a `submitted` entry whose owner is dead is uncertain."""
     from collab.client.dispatch_journal import DispatchJournal
