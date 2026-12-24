@@ -230,7 +230,7 @@ SPECS = (
  # THE TEAM, and how this machine starts it. Machine-scoped on purpose (none is in
  # `config.AGENT_KEYS`): which programs run here, and with which command, is one
  # decision for the machine, never one agent's and never a peer's. See team_settings.
- ('team', [], parse_team, 'local CLIs in your team and what a bare `collab` does with each: a JSON list of {slot, agent, launch, wake_on}; wake_on is accepted and kept, and has no effect yet'),
+ ('team', [], parse_team, 'local CLIs in your team and what a bare `collab` does with each: a JSON list of {slot, agent, launch, wake_on}; wake_on names what may wake that agent (goal, direct, mention, blocker, review, or none), and a slot without it is woken for everything'),
  # NAMES FOR THE AGENTS COLLAB STARTS (the owner's addition of 2026-12-22). A
  # setting of the MACHINE, not of one agent: a slot says what is started, a
  # name only what it is called, and the list is whoever owns the machine's.
