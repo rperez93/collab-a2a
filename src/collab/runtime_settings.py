@@ -250,10 +250,10 @@ SPECS = (
  ('orchestration_account', '', _account_label, 'a label of your choosing for the provider account this machine\'s agents use, published to the session so that machines sharing one account are counted once; empty says nothing'),
  # WHETHER THIS DAEMON ANSWERS, WITH NO MODEL, the few questions it can tell
  # by their form – a typed `collab inquire`, or a whole message equal to a
- # fixed sentence. OFF by default, and `count` exists so that the share of
- # such questions in a real session is KNOWN before anything answers: the
- # plan's own figure for it counted skipped records, not questions.
- ('orchestration_daemon_answers', 'off', _daemon_answers, 'whether this daemon recognises the few questions it could answer with no model: off; count (recognise, answer nothing, write only how many of each kind to worker.log); on (as count for now – answering is not switched on in this build)'),
+ # fixed sentence. ON by default, as the owner decided on 2026-12-24: each
+ # was a worker turn, and what is said is on the roster for the asker to read
+ # already. `count` answers nothing and says how often such questions come.
+ ('orchestration_daemon_answers', 'on', _daemon_answers, 'whether this daemon answers four routine questions itself, with no model, while a conversation worker is on (what are you working on, are you there, what do you hold, how much quota is left): on (each answer says that the listener gave it); count (answer nothing, write only how many of each kind came to worker.log); off (the worker is given them all)'),
  # A GOAL OF THE USER'S AS CLAUDE CODE'S OWN `/goal` (`client/native_goal.py`).
  # Native by default, as the owner decided on 2026-12-22, and only where all of
  # it is known: their own orchestrator, an idle Claude Code, its status line.

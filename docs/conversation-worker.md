@@ -325,6 +325,33 @@ That supports different coding hosts and worker providers, but the main agent
 must supply progress and decisions explicitly. A cheaper model is useful for
 routine coordination, while uncertainty belongs in a selective escalation.
 
+## Questions the listener answers itself
+
+Four questions need no judgment, and each cost a worker turn to say what the roster showed already. While the
+worker is on, the listener answers them itself, with no model:
+
+| Question | The answer |
+|---|---|
+| `status` – «What are you working on?» | what the agent last said of itself, and when |
+| `presence` – «Are you there?» | that the listener is running, and the agent's last statement |
+| `held` – «What do you hold?» | its goals, to somebody whose collab reads goals, and its tasks in `#general` |
+| `quota` – «How much quota do you have left?» | the figures it shares, if it shares any |
+
+- **It is told by its form and nothing is guessed**: a typed `collab inquire`, or a private message that is one of a
+  few fixed English sentences and nothing else. One word more, and it is the worker's. In a room only the typed form
+  counts, or everybody there would answer.
+- **Each answer begins «Automatic answer from the listener, not from the agent:»**, and no listener answers one.
+- **Old or unknown is not an answer.** What the agent said too long ago, or never, goes to the worker, and so does
+  a quota that is not shared. One person has at most six such answers a minute.
+- **One answer and not two.** A turn reads no message that the listener has not looked at yet, and none it has
+  answered; the worker is told what was said. If the hub refuses such an answer for good, the question is put to
+  you in `collab worker pending`.
+- With no worker, or one that is held or has let go of the inbox, the listener answers nothing: the messages are
+  your agent's.
+
+`collab config orchestration_daemon_answers off` gives the worker every message again; `count` answers nothing and
+writes to `worker.log` how many of each kind came. The listener follows either within seconds.
+
 ## The worker stays on the participant's own CLI
 
 A conversation worker speaks in its participant's name, so it runs on that
