@@ -98,7 +98,7 @@ def test_it_is_posted_in_the_thread_once_and_says_that_a_model_wrote_it(table):
     dispute = table.put(summing)
     assert summing.tick().did == "handed"
     (said,) = table.summaries()
-    assert said.text.startswith("Written by a model for cal's listener, not by an agent or a person.") and dispute in said.text
+    assert said.text.startswith("From Collab's listener at cal, written by a model and not by an agent or a person.") and dispute in said.text
     assert all(part in said.text for part in PARTS) and (said.room, said.thread) == ("general", THREAD)
     assert said.body["debate_summary"] == dispute and not said.to_id
     assert len(table.disputes()) == 1, "it decides nothing"
@@ -194,7 +194,8 @@ def test_with_the_reasoner_off_nobody_is_asked_and_nothing_is_written(table):
     assert summing.tick().did == "off" and not summing.path.exists()
 
 
-def test_with_the_hours_turns_spent_it_waits_and_is_made_when_there_is_room(table):
+def test_with_the_hours_turns_spent_there_is_no_summary_then_or_later(table):
+    """The intervention without a model stands; a summary an hour on would open what is decided again."""
     table.world.turns(1)
     ann = table.summing(who="ann")
     ann._reserve(table.world.on, "review.finding")          # the hour's one turn is somebody else's
@@ -203,7 +204,73 @@ def test_with_the_hours_turns_spent_it_waits_and_is_made_when_there_is_room(tabl
     assert summing.tick().did in ("spent", "refused") and table.reasoner.turns == []
     table.world.turns(12)
     table.world.now = 301.0
-    assert summing.tick().did == "handed" and len(table.summaries()) == 1
+    assert summing.tick().did == "idle" and table.reasoner.turns == [] and table.summaries() == [] and len(table.disputes()) == 1
+
+
+def test_a_session_may_forbid_it_and_none_can_switch_it_on(table):
+    """By its policy, for everybody. A machine whose own setting is off is not asked what the policy says."""
+    summing = table.summing(words())
+    table.put(summing)
+    table.world.turns(0)
+    assert summing.tick().did in ("spent", "refused") and table.reasoner.turns == [] and table.world.ledger() == []
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """This machine's settings file, with the summary's setting on by default, as it is to be."""
+    from collab import runtime_settings
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    real = runtime_settings.get
+
+    def get(name):
+        if name == "orchestration_debate_summary":
+            from collab.config import load_config
+            return load_config().get(name, "on")
+        return real(name)
+    monkeypatch.setattr(runtime_settings, "get", get)
+    return lambda **said: (tmp_path / "config.json").write_text(json.dumps(said))
+
+
+def test_a_reasoner_that_somebody_set_to_off_means_no_summary_and_one_left_alone_does_not(machine, monkeypatch):
+    from collab.client.review_turns import summary_on
+    for said, on in (({}, True), ({"orchestration_reasoner": "off"}, False), ({"orchestration_reasoner": "cli"}, True),
+                     ({"orchestration_debate_summary": "off", "orchestration_reasoner": "cli"}, False)):
+        machine(**said)
+        assert summary_on() is on, said
+    machine()
+    monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    assert summary_on() is False
+
+
+def test_nothing_is_loaded_or_asked_where_no_debate_stands_or_the_worker_was_switched_off(machine, tmp_path):
+    from collab import worker
+    from collab.client.review_turns import ReviewTurns
+    machine()
+    ladder = SimpleNamespace(passes=1, debates=lambda: ladder.stands, stands=False)
+    turns = ReviewTurns(SimpleNamespace(dir=tmp_path, participant_id=""), ladder, hub=lambda: pytest.fail("the hub was asked"))
+    assert turns.due() is False
+    ladder.stands = True
+    store = worker.Store(tmp_path)
+    store.configure({"agent": "command", "command": ["true"], "scope": "a test"})
+    store.off()
+    assert turns.due() is True and turns.round() is None and turns._summing is None and turns._runner is None
+    store.path.unlink()
+    turns.round()
+    assert turns._summing is not None and turns._runner is None, "the reasoner's own turns stay off"
+
+
+def test_a_summary_is_never_taken_for_the_word_of_the_agents_own_user(table, monkeypatch):
+    """Its text is steered by those who debate. Their user's voice is told from an operation or a brief in the outbox of
+    that user's orchestrator, and this is a message that is neither – whoever's listener sent it."""
+    from collab.client import who_speaks
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    summing.tick()
+    (said,) = table.summaries()
+    mine = who_speaks.Speaker("cal", summing.profile)       # as if cal were ann's own orchestrator
+    me = SimpleNamespace(session_id="s_test", participant_id=table.ids["ann"], dir=summing.profile.dir)
+    assert who_speaks.brief(mine, said.text, me, said.seq) is False
 
 
 # -- what it does to the debate ---------------------------------------------------------------------

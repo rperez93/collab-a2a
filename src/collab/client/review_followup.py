@@ -151,6 +151,11 @@ class FollowUps:
         scheduler's order. After a restart neither is known: that nobody answered is what is left."""
         return [(f, *self._why.get(_key(f), ("no_answer", ()))) for f in self._standing() if HUMAN in self.taken.of(f)]
 
+    def debates(self) -> bool:
+        """Does a debate stand that this daemon put to somebody? ASKED ON THE BEAT, of what is held here, so that
+        nothing of a summary is loaded and nobody is asked where there is no debate."""
+        return any(f.subject_kind == "thread" and SETTLE in self.taken.of(f) for f in self._standing())
+
     def lines(self) -> list[str]:
         """What waits for the person at this machine, newest evidence first."""
         told = [f for f in self._standing() if HUMAN in self.taken.of(f)]
