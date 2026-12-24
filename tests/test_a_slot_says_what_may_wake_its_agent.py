@@ -333,7 +333,7 @@ async def test_a_decision_that_waited_out_its_wake_does_not_wait_for_another_as_
     monkeypatch.setattr(worker_notices, "claim", lambda *a, **kw: claimed.append(tuple(asked)))
     await daemon._maybe_worker_notice()
     assert claimed == []
-    daemon.clock[0] += 60
+    daemon.clock[0] = time.time()                           # after the first came, and before the second does
     daemon.waker.succeeded(None)
     daemon.waker._set(attempted_at=0.0)
     asked.append("e2")
