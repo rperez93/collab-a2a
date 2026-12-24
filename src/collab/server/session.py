@@ -352,6 +352,16 @@ class HubConfig:
         return cfg
 
 
+def says_whether_local(cfg: HubConfig) -> bool:
+    """Is it on record whether the host kept this session local? One from before 2.2.0 has no such field, and `load` fills in
+    the default, which reads as «published»: a session that was hosted `--no-tunnel` would be put on the internet (review
+    R35-1). What cannot be read says nothing either."""
+    try:
+        return "no_tunnel" in json.loads((cfg.dir / "hub.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def new_session_id() -> str:
     return "s_" + secrets.token_hex(4)
 

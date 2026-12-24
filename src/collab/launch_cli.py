@@ -451,7 +451,14 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     except TerminalUnclear as unclear:
         out(f"collab: {unclear}\n  nothing was started – `collab --terminal none` keeps everything in this terminal")
         return 1
-    no_tunnel = False
+    # AS IT WAS KEPT, and [t] changes it, both ways: a session on record as local could not be made public here at all.
+    # Of the session that `collab host` would bring back, too, where this terminal is in none.
+    kept = cfg
+    if profile is None and not joining:
+        from .config import collab_home
+        from .server.session import hosted_sessions
+        kept = next(iter(hosted_sessions(collab_home())), None)
+    no_tunnel = bool(kept and kept.no_tunnel)
     while True:
         plan = build_plan(
             directory=Path.cwd(), team=team, profiles=profiles, expected=expected, terminal=line,
@@ -460,7 +467,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             # is about to make: it is reported as it is and the tunnel key is
             # not offered, because pressing it would change nothing.
             public=(("its public address" if cfg is not None and cfg.public_url else "") if live
-                    else public_line(no_tunnel=no_tunnel, saved_no_tunnel=bool(cfg and cfg.no_tunnel))),
+                    else public_line(no_tunnel=no_tunnel, saved_no_tunnel=False)),
             # WHO IS RUNNING is the station's to say, and it is asked by session
             # id — which a terminal about to join already has. Asked only of a
             # profile, a person arriving at a session drew a plan with nobody
@@ -521,7 +528,10 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                 # the one it had just joined.
                 if entered is None and (profile is None
                                         or not cli._is_listening(profile, cli.read_status(profile))):
-                    host = ["host"] + (["--no-tunnel"] if not plan.public else [])
+                    # WHAT WAS ON THE SCREEN AT ENTER, in both directions, since `collab host` keeps a session as it was
+                    # until a flag says otherwise. Without a flag where neither was chosen: with no ngrok here there is no
+                    # public address, and that is no word of the person's to keep it local for good.
+                    host = ["host"] + (["--tunnel"] if plan.public else ["--no-tunnel"] if no_tunnel else [])
                     code = cli.cmd_host(cli.build_parser().parse_args(host))
                     profile = SessionProfile.current()
                     if code or profile is None:

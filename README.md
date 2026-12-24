@@ -2576,7 +2576,10 @@ collab kill --purge --yes      # end it and delete its history for good
 
 `collab kill` stops the hub and the listener. **Stopping is not losing** — the
 conversation and the task board stay on disk and `collab host` brings them
-back. `--purge` is the one that deletes, and it refuses to run without `--yes`.
+back. A session you kept local with `--no-tunnel` comes back local, by `collab
+host` and by `collab resume`, and says so; to publish it say `--tunnel`:
+`collab host --tunnel`, or `collab resume ID --tunnel`.
+`--purge` is the one that deletes, and it refuses to run without `--yes`.
 
 As a guest, `collab kill` stops your own listener; the hub belongs to the host
 and keeps running.
