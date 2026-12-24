@@ -208,6 +208,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             new.pop("intake", None)
             new |= {**words, **({"intake": record["intake"]} if record.get("intake") else {}), "revision": int(old["revision"]) + 1, **({"target": {"participant": part["to"]}} if given else {})}
             goals._commit(db, old["goal_id"], new["revision"], "active", new, author_id=issuer_id, op_id=op["op_id"], now=now, reported_by="")
+            # CUT TO OTHER WORDS while it waited to be verified: its report is kept and counts no longer, as by any change.
+            back = goals.take_back(db, old, issuer_id, new["revision"], now)
             if given:
                 if holder:
                     db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE goal_id=? AND generation=?",
@@ -215,7 +217,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
                 # AS A NEW REVISION, though its words be the same: a goal is typed once for each.
                 goals._assign(db, old["goal_id"], part["to"], new["revision"], now + len(said) / 1e6)
             db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
-            said.append(_said(db, part["part"], old["goal_id"], new["revision"], "given" if given else "changed"))
+            said.append(_said(db, part["part"], old["goal_id"], new["revision"], "given" if given else "changed") | ({"was": "reported"} if back else {}))
             continue
         if had >= MAX_PARTS:
             raise Refused(409, "too_many_parts", f"{goal_id} has had {MAX_PARTS} parts; set a new goal for what is left")
