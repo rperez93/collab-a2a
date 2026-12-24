@@ -195,7 +195,7 @@ machine that keeps standing for election can end a healthy leader's term.
 
 **What a member sees when it has no connection.** This is the «explicit paused
 mode» of the plan's row H6.5. After a minute its
-dashboard (HEALTH) says «no connection to the host here since 10:31»,
+dashboard (HEALTH) says «no connection to the session from here since 10:31»,
 how far it has the session, and that nobody takes it over by itself. It is what
 that one listener knows, and not that the host is lost: a tunnel may be down, or its
 own network. Where something does answer in the host's place that it cannot use –
