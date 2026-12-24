@@ -139,9 +139,9 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   knows nothing of it, and one its listener may answer with no model otherwise.
   Ask anything else, or anything more, with `collab send`.
 - Before you propose WHO should take a piece of work, look:
-  `collab who-can <skill> [--repo NAME]` lists every participant that could
+  `collab who-can <skill> [--repo NAME]` (`--repo .` for this repository) lists every participant that could
   take it, best first, and for each one that could not, the reason – no
-  skill by that name, busy with three goals, context nearly full, quota spent
+  skill by that name, in another repository, busy with three goals, context nearly full, quota spent
   (and when it returns), or simply «not known»: a reading that is missing,
   stale or withheld is its own answer and never read as room. Under «perhaps» are
   those kept out by such a reading of quota or context alone. It assigns
