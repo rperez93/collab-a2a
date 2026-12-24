@@ -25,15 +25,18 @@ from collab.client import pane_typing as T
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("ps"), reason="needs tmux and ps")
 PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", name="ann", participant_id="p_a", token="")
 
-#: It asks for pastes to be marked, as the agents do, and writes each read on a line of its own.
+#: It asks for pastes to be marked, as the agents do, and writes each read on a line of its own. A second argument: how
+#: long it does not read once there is something to read, as an agent that is drawing does not.
 AGENT = r'''
-import os, sys, termios, tty
+import os, select, sys, termios, time, tty
 before = termios.tcgetattr(0)
 tty.setraw(0)
 sys.stdout.write("\x1b[?2004h? "); sys.stdout.flush()
 with open(sys.argv[1], "a", buffering=1) as log:
     print("up", file=log)
     while True:
+        select.select([0], [], [])
+        time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)
         got = os.read(0, 65536)
         if got == b"\x04":
             break
@@ -58,9 +61,9 @@ class Room:
     def tmux(self, *args):
         return subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
 
-    def start(self, name="codex"):
+    def start(self, name="codex", slow=""):
         ups = self.log.read_text().count("up")
-        self.tmux("send-keys", "-t", self.pane, f"{sys.executable} {self.tmp / name} {self.log}", "Enter")
+        self.tmux("send-keys", "-t", self.pane, f"{sys.executable} {self.tmp / name} {self.log} {slow}", "Enter")
         self.until(lambda: self.log.read_text().count("up") > ups)
 
     def read(self):
@@ -92,6 +95,15 @@ def test_a_line_is_typed_as_keys_and_entered_by_itself(room):
     room.until(lambda: room.read().endswith(b"\r"))
     assert room.read() == b"/compact now; and then;\r"
     assert repr(b"\r") in room.log.read_text().splitlines(), "the Enter was read together with the words"
+
+
+@needs_tmux
+def test_an_agent_that_reads_a_tenth_of_a_second_late_has_the_enter_apart_from_the_words(room):
+    """Two calls of tmux are some milliseconds apart: to a program that is not reading in them, one text with its Enter."""
+    room.start(slow="0.1")
+    assert T.type_words(PROFILE, "p_c", "hello").ok
+    room.until(lambda: room.read().endswith(b"\r"))
+    assert repr(b"hello") in room.log.read_text().splitlines(), room.log.read_text()
 
 
 @needs_tmux
@@ -154,6 +166,26 @@ def test_an_agent_that_is_only_stopped_behind_its_shell_is_not_in_front(room):
     try:
         room.until(lambda: T._agent_in_front(tty) is False)
         assert "no agent there" in T.type_words(PROFILE, "p_c", "hello").detail
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
+@needs_tmux
+def test_an_agent_that_is_stopped_behind_a_script_is_not_typed_into(room):
+    """A script has no job control: the stopped agent stays «in front», and what is typed would wait unread. (Stopped as the
+    pane's own program it does not stay so: tmux wakes it.)"""
+    import os
+    import signal
+    room.tmux("respawn-pane", "-k", "-t", room.pane, "/bin/sh", "-c", f"{sys.executable} {room.tmp / 'codex'} {room.log}; true")
+    room.until(lambda: "up" in room.log.read_text())
+    tty = room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")
+    assert T._agent_in_front(tty) is True
+    rows = subprocess.run(["ps", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "args="], capture_output=True, text=True, check=True).stdout
+    pid = next(int(row.split()[0]) for row in rows.splitlines() if row.split()[1] == sys.executable)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        room.until(lambda: T._agent_in_front(tty) is False)
+        assert not T.type_words(PROFILE, "p_c", "hello").ok
     finally:
         os.kill(pid, signal.SIGCONT)
 
