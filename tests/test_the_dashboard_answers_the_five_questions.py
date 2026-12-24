@@ -314,6 +314,69 @@ def test_an_idle_dashboard_builds_no_frame_twice(tmp_path, monkeypatch):
     assert first > 0 and len(calls) == first
 
 
+def test_a_step_of_the_scene_lays_out_the_scene_and_nothing_else(tmp_path, monkeypatch):
+    """Every panel was, twice a second, for the one that moves. What else a scene is drawn from has to be seen all the same:
+    that it is to stand still, and that it is another."""
+    from collab.client import scenes
+    from collab.config import load_config, save_config
+
+    def set_(**more):
+        found = load_config()
+        found.update(more)
+        save_config(found)
+    set_(dashboard_layout={"default": {"split": "rows", "sizes": [30, 70], "children": [{"panel": "scene"}, {"panel": "conversation"}]},
+                           "hidden": [], "pinned": ["needs_you"]})
+    calls, tick = _count_renders(monkeypatch), [0]
+    monkeypatch.setattr(scenes, "frame_tick", lambda *a: tick[0])
+    for poll in ("poll_goals", "poll_station", "poll_intakes"):
+        monkeypatch.setattr(D, poll, lambda tui: None)
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    viewer.dash.local_machine = HERE
+    now = time.time()
+    D.frame(viewer, 120, 40, now=now)                       # which settles which panel has the focus
+    first = D.frame(viewer, 120, 40, now=now)
+    calls.clear()
+    tick[0] = 1
+    stepped = D.frame(viewer, 120, 40, now=now)
+    assert calls == ["scene"] and stepped != first
+    viewer.dash.frame_key = ()
+    assert D.frame(viewer, 120, 40, now=now) == stepped, "the same as if all of it had been laid out"
+    set_(watch_reduced_motion=True)
+    calls.clear()
+    D.frame(viewer, 120, 40, now=now)
+    tick[0] = 2
+    D.frame(viewer, 120, 40, now=now)
+    assert calls == ["scene", "conversation"], "it stands still, from the next paint on"
+    set_(dashboard_scene="quiet")
+    D.frame(viewer, 120, 40, now=now)
+    assert calls == ["scene", "conversation"] * 2, "another scene is drawn at once"
+
+
+def test_a_paint_reads_the_settings_once(monkeypatch, tmp_path):
+    """A dozen times, and three files each time: 85% of what an unchanged paint took, four times a second."""
+    import threading
+
+    from collab import config
+    read = []
+    real = config.load_machine_config
+    monkeypatch.setattr(config, "load_machine_config", lambda: read.append(threading.get_ident()) or real())
+    viewer, seen = T.Tui(FakeModel(tmp_path / "me"), view="dashboard"), []
+
+    def painted(win):
+        seen.extend(config.load_config().get("watch_layout") for _ in range(12))
+        other = threading.Thread(target=config.load_config)
+        other.start()
+        other.join()
+        raise T.curses.error
+    monkeypatch.setattr(viewer, "_draw", painted)
+    window = type("W", (), {"refresh": lambda self: None})()
+    read.clear()                                            # what building it read
+    viewer.draw(window)
+    assert read.count(threading.get_ident()) == 1 and len(read) == 2, "another thread reads for itself"
+    viewer.draw(window)
+    assert read.count(threading.get_ident()) == 2, "the next paint sees what has changed, though the last one failed"
+
+
 def _count_renders(monkeypatch) -> list:
     from collab.client import panels
     calls = []
