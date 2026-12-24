@@ -1094,7 +1094,9 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
            f"ngrok tunnel up  {dim(ngrok_version() or '')}")
     elif kept_local:
         # WHOEVER MEANT TO PUBLISH IT reads here why nobody outside can come in, and what to type.
-        warn("kept local, as this session was before: it has no public address. To publish it: `collab kill`, then "
+        # «NO TUNNEL OF COLLAB'S», not «no public address»: a session taken over at an address its owner leads here
+        # (`--url`) is on record as kept local too, and has one.
+        warn("kept local, as this session was before: collab opens no tunnel for it. To publish it: `collab kill`, then "
              f"`collab resume {cfg.session_id} --tunnel`")
     elif args.no_tunnel:
         warn("tunnel disabled (--no-tunnel)")

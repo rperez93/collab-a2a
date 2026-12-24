@@ -34,7 +34,7 @@ def test_a_session_kept_local_stays_local_until_somebody_says_tunnel(tmp_path):
         session, way_back = path.parent.name, f"`collab kill`, then `collab resume {path.parent.name} --no-tunnel`"
         for keeps in (["host"], ["host", "--resume"], ["host", "--resume", session]):
             said, at = back(*keeps)
-            assert at < 0 and "kept local, as this session was before: it has no public address" in said, said
+            assert at < 0 and "kept local, as this session was before: collab opens no tunnel for it" in said, said
             assert f"`collab kill`, then `collab resume {session} --tunnel`" in said
         for publishes in (["host", "--tunnel"], ["host", "--resume", session, "--tunnel", "own"], ["resume", session, "--tunnel"]):
             said, at = back(*publishes)
