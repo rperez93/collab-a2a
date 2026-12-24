@@ -348,8 +348,8 @@ class StationServer:
 
     #: How long `close` waits for connection threads once their sockets are shut.
     #: A shut socket wakes a blocked read at once (measured well under 10 ms); a
-    #: handler mid-request finishes its work and fails its send. Past this the
-    #: threads are daemon threads and the process is going anyway.
+    #: handler mid-request finishes its work and sends its answer. Past this the
+    #: connection is cut; the threads are daemon threads and the process is going anyway.
     CLOSE_WAIT = 1.0
 
     def close(self) -> None:
@@ -360,6 +360,11 @@ class StationServer:
         `EXCHANGE_DEADLINE` (5 s) after the station was told to stop — seen
         as «collab thread(s) still running after the test: collab-station-conn»
         under load. Each live socket is now shut, which wakes its read at once.
+
+        FOR READING ONLY, at first: the request that ends the station is itself
+        being answered on one of them. Shut both ways, that answer was cut off
+        and whoever asked was told that the station still ran – in seven of
+        seven runs of `collab remote-launch off`, where nothing delays the end.
         """
         self._closing.set()
         sock, self._sock = self._sock, None
@@ -374,7 +379,7 @@ class StationServer:
             live = list(self._live.items())
         for conn, _thread in live:
             with contextlib.suppress(OSError):
-                conn.shutdown(socket.SHUT_RDWR)
+                conn.shutdown(socket.SHUT_RD)
         end = time.monotonic() + self.CLOSE_WAIT
         accept = self._thread
         if accept is not None and accept is not threading.current_thread():
@@ -382,6 +387,10 @@ class StationServer:
         for _conn, thread in live:
             if thread is not threading.current_thread():
                 thread.join(max(0.0, end - time.monotonic()))
+        for conn, thread in live:
+            if thread.is_alive():                   # its peer does not read, or its handler is at work still
+                with contextlib.suppress(OSError):
+                    conn.shutdown(socket.SHUT_RDWR)
 
     def _count(self, why: str) -> None:
         self.refused[why] = self.refused.get(why, 0) + 1

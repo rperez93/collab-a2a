@@ -452,3 +452,27 @@ def test_stopping_the_station_ends_a_connection_that_says_nothing_at_once():
         assert took < 0.5, f"close waited {took:.2f} s on a silent client"
     finally:
         silent.close()
+
+
+def test_a_request_that_ends_the_station_is_answered_all_the_same():
+    """`close` shut every connection both ways, and with them the one that had asked for the end: its answer was lost,
+    and `collab remote-launch off` said of a station that had just ended that it still ran."""
+    closing = []
+
+    def handler(request):
+        closing.append(threading.Thread(target=srv.close))
+        closing[0].start()
+        assert srv._closing.wait(5)
+        time.sleep(0.2)                                 # the close has shut what it shuts by now
+        return {"state": "stopping"}
+
+    srv = StationServer("s_ending", handler)
+    srv.bind()
+    srv.serve_in_background()
+    try:
+        assert station_ipc._exchange(srv.path, {"v": station_ipc.PROTOCOL, "op": "end_unused", "session": "s_ending"}) \
+            == {"ok": True, "result": {"state": "stopping"}}
+    finally:
+        srv.close()
+        for thread in closing:
+            thread.join(5)
