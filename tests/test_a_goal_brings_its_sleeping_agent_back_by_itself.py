@@ -18,7 +18,7 @@ from test_a_guests_own_machine_brings_its_agent_in import _databases_with, _unti
 from test_an_agent_that_starts_collab_appears_once import pytestmark  # noqa: F401
 from test_another_agent_is_woken_to_review_and_only_daemons_launch import _give, _goals, _started
 
-BEFORE, AFTER = "count the open requests", "count the closed ones"
+BEFORE, GUESTS, AFTER = "count the open requests", "count what the guest asks for", "count the closed ones"
 
 LOOKS = """
 import sys, time
@@ -35,6 +35,35 @@ for n in range(9):
         break
 """
 
+#: What NEEDS YOU of this participant's dashboard has to start, and the key for it.
+WAITS = """
+import json, sys
+from pathlib import Path
+from collab.client import dashboard, goal_delivery
+from collab.config import SessionProfile
+home, session, key = sys.argv[1:]
+profile = SessionProfile.load_from(Path(home) / "sessions" / session)
+rows = goal_delivery.figures(profile).get("to_start") or []
+print(json.dumps(rows))
+if key == "s":
+    print(dashboard.start_for_goal(profile, rows[0]))
+"""
+
+
+def _python(world, home, code, *args):
+    return subprocess.run([sys.executable, "-c", code, str(home), *args], env={**world.env, "PYTHONPATH": os.environ["PYTHONPATH"],
+                          "COLLAB_HOME": str(home)}, cwd=world.repo, capture_output=True, text=True, timeout=120)
+
+
+def _guest_gives(guest, who, objective):
+    """gus's own request, settled by himself and given to `who`."""
+    made = guest.collab("intake", "new", objective, "--to", "gus", home=guest.home)
+    asked = next(w for w in made.stdout.replace(";", " ").split() if w.startswith("in_"))
+    guest.collab("intake", "claim", asked, home=guest.home)
+    guest.collab("intake", "ready", asked, "--objective", objective, "--check", "each has a verdict", home=guest.home)
+    done = guest.collab("goal", "set", "--intake", asked, "--to", who, home=guest.home)
+    assert done.returncode == 0, done.stdout + done.stderr
+
 
 def _says(world, launch, assign):
     path = world.root / "config.json"
@@ -44,7 +73,8 @@ def _says(world, launch, assign):
 
 
 def test_a_goal_starts_the_agent_that_had_gone_and_it_is_ended_when_that_is_done(two):  # noqa: F811
-    host, _guest = two
+    host, guest = two
+    session = came_session(host.home)
 
     def members():
         return {p["name"]: p for p in host.roster(host.home)}
@@ -68,6 +98,16 @@ def test_a_goal_starts_the_agent_that_had_gone_and_it_is_ended_when_that_is_done
     # THE THREE WORDS, said on this machine; and time for its listener to say that nobody is there.
     _says(host, "auto", "start")
     host.wait(lambda: named() is None, "its thread to be named no more", 60)
+
+    # A GUEST'S GOAL STARTS NOTHING: it stands on ann's own dashboard.
+    def waits():
+        return json.loads(_python(host, host.home, WAITS, session, "").stdout.splitlines()[0])
+    _guest_gives(guest, "helper", GUESTS)
+    host.wait(waits, "the guest's goal to wait for a person", 90)
+    assert [(row["by"], row["name"]) for row in waits()] == [(members()["gus"]["id"], "helper")]
+    assert "helper" not in host.marked() and len(_started(host)) == 1
+
+    # ANN'S OWN, given after it, does.
     _give(host, "helper", BEFORE)
     host.wait(lambda: host.marked().get("helper", {}).get("stamp"), "it to be started for the goal", 120)
     host.wait(lambda: _goals(host, BEFORE), "the goal before it", 150)
@@ -78,14 +118,22 @@ def test_a_goal_starts_the_agent_that_had_gone_and_it_is_ended_when_that_is_done
     goal = re.search(r"Collab goal (g_\w+)", _goals(host, BEFORE)[0])[1]
     done = host.collab("goal", "complete", goal, "--commit", "abc1234", home=there)
     assert done.returncode == 0, done.stdout + done.stderr
-    session = came_session(there)
-    said = subprocess.run([sys.executable, "-c", LOOKS, str(there), session], env={**host.env, "PYTHONPATH": os.environ["PYTHONPATH"],
-                          "COLLAB_HOME": str(there)}, cwd=host.repo, capture_output=True, text=True, timeout=120)
+    said = _python(host, there, LOOKS, session)
     assert "ended: its goal is done" in said.stdout, said.stdout + said.stderr
     host.wait(lambda: "helper" not in host.marked(), "its window to be closed", 15)
     [slot] = [s for s in host.station(session)["slots"] if s["slot"] == "helper"]
     assert slot["state"] == "exited" and "started by itself for goal" in slot["detail"], slot
     assert members()["helper"]["connected"], "its listener stays, for the next one"
+
+    host.wait(lambda: named() is None, "its thread to be named no more", 60)
+
+    # THE KEY, for another of the guest's: asked at the real hub, carried out by the real station, and typed.
+    _guest_gives(guest, "helper", AFTER)
+    host.wait(waits, "the guest's next goal to wait for a person", 90)
+    pressed = _python(host, host.home, WAITS, session, "s")
+    assert pressed.returncode == 0 and "refused" not in pressed.stdout, pressed.stdout + pressed.stderr
+    host.wait(lambda: _goals(host, AFTER), "the goal before the agent that ann had started", 150)
+    assert waits() == [] and len(_started(host)) == 3
 
 
 def came_session(home):

@@ -336,7 +336,7 @@ OFFERS_KEEP = 4
 #: (`health._queue`): a kind left out here is on no real dashboard, whatever its panel can draw. The counts beside them in
 #: `figures` (pending, delivered, refused) are on no panel, so they are not
 #: kept: a delivery that only moved a count would repaint the same frame.
-GOALS_DRAWN = ("uncertain", "unsupported", "held", "waiting", "in_the_way", "still", "unwoken")
+GOALS_DRAWN = ("uncertain", "unsupported", "held", "waiting", "in_the_way", "still", "unwoken", "to_start")
 
 #: What HEALTH draws of the station's status (`health._station`); the rest –
 #: slots, terminal, refused connections – is left out for the same reason.
@@ -895,6 +895,22 @@ def handle(tui, key: int) -> bool:
         dash.notice = f"{dash.focus} runs again" if ran else f"{dash.focus} is not on screen"
     elif key == ord("p"):
         dash.notice = "to pause new work for everybody: collab pause \"reason\" · collab unpause lifts it"
+    elif key == ord("s") and dash.held_goals.get("to_start"):
+        # THE ONE THAT IS NAMED FIRST ON THE SCREEN NOW, and off the UI thread, as below.
+        if dash.going:
+            dash.notice = "still at the last one"
+        else:
+            dash.going, waits = True, dash.held_goals["to_start"][0]
+            dash.notice = f"starting {str(waits.get('name'))[:32]}…"
+
+            def begin() -> None:
+                try:
+                    dash.notice = start_for_goal(tui.model.profile, waits)
+                except Exception as exc:  # noqa: BLE001 – as below
+                    dash.notice = f"it could not be started: {type(exc).__name__}"
+                finally:
+                    dash.going = False
+            threading.Thread(target=begin, name="collab-dashboard-start", daemon=True).start()
     elif key == ord("c"):
         # OFF THE UI THREAD. The lookup asks the station (a 2 s connect and a
         # 5 s exchange at worst) and then tmux; on the keypress thread a hung
@@ -924,6 +940,23 @@ def handle(tui, key: int) -> bool:
     else:
         return False
     return True
+
+
+def start_for_goal(profile: Any, waits: dict[str, Any]) -> str:
+    """`s`: the agent that a goal of another side waits for (`auto_start.for_a_person`), started because A PERSON ASKED.
+
+    The request is that of `collab bring --wake`, from whoever has this dashboard open: recorded at the hub, checked by the
+    station, and the agent is the person's from then on, so it is neither ended by itself nor counted as the one at a time."""
+    from .. import launch_cli
+    from .. import orchestration_schema as schema
+    op = launch_cli._with_policy(profile, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": profile.session_id,
+                                           "target": {"participant": waits["participant"]},
+                                           "body": {"reason": "human", "goal_id": waits["goal_id"]}})
+    state, said = launch_cli.request(profile, op)
+    lines = [said]
+    if state in launch_cli.IN_FLIGHT:
+        launch_cli._settle(profile, op["op_id"], str(waits.get("name") or ""), lines.append)
+    return " ".join(lines[-1].split())
 
 
 def go_to_agent(tui) -> str:
