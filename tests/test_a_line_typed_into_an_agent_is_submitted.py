@@ -478,6 +478,21 @@ def test_a_line_is_not_typed_into_an_editor_that_an_agent_opened(pane, monkeypat
 
 
 @needs_tmux
+@pytest.mark.parametrize("name, line_mode, goes_in", [
+    ("codex", True, False), ("codex", False, True), ("codex", None, True), ("goose", True, True), ("goose", None, True)],
+    ids=["a run that reads no keys", "at its prompt", "the terminal does not say", "goose while it works", "goose, and it does not say"])
+def test_a_line_waits_only_where_it_is_known_that_no_keys_are_read(pane, monkeypatch, name, line_mode, goes_in):
+    """goose takes whole lines between two of its prompts and reads them at the next: held back there, it was not woken for as
+    long as it was busy. And a terminal that does not say is no reason to keep an agent from hearing anything."""
+    from collab.client import pane_front
+    pane("other")
+    monkeypatch.setattr(pane_front, "look", lambda tty: pane_front.Front((pane_front.Program(7, name),), line_mode=line_mode))
+    code, said = wake.send_keys("a", "a line", program=name)
+    assert (code == 0) is goes_in and pane.submitted(3 if goes_in else 0.3) == (["a line"] if goes_in else [])
+    assert goes_in or (code == wake.TRY_AGAIN and wake.what_waits(said) == "lines")
+
+
+@needs_tmux
 def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_path, monkeypatch):
     """A wake armed for codex, codex ended, and `codex exec …` in the same shell: to tmux it was that agent still. The line and
     its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it."""

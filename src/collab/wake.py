@@ -843,8 +843,9 @@ def _not_to_the_agent(tty: str) -> str:
 
     AND AN AGENT'S PROGRAM THAT READS NO KEYS (`codex exec …`, typed in the shell that its agent was armed in): to tmux it is
     that agent still. The line and its Enter waited in the terminal, and the shell ran them when the program ended. The
-    terminal says it, in line mode, which an agent's prompt turns off. One that takes lines only while it works is asked
-    again, as any that is not free: nothing is lost by it, and nobody has to overrule anything.
+    terminal says it, in line mode, which an agent's prompt turns off (`pane_front.reads_no_keys`, the one question of both
+    who type). goose reads whole lines while it works, and is typed into; where the terminal does not say, the line goes in
+    too, since a wake that is held back on a guess is an agent that hears nothing.
 
     ONLY OVER AN AGENT KNOWN HERE. A wake can be armed for any program that sits in a terminal; one that is not known
     would be its own «other» for ever, and never woken again."""
@@ -854,7 +855,7 @@ def _not_to_the_agent(tty: str) -> str:
         return ""
     if front.other is not None:
         return f"{PROGRAM_OVER} and would take the line for its own ({front.other.name})"
-    return f"{TAKES_NO_KEYS}: a shell would run the line after it" if front.line_mode is True else ""
+    return f"{TAKES_NO_KEYS}: a shell would run the line after it" if pane_front.reads_no_keys(front) is True else ""
 
 
 def _type_line(target: str, line: str, *, program: str, runner, first: bool) -> tuple[int, str]:
