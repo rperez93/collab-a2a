@@ -4,8 +4,11 @@
 facts, and either a request for missing evidence or a short experiment with a deadline.»
 
 BESIDE THE INTERVENTION and never in its place: `FollowUps` has put the debate to somebody to decide by
-then, with no model, and that stands whatever becomes of this. With `orchestration_reasoner` off, no
-summary is made and nobody misses a step.
+then, with no model, and that stands whatever becomes of this. Where no summary may be made, or the hour's
+turns are spent, nobody misses a step.
+
+WHETHER is this machine's own setting, `orchestration_debate_summary` (`review_turns.summary_on`), and not
+`orchestration_reasoner`, which is for turns about goals; but one that somebody set to off means none at all.
 
 WHO: the daemon that opened the dispute, which is its thread's reviewer, unless its own participant is one
 of those who debate: a side does not sum up both. The hub keeps one dispute for each thread and the name of
@@ -15,13 +18,18 @@ ONCE A THREAD. The dispute is noted in `turns-debate.json` in the same write as 
 a turn that was paid for and never buys a second. What was written is kept there until the hub has it, and is
 sent under one delivery key, of which the hub keeps one message. A debate that is opened again gets none.
 
-IT SAYS THAT A MODEL WROTE IT, in its first words and in `body.debate_summary`. It decides nothing, and what
+IT SPEAKS AS COLLAB'S LISTENER AND SAYS THAT A MODEL WROTE IT, in its first words and in
+`body.debate_summary`: its words are steered by those who debate. Never in a person's voice: that is told from the
+operations and briefs in their orchestrator's own outbox (`who_speaks`), and this is neither. It decides nothing, and what
 it cites is no new evidence to `debate.scan`: the messages it cites are the debate's own.
 
 WHAT THE MODEL GETS: the newest messages of that thread that fit the turn's cap, as this participant already
 holds them, and nothing of any other. NOT A PRIVATE ROOM'S: like a private goal's, those go to a person only.
-It has no tools. An answer that lacks one of the four parts, or cites a message it was not given, is thrown
-away, and is not asked for again: it has been paid for.
+It has no tools.
+
+ONE ATTEMPT. Refused by the hub, the hour's turns spent, no CLI that can be asked, or an answer that lacks one of
+the four parts or cites a message it was not given: there is no summary, then or later. Only a hub that did not
+answer is asked again.
 
 THE SAME ALLOWANCE as every reasoning turn (`paid_turn`): the session's turns an hour, one at a time on the
 machine, and the stop after one that went over its cap.
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from ..protocol import DEFAULT_ROOM, KIND_CHAT, Envelope, scrub_block
@@ -60,8 +69,8 @@ PARTS = ("Open question:", "Views:", "Agreed:", "Wanted:")
 ASKED = ("Several agents go back and forth in this thread with nothing new. Sum it up for whoever decides, and say what "
          "single piece of evidence, or what short experiment with a deadline, would settle it.")
 
-LEAD = ("Written by a model for {name}'s listener, not by an agent or a person. It decides nothing: this debate "
-        "({dispute}) is still to be decided.")
+LEAD = ("From Collab's listener at {name}, written by a model and not by an agent or a person. It decides nothing: this "
+        "debate ({dispute}) is still to be decided.")
 
 
 def parts(text: str) -> bool:
@@ -70,11 +79,17 @@ def parts(text: str) -> bool:
     return all(any(line.startswith(part) and line[len(part):].strip() for line in lines) for part in PARTS)
 
 
+def summary_settings() -> Settings:
+    """The model, the caps and the account of every reasoning turn; on or off by this one's own setting."""
+    from .review_turns import summary_on
+    return replace(settings(), on=summary_on())
+
+
 class Summing(Paid):
     FILE = FILE
 
     def __init__(self, profile: Any, *, hub: Callable[[], Any], reasoner: Callable[[Settings], Reasoner] | None = None,
-                 read: Callable[[], Settings] = settings, **kw: Any) -> None:
+                 read: Callable[[], Settings] = summary_settings, **kw: Any) -> None:
         super().__init__(profile, hub=hub, **kw)
         self._read = read
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
@@ -103,10 +118,12 @@ class Summing(Paid):
         chosen = self._read()
         if self._stop.is_set():
             return Result("idle")
-        if self._record["ready"] is not None:
-            return self._post()                             # paid for already, whatever the setting is now
         if not chosen.on:
+            if self._record["ready"] is not None:           # switched off is off, though it was paid for
+                self._keep(ready=None)
             return Result("off")
+        if self._record["ready"] is not None:
+            return self._post()
         if self._clock() < self._not_before:
             return Result("waiting")
         if self.halted is not None:
@@ -171,7 +188,7 @@ class Summing(Paid):
         reasoner = self._reasoner(chosen)
         own = getattr(reasoner, "own_tokens", lambda: min(CLI_TOKENS.values()))()
         if own is None or no_room(reasoner.cli()[0] if hasattr(reasoner, "cli") else "", chosen.input_tokens):
-            self._not_before = self._clock() + AGAIN
+            self._done_with(dispute)
             return Result("no_cli" if own is None else "no_room")
         rows = self._said(about["room"], about["thread"])
         shape = {"prompt": prompt, "input_tokens": chosen.input_tokens, "output_tokens": chosen.output_tokens,
@@ -185,14 +202,14 @@ class Summing(Paid):
             current = self._granted(current)
         if isinstance(current, Result):
             self._clear_up()
+            if current.did in ("spent", "refused"):
+                self._done_with(dispute)                    # NOT LATER: by then it is decided, or a person has it
             return current
         if not self._done_with(dispute, current={**current, "state": "started"}):
             self._release(current)
             return Result("unwritten")
         turn, sent = question(ASKED, rows, current["request_id"], **shape)
         outcome = self._run(turn, reasoner, current, chosen)
-        if not outcome.sent:                                # nobody was asked, and it costs nothing: later
-            self._keep(asked=[d for d in self._record["asked"] if d != dispute])
         if outcome.status in (AUTH, REFUSED, UNAVAILABLE):
             self._not_before = self._clock() + (AGAIN_AUTH if outcome.status == AUTH else
                                                 AGAIN_RATE if outcome.detail == "rate_limit" else AGAIN)

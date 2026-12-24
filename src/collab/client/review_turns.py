@@ -1,11 +1,12 @@
-"""The review's reasoning turns, run by the daemon (R3.7). OFF unless the owner sets `orchestration_reasoner`.
+"""The review's reasoning turns, run by the daemon (R3.7). OFF unless the owner sets `orchestration_reasoner`; but for
+the summary of a debate, which has a setting of its own (`summary_on`).
 
 `turn_runner.TurnRunner` does the turns; this gives it what it needs and nothing more:
 
 * THE CASES. Of a goal that the follow-up ladder has put to a person (`FollowUps.with_a_person`), and only
   where `turn.worth_a_turn` agrees: the goal as the hub has it now, who could take it, its holder's tasks.
   All of those that stand are offered after each pass, since what a pass no longer raises is over.
-* THE SUMMARY of a debate that this daemon has put to somebody (`debate_summary`), looked for once a pass.
+* THE SUMMARY of a debate that this daemon has put to somebody (`debate_summary`), looked for once a pass while one stands.
 * A THREAD, one step at a time: a turn may take its whole deadline.
 * A PLACE FOR WHAT IT SAYS to this machine's person: NEEDS YOU, and the log.
 
@@ -46,6 +47,23 @@ def _reserved(path: Path) -> bool:
     return isinstance(found, dict) and found.get("current") is not None
 
 
+def summary_on() -> bool:
+    """May this machine pay for a debate's summary? ONLY ITS OWN SETTINGS SAY SO (`orchestration_debate_summary`): it is
+    this machine's CLI and account. What a session says can only forbid it, by its policy's reasoning turns an hour or
+    the kinds it leaves out, and the hub then refuses the reservation.
+
+    A SAID OFF WINS, whatever the default is: `orchestration_reasoner` set to off by somebody means no model, and so does
+    COLLAB_NO_WORKER. Left alone, it says nothing about this."""
+    from .. import worker
+    from ..config import load_config
+    from ..runtime_settings import get
+    try:
+        return (get("orchestration_debate_summary") == "on" and not worker.no_worker()
+                and ("orchestration_reasoner" not in load_config() or get("orchestration_reasoner") == "cli"))
+    except KeyError:                                        # a build whose settings have none
+        return False
+
+
 class ReviewTurns:
     def __init__(self, profile: Any, followups: Any, *, hub: Callable[[], Any],
                  make: Callable[..., Any] | None = None) -> None:
@@ -73,7 +91,11 @@ class ReviewTurns:
 
     def due(self) -> bool:
         """Asked on the beat. Off, and with nothing left by an earlier run, there is never anything."""
-        return not self._stopping.is_set() and (self._on() or self._left_over or self._runner is not None)
+        return not self._stopping.is_set() and (self._on() or self._left_over or self._runner is not None or self._debates())
+
+    def _debates(self) -> bool:
+        stands = getattr(self.followups, "debates", None)
+        return stands is not None and stands() and summary_on()
 
     def lines(self) -> list[str]:
         until = time.time() - SHOWN_FOR
@@ -99,6 +121,9 @@ class ReviewTurns:
             if self._stopping.is_set():
                 return None
             on = self._on()
+            if not on and self._runner is None and not self._left_over:
+                self._sum_up()                              # a debate stands, and that is all there is
+                return None
             if self._runner is None:
                 from .turn_runner import TurnRunner
                 self._runner = (self._make or TurnRunner)(self.profile, hub=self._hub, say=self._say)
@@ -108,19 +133,20 @@ class ReviewTurns:
                 self._runner.offer(self._standing())
                 self._offered = passes
             found = self._runner.tick()
-            if on and found.did not in ("asked", "waiting", "busy"):
+            if found.did not in ("asked", "waiting", "busy"):
                 self._sum_up()                              # ONE TURN A STEP, and a goal's before a debate's
             if not on and found.did == "off":
                 # GIVEN BACK, and over: nothing of it is kept until it is switched on.
-                self._runner, self._summing, self._left_over, self._cases = None, None, False, {}
+                self._runner, self._left_over, self._cases = None, False, {}
             return found
         finally:
             self.at_rest.set()
 
     def _sum_up(self) -> None:
         """Once a pass: a debate is put to somebody after one, and the hub is asked for the list no oftener."""
-        passes = self.followups.passes
-        if passes == self._summed:
+        if not self._debates() or (passes := self.followups.passes) == self._summed:
+            return
+        if self._worker_off():
             return
         if self._summing is None:
             from .debate_summary import Summing
@@ -131,6 +157,12 @@ class ReviewTurns:
         logger.debug("the debates' summary: %s", did)
         if did != "elsewhere":
             self._summed = passes
+
+    def _worker_off(self) -> bool:
+        """Somebody chose that no conversation worker runs here: that no model speaks for this participant by itself."""
+        from .. import worker
+        store = worker.Store(self.profile.dir)
+        return store.path.exists() and store.said_off()
 
     def _standing(self) -> list[Any]:
         """The cases of the last pass. A goal is read again only for a finding that is new here."""
