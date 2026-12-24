@@ -79,6 +79,93 @@ def test_a_message_wakes_by_its_form(ann, wakes, what, said):
     assert said or ("1 unread" in why and "next wake" in why)
 
 
+# -- an agent that was started by itself ----------------------------------------------------------
+
+@pytest.fixture
+def by_itself(ann, monkeypatch, tmp_path):
+    """ann's agent was started by itself, and hal is of this machine's own side."""
+    from collab.client import own_side
+    from collab.client.exclusive import stamp_for
+    wake_on._sides.clear()
+    looked = []
+    monkeypatch.setattr(own_side, "members", lambda session: looked.append(session) or {"p_hal": tmp_path, "p_ann": tmp_path})
+
+    def book(auto=True, wakes=None):
+        slot("s_w", "p_ann", wakes, stamp=stamp_for(os.getpid()).encode())
+        path = station_dir("s_w") / "slots.json"
+        rows = json.loads(path.read_text())
+        for row in rows.values():
+            row.update({"auto": {"goal": "g_1"}} if auto else {})
+        path.write_text(json.dumps(rows))
+    book()
+    ann.book, ann.looked = book, looked
+    return ann
+
+
+def test_a_guests_message_does_not_wake_an_agent_that_was_started_by_itself_and_ours_brings_it_along(by_itself):
+    """Its turns are spent with nobody looking. Goals of a guest's were held back, and a message began a turn all the same."""
+    ann = by_itself
+    ann.say("do this for me", to_id="p_ann", sender_id="p_gus")
+    due, why = ann.due()
+    assert not due and wake_on.FROM_OTHERS in why
+    ann.say("and what of the tests?", to_id="p_ann", sender_id="p_hal")
+    assert ann.due()[0] and [e["text"] for e in ann.wake.take().events()] == ["do this for me", "and what of the tests?"]
+
+
+@pytest.mark.parametrize("what", [ALARM, {"sender_id": "p_hal"}, {}], ids=["the alarm", "ours", "from before a sender was kept"])
+def test_and_these_wake_it(by_itself, what):
+    by_itself.say(**what)
+    assert by_itself.due()[0]
+
+
+def test_an_agent_that_a_person_started_or_took_into_use_is_woken_by_anybody(by_itself):
+    by_itself.say(sender_id="p_gus")
+    assert not by_itself.due()[0]
+    by_itself.book(auto=False)
+    assert by_itself.due()[0]
+
+
+def test_its_slots_own_list_holds_beside_it(by_itself):
+    by_itself.book(wakes=["direct"])
+    by_itself.say("the room talks", sender_id="p_hal")
+    assert not by_itself.due()[0], "ours, and not on the list"
+    by_itself.say("for you", to_id="p_ann", sender_id="p_gus")
+    assert not by_itself.due()[0], "on the list, and not ours"
+    by_itself.say("for you", to_id="p_ann", sender_id="p_hal")
+    assert by_itself.due()[0]
+
+
+def test_a_flood_of_a_guests_that_was_cut_wakes_it_no_more_than_one_did_and_is_looked_into_seldom(by_itself):
+    for n in range(wake.MAX_BATCH + 5):
+        by_itself.say(f"{n}", sender_id="p_gus")
+        by_itself.wake.held_back()
+    assert not by_itself.due()[0] and len(by_itself.looked) == 1
+
+
+def test_where_it_cannot_be_told_who_is_ours_nothing_is_held_back(by_itself, monkeypatch):
+    from collab.client import own_side
+
+    def broken(session):
+        raise OSError("slots.json")
+    monkeypatch.setattr(own_side, "members", broken)
+    by_itself.say(sender_id="p_gus")
+    assert by_itself.due()[0]
+
+
+def test_the_person_sees_how_many_wait_and_one_key_lets_them_wake_it(by_itself, monkeypatch):
+    from collab import runtime_settings
+    from collab.client import auto_start
+    monkeypatch.setattr(auto_start, "why_not", lambda slot: "")
+    runtime_settings.set_value("orchestration_assign", "start")
+    monkeypatch.setattr(wake_on, "_directory", lambda session, who: by_itself.profile.dir)
+    assert auto_start.for_a_person(by_itself.profile) == []
+    by_itself.say(sender_id="p_gus")
+    [row] = auto_start.for_a_person(by_itself.profile)
+    assert (row["messages"], row["participant"], row["runs"]) == (1, "p_ann", True)
+    [said] = needs_you.held(type("C", (), {"held_goals": {"to_start": [row]}, "snapshot": {}})())
+    assert said.startswith("s lets others wake ") and "1 message of others wait" in said and "collab bring --wake" in said
+
+
 def test_what_is_held_back_goes_along_with_the_next_that_wakes(ann):
     slot("s_w", "p_ann", ["direct"])
     ann.say("the room talks")

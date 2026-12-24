@@ -211,6 +211,10 @@ def held(ctx: Context) -> list[str]:
             out.append((f"s {does}: " if n == 0 else f"{name}: ")
                        + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal} · "
                          f"collab bring --wake {name}")
+        elif isinstance(row, dict) and type(row.get("messages")) is int:
+            name = " ".join(scrub(str(row.get("name") or "")).split())[:40]
+            out.append((f"s lets others wake {name}, which is yours to end then: " if n == 0 else f"{name}: ")
+                       + f"{_plural(row['messages'], 'message')} of others wait for its next wake, since it was started by itself · collab bring --wake {name}")
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

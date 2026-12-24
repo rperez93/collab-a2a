@@ -240,7 +240,8 @@ def _theirs(data: dict[str, Any]) -> list[list[Any]]:
 
 def for_a_person(profile: Any) -> list[dict[str, Any]]:
     """For NEEDS YOU: the goals of another side that wait for an agent of ANY slot of this machine to be started,
-    `{"goal_id", "revision", "by", "participant", "name", "runs"}`, `runs` where one that was started by itself is there. The dashboard a person has open is seldom that of the agent
+    `{"goal_id", "revision", "by", "participant", "name", "runs"}`, `runs` where one that was started by itself is there; and of such a one how many messages of others wait,
+    `{"messages", "participant", "name", "runs"}`. The dashboard a person has open is seldom that of the agent
     that has gone. Blocking, and raises nothing: a figure, by which nothing is let in."""
     from ..runtime_settings import get
     from .goal_delivery import Deliveries
@@ -261,9 +262,19 @@ def for_a_person(profile: Any) -> list[dict[str, Any]]:
             out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "by": goal["issuer"], "participant": who,
                      "name": str(row.get("name") or slot), "runs": SlotBook.alive(row)} for goal in (Deliveries(where).unbound() if theirs else [])
                     if [goal["goal_id"], goal["revision"]] in theirs]
+            if where and started(row) and (unread := _held_messages(where, session_id)):
+                out.append({"messages": unread, "participant": who, "name": str(row.get("name") or slot), "runs": True})
     except Exception:                                         # noqa: BLE001
         pass
     return out
+
+
+def _held_messages(where: Path, session_id: str) -> int:
+    """How many messages wait because this agent was started by itself and they are not of our side (`wake_on.side`)."""
+    from ..wake import Waker
+    from .wake_on import FROM_OTHERS
+    waker = Waker(where, session_id)
+    return waker.waiting() if FROM_OTHERS in waker.held_back() else 0
 
 
 def for_the_setter(profile: Any) -> str:

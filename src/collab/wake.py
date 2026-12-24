@@ -1459,6 +1459,8 @@ class Waker:
                             if env.body.get("event") == "remote-outcome" else {})}}
                if env.kind == "system" else {}),
             "from": env.sender,
+            # A name can be somebody else's tomorrow. For whose message it is, where that is asked (`held_back`).
+            **({"by": env.sender_id} if isinstance(getattr(env, "sender_id", None), str) and env.sender_id else {}),
             # W1: a message addressed to this participant, not the room. A
             # failing worker lets go of these at once (`direct_pending`).
             **({"direct": True} if (getattr(env, "to_id", None) or getattr(env, "to", None)) else {}),
@@ -2546,19 +2548,23 @@ class Waker:
         return self._state["woke_from"] > at
 
     def held_back(self) -> str:
-        """Why the messages waiting do not wake this agent, "" where they do: its slot's `wake_on` names none of them, and
-        nothing has woken it since the oldest came. Read-only."""
+        """Why the messages waiting do not wake this agent, "" where they do: its slot's `wake_on` names none of them, or it was
+        started by itself and they are of another side; and nothing has woken it since the oldest came. Read-only."""
         from .client import wake_on
-        rule = wake_on.rule(self.root, self.session_id)
-        if rule is None:
+        rule, side = wake_on.rule(self.root, self.session_id), wake_on.side(self.root, self.session_id)
+        if rule is None and side is None:
             return ""
         try:
             with self.pending.open(encoding="utf-8") as fh:
                 lines = [line for line in fh if line.strip()]
         except OSError:
             return ""
-        if not lines or any(not rule.holds(wake_on.message(line, rule.name)) for line in lines) or self.came_through(self.oldest_pending_at()):
+        others = [line for line in lines if side is not None and wake_on.of_others(line, side)]
+        if not lines or self.came_through(self.oldest_pending_at()) or any(
+                line not in others and (rule is None or not rule.holds(wake_on.message(line, rule.name))) for line in lines):
             return ""
+        if others:
+            return f"{len(lines)} unread, {len(others)} of them {wake_on.FROM_OTHERS}: they come with the next wake"
         return f"{len(lines)} unread, and none that this slot's wake_on ({rule.said()}) wakes for: they come with the next wake"
 
     @property

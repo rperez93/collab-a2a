@@ -188,7 +188,8 @@ the session may still set a goal for the agent, or change the words of yours. Su
 itself: whoever set it is told why, and it waits for you under NEEDS YOU on every dashboard of this machine. `s` starts the agent for it there, or gives
 it to the one that runs, and so does `collab bring --wake NAME`; from then on that agent is yours to end. In a session with a single orchestrator only the
 orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
-for launches. **Messages are not held back**: whoever writes to the agent while it runs is read by it, and that takes turns too.
+for launches. Messages of others do not wake an agent that was started by itself either: they wait for its next wake, which one of your own side's goals or messages
+brings, and NEEDS YOU counts them. Who sent a message is what the hub says; whoever hosts the session could lie about it.
 
 **How to stop it.** `collab config orchestration_assign running` (or taking back either of the other words) stops new starts. An agent that is running then
 is not ended by that: it ends as below, or when you close its window.
