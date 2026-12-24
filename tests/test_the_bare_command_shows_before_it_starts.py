@@ -241,24 +241,85 @@ def test_enter_joins_once_and_never_hosts_even_before_the_new_listener_is_up(arr
     assert arriving.started == []                 # the team was already running
 
 
-@pytest.mark.parametrize("kept_local, ngrok, keys, says", [
-    (True, True, [""], "--no-tunnel"), (True, True, ["t", ""], "--tunnel"), (False, True, [""], "--tunnel"), (False, True, ["t", ""], "--no-tunnel"),
-    (False, False, [""], "")])
-def test_what_was_on_the_screen_at_enter_is_what_the_host_is_told(arriving, monkeypatch, tmp_path, kept_local, ngrok, keys, says):
-    """`collab host` keeps a session local that was kept local, so the key that makes it public has to be said on. And where
-    there is no ngrok, nobody chose anything: written down as «keep it local», it held after ngrok was there."""
+@pytest.fixture
+def hosting(arriving, monkeypatch, tmp_path):
+    """The same terminal, where nothing is running and Enter would host: `press(keys)` gives (the flag, the session named)."""
     from collab.client import workspace
-    from collab.server.session import create_session, update_fields
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
     monkeypatch.delenv("COLLAB_NO_TUNNEL", raising=False)
     monkeypatch.setattr(workspace, "find", lambda cwd: [])
-    monkeypatch.setattr(launch_cli, "public_line", lambda no_tunnel, **kw: "" if no_tunnel or not ngrok else "tunnel")
+    arriving.ngrok = True
+    monkeypatch.setattr(launch_cli, "public_line", lambda no_tunnel, **kw: "" if no_tunnel or not arriving.ngrok else "tunnel")
+
+    def press(*keys):
+        left = iter(keys)
+        launch_cli.run_bare(lambda: None, prompt=lambda text: next(left), out=arriving.said.append)
+        [args] = arriving.hosted
+        return "--no-tunnel" if args.no_tunnel else "--tunnel" if args.tunnel is not None else "", args.resume
+    arriving.press = press
+    return arriving
+
+
+@pytest.mark.parametrize("kept_local, ngrok, keys, says", [
+    (True, True, [""], ""), (True, True, ["t", ""], "--tunnel"), (True, True, ["t", "t", ""], "--no-tunnel"),
+    (False, True, [""], ""), (False, True, ["t", ""], "--no-tunnel"),
+    (False, False, [""], ""), (False, False, ["t", ""], ""), (True, False, ["t", ""], "")])
+def test_the_host_is_told_what_the_key_chose_and_nothing_where_it_was_not_pressed(hosting, kept_local, ngrok, keys, says):
+    """`collab host` keeps a session as it was kept, and `--tunnel` for whatever the screen showed took that from it. Where
+    there is no ngrok, nobody chose anything: written down as «keep it local», it held after ngrok was there."""
+    from collab.server.session import create_session, update_fields
     cfg = create_session("me", 9000)
     update_fields(cfg.dir, no_tunnel=kept_local)
-    left = iter(keys)
-    launch_cli.run_bare(lambda: None, prompt=lambda text: next(left), out=arriving.said.append)
-    [args] = arriving.hosted
-    assert ("--no-tunnel" if args.no_tunnel else "--tunnel" if args.tunnel is not None else "") == says
+    hosting.ngrok = ngrok
+    # Said of the session that was on the screen, or of none.
+    assert hosting.press(*keys) == (says, cfg.session_id if says else None)
+
+
+def _drawn(world):
+    return world.said[0]
+
+
+def test_a_guests_terminal_shows_the_session_that_enter_would_bring_back(hosting):
+    """Its own session is over there; `collab host` brings back the one this folder hosted. The plan named the guest's and a
+    tunnel, and Enter published a session that was kept local."""
+    from collab.server.session import create_session, update_fields
+    cfg = create_session("me", 9000)
+    update_fields(cfg.dir, no_tunnel=True)
+    hosting.current = SimpleNamespace(session_id="s_guest", participant_id="p", name="me", home=str(cfg.home), is_host=False)
+    assert hosting.press("") == ("", None)
+    assert cfg.session_id in _drawn(hosting) and "s_guest" not in _drawn(hosting)
+    assert "none – this session stays on this machine" in _drawn(hosting)
+
+
+def test_the_host_of_one_session_is_shown_the_newer_one_that_enter_would_bring_back(hosting):
+    """This terminal's profile hosts a public session, and the folder's newest record is of another, kept local."""
+    import os
+    from collab.server.session import create_session, update_fields
+    public, local = create_session("me", 9000), create_session("me", 9001)
+    update_fields(local.dir, no_tunnel=True)
+    os.utime(public.dir / "hub.json", (1, 1))
+    hosting.current = SimpleNamespace(session_id=public.session_id, participant_id="p", name="me", home=str(public.home), is_host=True)
+    assert hosting.press("") == ("", None)
+    assert local.session_id in _drawn(hosting) and "none – this session stays on this machine" in _drawn(hosting)
+
+
+@pytest.mark.parametrize("ngrok, keys, says", [(True, [""], ""), (True, ["t", ""], "--tunnel"), (True, ["t", "t", ""], "--no-tunnel"),
+                                               (False, [""], ""), (False, ["t", ""], "--no-tunnel")])
+def test_a_record_that_does_not_say_is_shown_as_one_and_answered_by_the_key_alone(hosting, ngrok, keys, says):
+    """From before 2.2.0. It was drawn as public, and Enter answered by accident the question that `collab host` asks."""
+    import json
+    from collab.server.session import create_session
+    cfg = create_session("me", 9000)
+    record = json.loads((cfg.dir / "hub.json").read_text())
+    del record["no_tunnel"]
+    (cfg.dir / "hub.json").write_text(json.dumps(record))
+    hosting.ngrok = ngrok
+    assert hosting.press(*keys)[0] == says
+    assert "not on record" in _drawn(hosting) and ("[t] tunnel" if ngrok else "[t] keep it local") in _drawn(hosting)
+    assert "makes the session reachable" not in _drawn(hosting)
+    if says:
+        assert "not on record" not in hosting.said[-1]
+
 
 
 def test_a_session_that_ended_while_the_plan_was_on_screen_is_not_replaced_by_a_new_one(arriving, monkeypatch):
