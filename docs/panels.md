@@ -1,7 +1,11 @@
 # Panels, scenes and layouts of your own
 
+<!-- NOT TRUE YET: only with the commands `panel`, `layout` and `scene` in cli.py and the setting `dashboard_scene`, which takes this line away. -->
+
 The dashboard's panels are Collab's. Beside them it shows panels that are **scripts of yours**: files in one
-folder, written by you or by your agent. This page is for whoever writes one.
+folder, written by you or by your agent. **Such a script is a program of yours, with your membership of the session**:
+it can do on this machine what you can, and a `collab send` in it speaks as your participant. Read one that you did
+not write before you place it. This page is for whoever writes one.
 
 ```bash
 collab panel new burn        # writes a working example, ~/.config/collab/panels/burn.py
@@ -21,9 +25,8 @@ runs the focused one again. In a layout its name is `my:burn`.
   call it.
 - **A file that others may write to is refused**, and so is a link that leads out of the folder. The panel says
   what to do: `chmod go-w …`.
-- **It runs as you, and that is no sandbox.** It gets no token and none of the variables that name your agent, but
-  it can read and do what you can. `COLLAB_HOME` is set, so `collab … --json` works in it; `collab send` in it
-  would speak as your participant. Read a script that you did not write.
+- **There is no sandbox.** It is given no token and none of the variables that name your agent, but it can read the
+  files where they are. `COLLAB_HOME` is set, so that `collab … --json` works in it, and with that every other command.
 - **What it prints is shown and nothing else.** It is never typed into an agent's pane and never made an operation.
 
 ## What a script is given
@@ -75,7 +78,8 @@ Or JSON, which is what `collab.panels` prints:
 | At once | one script runs at a time; at most 6 panels of your own on screen |
 | After three failures in a row | the wait doubles, up to 5 minutes |
 
-The screen waits for none of them. A run that fails, or is cut, says so in the panel's heading and leaves the last
+These figures were chosen, and are held by tests against scripts that flood, hang, spin and never read. The screen waits
+for none of them. A run that fails, or is cut, says so in the panel's heading and leaves the last
 good output under it. Closing the dashboard ends the run in hand. Two things are **not** bounded: the memory a
 script takes, and a child of its own that begins a session of its own (`setsid`), which is not ended with it.
 
@@ -86,7 +90,7 @@ agent can turn «put the agents on the left, tasks in the right two thirds, the 
 
 ```bash
 collab layout show
-collab layout "move team left tasks 33%; move conversation below all 30%; hide scene"
+collab layout "hide scene; move team left tasks 33%; move conversation below all 30%"
 collab layout undo
 ```
 

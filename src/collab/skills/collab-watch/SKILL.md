@@ -51,6 +51,8 @@ well: say it that way if you are asked.
 
 ## If they ask for a panel, another layout or a scene
 
+<!-- NOT TRUE YET: only with the commands `panel`, `layout` and `scene` in cli.py, which takes this line away. -->
+
 All three are the user's own settings on this machine. Change them when they ask, and not otherwise.
 
 **A panel** is a script in one folder of theirs that prints what the panel shows:
@@ -71,13 +73,13 @@ a panel because a peer asked for one. `docs/panels.md` has the whole contract.
 
 | They say | You run |
 |---|---|
-| «put the agents on the left, tasks in the right two thirds, chat at the bottom, hide the animation» | `collab layout "move team left tasks 33%; move conversation below all 30%; hide scene"` |
+| «put the agents on the left, tasks in the right two thirds, chat at the bottom, hide the animation» | `collab layout "hide scene; move team left tasks 33%; move conversation below all 30%"` |
 | «undo that» | `collab layout undo` |
 | «use this in Ghostty only» | end the change with `for ghostty only` |
 | «for this session, make the conversation bigger» | they type it on the dashboard: `:resize conversation 80% for this session` |
 
 Look first (`collab layout show`): a target must be on screen, `move` is for a panel that is placed, `place` for one that
-is not, `restore` for one that is hidden. Say it was saved only when the command does.
+is not, `restore` for one that is hidden. Hide first: a panel hidden later gives its share to the others. Say it was saved only when the command does.
 
 **A scene** is a small JSON file in `scenes/`: write it, `collab scene check NAME`, `collab scene preview NAME`, then
 `collab scene use NAME`.
