@@ -22,6 +22,10 @@ When the target changes (a new pane, a new process in the same pane, another
 Codex thread) the generation goes up: a goal addressed to the old generation
 is refused, never delivered to the replacement.
 
+WHAT EACH KIND OF THREAD IS, how it is pinned and what says that it was replaced, its
+adapter knows (`client/adapters`). Here is what belongs to no CLI: the file, the
+handle and its generations, which wake command is ours, and arming it again.
+
 SUPPORTED: `tmux-pane` (any agent in a pane, pinned by process and command)
 and `codex-thread`. Everything else — Claude's or Antigravity's own session
 addressing, a `listen` stream, an unknown adapter — answers `unsupported`
@@ -47,13 +51,10 @@ import zlib
 from pathlib import Path
 from typing import Any, Iterator
 
-SUPPORTED = ("tmux-pane", "codex-thread")
+from . import adapters
+from .adapters import SUPPORTED, Unsupported
 
 _lock = threading.Lock()
-
-
-class Unsupported(RuntimeError):
-    """This agent's thread cannot be bound: said to the person as is."""
 
 
 def _path(profile: Any) -> Path:
@@ -247,26 +248,12 @@ def decode(command: Any) -> dict[str, Any]:
             or not ours(command):
         raise Unsupported("no session adapter is armed for this agent: `collab wake set --agent "
                           "tmux` (or codex) binds it")
-    adapter, target = command[4], command[6]
-    if adapter == "tmux" and len(command) == 11 and target and command[7] == "--expect-pid" \
-            and str(command[8]).isdigit() and command[9] == "--expect-command" and command[10]:
-        return {"adapter": "tmux-pane", "pane": target, "pid": int(command[8]),
-                "command": command[10]}
-    if adapter == "codex" and len(command) == 7 and target:
-        return {"adapter": "codex-thread", "thread": target}
-    if adapter == "listen":
-        raise Unsupported("an agent that follows by `collab listen` has no thread a goal can be "
-                          "typed into; arm a tmux or codex wake to bind it")
-    raise Unsupported(f"goals cannot be bound to a {adapter} thread yet: only tmux panes and "
-                      "Codex threads are, until the real CLIs have been measured (X0.3)")
+    return adapters.read(command[4], command[5:])
 
 
 def _pins(target: dict[str, Any]) -> dict[str, Any]:
     """What proves later that the target is still the same one."""
-    if target["adapter"] == "tmux-pane":
-        from .exclusive import stamp_for
-        return {**target, "stamp": stamp_for(target["pid"]).encode()}
-    return dict(target)
+    return adapters.of(target).pins(target)
 
 
 def load(profile: Any) -> dict[str, Any] | None:
@@ -329,7 +316,7 @@ def bind(profile: Any, command: Any) -> dict[str, Any]:
         current = load(profile)
         if current is not None and _same(current["target"], target):
             return current
-        if target["adapter"] == "tmux-pane" and not _alive(target):
+        if exited := adapters.of(target).exited(target):
             # A WAKE ARMED ON A DEAD PROCESS IS NOT A NEW THREAD (review B).
             # The Stamp of a pid that has exited reads differently from the
             # one recorded while it ran, so this used to mint generation 2
@@ -338,8 +325,7 @@ def bind(profile: Any, command: Any) -> dict[str, Any]:
             # the wake is armed on a live process (`rearm_if_replaced`).
             if current is not None:
                 return current
-            raise Unsupported("the armed pane's agent has exited: `collab start` from the new "
-                              "agent in that pane, or `collab wake set --agent tmux`, binds it")
+            raise Unsupported(exited)
         data = {"handle": current["handle"] if current else "th_" + secrets.token_hex(12),
                 "generation": (current["generation"] + 1) if current else 1,
                 "target": target, "bound_at": time.time()}
@@ -348,8 +334,7 @@ def bind(profile: Any, command: Any) -> dict[str, Any]:
 
 
 def _alive(target: dict[str, Any]) -> bool:
-    from .exclusive import decode as stamp_decode
-    return stamp_decode(target.get("stamp") or "").alive()
+    return adapters.generic.alive(target)
 
 
 #: The agent CLIs a wake may be RE-ARMED on without a person saying so.
@@ -609,10 +594,8 @@ def revalidate(profile: Any, handle: str, generation: int) -> tuple[str, str]:
         return "stale_target", f"the wake that addressed the thread is gone ({exc})"
     if any(armed.get(k) != target.get(k) for k in ("adapter", "pane", "pid", "command", "thread")):
         return "stale_target", "the wake now addresses another thread"
-    if target["adapter"] == "tmux-pane":
-        from .exclusive import decode as stamp_decode
-        if not stamp_decode(target.get("stamp") or "").alive():
-            return "stale_target", "the bound pane's agent is not the process that was bound"
+    if replaced := adapters.of(target).replaced(target):
+        return "stale_target", replaced
     return "ok", ""
 
 
