@@ -92,4 +92,4 @@ def test_the_timeline_says_whose_word_it_was(client, world):  # noqa: F811
     _post(client, world["ann"]["token"], op)
     _expire(client, 600)
     row, = [r for r in memory.timeline(world["store"], world["zed"]["id"], after=0, limit=200)["rows"] if r["kind"] == "launch.status"]
-    assert (row["actor_id"], row["subject"]) == ("collab", op["op_id"])
+    assert (row["actor"], row["subject"]) == ("collab", op["op_id"])
