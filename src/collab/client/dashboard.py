@@ -16,7 +16,8 @@ zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
 the station; ``p`` names the pause command; ``m`` writes; ``?`` asks the
 session's record (client/ask_record.py), whose rows then take the body until
-Esc; ``q`` quits.
+Esc; ``r`` runs the focused panel again if it is a script of one's own
+(client/script_panels.py); ``q`` quits.
 """
 from __future__ import annotations
 
@@ -89,6 +90,8 @@ class State:
         #: A layout applied but not (yet) saved: a session-only change, or
         #: the moment between redraw and write. Drawn in place of the stored one.
         self.override: layout.LayoutRecord | None = None
+        #: Panels that are scripts of the person's own, once one was placed (`script_panels.Runner`).
+        self.scripts: Any = None
         #: A `c` lookup is running on its own thread.
         self.going = False
         #: The station's own status, read OFF the UI thread every
@@ -539,6 +542,19 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         asked=dash.asked, asked_up=dash.asked_up)
 
 
+def _own_panels(tui, placements: Any) -> Any:
+    """The runner of the person's own panels, told which are on screen now; None where none ever was."""
+    from .script_panels import MAX_INPUT, PREFIX, Runner
+    dash = tui.dash
+    shown = {p.panel: (p.width - 2, p.height - 1) for p in placements if p.panel.startswith(PREFIX) and p.width > 2 and p.height > 1}
+    if dash.scripts is None and shown:
+        from .dashboard_json import of_viewer
+        dash.scripts = Runner(tui.model.profile, lambda: of_viewer(tui, limit=MAX_INPUT))
+    if dash.scripts is not None:
+        dash.scripts.show(shown)
+    return dash.scripts
+
+
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
     """The whole dashboard as (y, x, text, tone) cells. Pure apart from the context.
 
@@ -590,15 +606,26 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         placements = (layout.Placement(dash.focus, 0, 0, width, body_h),)
     else:
         placements = layout.arrange(current, width, body_h).placements
+    own = _own_panels(tui, placements) if dash.scripts is not None or any(":" in p.panel for p in placements) else None
     for place in placements:
         if place.height <= 0 or place.width <= 1:
             continue
         name = place.panel
-        heading = tasks_panel.title(ctx) if name == "tasks" else panels.TITLES.get(name, name.upper())
+        mine = own is not None and ":" in name
+        heading = (own.heading(name) if mine else
+                   tasks_panel.title(ctx) if name == "tasks" else panels.TITLES.get(name, name.upper()))
         marker = "▶ " if name == dash.focus or dash.asked is not None else "─ "
         rule = clip(marker + heading + " ", place.width - 1)
         rule += "─" * max(place.width - 1 - len(rule), 0)
         cells.append((body_top + place.y, place.x, rule, "accent" if name == dash.focus else "dim"))
+        if mine:
+            from ..columns import width as columns
+            for row, segments in enumerate(own.lines(name, place.width - 2, place.height - 1)):
+                at = place.x + 1
+                for text, tone in segments:
+                    cells.append((body_top + place.y + 1 + row, at, text, tone))
+                    at += columns(text)
+            continue
         for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1)):
             cells.append((body_top + place.y + 1 + row, place.x + 1, text, tone))
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
@@ -698,7 +725,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
-            _Same(dash.asked), dash.asked_up,
+            _Same(dash.asked), dash.asked_up, dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
 
@@ -709,7 +736,7 @@ def draw(tui, win, height: int, width: int) -> None:
         if y >= height or x >= width:
             continue
         pair = getattr(T, TONES.get(tone, "C_TEXT"))
-        attr = curses.color_pair(pair) | (curses.A_BOLD if tone == "accent" else 0)
+        attr = curses.color_pair(pair) | (curses.A_BOLD if tone in ("accent", "bold") else 0)
         try:
             win.addnstr(y, x, text, max(width - x - (1 if y == height - 1 else 0), 0), attr)
         except curses.error:
@@ -805,6 +832,9 @@ def handle(tui, key: int) -> bool:
         dash.blocked_only = not dash.blocked_only
         if dash.blocked_only and "tasks" in placed:
             dash.focus = "tasks"
+    elif key == ord("r") and ":" in dash.focus:
+        ran = dash.scripts is not None and dash.scripts.again(dash.focus)
+        dash.notice = f"{dash.focus} runs again" if ran else f"{dash.focus} is not on screen"
     elif key == ord("p"):
         dash.notice = "to pause new work for everybody: collab pause \"reason\" · collab unpause lifts it"
     elif key == ord("c"):
