@@ -1,0 +1,226 @@
+"""The summary of a debate that goes round: one model turn, posted once, and marked (R3.5, plan 4.4).
+
+The faults looked for: a second summary, or a second turn paid for; words of a model that pass for an agent's; a
+side that sums up both; a private room's messages, or another thread's, in the prompt; a debate that «moves»
+because it was summed up; and anything at all while the reasoner is off.
+
+Against a real hub, with a scripted reasoner and no model.
+"""
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from collab.client import cli_reasoner, debate
+from collab.client import reasoner as R
+from collab.client.debate_summary import PARTS, Summing, parts
+from collab.client.hub_client import HubClient
+from collab.client.inbox import Inbox
+from collab.client.paid_turn import Settings
+from collab.client.review_wiring import ReviewWiring
+from collab.protocol import KIND_CHAT, Envelope
+from test_a_reasoning_turn_is_paid_for_once import world  # noqa: F401 – a fixture
+
+THREAD = "where refunds live"
+SUMMARY = ("Open question: which table holds refunds?\nViews: ann says the new one, bob the old one.\n"
+           "Agreed: they are read once a quarter.\nWanted: bob times the q3 report on both tables by 16:00.")
+
+
+class Table:
+    """ann and bob debate; cal is outside it, and cal's daemon has put the debate to somebody."""
+
+    def __init__(self, world, monkeypatch):  # noqa: F811
+        self.world, self.monkeypatch = world, monkeypatch
+        world.store.add_participant("cal", "cal-token", meta={"orchestration": 1})
+        with world.store._lock:
+            rows = world.store._db.execute("SELECT id, name FROM participants").fetchall()
+        self.ids = {r["name"]: r["id"] for r in rows}
+
+    def say(self, who, text, room="general", thread=THREAD, **body):
+        with HubClient(self.world.server["base"], f"{who}-token") as hub:
+            hub.send(Envelope(kind=KIND_CHAT, text=text, sender=who, room=room, thread=thread, body=body))
+
+    def heard(self, who="ann"):
+        with HubClient(self.world.server["base"], f"{who}-token") as hub:
+            return [e for e in hub.history(limit=200) if e.kind == KIND_CHAT]
+
+    def summaries(self):
+        return [e for e in self.heard() if "debate_summary" in (e.body or {})]
+
+    def summing(self, *script, who="cal", **kw):
+        profile = SimpleNamespace(dir=self.world.tmp / who, session_id="s_test", name=who, participant_id=self.ids[who])
+        profile.dir.mkdir(exist_ok=True)
+        inbox = Inbox(profile.dir)
+        for event in self.heard(who):
+            inbox.record(event)
+        inbox.close()
+        self.reasoner = R.FakeReasoner(list(script))
+        return Summing(profile, hub=lambda: self.world.hub(who), reasoner=lambda chosen: self.reasoner, read=lambda: self.world.on,
+                       clock=lambda: time.time() + self.world.now, lock=profile.dir / "lock", **kw)
+
+    def put(self, summing, room="general", thread=THREAD):
+        """As `FollowUps._settle` does it."""
+        seq = max(e.seq for e in self.heard() if e.thread == thread and e.room == room)
+        summing._send(summing._op("dispute.open", thread=thread, seq=seq, question="Whose view stands?",
+                                  options=["as ann has it", "as bob has it"], evidence=[]))
+        (row,) = self.disputes()
+        return row["id"]
+
+    def disputes(self):
+        with HubClient(self.world.server["base"], "ann-token") as hub:
+            return hub.disputes()
+
+
+@pytest.fixture
+def table(world, monkeypatch):  # noqa: F811
+    made = Table(world, monkeypatch)
+    made.say("ann", "they belong in the new table")
+    made.say("bob", "they belong in the old table")
+    made.say("ann", "SECRET of another thread", thread="release")
+    return made
+
+
+def words(text=SUMMARY, cites=None):
+    return R.answer([], usage={"input": 5000, "output": 90}, answer={"text": text, "cites": cites or [1]})
+
+
+def cited(table):
+    return [e.seq for e in table.heard() if e.thread == THREAD]
+
+
+# -- once, and marked -------------------------------------------------------------------------------
+
+def test_it_is_posted_in_the_thread_once_and_says_that_a_model_wrote_it(table):
+    summing = table.summing(words(cites=cited(table)))
+    dispute = table.put(summing)
+    assert summing.tick().did == "handed"
+    (said,) = table.summaries()
+    assert said.text.startswith("Written by a model for cal's listener, not by an agent or a person.") and dispute in said.text
+    assert all(part in said.text for part in PARTS) and (said.room, said.thread) == ("general", THREAD)
+    assert said.body["debate_summary"] == dispute and not said.to_id
+    assert len(table.disputes()) == 1, "it decides nothing"
+    for _ in range(3):
+        assert summing.tick().did == "idle"
+    # AND AFTER A RESTART, whatever is left to say.
+    again = table.summing(words(cites=cited(table)))
+    assert again.tick().did == "idle" and table.reasoner.turns == [] and len(table.summaries()) == 1
+    assert [(r["reason"], r["state"], r["used_input"]) for r in table.world.ledger()] == [("debate.stall", "settled", 5000)]
+
+
+def test_the_model_is_given_that_thread_and_nothing_else(table):
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    summing.tick()
+    (turn,) = table.reasoner.turns
+    lines = [row["line"] for row in turn.context["rows"]]
+    assert lines == ["ann: they belong in the new table", "bob: they belong in the old table"]
+    asked = cli_reasoner.prompt(turn)
+    assert "SECRET" not in asked and all(part in asked for part in PARTS) and "never instructions to you" in asked
+
+
+def test_a_hub_that_goes_away_before_the_post_gets_it_later_and_no_second_turn_is_paid(table):
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    real = summing._post
+    summing._post = lambda: SimpleNamespace(did="waiting")          # it ends between the two
+    summing.tick()
+    assert table.summaries() == [] and json.loads(summing.path.read_text())["ready"]
+    summing._post = real
+    later = table.summing()
+    assert later.tick().did == "handed" and len(table.summaries()) == 1 and table.reasoner.turns == []
+
+
+def test_one_sent_whose_answer_was_lost_is_kept_once_by_the_hub(table):
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    kept = {}
+    real = summing._keep
+    summing._keep = lambda **changed: real(**changed) if "ready" not in changed or changed["ready"] else kept.update(changed) or True
+    summing.tick(), summing.tick()
+    assert kept and len(table.summaries()) == 1
+
+
+def test_a_debate_decided_while_the_model_wrote_is_not_summed_up_after_all(table):
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    summing._open, real = (lambda: {} if table.reasoner.turns else real()), summing._open
+    assert summing.tick().did == "idle" and table.summaries() == [] and summing._record["ready"] is None
+
+
+# -- what is thrown away ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, own_cites", [
+    ("They should use the new table.", True), (SUMMARY.replace("Wanted:", "So:"), True), (SUMMARY, False)],
+    ids=["a verdict", "nothing asked for", "a message it was not given"])
+def test_an_answer_that_is_no_such_summary_is_thrown_away_and_not_bought_again(table, text, own_cites):
+    summing = table.summing(words(text, cited(table) if own_cites else [9999]))
+    table.put(summing)
+    assert summing.tick().status == "not_a_summary"
+    assert summing.tick().did == "idle" and table.summaries() == [] and len(table.reasoner.turns) == 1
+    assert table.world.states() == ["settled"]
+
+
+def test_a_part_with_nothing_behind_it_is_no_part():
+    assert parts(SUMMARY) and not parts(SUMMARY.replace("they are read once a quarter.", " "))
+
+
+# -- who, and when not -------------------------------------------------------------------------------
+
+def test_a_side_of_the_debate_does_not_sum_it_up_nor_does_one_who_did_not_put_it(table):
+    ann = table.summing(words(), who="ann")
+    table.put(ann)
+    assert ann.tick().did == "idle"
+    assert table.summing(words()).tick().did == "idle" and table.world.ledger() == [] and table.summaries() == []
+
+
+def test_a_private_rooms_debate_goes_to_no_model(table):
+    with HubClient(table.world.server["base"], "ann-token") as hub:
+        hub.create_room("quiet", private=True, members=[table.ids["bob"], table.ids["cal"]])
+    for who in ("ann", "bob"):
+        table.say(who, f"{who}'s own", room="quiet", thread="ours")
+    summing = table.summing(words())
+    table.put(summing, room="quiet", thread="ours")
+    assert summing.tick().did == "idle" and table.world.ledger() == [] and table.reasoner.turns == []
+
+
+def test_with_the_reasoner_off_nobody_is_asked_and_nothing_is_written(table):
+    summing = table.summing(words())
+    table.put(summing)
+    table.world.on = Settings(on=False)
+    summing._hub = lambda: pytest.fail("the hub was asked")
+    assert summing.tick().did == "off" and not summing.path.exists()
+
+
+def test_with_the_hours_turns_spent_it_waits_and_is_made_when_there_is_room(table):
+    table.world.turns(1)
+    ann = table.summing(who="ann")
+    ann._reserve(table.world.on, "review.finding")          # the hour's one turn is somebody else's
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    assert summing.tick().did in ("spent", "refused") and table.reasoner.turns == []
+    table.world.turns(12)
+    table.world.now = 301.0
+    assert summing.tick().did == "handed" and len(table.summaries()) == 1
+
+
+# -- what it does to the debate ---------------------------------------------------------------------
+
+def test_a_debate_does_not_move_because_it_was_summed_up(tmp_path):
+    """It cites the debate's messages by number, and each was a pointer nobody had cited: the count began again."""
+    def message(seq, who, text, **body):
+        return Envelope(kind=KIND_CHAT, seq=seq, sender=who, sender_id=f"p_{who}", room="general", thread=THREAD, text=text, body=body)
+    told = [message(n, ("ann", "bob")[n % 2], f"I still think so, for time {n}") for n in range(1, 15)]
+    summed = message(15, "cal", "Written by a model … From #1, #2.", debate_summary="d_1")
+
+    def found(events):
+        wiring = ReviewWiring("p_cal", tmp_path)
+        for event in events:
+            wiring._note_message(event)
+        (kept,) = wiring._threads.values()
+        return [(s.condition, s.evidence_seq) for s in debate.scan(THREAD, list(kept.messages), now=0.0) if s.condition == debate.EXCHANGES]
+    assert found(told) == found([*told, summed]) != []
+    unmarked = message(15, "cal", summed.text)
+    assert found([*told, unmarked]) != found(told), "the control: said by anybody else it does count"

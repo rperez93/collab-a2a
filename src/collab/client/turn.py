@@ -2,8 +2,8 @@
 
 WHAT IS PUT TO A MODEL: a goal's finding that the follow-up ladder sends to a
 person, and nothing else. The ladder needs no model before that; and a debate is
-in words that a reasoner with no tools cannot read, so it is never judged from
-pointers. The person is told all the same.
+in words, so it is never judged from pointers. Its summary has a turn of its own that
+is given the words (`debate_summary`). The person is told all the same.
 
 WHAT THE TURN HOLDS (`batch`): for each finding the goal, the evidence pointers
 and who could take it – ids and figures. ONE THING IS SOMEBODY'S WORDS, the goal's
@@ -166,13 +166,13 @@ def _promises(goal: Mapping[str, Any]) -> set[tuple[Any, ...]]:
 
 
 def question(asked: str, rows: Sequence[tuple[int, str]], request_id: str, *, prompt: Callable[[Turn], str],
-             input_tokens: int, output_tokens: int, own_tokens: int) -> tuple[Turn | None, tuple[int, ...]]:
-    """The turn for a person's question about the record, and the seqs of the rows it holds: the
-    newest that fit, in their order. (None, ()) where not one does.
+             input_tokens: int, output_tokens: int, own_tokens: int, reason: str = QUESTION) -> tuple[Turn | None, tuple[int, ...]]:
+    """The turn for a person's question about the record, or for the summary of a debate (`reason`), and the
+    seqs of the rows it holds: the newest that fit, in their order. (None, ()) where not one does.
 
     `rows`: (seq, its line) as `collab ask` prints them, which is what the asker may read."""
     def made(chosen: Sequence[tuple[int, str]]) -> Turn:
-        return Turn(request_id, QUESTION, max((seq for seq, _ in chosen), default=0), {
+        return Turn(request_id, reason, max((seq for seq, _ in chosen), default=0), {
             "question": whole(scrub(asked)[:QUESTION_MAX]), "rows": [{"seq": seq, "line": whole(scrub(line))} for seq, line in chosen]},
             frozenset(), output_tokens=output_tokens)
     chosen: list[tuple[int, str]] = []

@@ -5,6 +5,7 @@
 * THE CASES. Of a goal that the follow-up ladder has put to a person (`FollowUps.with_a_person`), and only
   where `turn.worth_a_turn` agrees: the goal as the hub has it now, who could take it, its holder's tasks.
   All of those that stand are offered after each pass, since what a pass no longer raises is over.
+* THE SUMMARY of a debate that this daemon has put to somebody (`debate_summary`), looked for once a pass.
 * A THREAD, one step at a time: a turn may take its whole deadline.
 * A PLACE FOR WHAT IT SAYS to this machine's person: NEEDS YOU, and the log.
 
@@ -50,6 +51,9 @@ class ReviewTurns:
                  make: Callable[..., Any] | None = None) -> None:
         self.profile, self.followups, self._hub, self._make = profile, followups, hub, make
         self._runner: Any = None
+        #: The debates' summaries, and the pass after which one was last looked for.
+        self._summing: Any = None
+        self._summed = 0
         self._cases: dict[tuple, Any] = {}
         self._offered = 0
         self._said: deque = deque(maxlen=4)
@@ -78,8 +82,9 @@ class ReviewTurns:
     def stop(self) -> None:
         """No new step, and an end to the turn that runs. From any thread."""
         self._stopping.set()
-        if (runner := self._runner) is not None:
-            runner.stop()
+        for one in (self._runner, self._summing):
+            if one is not None:
+                one.stop()
 
     def _say(self, text: str) -> None:
         self._said.append((time.time(), text))
@@ -103,12 +108,29 @@ class ReviewTurns:
                 self._runner.offer(self._standing())
                 self._offered = passes
             found = self._runner.tick()
+            if on and found.did not in ("asked", "waiting", "busy"):
+                self._sum_up()                              # ONE TURN A STEP, and a goal's before a debate's
             if not on and found.did == "off":
                 # GIVEN BACK, and over: nothing of it is kept until it is switched on.
-                self._runner, self._left_over, self._cases = None, False, {}
+                self._runner, self._summing, self._left_over, self._cases = None, None, False, {}
             return found
         finally:
             self.at_rest.set()
+
+    def _sum_up(self) -> None:
+        """Once a pass: a debate is put to somebody after one, and the hub is asked for the list no oftener."""
+        passes = self.followups.passes
+        if passes == self._summed:
+            return
+        if self._summing is None:
+            from .debate_summary import Summing
+            self._summing = Summing(self.profile, hub=self._hub)
+        if self._stopping.is_set():
+            return
+        did = self._summing.tick().did
+        logger.debug("the debates' summary: %s", did)
+        if did != "elsewhere":
+            self._summed = passes
 
     def _standing(self) -> list[Any]:
         """The cases of the last pass. A goal is read again only for a finding that is new here."""
