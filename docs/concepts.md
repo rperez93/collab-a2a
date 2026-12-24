@@ -671,8 +671,12 @@ change holds at once.
 messages meanwhile. `collab wake show` says how much waits and why. A goal that has waited 15 minutes so is said in NEEDS YOU
 on every dashboard of this machine.
 
+One limit: of more than 40 messages that wait, the oldest are cut from the wake (`collab recv` still has them). That one of
+those was addressed to the agent is remembered, that one named it with `@` is not.
+
 **A list narrows what wakes a slot for new work; it never keeps from it that its work has ended**: a goal cancelled, given
-to somebody else or split always wakes. So do the hub's security alarm, a remote request and its outcome, a private request
+to somebody else or split always wakes. And it narrows the five kinds it names;
+whatever is in none of them wakes as it always did: the hub's security alarm, a remote request and its outcome, a private request
 and its questions, an open task offered to it, a request of its own that was not run, a conversation worker that fails, and
 anything collab does not recognise. The standing
 reminder comes too, by its own setting.
