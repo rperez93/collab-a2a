@@ -1,9 +1,10 @@
-"""NO CONNECTION TO THE HOST HERE: what a member's own listener says when it has had none for a while (H6.5, 4.11).
+"""NO CONNECTION FROM HERE: what a member's own listener says when it has had none to the session for a while (H6.5, 4.11).
 
 THIS IS THE PLAN'S «EXPLICIT PAUSED MODE» (H6.5) under the name it has on a screen. «Paused» is what a person does to
 the work, by policy, and nothing else.
 
-IT SAYS WHAT IT KNOWS, and that is little: its feed is not open. Not that the host is lost: a tunnel may be down, or a
+IT SAYS WHAT IT KNOWS, and that is little: its feed is not open. Not «to the host», which is untrue on the host's own
+computer, where another member may say it; nor that the host is lost: a tunnel may be down, or a
 network of its own. WHERE SOMETHING ANSWERS there that is of no use – another session's hub, a refusal, what cannot be
 read – that is another fact with another remedy, and is said instead (`answered`). The session is not decided anew from
 here either: nobody takes it over because a clock ran out (`server/quorum.py` has what would
@@ -28,12 +29,14 @@ AFTER = 60.0
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused",
     "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
-    these known ones is no answer, and the ordinary sentence stands. The check of several addresses at once says only that
-    none was the session's hub (`NoRoute`), and is therefore «no connection» too."""
+    these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
+    them has kept what did answer (`NoRoute.heard`)."""
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
             return ""
+        if heard := getattr(fault, "heard", ""):
+            return heard if heard in ANSWERS else ""
         name, said = type(fault).__name__, str(fault)
         if name in ("WrongHub", "WrongSession", "StaleHost") or said == WRONG_SESSION:
             return "another_session"
@@ -98,8 +101,8 @@ def short(said: dict[str, Any], now: float) -> str:
     at = _when(said["since"], now)
     if said["how"]:
         return ANSWERS[said["how"]][0] + (f"; connected until {at}" if said["ever"] else f"; not connected since this listener began at {at}")
-    return f"no connection to the host here since {at}" if said["ever"] else \
-        f"no connection to the host here yet, since this listener began at {at}"
+    return f"no connection to the session from here since {at}" if said["ever"] else \
+        f"no connection to the session from here yet, since this listener began at {at}"
 
 
 def lines(said: dict[str, Any], now: float) -> list[str]:
@@ -117,7 +120,7 @@ def lines(said: dict[str, Any], now: float) -> list[str]:
 
 #: What a standby's address answers ANYBODY who asks. Without a time: since when, by this machine's clock, is a
 #: stranger's to know neither of the session nor of the machine.
-TO_ANYBODY = "no connection to the host here now"
+TO_ANYBODY = "no connection to the session from here now"
 
 
 __all__ = ["AFTER", "ANSWERS", "TO_ANYBODY", "answered", "lines", "noted", "seen", "short"]

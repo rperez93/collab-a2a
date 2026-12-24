@@ -412,7 +412,11 @@ async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
 
 
 class NoRoute(RuntimeError):
-    """No address of the session answered the route check as its hub does."""
+    """No address of the session answered the route check as its hub does. `heard`: what did answer (`routes.HEARD`)."""
+
+    def __init__(self, said: str, heard: str = "") -> None:
+        super().__init__(said)
+        self.heard = heard
 
 
 class RouteMoved(RuntimeError):
@@ -1860,7 +1864,7 @@ class Daemon:
             "connected_since": self.connected_since,
             "failures": self.failures,
             "hint": self._hint(),
-            # Since when there has been no connection to the host here (`client/away.py`); None while there is.
+            # Since when there has been no connection to the session from here (`client/away.py`); None while there is.
             "away": self._away(),
             # Evidence for `collab wake status`: whether a wake is armed, what
             # it last did, and what it is waiting for. A feature that fires
@@ -5325,11 +5329,16 @@ class Daemon:
             try:
                 from .. import routes
                 self._host_moved, asked = False, self.profile.url
-                selected = await routes.select(self.profile)
+                heard: list[str] = []
+                listening = routes.HEARD.set(heard)
+                try:
+                    selected = await routes.select(self.profile)
+                finally:
+                    routes.HEARD.reset(listening)
                 if self.profile.url != asked:
                     continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
-                    raise NoRoute("no authenticated session route is reachable")
+                    raise NoRoute("no authenticated session route is reachable", routes.worst(heard))
                 if selected != self.profile.url:
                     self.profile.url = selected
                     self._save_profile()
