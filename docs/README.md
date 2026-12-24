@@ -30,6 +30,7 @@ the reference pages as you need them.
 | [Resources](resources.md) | Process RSS, CPU, IO, pressure warnings and coordinated heavy tests. |
 | [Settings](settings.md) | CLI, interactive editor and reload behavior. |
 | [Compatibility](compatibility.md) | Which released clients work with a newer host, and what one that is not collab's can do. |
+| [A2A: what is kept, and why](a2a-decision.md) | What a client that is not collab's reaches, who uses it, what it costs, and what is removed after 2.5. |
 | [Strong approval](strong-approval.md) | The local passkey pages: enrolling a key and reviewing a request with it. |
 | [Strong approval, the API](strong-approval-api-v1.md) | The contract for approving with Windows Hello or a passkey, and what is live. |
 | [Strong approval for remote requests](remote-strong-adoption.md) | How remote prompts and goals take the same enrolled-key approval, and its state. |
