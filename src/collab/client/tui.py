@@ -3926,6 +3926,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         return curses.wrapper(loop)
     finally:
         _THEME_POLLING[0] = False
+        if tui.dash is not None and tui.dash.scripts is not None:
+            tui.dash.scripts.stop()                         # a script that runs ends with the screen it is for
         if tui.dash is not None:
             _dashboard_closed(model, tui.dash.recap if tui.dash is not None else None)
 

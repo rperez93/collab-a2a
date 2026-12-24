@@ -1,0 +1,515 @@
+"""Dashboard panels that are scripts of the person's own, or of their agent's making.
+
+A SCRIPT IS A FILE IN `panels/` BESIDE config.json, and nowhere else: not in a repository, not in a session's
+folder, never something a participant sent. It runs as the owner. So what is checked is whose file it is and that
+nobody else could have written it (`find`), and it does not run because it is there: only once its panel is placed
+in the layout, or called by its name.
+
+WHAT IT GETS: the session as `collab dashboard --json` says it, on standard input, from what the dashboard holds
+already. No token, and none of the variables that name an agent. THAT IS NO SANDBOX: it runs as you, and can read
+what you can.
+
+WHAT IT GIVES IS SHOWN AND NOTHING ELSE. Plain lines with a few marks, or JSON; every control character is written
+out as its code point, as in a peer's text. Never typed into a pane, never made an operation. It is started in a
+session of its own, with no controlling terminal, so that it cannot write on the screen past that.
+
+THE BOUNDS (`Runner`, `run`), and what each is for:
+
+    SECONDS     a script that hangs
+    MAX_OUTPUT  one that floods, both pipes together; the group is ended by KILL at once
+    MAX_INPUT   one that never reads: written beside the reading, under the same seconds
+    REST        one that spins: never sooner again than ten times what the last run took
+    ONE AT A TIME, on a thread that lives while a panel is on screen; the screen waits for none
+
+A RUN THAT FAILED says so in the panel's heading and leaves the last good output under it. NOT COVERED: a child that
+begins a session of its own is not in the group, and is not ended; and memory has no limit of its own.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import re
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+PREFIX = "my:"
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+SECONDS = 5.0
+MAX_OUTPUT = 64 * 1024
+MAX_INPUT = 256 * 1024
+#: How long the pipes of a script that has ended may stay open: a child of its own that left the group holds them.
+DRAIN = 0.5
+EVERY, EVERY_MIN, EVERY_MAX = 30.0, 5.0, 3600.0
+REST = 10.0
+#: Failures in a row before the wait is doubled, and where that ends.
+PATIENCE, LONGEST = 3, 300.0
+MAX_PLACED = 6
+
+ITEMS, ROWS, COLUMNS, CELL, LINE = 200, 200, 12, 200, 2000
+TONES = ("good", "bad", "warn", "dim", "accent", "bold")
+_MARK = re.compile(r"\[(good|bad|warn|dim|accent|bold|title|/)\]")
+
+#: Text and its tone, side by side on one row.
+Segments = list[tuple[str, str]]
+
+
+class PanelError(ValueError):
+    """Why a script is not run, or its output not drawn, in words for a panel."""
+
+
+def is_script(name: str) -> bool:
+    return isinstance(name, str) and name.startswith(PREFIX) and NAME.fullmatch(name[len(PREFIX):]) is not None
+
+
+def owned(path: Path, what: str) -> os.stat_result:
+    """Its stat, if it is this user's and nobody else may write to it."""
+    found = path.stat()
+    if found.st_uid != os.getuid():
+        raise PanelError(f"{what} is not yours")
+    if found.st_mode & 0o022:
+        raise PanelError(f"others may write to {what}: chmod go-w {path}")
+    return found
+
+
+def folder(kind: str = "panels") -> Path:
+    from ..config import global_config_path
+    return global_config_path().parent / kind
+
+
+def names(kind: str = "panels") -> list[str]:
+    """What could be a panel by its file's name, once each; whether it may run is `find`'s to say."""
+    try:
+        found = {p.name.split(".")[0] for p in folder(kind).iterdir() if not p.name.startswith(".") and not p.name.endswith("~")
+                 and p.is_file()}
+    except OSError:
+        return []
+    return sorted(n for n in found if NAME.fullmatch(n))
+
+
+def find(name: str, kind: str = "panels") -> Path:
+    """The file of that name, checked. Raises PanelError with the reason and, where there is one, the way out."""
+    if NAME.fullmatch(name) is None:
+        raise PanelError("a name is of a-z, 0-9, _ and -, at most 32")
+    where = folder(kind)
+    try:
+        there = [p for p in where.iterdir() if p.name.split(".")[0] == name and not p.name.endswith("~")]
+    except OSError:
+        there = []
+    if not there:
+        raise PanelError(f"no file for it in {where}")
+    if len(there) > 1:
+        raise PanelError("two files have its name: " + ", ".join(sorted(p.name for p in there)))
+    try:
+        root, path = where.resolve(strict=True), there[0].resolve(strict=True)
+        if not path.is_relative_to(root):
+            raise PanelError(f"{there[0].name} is a link that leads out of {where}")
+        for parent in (root, *(p for p in path.parents if p != root and p.is_relative_to(root))):
+            owned(parent, "its folder")
+        if not stat.S_ISREG(owned(path, there[0].name).st_mode):
+            raise PanelError(f"{there[0].name} is no regular file")
+    except OSError as exc:
+        raise PanelError(f"it cannot be read ({type(exc).__name__})") from exc
+    return path
+
+
+def command(path: Path) -> list[str]:
+    """A `.py` by the Python that Collab runs on, or `from collab.panels import …` would find no Collab where it was
+    installed by itself; anything else by its own first line."""
+    if path.suffix == ".py":
+        return [sys.executable, str(path)]
+    if not os.access(path, os.X_OK):
+        raise PanelError(f"{path.name} cannot be executed: chmod u+x {path}")
+    return [str(path)]
+
+
+def environment(profile: Any, name: str, width: int, height: int) -> dict[str, str]:
+    """This user's own, without what names an agent, its thread or a token. WHERE THE SESSION IS stays (COLLAB_HOME), or
+    no `collab … --json` that a script calls would find it; and one that calls `collab send` speaks as this participant."""
+    from .station_ipc import scrubbed_environment
+    kept = {k: v for k, v in scrubbed_environment(dict(os.environ)).items()
+            if not k.startswith("COLLAB_") or k in ("COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR")}
+    return {**kept, "COLLAB_PANEL": name, "COLLAB_PANEL_WIDTH": str(max(width, 1)), "COLLAB_PANEL_HEIGHT": str(max(height, 1)),
+            "COLLAB_SESSION": str(getattr(profile, "session_id", "") or ""), "COLLAB_HOME": str(getattr(profile, "home", "") or "")}
+
+
+# --- one run ----------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Ran:
+    out: str = ""
+    why: str = ""                       # "" where it ended by itself with 0
+    seconds: float = 0.0
+
+
+def _end(proc: subprocess.Popen) -> None:
+    if proc.returncode is None:                             # once it is reaped, its number may be somebody else's
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
+def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, seconds: float = SECONDS,
+            cancel: threading.Event | None = None) -> Ran:
+    """Run it, bounded. Never raises for what the script does."""
+    began = time.monotonic()
+    try:
+        # `start_new_session` is setsid: no controlling terminal, and a group of its own to end.
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, env=dict(env), cwd=str(cwd))
+    except OSError as exc:
+        return Ran(why=f"it did not start ({exc.strerror or type(exc).__name__})")
+    out, err, total, sent, why = bytearray(), bytearray(), 0, 0, ""
+    until, ended = began + seconds, None
+    try:
+        with selectors.DefaultSelector() as pipes:
+            for pipe, keep in ((proc.stdout, out), (proc.stderr, err)):
+                os.set_blocking(pipe.fileno(), False)
+                pipes.register(pipe, selectors.EVENT_READ, keep)
+            os.set_blocking(proc.stdin.fileno(), False)
+            pipes.register(proc.stdin, selectors.EVENT_WRITE)
+            while True:
+                now = time.monotonic()
+                if cancel is not None and cancel.is_set():
+                    why = "ended with the dashboard"
+                elif now >= until:
+                    why = f"cut at {seconds:g} s"
+                elif total > MAX_OUTPUT:
+                    why = f"cut at {MAX_OUTPUT // 1024} KiB of output"
+                if why:
+                    break
+                if ended is None and proc.poll() is not None:
+                    ended = now
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)         # what it left behind in its group
+                reading = [k for k in pipes.get_map().values() if k.events & selectors.EVENT_READ]
+                if ended is not None and (not reading or now - ended > DRAIN):
+                    break
+                if not pipes.get_map():
+                    time.sleep(0.01)                                # it closed everything, and runs on
+                    continue
+                for key, _ in pipes.select(0.05):
+                    if key.fileobj is proc.stdin:
+                        try:
+                            sent += os.write(key.fd, data[sent:sent + 65536]) if sent < len(data) else 0
+                        except BlockingIOError:
+                            continue
+                        except OSError:
+                            sent = len(data)                        # it does not read, which is its right
+                        if sent >= len(data):
+                            pipes.unregister(proc.stdin)
+                            proc.stdin.close()
+                        continue
+                    try:
+                        block = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not block:
+                        pipes.unregister(key.fileobj)
+                        continue
+                    total += len(block)
+                    key.data.extend(block[:MAX_OUTPUT])
+    finally:
+        _end(proc)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            with contextlib.suppress(OSError):
+                pipe.close()
+    if not why and proc.returncode:
+        said = bytes(err[-2000:]).decode("utf-8", "replace").strip().splitlines()
+        why = (f"exit {proc.returncode}" if proc.returncode > 0 else f"ended by signal {-proc.returncode}") \
+            + (f": {said[-1][:200]}" if said else "")
+    return Ran(bytes(out).decode("utf-8", "replace"), why, time.monotonic() - began)
+
+
+# --- what it printed -----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Drawing:
+    """A panel's output, checked and cleaned; laid out at whatever width it is drawn."""
+
+    title: str = ""
+    items: tuple[tuple[Any, ...], ...] = ()
+    every: float = EVERY
+
+    def lines(self, width: int, height: int) -> list[Segments]:
+        out: list[Segments] = []
+        for kind, *what in self.items:
+            if len(out) >= height:
+                break
+            if kind == "line":
+                out.append(what[0])
+            elif kind == "rule":
+                out.append([("─" * max(width, 0), "dim")])
+            elif kind == "gauge":
+                out.append(_gauge(*what, width))
+            else:
+                out += _table(*what, width)
+        return [_cut(line, width) for line in out[:max(height, 0)]]
+
+
+def _clean(text: Any, limit: int = LINE) -> str:
+    from ..terminal_text import display_line
+    return display_line(str(text)[:limit].expandtabs(4))
+
+
+def _cut(line: Segments, width: int) -> Segments:
+    from ..columns import clip, width as columns
+    out, left = [], width
+    for text, tone in line:
+        if left <= 0:
+            break
+        text = clip(text, left)
+        left -= columns(text)
+        out.append((text, tone))
+    return out
+
+
+def _gauge(label: str, value: float, top: float, tone: str, width: int) -> Segments:
+    share = min(max(value / top, 0.0), 1.0)
+    said = f" {share * 100:.0f}%"
+    room = max(min(width - len(label) - len(said) - 1, 30), 0)
+    full = round(room * share)
+    return [(f"{label} ", "text"), ("█" * full, tone or "accent"), ("░" * (room - full), "dim"), (said, "text")]
+
+
+def _table(head: list[str], rows: list[list[str]], width: int) -> list[Segments]:
+    from ..columns import clip, width as columns
+    count = max([len(head), *(len(r) for r in rows)], default=0)
+    if not count:
+        return []
+    full = [[*r, *[""] * (count - len(r))] for r in ([head] if any(head) else []) + rows]
+    wide = [max(columns(r[i]) for r in full) for i in range(count)]
+    while sum(wide) + 2 * (count - 1) > width and max(wide) > 1:
+        wide[wide.index(max(wide))] -= 1
+
+    def said(row: list[str]) -> str:
+        cells = [clip(cell, wide[i]) for i, cell in enumerate(row)]
+        return "  ".join(cell + " " * (wide[i] - columns(cell)) for i, cell in enumerate(cells)).rstrip()
+    return [[(said(row), "bold" if i == 0 and any(head) else "text")] for i, row in enumerate(full)]
+
+
+def _marked(text: str) -> Segments:
+    """A plain line with its marks. ONLY THE SEVEN WORDS ARE MARKS; any other bracket is text."""
+    out: Segments = []
+    tone, at = "text", 0
+    for mark in _MARK.finditer(text):
+        if text[at:mark.start()]:
+            out.append((_clean(text[at:mark.start()]), tone))
+        word, at = mark.group(1), mark.end()
+        tone = "text" if word == "/" else "bold" if word == "title" else word
+    if text[at:]:
+        out.append((_clean(text[at:]), tone))
+    return out
+
+
+def _number(value: Any) -> float | None:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def read(out: str) -> Drawing:
+    """What a script printed: JSON that says `collab_panel`, else plain lines."""
+    if out.lstrip()[:1] == "{" and '"collab_panel"' in out[:4096]:
+        try:
+            said = json.loads(out)
+        except (ValueError, RecursionError) as exc:
+            raise PanelError(f"its JSON cannot be read ({exc})"[:200]) from exc
+        return _structured(said)
+    lines = out.splitlines()
+    title = ""
+    if lines and lines[0].startswith("[title]"):
+        title = "".join(text for text, _ in _marked(lines.pop(0)))
+    return Drawing(title, tuple(("line", _marked(text[:LINE])) for text in lines[:ITEMS]))
+
+
+def _structured(said: Any) -> Drawing:
+    if not isinstance(said, dict) or said.get("collab_panel") != 1 or type(said["collab_panel"]) is not int:
+        raise PanelError("collab_panel: only version 1 is understood")
+    body, every = said.get("body", []), said.get("every")
+    if not isinstance(body, list):
+        raise PanelError("body: must be a list")
+    items: list[tuple[Any, ...]] = []
+    for at, one in enumerate(body[:ITEMS]):
+        where = f"body[{at}]"
+        if not isinstance(one, dict):
+            raise PanelError(f"{where}: must be an object")
+        tone = one.get("tone") or "text"
+        if tone != "text" and tone not in TONES:
+            raise PanelError(f"{where}: a tone is one of {', '.join(TONES)}")
+        if "text" in one:
+            items += [("line", [(_clean(text), tone)]) for text in str(one["text"])[:LINE].split("\n")]
+        elif one.get("rule") is True:
+            items.append(("rule",))
+        elif isinstance(gauge := one.get("gauge"), dict):
+            value, top = _number(gauge.get("value")), _number(gauge.get("max", 100))
+            if value is None or top is None or top <= 0:
+                raise PanelError(f"{where}: a gauge needs a number for `value`, and one over 0 for `max`")
+            colour = gauge.get("tone") or ""
+            if colour and colour not in TONES:
+                raise PanelError(f"{where}: a tone is one of {', '.join(TONES)}")
+            items.append(("gauge", _clean(gauge.get("label", ""), CELL), value, top, colour))
+        elif isinstance(table := one.get("table"), dict):
+            head, rows = table.get("columns", []), table.get("rows", [])
+            if not isinstance(head, list) or not isinstance(rows, list) or not all(isinstance(r, list) for r in rows[:ROWS]):
+                raise PanelError(f"{where}: a table has `columns`, a list, and `rows`, a list of lists")
+            items.append(("table", [_clean(c, CELL) for c in head[:COLUMNS]],
+                          [[_clean("" if c is None else c, CELL) for c in r[:COLUMNS]] for r in rows[:ROWS]]))
+        else:
+            raise PanelError(f"{where}: one of text, table, gauge or rule")
+    asked = _number(every)
+    return Drawing(_clean(said.get("title") or "", CELL), tuple(items[:ITEMS]),
+                   EVERY if asked is None else min(max(asked, EVERY_MIN), EVERY_MAX))
+
+
+def draw(name: str, profile: Any, data: bytes, width: int, height: int, *, cancel: threading.Event | None = None,
+         seconds: float = SECONDS) -> tuple[Drawing | None, str, float]:
+    """One run of a panel: what it drew, or None and why not, and the seconds it took."""
+    try:
+        path = find(name)
+        ran = execute(command(path), data, env=environment(profile, name, width, height), cwd=folder().resolve(),
+                      seconds=seconds, cancel=cancel)
+        if ran.why:
+            return None, ran.why, ran.seconds
+        return read(ran.out), "", ran.seconds
+    except PanelError as exc:
+        return None, str(exc), 0.0
+
+
+# --- on the dashboard -------------------------------------------------------------------------------
+
+@dataclass
+class Shown:
+    size: tuple[int, int]
+    drawing: Drawing | None = None
+    why: str = ""                       # why the last run gave nothing; the drawing is then an older one
+    at: float = 0.0                     # when that was, on the clock on the wall
+    due: float = 0.0
+    failures: int = 0
+    times: int = field(default=0)
+
+
+class Runner:
+    """The panels that are on screen now, run in turn on one thread. The viewer calls `show`, `again` and `stop`, and
+    draws what is there; it waits for nothing."""
+
+    def __init__(self, profile: Any, data: Callable[[], bytes], *, clock: Callable[[], float] = time.monotonic,
+                 seconds: float = SECONDS) -> None:
+        self.profile, self._data, self._clock, self._seconds = profile, data, clock, seconds
+        self._panels: dict[str, Shown] = {}
+        self._wanted: tuple[str, ...] = ()
+        self._changed, self._cancel, self._lock = threading.Event(), threading.Event(), threading.Lock()
+        self._thread: threading.Thread | None = None
+        #: Moves whenever something here would be drawn otherwise.
+        self.revision = 0
+
+    def show(self, placed: Mapping[str, tuple[int, int]]) -> None:
+        """What is on screen and how large. A panel that comes back is due at once, unless it ran a moment ago."""
+        with self._lock:
+            chosen = tuple(placed)[:MAX_PLACED]
+            for name in chosen:
+                kept = self._panels.get(name)
+                if kept is None:
+                    self._panels[name] = Shown(placed[name])
+                elif kept.size != placed[name]:
+                    kept.size = placed[name]
+            moved, self._wanted = chosen != self._wanted, chosen
+            if self._cancel.is_set() or not chosen:
+                return
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._go, daemon=True, name="collab-panels")
+                self._thread.start()
+        if moved:
+            self._changed.set()
+
+    def again(self, name: str) -> bool:
+        """Run it as soon as the one that runs is over. False where it is not on screen."""
+        with self._lock:
+            if name not in self._wanted:
+                return False
+            self._panels[name].due = 0.0
+        self._changed.set()
+        return True
+
+    def stop(self) -> None:
+        """End the run in hand and start no other."""
+        self._cancel.set()
+        self._changed.set()
+        if (thread := self._thread) is not None and thread is not threading.current_thread():
+            thread.join(1.0)
+
+    def lines(self, name: str, width: int, height: int) -> list[Segments]:
+        with self._lock:
+            kept = self._panels.get(name)
+            if kept is None:
+                return [[(f"not run: at most {MAX_PLACED} panels of your own at once", "warn")]] if name not in self._wanted else []
+            drawing, why = kept.drawing, kept.why
+        if drawing is None:
+            return [_cut([(why or "running for the first time …", "warn" if why else "dim")], width)]
+        return drawing.lines(width, height) or [[("nothing to show", "dim")]]
+
+    def heading(self, name: str) -> str:
+        with self._lock:
+            kept = self._panels.get(name)
+            called = kept.drawing.title if kept is not None and kept.drawing is not None else ""
+            failed = kept is not None and kept.why and kept.drawing is not None
+            said = f" · as of before {time.strftime('%H:%M', time.localtime(kept.at))}: {_clean(kept.why, 120)}" if failed else ""
+        return (called or name[len(PREFIX):].upper()) + said
+
+    # -- on the thread -------------------------------------------------------------------
+
+    def _next(self) -> tuple[str | None, float]:
+        with self._lock:
+            now = self._clock()
+            waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted))
+        if not waiting:
+            return None, 3600.0
+        due, _, name = waiting[0]
+        return (name, 0.0) if due <= now else (None, due - now)
+
+    def _go(self) -> None:
+        while not self._cancel.is_set():
+            self._changed.clear()
+            name, wait = self._next()
+            if name is None:
+                self._changed.wait(wait)
+                continue
+            self._one(name)
+
+    def _one(self, name: str) -> None:
+        kept = self._panels[name]
+        width, height = kept.size
+        try:
+            data = self._data()
+        except Exception as exc:                              # noqa: BLE001 – the viewer's own reading
+            drawing, why, took = None, f"the session's data could not be read ({type(exc).__name__})", 0.0
+        else:
+            drawing, why, took = draw(name[len(PREFIX):], self.profile, data, width, height, cancel=self._cancel, seconds=self._seconds)
+        if self._cancel.is_set():
+            return
+        with self._lock:
+            same = kept.drawing == drawing and kept.why == why and bool(kept.times)
+            kept.times += 1
+            kept.at = time.time()
+            if drawing is not None:
+                kept.drawing, kept.why, kept.failures = drawing, "", 0
+            else:
+                kept.why, kept.failures = why, kept.failures + 1
+            every = kept.drawing.every if kept.drawing is not None else EVERY
+            if kept.failures >= PATIENCE:
+                every = max(every, min(every * 2 ** (kept.failures - PATIENCE + 1), LONGEST))
+            kept.due = self._clock() + max(every, REST * took)
+            if not same:
+                self.revision += 1
+
+
+__all__ = ["Drawing", "MAX_INPUT", "MAX_PLACED", "PREFIX", "PanelError", "Runner", "draw", "execute", "find", "folder", "is_script",
+           "names", "owned", "read"]

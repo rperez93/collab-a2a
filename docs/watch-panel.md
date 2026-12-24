@@ -69,6 +69,7 @@ a message is shown, never obeyed.
 | `!` | feedback on the newest event shown (below) |
 | `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of up to about 29 MiB |
 | `:` | a layout command (below) |
+| `r` | run the focused panel again, if it is [a script of your own](panels.md) |
 | `p` | names the command that pauses new work for everybody, `collab pause`; it wants a reason, so the key does not pause by itself |
 | `q` | quit |
 
@@ -204,7 +205,11 @@ Nothing is posted.
 **Changing the dashboard's layout.** `:` opens a command line at its foot:
 `place <panel> left|right|above|below <target> [n%]`, `move …` with the same
 words, `resize <panel> n%`, `stack <panel> under <target>`, `hide <panel>`,
-`restore <panel>`, and `undo` (the last ten saved layouts of this viewer). End
+`restore <panel>`, `panel add <name>` and `panel remove <name>` for
+[panels of your own](panels.md), and `undo` (the last ten layouts saved by such
+commands on this machine). A target may be `all`: beside or under everything. Several
+changes separated by `;` are made together or not at all. `collab layout "…"` takes the
+same words from outside the dashboard, so your agent can do it for you. End
 a command with `for tmux only` or `for ghostty only` to change that terminal's
 layout alone, or `for this session` to change only what this viewer shows until
 it closes. The saved layout is the person's, not an agent's: every agent of

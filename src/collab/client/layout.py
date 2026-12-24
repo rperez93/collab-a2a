@@ -49,7 +49,9 @@ Public surface
 Validation rules (each failure names the node path)
 ---------------------------------------------------
 
-* panel names are known (``PANELS``); a node is exactly a panel or a split;
+* panel names are known (``PANELS``), or name a script of the person's own (``my:NAME``,
+  ``script_panels``) – whether there is such a file is asked when it is drawn, so that a
+  file that is gone costs its panel and not the layout; a node is exactly a panel or a split;
 * a split has 2–``MAX_CHILDREN`` children and one positive integer size per
   child, and the sizes sum to 100;
 * no panel is placed twice, anywhere in the tree;
@@ -97,6 +99,24 @@ MINIMUMS: dict[str, tuple[int, int]] = {
 }
 
 
+#: The same for a panel that is somebody's own script: a line of text and its heading.
+OWN_MINIMUM = (16, 2)
+
+
+def known(name: Any) -> bool:
+    from .script_panels import is_script
+    return name in PANELS if not isinstance(name, str) or ":" not in name else is_script(name)
+
+
+def _least(name: str, minimums: Mapping[str, tuple[int, int]]) -> tuple[int, int]:
+    return minimums.get(name, OWN_MINIMUM if ":" in name else (1, 1))
+
+
+def _rank(name: str) -> int:
+    """Earlier is kept longer. A panel that somebody made for themselves, before the decoration."""
+    return KEEP_ORDER.index(name) if name in KEEP_ORDER else KEEP_ORDER.index("scene") if ":" in name else len(KEEP_ORDER)
+
+
 class LayoutError(ValueError):
     """An invalid layout, with the path of the node and the reason."""
 
@@ -141,8 +161,8 @@ def parse_node(data: Any, path: str = "layout", depth: int = 0) -> Node:
         if keys != {"panel"}:
             raise LayoutError(f"{path}: a panel takes only «panel», not {sorted(keys - {'panel'})}")
         name = data["panel"]
-        if name not in PANELS:
-            raise LayoutError(f"{path}: unknown panel {name!r}; known: {', '.join(PANELS)}")
+        if not known(name):
+            raise LayoutError(f"{path}: unknown panel {name!r}; known: {', '.join(PANELS)}, or my:NAME for one of your own")
         return Panel(name)
     if keys != {"split", "sizes", "children"}:
         raise LayoutError(f"{path}: a split takes exactly «split», «sizes» and «children»")
@@ -168,7 +188,7 @@ def _names(value: Any, field: str) -> tuple[str, ...]:
         return ()
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise LayoutError(f"{field}: must be a list of panel names")
-    unknown = [v for v in value if v not in PANELS]
+    unknown = [v for v in value if not known(v)]
     if unknown:
         raise LayoutError(f"{field}: unknown panel {unknown[0]!r}")
     if len(set(value)) != len(value):
@@ -283,7 +303,7 @@ def _apportion(total: int, weights: list[int]) -> list[int]:
 def _minimum(node: Node, axis: int, minimums) -> int:
     """The least extent along ``axis`` (0 columns, 1 rows) this subtree needs."""
     if isinstance(node, Panel):
-        return minimums.get(node.name, (1, 1))[axis]
+        return _least(node.name, minimums)[axis]
     along = (node.direction == "columns") == (axis == 0)
     parts = [_minimum(child, axis, minimums) for child in node.children]
     return sum(parts) if along else max(parts)
@@ -298,7 +318,7 @@ def arrange(tree: Node, width: int, height: int, *,
 
     def place(node: Node, x: int, y: int, w: int, h: int) -> None:
         if isinstance(node, Panel):
-            need_w, need_h = minimums.get(node.name, (1, 1))
+            need_w, need_h = _least(node.name, minimums)
             if w < need_w or h < need_h:
                 adapted[0] = True
             placements.append(Placement(node.name, x, y, w, h))
@@ -311,8 +331,7 @@ def arrange(tree: Node, width: int, height: int, *,
         # the rest fit, or one is left – the least important first (by the
         # most important panel each holds, KEEP_ORDER), then the smallest share.
         def keep(i: int) -> int:
-            return min(KEEP_ORDER.index(n) if n in KEEP_ORDER else len(KEEP_ORDER)
-                       for n in panels_in(node.children[i]))
+            return min(_rank(n) for n in panels_in(node.children[i]))
         while len(live) > 1 and sum(mins[i] for i in live) > total:
             smallest = max(live, key=lambda i: (keep(i), -node.sizes[i], i))
             live.remove(smallest)

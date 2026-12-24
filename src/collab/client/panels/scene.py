@@ -1,4 +1,7 @@
-"""SCENE: the built-in team map, drawn from hub events this viewer may see.
+"""SCENE: the chosen scene, drawn from hub events this viewer may see (`dashboard_scene`; `collab scene use`).
+
+A built-in, or one from a file of the person's own (``scene_files``), which is
+drawn in ASCII. A file that is not good any more leaves the team map, with why.
 
 Events map to ``scenes.SceneEvent``: a chat is a message from its sender to
 its recipient (or the room), its audience the two parties of a direct
@@ -38,15 +41,24 @@ def scene_events(ctx: Context) -> list:
 
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:
-    from ..scenes import builtin, render as draw
+    import os
+
+    from .. import scene_files
+    from ..scenes import BUILTINS, SceneError, builtin, render as draw
+    name, why = scene_files.chosen(), ""
+    try:
+        scene = scene_files.load(name)
+    except SceneError as exc:
+        scene, why = builtin("team-map"), f"{name}: {exc}"
     shown = visible(ctx)
     revision = (shown[-1].seq if shown else None, len(shown))
-    key = (revision, ctx.tick, width, height, ctx.reduced_motion, ctx.me_id)
+    key = (revision, ctx.tick, width, height, ctx.reduced_motion, ctx.me_id, scene, why)
     cached = ctx.scene_cache.get("frame")
     if ctx.scene_cache.get("key") != key or cached is None:
         viewer = ctx.me_id or ctx.me_name
-        cached = draw(builtin("team-map"), scene_events(ctx), width, max(height - 1, 1),
-                      viewer=viewer, tick=ctx.tick, reduced=ctx.reduced_motion)
+        cached = draw(scene, scene_events(ctx), width, max(height - 1, 1), viewer=viewer, tick=ctx.tick,
+                      reduced=ctx.reduced_motion, monochrome="NO_COLOR" in os.environ,
+                      ascii_only=not why and name not in BUILTINS)
         ctx.scene_cache.update(key=key, frame=cached)
     lines = [(text, tone) for text, tone in zip(cached.lines, cached.tones or ("text",) * len(cached.lines))]
-    return lines[:max(height - 1, 0)] + [(cached.text, "dim")]
+    return lines[:max(height - 1, 0)] + [(why, "warn") if why else (cached.text, "dim")]

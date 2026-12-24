@@ -1,4 +1,12 @@
-"""What `collab dashboard --json` says beside the roster (D4.8).
+"""What `collab dashboard --json` says beside the roster (D4.8), and the same object for a panel's script (`of_viewer`).
+
+    {"version": 1, "tasks": {"rows": [{id, title, owner, owner_id, state, room}], "more"},
+     "goal": {id, revision, objective, state} | null,
+     "messages": {"rows": [{seq, at, sender, sender_id, to, room, thread, direct, text}], "more"}}
+
+THESE THREE ARE WORDS, of this participant's own record: a title, a goal's objective and the last `MESSAGES` messages
+that the dashboard may draw (`panels.private_to_others`), cut to what it draws of them. READ AND NOT MARKED AS READ. A
+script that reads this holds the words of others, under `untrusted`.
 
     {"reviews": {"assignments": [{subject, reviewer, coverage, counts}], "more"},
      "issues": {"rows": [{issue, subject_kind, subject, condition, state}], "more"},
@@ -23,6 +31,7 @@ those that are overdue expire, as `collab remote pending` does.
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Callable, Iterable
 
 #: For the host's check and the read together. A person or a script waits for
@@ -31,6 +40,12 @@ DEADLINE = 5.0
 
 #: Remote requests listed. Beyond it `more` counts them.
 OFFERS = 64
+
+
+#: Of the object's shape. Keys may be added under one number; a key that changes its meaning moves it.
+VERSION = 1
+#: Messages, and how much of each: a panel of a few rows shows no more. Tasks as many as a board has.
+MESSAGES, SAID, TASKS, WORDS = 50, 500, 200, 500
 
 
 def _rows(answer: Any, name: str, key: str, fields: Iterable[str]) -> list[dict[str, Any]]:
@@ -103,9 +118,96 @@ def _readable(profile: Any) -> None:
             db.execute("SELECT state FROM goals LIMIT 1").fetchone()
 
 
-def extra(profile: Any) -> dict[str, dict[str, Any]]:
+def _text(value: Any, limit: int) -> str:
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def work(snapshot: Any, events: Iterable[Any], me_id: str, me_name: str) -> dict[str, Any]:
+    """The tasks, the goal and the last messages, from what this machine holds. `events`: the newest last."""
+    from .panels import Context, visible
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    tasks = [t for t in snapshot.get("tasks") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
+    goal = snapshot.get("goal")
+    chats = [e for e in visible(Context(snapshot=snapshot, events=list(events), me_id=me_id, me_name=me_name, now=0.0))
+             if e.kind == "chat"]
+    return {
+        "version": VERSION,
+        "tasks": {"available": True, "more": len(tasks) > TASKS, "rows": [
+            {"id": t["id"], "title": _text(t.get("title"), 160), "owner": _text(t.get("owner"), 80), "owner_id": t.get("owner_id"),
+             "state": _text(t.get("state"), 40), "room": _text(t.get("room"), 200)} for t in tasks[:TASKS]]},
+        "goal": {"id": goal.get("id"), "revision": goal.get("revision"), "state": goal.get("state"),
+                 "objective": _text(goal.get("objective"), WORDS)} if isinstance(goal, dict) and goal.get("objective") else None,
+        "messages": {"available": True, "more": len(chats) > MESSAGES, "rows": [
+            {"seq": e.seq, "at": e.ts, "sender": e.sender, "sender_id": e.sender_id, "to": e.to or "", "room": e.room or "",
+             "thread": e.thread or "", "direct": bool(e.to or e.to_id), "text": _text(e.text, SAID)} for e in chats[-MESSAGES:]]}}
+
+
+def _held_here(profile: Any) -> dict[str, Any]:
+    from .daemon_files import DaemonPaths
+    from .inbox import Inbox
+    paths = DaemonPaths(profile.dir)
+    inbox = Inbox(profile.dir, readonly=True)
+    try:
+        # ONE MORE than is given, to know whether there are more.
+        events = inbox.before(inbox.last_seq() + 1, MESSAGES + 1, only="chat")
+    finally:
+        inbox.close()
+    return work(json.loads(paths.snapshot.read_text()), events, getattr(profile, "participant_id", "") or "", profile.name)
+
+
+def of_viewer(tui: Any, *, limit: int) -> bytes:
+    """The whole object from what an open dashboard has read already: NO REQUEST AND NO FILE OF THE HUB'S. A part it has
+    not read yet says so. At most `limit` bytes: the oldest messages are left out first, then all but the roster's names."""
+    from ..cli import dashboard_rows
+    from .daemon_files import DaemonPaths
+    model, dash, profile = tui.model, tui.dash, tui.model.profile
+    snapshot = model.snapshot if isinstance(model.snapshot, dict) else {}
+    try:
+        skills = json.loads(DaemonPaths(profile.dir).skills.read_text())
+    except (OSError, ValueError):
+        skills = None
+    live = model.state() == "live"
+    me = getattr(profile, "participant_id", "") or str(snapshot.get("you_id") or "")
+    found, disputes, held = dash.reviews, dash.disputes, dash.held_goals
+    try:
+        from .intake import known
+        requests = [{"id": key, "roles": [str(r) for r in (row.get("roles") or [])][:4], "state": str(row.get("state") or ""),
+                     "revision": row.get("revision")} for key, row in sorted(known(profile).items())][:64]
+    except Exception:  # noqa: BLE001 – as `collab dashboard` has it: none known here
+        requests = []
+    parts = {
+        "reviews": {"available": True, "more": found.get("more_assigned") is True, "assignments": [
+            {"subject": subject, **row} for subject, row in (found.get("assigned") or {}).items()]},
+        "issues": {"available": True, "rows": list(found.get("issues") or []),
+                   "more": found.get("more_open") is True or (found.get("open") or 0) > len(found.get("issues") or [])},
+        "disputes": {"available": True, "rows": [{"revision": None, **r} for r in disputes.get("rows") or []],
+                     "yours": [r["id"] for r in disputes.get("rows") or [] if r.get("yours")]}} if found else _missing(     # one that was read is never empty: `_listed_reviews` says «none»
+        "the dashboard has not read it yet", "reviews", "issues", "disputes")
+    whole = {"fetched_at": snapshot.get("fetched_at"), "stale": not live, "skills_fetched_at": (skills or {}).get("fetched_at"),
+             "untrusted": True, "participants": dashboard_rows(snapshot, skills, live=live, own_stats=getattr(model, "own_stats", None)),
+             "requests": requests, **parts,
+             "remote_requests": {"available": True, "waiting": list(dash.offers.get("waiting") or []), "more": dash.offers.get("more") or 0},
+             "held_goals": {"available": True, **{k: list(held.get(k) or []) for k in ("uncertain", "unsupported", "held", "waiting")}},
+             **work(snapshot, model.events, me, profile.name)}
+    data = json.dumps(whole).encode()
+    rows = whole["messages"]["rows"]
+    while len(data) > limit and rows:
+        del rows[:max(len(rows) // 4, 1)]
+        whole["messages"]["more"] = True
+        data = json.dumps(whole).encode()
+    if len(data) > limit:
+        data = json.dumps({**whole, "tasks": {"available": False, "error": "too much for a panel"}, "participants": [
+            {k: p.get(k) for k in ("name", "you", "connected", "quota_summary")} for p in whole["participants"]][:200]}).encode()
+    return data if len(data) <= limit else json.dumps({"version": VERSION, "untrusted": True, "error": "too much for a panel"}).encode()
+
+
+def extra(profile: Any) -> dict[str, Any]:
     """The parts above. Never raises: a part that cannot be had says so."""
-    out = _from_hub(profile)
+    out: dict[str, Any] = _from_hub(profile)
+    try:
+        out |= _held_here(profile)
+    except Exception as exc:  # noqa: BLE001 – no snapshot, or an inbox that will not be read
+        out |= {"version": VERSION, "goal": None, **_missing(f"cannot read the session here ({type(exc).__name__})", "tasks", "messages")}
     try:
         from .dashboard import waiting_offers
         found = waiting_offers(profile, keep=OFFERS)
@@ -122,4 +224,4 @@ def extra(profile: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
-__all__ = ["DEADLINE", "extra"]
+__all__ = ["DEADLINE", "VERSION", "extra", "of_viewer", "work"]

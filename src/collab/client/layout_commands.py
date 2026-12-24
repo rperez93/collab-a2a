@@ -2,8 +2,9 @@
 
 Plan section 3, «Changing the layout by talking», row D4.4 (mechanics). The
 words a person types on the dashboard's ``:`` line are parsed into a TYPED
-``LayoutChange``; natural language arrives later through the reasoner (R3.6),
-which produces the same ``LayoutChange`` and calls the same ``execute``.
+``LayoutChange``. FREE SENTENCES ARE THEIR OWN AGENT'S to turn into these: it runs
+``collab layout "…"`` (``layout_cli``), which is this module again, so there is one parser,
+one check and one way to save. No model turn of the listener's is spent on it.
 
 The path, in this order, every time:
 
@@ -38,8 +39,13 @@ Commands (``panel`` and ``target`` are panel names; sizes are percent):
     stack <panel> under <target>
     hide <panel>
     restore <panel> [left|right|above|below <target> [<n>%]]
-    undo                         the previous saved layout (ten steps, this viewer)
+    panel add <name> [left|right|above|below <target> [<n>%]]    a script of your own: my:<name>
+    panel remove <name>          take it off again; the file stays
+    undo                         the previous saved layout (ten steps, whoever saved it here)
     reload | merge               after a stale-edit refusal
+
+``<target>`` may be ``all``: beside or under everything there is. Several changes in one line are
+separated by «;», and are saved as one or not at all.
 
 and any change may end with ``for tmux only``, ``for ghostty only`` or
 ``for this session`` (applied in memory, never written, gone when the
@@ -54,12 +60,14 @@ from typing import Any, Callable
 from . import layout
 from .layout import LayoutError, LayoutRecord, Node, Panel, Split
 
-OPS = ("place", "move", "resize", "stack", "hide", "restore", "undo", "reload", "merge")
+OPS = ("place", "move", "resize", "stack", "hide", "restore", "remove", "undo", "reload", "merge")
+#: The target that is no panel: the whole of what is placed.
+ALL = "all"
 SIDES = ("left", "right", "above", "below")
 #: Saved layouts this viewer can go back to.
 HISTORY = 10
 USAGE = ("place|move <panel> left|right|above|below <target> [n%] · resize <panel> n% · "
-         "stack <panel> under <target> · hide <panel> · restore <panel> · undo · "
+         "stack <panel> under <target> · hide <panel> · restore <panel> · panel add|remove <name> · undo · "
          "… for tmux only | for ghostty only | for this session")
 
 
@@ -87,6 +95,12 @@ def parse(text: str) -> LayoutChange:
         backend, words = words[-2], words[:-3]
     elif len(words) >= 3 and words[-3:] == ["for", "this", "session"]:
         session, words = True, words[:-3]
+    if words[:1] == ["panel"]:
+        # YOUR OWN ONES, by the name of the file: at the foot of everything unless said otherwise.
+        if len(words) < 3 or words[1] not in ("add", "remove") or words[1] == "remove" and len(words) > 3:
+            raise CommandError("panel add <name> [left|right|above|below <target> [n%]] · panel remove <name>")
+        own = words[2] if words[2].startswith("my:") else f"my:{words[2]}"
+        words = ["remove", own] if words[1] == "remove" else ["place", own, *(words[3:] or ["below", ALL, "25%"])]
     if not words or words[0] not in OPS:
         raise CommandError(f"unknown layout command; {USAGE}")
     op, rest = words[0], words[1:]
@@ -98,9 +112,12 @@ def parse(text: str) -> LayoutChange:
         return int(match.group(1))
 
     def panel(word: str) -> str:
-        if word not in layout.PANELS:
-            raise CommandError(f"unknown panel {word!r}; panels: {', '.join(layout.PANELS)}")
+        if not layout.known(word):
+            raise CommandError(f"unknown panel {word!r}; panels: {', '.join(layout.PANELS)}, my:NAME")
         return word
+
+    def target(word: str) -> str:
+        return word if word == ALL else panel(word)
 
     try:
         if op in ("undo", "reload", "merge"):
@@ -110,7 +127,7 @@ def parse(text: str) -> LayoutChange:
         if op in ("place", "move") or (op == "restore" and len(rest) > 1):
             if len(rest) not in (3, 4) or rest[1] not in SIDES:
                 raise CommandError(f"{op} <panel> left|right|above|below <target> [n%]")
-            return LayoutChange(op, panel(rest[0]), rest[1], panel(rest[2]),
+            return LayoutChange(op, panel(rest[0]), rest[1], target(rest[2]),
                                 size(rest[3]) if len(rest) == 4 else None, backend, session)
         if op == "resize":
             if len(rest) != 2:
@@ -127,6 +144,16 @@ def parse(text: str) -> LayoutChange:
         raise
     except IndexError as exc:
         raise CommandError(USAGE) from exc
+
+
+def _as_one(changes: list[LayoutChange]) -> list[LayoutChange]:
+    """Several changes in one line: each for the terminal, and for as long, as the last of them says."""
+    if any(c.op in ("undo", "reload", "merge") for c in changes):
+        raise CommandError("undo, reload and merge stand alone")
+    last = changes[-1]
+    if any(c.backend not in ("", last.backend) or c.session and not last.session for c in changes):
+        raise CommandError("one line is for one terminal, or for this session: say it once, at the end")
+    return [replace(c, backend=last.backend, session=last.session) for c in changes]
 
 
 # --- tree surgery -------------------------------------------------------------------
@@ -177,6 +204,19 @@ def _insert(node: Node, target: str, panel: str, side: str, size: int) -> tuple[
     return replace(node, children=tuple(out)), done
 
 
+def _beside_all(node: Node, panel: str, side: str, size: int) -> Node:
+    """`panel` beside everything else. INTO THE OUTERMOST SPLIT where that runs the same way: nested instead, each
+    panel put at the foot made a level more, and the fourth was refused as too deep."""
+    direction, first = "columns" if side in ("left", "right") else "rows", side in ("left", "above")
+    if isinstance(node, Split) and node.direction == direction and len(node.children) < layout.MAX_CHILDREN:
+        rest = [max(round(s * (100 - size) / 100), 1) for s in node.sizes]
+        rest[rest.index(max(rest))] += 100 - size - sum(rest)
+        sizes, children = ((size, *rest), (Panel(panel), *node.children)) if first else ((*rest, size), (*node.children, Panel(panel)))
+        return Split(direction, sizes, children)
+    children = (Panel(panel), node) if first else (node, Panel(panel))
+    return Split(direction, (size, 100 - size) if first else (100 - size, size), children)
+
+
 def _resize(node: Node, panel: str, size: int) -> tuple[Node, bool]:
     if isinstance(node, Panel):
         return node, False
@@ -205,15 +245,15 @@ def apply_change(record: LayoutRecord, change: LayoutChange) -> LayoutRecord:
     hidden = list(record.hidden)
     placed = layout.panels_in(tree)
     op, name = change.op, change.panel
-    if op in ("place", "move", "restore", "stack") and change.target and change.target not in placed:
+    if op in ("place", "move", "restore", "stack") and change.target not in ("", ALL, *placed):
         raise LayoutError(f"{change.target} is not on screen to place {name} beside")
     if op == "place" and name in placed:
         raise LayoutError(f"{name} is already placed; use «move {name} …»")
-    if op in ("move", "resize", "hide") and name not in placed:
+    if op in ("move", "resize", "hide", "remove") and name not in placed:
         raise LayoutError(f"{name} is not placed" + ("; use «restore»" if name in hidden else ""))
     if op == "restore" and (name in placed or (name not in hidden and not change.backend)):
         raise LayoutError(f"{name} is not hidden")
-    if op in ("move", "hide"):
+    if op in ("move", "hide", "remove"):
         if name == change.target:
             raise LayoutError(f"{name} cannot be placed beside itself")
         tree = _remove(tree, name)
@@ -227,7 +267,10 @@ def apply_change(record: LayoutRecord, change: LayoutChange) -> LayoutRecord:
     if op == "restore" and name in hidden:
         hidden.remove(name)
     if op in ("place", "move", "stack") or (op == "restore" and change.target):
-        tree, done = _insert(tree, change.target, name, change.side, change.size or 30)
+        if change.target == ALL:
+            tree, done = _beside_all(tree, name, change.side, change.size or 30), True
+        else:
+            tree, done = _insert(tree, change.target, name, change.side, change.size or 30)
         if not done:
             raise LayoutError(f"{change.target} is not on screen")
     elif op == "restore":
@@ -259,19 +302,69 @@ def _write_stored(value: Any) -> None:
     set_value("dashboard_layout", value)
 
 
+def revision(value: Any) -> str:
+    """What a stored layout is told apart by; "unset" where there is none."""
+    import hashlib
+    import json
+    return "unset" if value is None else hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:12]
+
+
+class History:
+    """The saves that can be undone: what each found and what it left, the newest last.
+
+    IN A FILE BESIDE THE SETTINGS, and no longer in the viewer: a person says «undo that» of what their agent saved by
+    `collab layout`, and of a change that they made in a dashboard since closed. A save that cannot be noted here is
+    a save all the same, and is only not undone."""
+
+    def __init__(self, path: Any = None) -> None:
+        self.path = path
+        self._rows: list[list[Any]] = []
+
+    def rows(self) -> list[list[Any]]:
+        import json
+        if self.path is None:
+            return self._rows
+        try:
+            found = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return []
+        return [r for r in found if isinstance(r, list) and len(r) == 2][-HISTORY:] if isinstance(found, list) else []
+
+    def keep(self, rows: list[list[Any]]) -> None:
+        import json
+        self._rows = rows[-HISTORY:]
+        if self.path is None:
+            return
+        from ..atomic import discard, scratch
+        tmp = scratch(self.path)
+        try:
+            tmp.write_text(json.dumps(self._rows), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(self.path)
+        except OSError:
+            pass
+        finally:
+            discard(tmp)
+
+
+def _history() -> History:
+    from ..config import global_config_path
+    return History(global_config_path().parent / "layout-history.json")
+
+
 class Commands:
-    """One viewer's layout commands: its baseline, its session override, its undo."""
+    """One viewer's layout commands, or one command's: its baseline, its session override, and the undo they share."""
 
     def __init__(self, *, read: Callable[[], Any] = _read_stored,
                  write: Callable[[Any], None] = _write_stored,
-                 default: LayoutRecord | None = None,
+                 default: LayoutRecord | None = None, history: History | None = None,
                  on_apply: Callable[[LayoutRecord | None], None] | None = None) -> None:
         self.read, self.write, self.on_apply = read, write, on_apply or (lambda record: None)
         self.default = default
         self.baseline = self.read()
         self.session: LayoutRecord | None = None
-        self.history: list[Any] = []
-        self.pending: LayoutChange | None = None
+        self.history = history or (_history() if read is _read_stored else History())
+        self.pending: tuple[LayoutChange, ...] = ()
 
     def stored(self) -> LayoutRecord:
         """The saved record, or the viewer's default when unset or unreadable."""
@@ -289,40 +382,48 @@ class Commands:
 
     def run(self, text: str) -> str:
         try:
-            change = parse(text)
+            changes = [parse(part) for part in text.split(";") if part.strip().strip(":")] or [parse(text)]
+            if len(changes) > 1:
+                changes = _as_one(changes)
         except CommandError as exc:
             return f"not a layout command: {exc}"
-        return self.execute(change)
+        return self.execute(*changes)
 
-    def execute(self, change: LayoutChange) -> str:
-        """The seam the reasoner (R3.6) calls with a typed change."""
+    def execute(self, *changes: LayoutChange) -> str:
+        """All of them or none: one check, one redraw and one write for a sentence that says four things."""
+        change = changes[0]
         if change.op == "reload":
-            self.baseline, self.session, self.pending = self.read(), None, None
+            self.baseline, self.session, self.pending = self.read(), None, ()
             self.on_apply(None)
             return "layout reloaded from the saved setting"
         if change.op == "merge":
-            if self.pending is None:
+            if not self.pending:
                 return "nothing to merge"
-            pending, self.pending = self.pending, None
+            pending, self.pending = self.pending, ()
             self.baseline, self.session = self.read(), None
-            return self.execute(pending)
+            return self.execute(*pending)
         if change.op == "undo":
-            if not self.history:
+            rows = self.history.rows()
+            if not rows:
                 return "nothing to undo"
-            previous = self.history[-1]
-            return self._save(previous, "", undo=True)
+            was, left = rows[-1]
+            if left != self.read():
+                # SOMEBODY SAVED SINCE by a way that is not noted (`collab config`): going back would undo that too.
+                return "nothing undone: the layout was changed since by something else than a layout command"
+            return self._save(was, "", undo=True)
         try:
-            base = self.session if (change.session and self.session is not None) else self.current()
-            new = apply_change(base, change)
+            new = self.session if (change.session and self.session is not None) else self.current()
+            for one in changes:
+                new = apply_change(new, one)
         except LayoutError as exc:
             return f"layout refused: {exc}"
         if change.session:
             self.session = new
             self.on_apply(new)
             return "layout applied for this session only – not saved"
-        return self._save(new.to_dict(), change.backend, change=change)
+        return self._save(new.to_dict(), change.backend, changes=changes)
 
-    def _save(self, value: Any, backend: str, *, change: LayoutChange | None = None,
+    def _save(self, value: Any, backend: str, *, changes: tuple[LayoutChange, ...] = (),
               undo: bool = False) -> str:
         try:
             record = LayoutRecord.from_dict(value) if value is not None else None
@@ -332,7 +433,7 @@ class Commands:
         if repr(now) != repr(self.baseline):
             # STALE: another terminal saved since this viewer read it. Writing
             # now would silently throw their change away.
-            self.pending = change
+            self.pending = changes
             return ("layout NOT applied: dashboard_layout changed in another terminal – "
                     "«:reload» takes theirs, «:merge» re-applies yours on top of it")
         self.session = record
@@ -341,10 +442,8 @@ class Commands:
             self.write(value)                       # … then write …
         except (OSError, ValueError, TypeError) as exc:
             return f"layout applied, NOT saved: {exc}"
-        if undo:
-            self.history.pop()
-        else:
-            self.history = (self.history + [now])[-HISTORY:]
+        rows = self.history.rows()
+        self.history.keep(rows[:-1] if undo else [*rows, [now, value]])
         self.baseline, self.session = value, None
         self.on_apply(None)
         where = {"tmux": "tmux", "ghostty": "Ghostty"}.get(backend, "every terminal")
