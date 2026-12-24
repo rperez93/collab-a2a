@@ -155,7 +155,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `orchestration_debate_summary` | `on` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on |
 | `orchestration_model` | `` | the model a reasoning turn asks for; empty uses the conversation worker's model for this participant's CLI |
 | `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value |
-| `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words; no CLI takes a limit, so a longer answer is refused after it was paid for |
+| `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words. Claude Code is held to 4,000 besides, its thinking included, and to one request: an answer cut there is lost and was paid for. Codex is held to nothing: a longer answer is refused after it was paid for |
 | `orchestration_refine` | `off` | whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass. Short requests only (about 1,800 bytes on Claude Code), one question at most, and only where the requester could have committed that goal themselves. It needs `orchestration_reasoner` on, and the request's text goes to this participant's own provider |
 | `orchestration_assign` | `session` | what this daemon does about a goal nobody holds: `session` (as the session's policy says, and then at most choosing among agents already here), `off`, `running` (choose among them) or `start` (not built yet: acts as `running`). Off until somebody switches it on: a session whose policy says nothing does nothing, and an `off` said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say `start` here itself |
 | `orchestrator_name` | *(empty)* | what you call this agent when it is your orchestrator: your other agents on this machine hear «from your user through their orchestrator NAME», your own dashboard and `collab who` show «NAME (its participant name)», and `--to NAME` reaches it in commands typed here. Never sent to the session, so nobody else sees it and nobody can claim it; a member who has that name is who is meant by it, and setting a member's name is refused. Empty uses its participant name |
@@ -173,14 +173,14 @@ thread, by one model turn: the open question, the strongest case for each view, 
 evidence or the short experiment that would settle it. It says in its first words that a model wrote it.
 
 - **What it costs.** One turn of this machine's own CLI, on this machine's account: at most 8,000 tokens in. 1,000
-  out is asked for in words; one measured turn used 1,695; nothing caps it. What the room reads is capped, at 1,500
+  out is asked for in words; three measured turns used 1,254 to 1,699, most of it the model's thinking; Claude Code is held to 4,000. What the room reads is capped, at 1,500
   characters. And one turn of every agent that listens in that room, since the summary is a message there. The figures
   move with the model: `orchestration_model`, or, where that is empty, the conversation worker's.
 - **Who pays.** You, if your listener reviews that thread, though you may not be in the debate. So only your own machine's
   setting allows it. A session's policy can forbid it, and cannot switch it on.
 - **At most.** One a thread, never a second. New threads are bounded by your account's reasoning turns an hour, 12 unless
   the session's policy says otherwise: at most 96,000 tokens in an hour on your account, and each of the twelve
-  wakes that room. What comes out has no ceiling: twelve times the one that was measured is some 20,000. Every other
+  wakes that room. What comes out is some 15,000 in that hour at the most. Every other
   account in the session has its own twelve. With yours spent there is no summary, then or later.
 - **What it does not do.** It decides nothing. It runs for Claude Code participants only, and never for a private room. It
   reads about 2,000 bytes of the debate, some six short messages, which go to your own provider.

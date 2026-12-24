@@ -163,6 +163,19 @@ def test_the_first_limit_reached_applies(world, tokens, name):
     assert said["detail"].startswith(f"{name}: this account has used")
 
 
+@pytest.mark.parametrize("name, tokens", [("input", (4000, 1)), ("output", (1, 400))])
+def test_a_session_may_say_how_many_tokens_an_hour_too(world, name, tokens):
+    """Only the turns could be set, so a session that allowed twenty-four of them still stopped at twelve turns' tokens."""
+    most = max(tokens) * 2
+    limits = {**DEFAULT_SESSION_POLICY["limits"], f"reasoning_{name}_tokens_per_hour": most}
+    schema.validate({"op_id": schema.new_op_id(), "kind": "policy.set", "session": "s_test", "body": {"limits": limits}, "expected_revision": 1})
+    world.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, "limits": limits}})
+    for n in range(2):
+        _ok(world.reserve("ann", f"rq_{n}", tokens=tokens))
+    assert f"{name}_tokens" in str(_refused(world.reserve("ann", "rq_2", tokens=tokens), 409, "budget_exhausted"))
+    assert world.seen("ann", "team-max")["limits"][f"{name}_tokens"] == most
+
+
 def test_another_accounts_name_buys_nobody_more_turns(world):
     _turns(world, 2)
     _ok(world.reserve("ann", "rq_1", account="one"))

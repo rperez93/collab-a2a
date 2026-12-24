@@ -58,6 +58,8 @@ LIMITS = {
     "reasoning_turns_per_hour": 1440, "concurrent_goals_per_agent": 64,
     "launches_per_hour": 1440, "retries_per_task": 99, "reassignments_per_task": 99,
     "children_per_agent": 64, "delegation_depth": 8,
+    # 1,440 turns at the caps of one turn. Where a session says neither, twelve turns' worth (`budget.limits`).
+    "reasoning_input_tokens_per_hour": 1440 * 8000, "reasoning_output_tokens_per_hour": 1440 * 1000,
 }
 
 #: Operation kinds that START work. A pause stops these and nothing else:

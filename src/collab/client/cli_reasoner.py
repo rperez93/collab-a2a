@@ -27,8 +27,10 @@ our flags. Its settings file did deny the three tools a second turn told it to u
 write a file, run a command, view a file – and the others were not tried. Its own prompt
 was some 33,000 tokens besides. opencode and cursor: nobody has run them.
 
-NO OUTPUT LIMIT IS PASSED: neither call has one here. The contract's
-1,000 tokens are asked for in words, and what was really used is reported after.
+THE OUTPUT HAS A LIMIT IN CLAUDE'S CALL AND NONE IN CODEX'S (`_held`). The contract's 1,000 tokens are asked for in words
+either way, and what was really used is reported after. Without the limit each request of claude's asked for up to 128,000,
+and an answer that did not fit its schema was asked for again, five times in all, each of them paid for (2.1.358 against a
+stand-in for its API, 2026-12-24). For codex's command line none is known here, and nothing was measured.
 
 ON A THREAD, one turn at a time: `run` blocks for up to the turn's deadline, and
 `cancel` ends it from another thread, FOR GOOD: whoever cancels is stopping, and one
@@ -54,6 +56,11 @@ from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER
                                     validate_reasoner_message)
 from .reasoner import AUTH, LATE, MALFORMED, OVERSIZED, IN_WORDS, REFUSED, STALL, UNAVAILABLE, Outcome, Turn, _classify
 from .turn import CLI_TOKENS, room, whole
+
+#: The most one turn of claude's may produce, its thinking with it. CHOSEN, NOT MEASURED, at over twice the most that the three
+#: paid turns of a debate used: 1,254, 1,695 and 1,699, of which 811 to 1,325 were thinking. An answer cut here is lost, and was
+#: paid for up to here.
+OUTPUT_CEILING = 4000
 
 #: The CLIs that may be asked. Not every one the worker runs: see the module.
 SUPPORTED = ("claude", "codex")
@@ -209,6 +216,17 @@ def answer(turn: Turn, said: object) -> Outcome:
         return Outcome(MALFORMED, detail=str(exc)[:200])
 
 
+def _held(agent: str, args: list[str], env: dict[str, str]) -> list[str]:
+    """The command line that holds the model to OUTPUT_CEILING, `env` with it. BOTH ARE NEEDED: the variable bounds one
+    request, and `--max-turns 1` has claude make no second one for an answer that was cut. A lower number of the person's
+    own stands."""
+    if agent != "claude":
+        return args
+    own = env.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "")
+    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(min(int(own), OUTPUT_CEILING) if own.isdecimal() and int(own) else OUTPUT_CEILING)
+    return [*args, "--max-turns", "1"]
+
+
 def _failed(exc: WorkerRuntimeError) -> Outcome:
     """The bounded run's error as an outcome. By its words, which the worker also reads
     (`worker_service._INVALID`): a test runs each one."""
@@ -318,6 +336,7 @@ class CliReasoner:
             env = {**os.environ, "PWD": temp, "COLLAB_WORKER": "1", "COLLAB_WORKER_MODEL": model}
             env.pop("COLLAB_SESSION", None)
             args, result = worker_runtime._prepare(agent, model, scratch, env, schema(turn))
+            args = _held(agent, args, env)
             program = shutil.which(args[0], path=env.get("PATH"))
             if program is None:
                 return not_sent(UNAVAILABLE, f"{args[0]} is not installed")
