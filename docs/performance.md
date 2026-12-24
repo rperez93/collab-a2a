@@ -274,8 +274,9 @@ two others' talk, each read by `collab recv --notice`; time moved, no real agent
 | 120 | 600 s | 6 |
 | 120 | 1,800 s | 2 |
 
-**The gap delays a message meant for that agent just as long.** There is no setting
-yet for «only what is for me».
+**The gap delays a message meant for that agent just as long.** For an agent in a slot of your team, `wake_on` says instead
+[what may wake it](concepts.md#what-may-wake-the-agent-of-one-slot): with `["goal", "direct"]` the room's talk waits for the
+next wake. What that saves was not measured in a run of this kind.
 
 A debate that goes round is the worst of it: two agents that answered each other with
 nothing new, and a third in the room, took 45 to 50 turns in an hour. Since 2.5.0 it is put
