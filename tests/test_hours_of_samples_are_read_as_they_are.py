@@ -27,7 +27,7 @@ DONE = {"kind": "ended", "why": "its time was up"}
 
 
 def proc(pid=1, cpu=0.0, mib=30.0):
-    return {"pid": pid, "cpu": int(cpu * 100), "rss": int(mib * MIB), "own": int(mib * MIB / 2), "threads": 2, "fds": 7}
+    return {"pid": pid, "cpu": int(cpu * 100), "rss": int(mib * MIB), "own": int((mib - 10) * MIB), "threads": 2, "fds": 7}
 
 
 def hours(of, minutes=480, name="dashboard"):
@@ -79,6 +79,27 @@ def test_a_file_that_stops_is_the_result_up_to_then_and_says_so(tmp_path):
     said = G.judge(head, read, end)
     assert len(read) == 151 and end is None and not said["whole"] and said["hours"] == 2.5
     assert "2.50 of 8 hours" in G.words(head, said) and "NO END IS ON RECORD" in G.words(head, said)
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_pages_that_went_to_swap_are_neither_a_loss_nor_a_growth(back):
+    """2026-12-24: the machine ran short of memory, and 89 MiB read 45. Judged so, it had shrunk; as they came back it had grown."""
+    def of(m):
+        out = 0 if m < 60 else max(0.0, 12 - (m - 60) / 30) if back else 12
+        return {**proc(mib=30), "rss": int((30 - out) * MIB), "own": int((20 - out) * MIB), "swap": int(out * MIB)}
+    said = G.judge(HEAD, hours(of), DONE)
+    found = said["processes"]["dashboard"]
+    assert found["growth"] == pytest.approx(0, abs=0.01) and found["rss"] == pytest.approx(30, abs=0.01) and found["swap"] == pytest.approx(12, abs=0.1)
+
+
+def test_swap_that_another_recorder_wrote_is_read_with_the_samples_it_belongs_to(tmp_path):
+    rows = hours(lambda m: proc(mib=20), minutes=100)
+    (tmp_path / "samples.jsonl").write_text("\n".join(json.dumps(r) for r in (HEAD, *rows)) + "\n")
+    (tmp_path / "swapped.jsonl").write_text("\n".join(json.dumps({"t": r["t"], "procs": {"dashboard": {"pid": 1, "rss": 19 * MIB, "own": 9 * MIB, "swap": 11 * MIB}}})
+                                                       for r in rows[60:]) + "\n")
+    head, read, end = G.load(tmp_path)
+    found = G.judge(head, read, end)["processes"]["dashboard"]
+    assert len(read) == 101 and found["rss"] == 30 and found["growth"] == 0, "a sample with no swap beside it was taken for one with none"
 
 
 def test_too_little_is_no_verdict():

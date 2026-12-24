@@ -15,7 +15,8 @@ THE WORK IS SMALL AND STEADY: one message every thirty seconds, by turns to the 
 its proposal to its verification. So this is a session in use, not an idle one.
 
 A SAMPLE A MINUTE, on disk at once (`samples.jsonl`): whatever ends the run, a restart of the machine included, the file up to then
-is the result, and `read` says how far it goes. Time is the machine's own count since it started, since a clock on the wall is set
+is the result, and `read` says how far it goes. WHAT LIES IN SWAP IS COUNTED: a machine that ran short took half of every process
+out of memory twelve minutes into a run, and by the resident figure alone each had shrunk, and would have grown as its pages came back. Time is the machine's own count since it started, since a clock on the wall is set
 now and then. What a process's children used is in its processor time once it has waited for them.
 
 EVERY PROCESS IS ON RECORD BY NUMBER, START AND BOOT (`started.jsonl`) and is ended by that alone, never by a pattern: first by
@@ -68,7 +69,7 @@ def held(pid: int) -> dict[str, int] | None:
             return None
         status = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line)
         return {"pid": pid, "cpu": sum(map(int, stat[11:15])), "rss": int(status["VmRSS"].split()[0]) * 1024,
-                "own": int(status["RssAnon"].split()[0]) * 1024, "threads": int(status["Threads"]), "fds": len(os.listdir(f"/proc/{pid}/fd"))}
+                "own": int(status["RssAnon"].split()[0]) * 1024, "swap": int(status.get("VmSwap", "0").split()[0]) * 1024, "threads": int(status["Threads"]), "fds": len(os.listdir(f"/proc/{pid}/fd"))}
     except (OSError, KeyError, ValueError, IndexError):
         return None
 
@@ -86,7 +87,13 @@ def disk(folder: Path) -> int:
 
 def load(folder: Path) -> tuple[dict, list[dict], dict | None]:
     """(how it began, the samples, how it ended or None). A last line cut short by whatever ended the machine is left out."""
-    head, rows, end = {}, [], None
+    head, rows, end, beside = {}, [], None, {}
+    # A recorder that was started beside a run whose own samples have no swap: its rows by the sample they belong to.
+    if (folder / "swapped.jsonl").exists():
+        for line in (folder / "swapped.jsonl").read_text().splitlines():
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                beside[row["t"]] = row["procs"]
     for line in (folder / "samples.jsonl").read_text().splitlines():
         try:
             row = json.loads(line)
@@ -98,6 +105,10 @@ def load(folder: Path) -> tuple[dict, list[dict], dict | None]:
             end = row
         elif row.get("kind") == "sample":
             rows.append(row)
+            for name, of in beside.get(row["t"], {}).items():
+                # OF ONE MOMENT, all three: pages move between them.
+                if name in row["procs"] and row["procs"][name]["pid"] == of["pid"]:
+                    row["procs"][name].update({k: of[k] for k in ("rss", "own", "swap")})
     return head, rows, end
 
 
@@ -116,7 +127,8 @@ def p95(values: list[float]) -> float:
 def judge(head: dict, rows: list[dict], end: dict | None, *, warm: float = WARM) -> dict:
     """Each process's figures after the warm-up, the plan's bounds against them, and how much of the run there is.
 
-    GROWTH IS A SLOPE over all of it and not the last figure less the first: Python takes memory a mebibyte at a time, and one such
+    MEMORY IS WHAT IS RESIDENT AND WHAT IS IN SWAP: the plan's bounds speak of the first alone, which can only be less. Growth is of
+    a process's OWN pages, both ways; the rest is files that every process shares and the system takes back at will. GROWTH IS A SLOPE over all of it and not the last figure less the first: Python takes memory a mebibyte at a time, and one such
     step in eight hours is none. A process that was started again counts from there: what the first one held says nothing of it."""
     tick, wanted = head.get("tick", 100), float(head.get("hours", 0)) * 3600
     lasted = rows[-1]["t"] if rows else 0.0
@@ -132,11 +144,13 @@ def judge(head: dict, rows: list[dict], end: dict | None, *, warm: float = WARM)
             continue
         each = [(b["cpu"] - a["cpu"]) / tick / (t2 - t1) * 100 for (t1, a), (t2, b) in zip(kept, kept[1:]) if t2 > t1]
         (t0, first), (t9, last) = kept[0], kept[-1]
+        # WHERE ANY SAYS WHAT IS IN SWAP, those that do not say nothing of memory.
+        holds = [(t, p) for t, p in kept if "swap" in p] or kept
         found[label] = {
             "samples": len(kept), "started_again": len(numbers) - 1, "gone": label not in rows[-1]["procs"],
             "cpu": (last["cpu"] - first["cpu"]) / tick / (t9 - t0) * 100, "cpu_p95": p95(each),
-            "rss": max(p["rss"] for _, p in kept) / MIB, "growth": slope([(t / 3600, p["rss"] / MIB) for t, p in kept]),
-            "own_growth": slope([(t / 3600, p["own"] / MIB) for t, p in kept]),
+            "rss": max(p["rss"] + p.get("swap", 0) for _, p in holds) / MIB, "swap": max(p.get("swap", 0) for _, p in holds) / MIB,
+            "growth": slope([(t / 3600, (p["own"] + p.get("swap", 0)) / MIB) for t, p in holds]),
             "fds": [first["fds"], last["fds"], max(p["fds"] for _, p in kept)],
             "threads": [first["threads"], last["threads"], max(p["threads"] for _, p in kept)]}
     verdicts = []
@@ -159,12 +173,12 @@ def words(head: dict, said: dict) -> str:
     if said["load"]:
         out.append(f"load average {min(said['load']):.1f} to {max(said['load']):.1f}, median {statistics.median(said['load']):.1f} · {said['sent']} commands of work, {said['failed']} failed, {said['woken']} times an agent was woken and read"
                    f" · on disk {said['disk'][0] / MIB:.1f} -> {said['disk'][1] / MIB:.1f} MiB")
-    out.append(f"{'':16}{'CPU %':>7}{'p95':>7}{'RSS most':>10}{'MiB/h':>8}{'own/h':>8}   descriptors   threads")
+    out.append(f"{'':16}{'CPU %':>7}{'p95':>7}{'MiB most':>10}{'in swap':>9}{'MiB/h':>8}   descriptors   threads")
     for name, f in said["processes"].items():
         if "cpu" not in f:
             out.append(f"{name:16} too few samples after the warm-up ({f['samples']})")
             continue
-        out.append(f"{name:16}{f['cpu']:7.2f}{f['cpu_p95']:7.2f}{f['rss']:10.1f}{f['growth']:8.2f}{f['own_growth']:8.2f}   {'/'.join(map(str, f['fds'])):12}  {'/'.join(map(str, f['threads']))}"
+        out.append(f"{name:16}{f['cpu']:7.2f}{f['cpu_p95']:7.2f}{f['rss']:10.1f}{f['swap']:9.1f}{f['growth']:8.2f}   {'/'.join(map(str, f['fds'])):12}  {'/'.join(map(str, f['threads']))}"
                    + (f"   STARTED AGAIN {f['started_again']} times" if f["started_again"] else "") + ("   GONE at the end" if f["gone"] else ""))
     for b in said["bounds"]:
         out.append(f"{b['kind']} {b['what']}: " + ("not known" if b["met"] is None else
