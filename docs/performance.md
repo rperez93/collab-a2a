@@ -239,26 +239,35 @@ env PYTHONPATH="$PWD/src" python benchmarks/theme_engine.py
 One hub, eight daemons, the station and one dashboard on one machine (WSL2, 14
 cores, Python 3.13), with no agent CLI, worker or model behind any of them. Idle
 figures are over one window of 45 seconds; the bounds are the plan's. The
-dashboard's two are of 2026-12-23, three windows with everything else on the
-machine at 3–4% of one core.
+dashboard's resident size is of 2026-12-23; its CPU figures are of 2026-12-24, three
+windows each at a load average of 4 to 7, after a paint had stopped reading the settings
+a dozen times over.
 
 | What | Measured | Bound |
 |---|---|---|
-| Dashboard, idle CPU | 0.67–0.71% of a core | 1% |
+| Dashboard, idle CPU | 0.36–0.47% of a core | 1% |
+| … with a scene at two frames a second | 0.53–0.60% | 1% |
+| … with nobody attached to its tmux session | 0.37–0.43% | the plan: nothing |
+| … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
 | Each daemon, resident, reviewing | 50.7–51.1 MiB (about 53 MB) | 60 MB |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
-| Key pressed to screen redrawn, p95 | 3.5–4.7 ms | 100 ms |
+| Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
 | Request to the hub's durable answer, p95 | 222–243 ms | 1 s |
 
-With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04%,
-the key 11.5–12.5 ms and the request 382–519 ms. A request is answered once it
+**A dashboard that nobody looks at does not cost nothing**, as the plan has it: the
+viewer does not ask whether anybody is attached, and your own panels go on running.
+Close it with `q` if you do not need it.
+
+With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
+that change and has not been read so since,
+the key 11.5–12.5 ms (also before) and the request 382–519 ms. A request is answered once it
 is on disk, so when the disk stalls it waits: twice in 30 runs a plain 4 KiB
 write took about 3 s, and so did every request.
 
-Not measured: hours of idling, a 24-hour soak, scenes at two frames a second,
+Not measured: hours of idling, a 24-hour soak,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
 holds the bounds and lists what it does not measure, and why.
 
