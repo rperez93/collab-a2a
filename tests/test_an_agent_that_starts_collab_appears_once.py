@@ -62,6 +62,12 @@ if HANG:
     while True:
         time.sleep(3600)
 env = dict(os.environ, **MARKERS.get(KIND, {{}}))
+if sys.stdin.isatty():
+    # AS AN AGENT'S PROMPT DOES: a terminal that takes whole lines is a run without one, and is not typed into.
+    import termios
+    mode = termios.tcgetattr(0)
+    mode[3] &= ~termios.ICANON
+    termios.tcsetattr(0, termios.TCSANOW, mode)
 for line in sys.stdin:
     line = line.rstrip("\n")
     note(f"IN {{line}}")

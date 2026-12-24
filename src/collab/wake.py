@@ -517,6 +517,7 @@ QUESTION_OPEN = "nothing typed: a question is open"
 NOT_FREE = "nothing typed: the agent's prompt is not free"
 DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
 PROGRAM_OVER = f"{NOT_FREE}; another program is open over it"
+TAKES_NO_KEYS = f"{NOT_FREE}; the program there takes whole lines and no keys"
 
 #: What it says while something else goes in, a person's words from the dashboard or a line of another command of ours:
 #: over in a moment, and nothing to act on.
@@ -531,10 +532,10 @@ IN_THE_WAY_FOR = 15 * 60.0
 
 
 def what_waits(said: str) -> str:
-    """What a «not now» waits for: "question", "draft", "over" – another program has the keys there –, "unknown" – what the
+    """What a «not now» waits for: "question", "draft", "over" – another program has the keys there –, "lines" – the agent's program reads none –, "unknown" – what the
     pane shows is not known –, or "" for anything that is not the agent's own prompt."""
     return ("question" if QUESTION_OPEN in said else "draft" if DRAFT_THERE in said else "over" if PROGRAM_OVER in said
-            else "unknown" if NOT_FREE in said else "")
+            else "lines" if TAKES_NO_KEYS in said else "unknown" if NOT_FREE in said else "")
 
 
 def note_in_the_way(directory: Path | str, what: str, *, now: float | None = None) -> None:
@@ -570,6 +571,8 @@ def said_in_the_way(row: Any) -> str:
         "draft": f"something has been written in your agent's prompt since {since} (or a suggestion of its own stands there, without "
                  "colours to tell): messages and goals wait until you send or delete it",
         "over": f"another program has been open over your agent in its pane since {since}: messages and goals wait until you close it",
+        "lines": f"the program in your agent's pane has taken no keys since {since} (a single run, such as `codex exec`): messages and goals wait "
+                 "until the agent's prompt is back",
         "unknown": f"collab has not known what your agent's pane shows since {since}: messages and goals wait until its prompt is back",
     }.get(row.get("what"), "")
 
@@ -581,7 +584,7 @@ def in_the_way(directory: Path | str, *, now: float | None = None) -> list[dict[
         what, since, at = kept["what"], float(kept["since"]), float(kept["at"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return []
-    if what not in ("question", "draft", "over", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
+    if what not in ("question", "draft", "over", "lines", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
         return []
     return [{"what": what, "since": since}]
 
@@ -817,8 +820,8 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
     with pane_lock.typing(socket, pane) as ours:
         if ours is False:
             return TRY_AGAIN, SOMEBODY_TYPES
-        if over := _over_the_agent(tty):
-            return TRY_AGAIN, f"{PROGRAM_OVER} and would take the line for its own ({over})"
+        if why := _not_to_the_agent(tty):
+            return TRY_AGAIN, why
         return _type_line(target, line, program=program, runner=runner, first=first)
 
 
@@ -830,18 +833,28 @@ def _where(target: str, runner=None) -> tuple[str, str, str]:
     return (parts[0], parts[1], parts[2]) if code == 0 and len(parts) == 3 else ("", "", "")
 
 
-def _over_the_agent(tty: str) -> str:
-    """The program that has the keys in front of an agent, "" for none or where it cannot be told (`client/pane_front.py`).
+def _not_to_the_agent(tty: str) -> str:
+    """Why a line typed now would reach something else than the agent in front, "" for none or where it cannot be told
+    (`client/pane_front.py`).
 
     tmux NAMES THE FIRST OF THE GROUP IN FRONT, and an editor that an agent opened belongs to the agent's: the wake saw
     the agent it was armed for, and its line was commands to the editor, on an open file. Claude Code's prompt is looked
     at besides, and any other agent's is not.
 
+    AND AN AGENT'S PROGRAM THAT READS NO KEYS (`codex exec …`, typed in the shell that its agent was armed in): to tmux it is
+    that agent still. The line and its Enter waited in the terminal, and the shell ran them when the program ended. The
+    terminal says it, in line mode, which an agent's prompt turns off. One that takes lines only while it works is asked
+    again, as any that is not free: nothing is lost by it, and nobody has to overrule anything.
+
     ONLY OVER AN AGENT KNOWN HERE. A wake can be armed for any program that sits in a terminal; one that is not known
     would be its own «other» for ever, and never woken again."""
     from .client import pane_front
     front = pane_front.look(tty)
-    return front.other.name if front is not None and front.agents and front.other is not None else ""
+    if front is None or not front.agents:
+        return ""
+    if front.other is not None:
+        return f"{PROGRAM_OVER} and would take the line for its own ({front.other.name})"
+    return f"{TAKES_NO_KEYS}: a shell would run the line after it" if front.line_mode is True else ""
 
 
 def _type_line(target: str, line: str, *, program: str, runner, first: bool) -> tuple[int, str]:

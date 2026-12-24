@@ -400,6 +400,8 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
   tool, with a question open and with a draft, no rule stood in the way; with an editor opened
   from its prompt, and for `claude -p`, one did. **For codex and the Antigravity CLI it is not
   measured**, and neither is it on macOS.
+- *The listener's own lines* – that messages or a goal arrived – wait too while the terminal is not in that mode, and are typed once it is. Nothing
+  overrules that and nothing need: they are tried again. Before, a line sent during `codex exec …` was run by the shell when that ended.
 - *The look comes directly before the first key.* Between the two somebody can still end the
   agent or open an editor, and nothing outside the terminal can close that gap.
 - *Without `/proc`, as on macOS*, an editor is known by its name only, from a list that is not
