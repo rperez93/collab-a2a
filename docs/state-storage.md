@@ -229,6 +229,20 @@ answer may be a closed laptop. Open that one first. Then:
   on to a third machine: the backup asks the second one, where nothing serves any more.
 - **Members who have met the new host refuse the old one.** One who has not cannot tell them apart.
 
+**To check whether it became a member**, on that machine:
+
+```bash
+collab status --json
+```
+
+It starts nothing. `"is_host": false`, with the new host's address as `"url"`, says that it is a member now. `"is_host": true`, with its
+own address, says that it still takes itself for the host. Do not go by the plain `collab status`, by `collab sessions` or by
+`collab url`: the first says neither, the second still calls the session «host», and the third still prints this machine's old link.
+And do not try it with `collab host --resume`, which starts the host if nothing has replaced it.
+
+**Where nothing ends it, nothing on that machine tells you**: `"is_host"` stays `true`, and the hub goes on answering. If you know that
+somebody else hosts the session now, stop this one yourself with `collab kill`, and ask its host for a fresh link to join by.
+
 ### How a member knows the host
 
 The hub has a signing key in `host-signing.json`, beside the database and never
