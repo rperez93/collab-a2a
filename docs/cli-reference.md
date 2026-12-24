@@ -952,8 +952,9 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
-  --repo NAME        the repository's directory name; it never rules anybody
-                     out
+  --repo NAME        the repository: `.` for this one, or a directory's name.
+                     This one is compared by its remotes, and rules out who
+                     works in another; a mere name rules nobody out
   --json             everybody, with each reason's code and detail
   --session SESSION  act on this session id instead of the current one
 ```

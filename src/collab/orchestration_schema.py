@@ -866,6 +866,10 @@ CAPABILITIES = record({
     # nothing here. So that the others know not to choose for a machine that
     # said `off`. Absent is «as the session's policy says».
     "assign": choice("off", "running", "start"),
+    # R3.11: WHICH REPOSITORY it works in, one key for each remote (`client/repo_access.py`): a hash with the session's id
+    # in it, to be compared and not read. A member can test a guess against one, as against any hash of a name; what
+    # that tells is less than the folder's name and branch, which the roster has. Absent is «not known».
+    "repo": many(ident, 4),
 }, ("rev", "cli"))
 
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything
