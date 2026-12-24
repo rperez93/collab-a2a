@@ -10,6 +10,7 @@ file. Both ends run in this process, on one disk, with no network.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import sqlite3
@@ -410,6 +411,29 @@ def test_a_round_holds_a_few_megabytes_whatever_the_size_of_the_session(pair):
     size = pair.replica.path.stat().st_size
     print(f"\n{size / 1e6:.0f} MB copied in {done.seconds:.2f} s; at most {peak / 1e6:.1f} MB held")
     assert size > 60e6 and peak < 16e6
+
+
+def test_a_copy_that_was_away_catches_up_with_what_it_missed_and_no_more(pair):
+    """THE BACKLOG: 20,000 messages written while the standby was off, on a session of 60,000. The plan asks for a figure and
+    names no bound. Measured 2026-12-24 beside other work, three times: 356 of its 1,360 pieces fetched, 0.4 s, 0.37 s CPU and
+    9.0 MB held."""
+    pair.fill(60_000)
+    whole = pair.round()
+    pair.fill(20_000)
+    top = pair.say("the last before it came back")
+    wire = pair.wire()
+    tracemalloc.start()
+    try:
+        began = time.process_time()
+        done = pair.round(wire)
+        cpu, peak = time.process_time() - began, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    with contextlib.closing(pair.copy()) as copy:
+        assert copy.execute("SELECT MAX(seq) FROM events").fetchone()[0] == top, "every message it missed"
+    print(f"\n20,000 messages behind: {done.fetched} pieces fetched, {done.reused} kept, {done.seconds:.2f} s, {cpu:.2f} s CPU, {peak / 1e6:.1f} MB held")
+    assert done.fetched < whole.fetched / 2 and done.reused > done.fetched, "it copied again what it had"
+    assert peak < 16e6 and done.seconds < 30
 
 
 @pytest.mark.parametrize("folder", ["C#proj", "what?x", "a%20b", "plain", "ñ and spaces"])
