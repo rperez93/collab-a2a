@@ -25,7 +25,7 @@ from collab.client import daemon as d, remote_launch, remote_targets
 from collab.compatibility import PROTOCOL_MAJOR, request_headers
 from collab.config import SessionProfile
 from collab.remote_delivery import working_directory
-from collab.remote_requests import Inbox
+from collab.remote_requests import Inbox, make_offer
 from collab.server import remote_targets as asked
 from older import Older
 from test_a_remote_launch_is_the_machines_owners_to_allow import _one_session, _record, _set, station, world  # noqa: F401
@@ -86,11 +86,16 @@ def test_with_nothing_bound_the_answer_is_no_names_and_says_whose_move_it_is(wor
 def test_a_question_does_not_end_what_was_approved(world):  # noqa: F811
     """`bound_target` revokes the approvals that stand when the command has changed. Asked from outside, it only reads."""
     _bind(world.profile)
+    box, ann, cal = Inbox(world.profile.dir), world.people["ann"].id, world.people["cal"].id
+    offer = make_offer(session_id="s_test", sender_id=ann, recipient_id=cal, target=THREAD, kind="prompt", text="x")
+    box.receive(offer, session_id="s_test", sender_id=ann, recipient_id=cal, source_seq=1)
+    with box._db() as db:                                      # as an approval leaves it
+        db.execute("UPDATE offers SET state='accepted',approval_version=3")
     wake.write_config(world.profile.dir, wake.WakeConfig(command=_command("another")))
-    path = Inbox(world.profile.dir).path
-    before = path.read_bytes()
-    assert remote_targets.names(world.profile) == []
-    assert path.read_bytes() == before
+    assert remote_targets.names(world.profile) == [] and box.list()[0]["state"] == "accepted"
+    with pytest.raises(ValueError):                            # and this is what the other one does
+        box.bound_target(_command("another"), working_directory(world.profile))
+    assert box.list()[0]["state"] != "accepted"
 
 
 # -- 2: everybody else, in one word ---------------------------------------------------------------------
@@ -122,6 +127,26 @@ def test_every_no_is_the_same_no(world):  # noqa: F811
     assert {(answer.status_code, answer.text) for answer in said.values()} == {(409, said["off"].text)}
     assert asked.NOT_TOLD in said["off"].text
     assert THREAD not in said["off"].text
+
+
+def test_each_side_asks_for_itself_and_takes_the_others_word_for_nothing(world, monkeypatch):  # noqa: F811
+    """With either check gone the other still refused, so the test of the whole did not see it. The listener, alone: asked by a
+    hub that passes everything on. The hub, alone: a listener that would tell anybody is not asked."""
+    _bind(world.profile)
+    cal, home = world.people["cal"].id, str(world.profile.home)
+    remote_launch.set_mode("s_test", "allow", cal, home)
+    assert remote_targets.told(world.profile) is None          # no key's record at the hub
+    _set(world, "ask")
+    assert remote_targets.told(world.profile) is None
+    _record(world, "allow")
+    assert remote_targets.told(world.profile) is None          # the setting here still says ask
+    _set(world, "allow")
+    assert remote_targets.told(world.profile) == [THREAD]
+    _record(world, "ask")
+    put = []
+    monkeypatch.setattr(remote_targets, "answer", lambda profile, said: put.append(said))
+    world.run(lambda daemon: _is_refused(_ask(world)))
+    assert put == []
 
 
 def test_no_member_no_answer(world):  # noqa: F811
@@ -237,7 +262,8 @@ def test_a_hub_that_asks_without_end_has_two_answers_at_a_time(monkeypatch):
         await asyncio.sleep(0.2)
         go.set()
         await asyncio.gather(*daemon._answering)
-        daemon._answer_the_hub(" " * 1025)
+        daemon._answer_the_hub(" " * 1025)                     # none of ours: not even read
+        assert all(task.done() for task in daemon._answering)
         return used
     assert asyncio.run(flood()) < 1.0 and len(began) == 2
 
