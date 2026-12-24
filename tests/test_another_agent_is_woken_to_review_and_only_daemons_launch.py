@@ -26,7 +26,6 @@ import sys
 import time
 from pathlib import Path
 
-import pytest
 
 from test_a_guests_own_machine_brings_its_agent_in import APPROVE, TEAM, _databases_with, _until_seen, two  # noqa: F401 – fixture
 from test_an_agent_that_starts_collab_appears_once import pytestmark  # noqa: F401
@@ -177,8 +176,6 @@ def test_another_agent_is_brought_once_wherever_it_is_asked_for_and_a_sleeper_wa
     assert "shared" in host.collab("mode", home=host.home).stdout
 
 
-@pytest.mark.xfail(strict=True, reason="the hub gives a request to an executor that is gone, for as long as its last capabilities are "
-                                       "called fresh (15 minutes), and nobody says a word of it to whoever asked")
 def test_whoever_asks_a_machine_whose_listener_is_gone_is_told_and_nothing_starts_instead(two):  # noqa: F811
     """«The requester sees that a daemon is unavailable and no local substitute starts.»"""
     host, guest = two
