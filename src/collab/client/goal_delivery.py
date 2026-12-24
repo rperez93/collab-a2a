@@ -430,6 +430,19 @@ class Deliveries:
                               " state='cancelled'",
                               (row["was"], time.time(), goal_id, revision)).rowcount == 1
 
+    def wait_again(self, goal_id: str, revision: int) -> bool:
+        """It was typed, and the agent that had it is gone: it waits for the next one, and may be typed again."""
+        with self._db() as db:
+            row = db.execute("SELECT brief FROM goals WHERE goal_id=? AND revision=? AND state IN ('delivered','uncertain')",
+                             (goal_id, revision)).fetchone()
+            if row is None or self._ended(db, goal_id, revision):
+                return False
+            self._void_copies(db, goal_id)
+            # THE WORDS AS THE HUB HAS THEM NOW: a report that was sent back is read with why.
+            brief = {**json.loads(row["brief"]), "unbound": True, "fetch": True}
+            return db.execute("UPDATE goals SET state='pending', reason='', handle='', generation=0, brief=?, updated_at=?"
+                              " WHERE goal_id=? AND revision=?", (json.dumps(brief), time.time(), goal_id, revision)).rowcount == 1
+
     def supersede(self, goal_id: str, revision: int) -> None:
         """Every undelivered revision below `revision` stops: never typed –
         nor retyped, if its delivery was uncertain (F10)."""
@@ -1061,7 +1074,12 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
         goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
         revision = (op.get("body") or {}).get("revision")
         if goal_id and type(revision) is int and box.path.exists():
+            from . import auto_start
             box.sent_back(goal_id, revision)
+            if auto_start.away(profile):
+                # ITS AGENT WAS ENDED ONCE IT HAD REPORTED, as a rule before anybody had checked that. Put back to
+                # «delivered» it was open again at the hub, and nobody had it.
+                box.wait_again(goal_id, revision)
         return False
     if kind not in ("goal.set", "goal.revise") or result.get("result") != "committed":
         return False
@@ -1291,10 +1309,9 @@ def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, 
         return []
     now = time.time() if now is None else now
     from . import auto_start
-    if auto_start.away(profile):
-        # ITS AGENT IS STARTED FOR IT, perhaps after another that runs now: no matter of minutes. Once that was tried
-        # as often as it may be, the goal goes the way of any other that has no agent.
-        waiting = [row for row in waiting if auto_start.given_up(profile, row["goal_id"], row["revision"])]
+    # ITS AGENT IS STARTED FOR IT, perhaps after another that runs now: no matter of minutes, and whoever set it is told
+    # that it waits (`auto_start`). Where none can be started, it goes the way of any goal that has no agent.
+    waiting = [row for row in waiting if not auto_start.keeps(profile, row)]
     limit = BIND_WAIT_SECONDS
     if thread == "never":
         limit = 0
@@ -1739,7 +1756,9 @@ def say_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
 
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
     """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
-    say_stopped(profile, goal_id, revision, UNSUPPORTED)
+    from . import auto_start
+    why = auto_start.for_the_setter(profile)
+    say_stopped(profile, goal_id, revision, UNSUPPORTED + (f"; {why}" if why else ""))
 
 
 #: A goal naming a thread that is not the one bound here (the binding file was
