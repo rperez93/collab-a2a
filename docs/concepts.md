@@ -77,6 +77,11 @@ the same check later, with its age. A member whose saved address has stopped
 answering is told by its listener and by `collab status` to ask the host for a
 fresh link.
 
+A session that you kept local with `--no-tunnel` stays local, by `collab host` and by
+`collab resume`, until you say `--tunnel`. The record of one last hosted with a collab
+older than 2.2.0 does not say which it was: both then start nothing and ask for
+`--no-tunnel` or `--tunnel`.
+
 Invites do not survive a resume.
 Every invite issued in an earlier run is retired and a new one is minted, so a
 link shared days ago cannot quietly admit someone later.

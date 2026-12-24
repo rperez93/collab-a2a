@@ -788,7 +788,9 @@ Be clear-eyed about the limits.
 - Host without a tunnel (`--no-tunnel`) when everyone is on one network and you
   do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
-  local too; `collab host --resume` without the flag publishes it again. A
+  local too, and so does `collab host`, bare or with `--resume`. Only `--tunnel`
+  (or `--primary`, which asks for one) publishes it. Where the record is from before
+  2.2.0 and does not say, both start nothing until you say `--no-tunnel` or `--tunnel`. A
   shared machine proxy — started by `collab host` when the `proxy` setting or
   `--tunnel proxy` asks for it, or by hand (`collab.proxy_main`) — routes the
   hosted sessions on the machine, but never one kept local: it reads each

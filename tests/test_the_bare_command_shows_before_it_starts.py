@@ -241,6 +241,26 @@ def test_enter_joins_once_and_never_hosts_even_before_the_new_listener_is_up(arr
     assert arriving.started == []                 # the team was already running
 
 
+@pytest.mark.parametrize("kept_local, ngrok, keys, says", [
+    (True, True, [""], "--no-tunnel"), (True, True, ["t", ""], "--tunnel"), (False, True, [""], "--tunnel"), (False, True, ["t", ""], "--no-tunnel"),
+    (False, False, [""], "")])
+def test_what_was_on_the_screen_at_enter_is_what_the_host_is_told(arriving, monkeypatch, tmp_path, kept_local, ngrok, keys, says):
+    """`collab host` keeps a session local that was kept local, so the key that makes it public has to be said on. And where
+    there is no ngrok, nobody chose anything: written down as «keep it local», it held after ngrok was there."""
+    from collab.client import workspace
+    from collab.server.session import create_session, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.delenv("COLLAB_NO_TUNNEL", raising=False)
+    monkeypatch.setattr(workspace, "find", lambda cwd: [])
+    monkeypatch.setattr(launch_cli, "public_line", lambda no_tunnel, **kw: "" if no_tunnel or not ngrok else "tunnel")
+    cfg = create_session("me", 9000)
+    update_fields(cfg.dir, no_tunnel=kept_local)
+    left = iter(keys)
+    launch_cli.run_bare(lambda: None, prompt=lambda text: next(left), out=arriving.said.append)
+    [args] = arriving.hosted
+    assert ("--no-tunnel" if args.no_tunnel else "--tunnel" if args.tunnel is not None else "") == says
+
+
 def test_a_session_that_ended_while_the_plan_was_on_screen_is_not_replaced_by_a_new_one(arriving, monkeypatch):
     """Enter accepted «join». Hosting instead — perhaps publicly — is a different act nobody approved."""
     from collab.client import workspace

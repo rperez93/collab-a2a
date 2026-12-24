@@ -111,6 +111,10 @@ this resumes the last one, keeping its conversation and task board:
 .venv/bin/collab host --resume <id>  # resume a particular one
 ```
 
+A session you kept local with `--no-tunnel` comes back local; `--tunnel` on either
+command publishes it, and that is the user's to say. If one last hosted with a collab
+older than 2.2.0 does not say which it was, both start nothing and ask: ask the user.
+
 Resuming keeps the history and the task board but **mints a new invite** — any
 link shared before stops working, so give the user the new line. Participants
 already admitted keep their tokens and reconnect on their own.

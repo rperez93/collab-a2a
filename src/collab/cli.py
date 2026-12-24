@@ -854,6 +854,9 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         return 2
     primary = bool(getattr(args, "primary", False))
     no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+    # SAID BY A FLAG THAT ASKS FOR A TUNNEL, `--tunnel` with no word after it among them (False: as the settings have it).
+    # `--domain` is no such word: it names which address, if there is one.
+    publish, kept_local = args.tunnel is not None or primary, False
     if primary:
         from .config import proxy_mode
         from .proxy_host import use_proxy
@@ -888,6 +891,19 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         previous[0].home = str(Path(previous[0].home).resolve())
         os.environ["COLLAB_HOME"] = previous[0].home
         os.chdir(directory)
+        from .server.session import says_whether_local
+        on_record = says_whether_local(previous[0])     # before anything below writes the default there
+        if not (no_tunnel or publish):
+            if not on_record:
+                # ASKED, as `collab resume` asks: guessing wrong publishes what somebody kept to their own network.
+                fail(f"the record of session {previous[0].session_id}, from before collab 2.2.0, does not say whether it was kept local; "
+                     f"nothing was started. Say `collab host --resume {previous[0].session_id} --no-tunnel` to keep it local, or "
+                     "`--tunnel` to publish it")
+                return 1
+            # AS IT WAS, UNTIL SOMEBODY SAYS OTHERWISE (the owner's decision for 2.5.0). `collab host` decided afresh each
+            # time, so a host who only wanted their session back had one that they kept local on the internet. Neither
+            # side of this is silent: that it was kept is said below, with the way out.
+            no_tunnel = args.no_tunnel = kept_local = previous[0].no_tunnel
         if (code := _release_own_tunnel_for_the_proxy(
                 previous[0], args.tunnel or ("proxy" if primary else ""),
                 primary, no_tunnel)) is not None:
@@ -921,6 +937,13 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         if not adopted:
             domain, source = host_domain(args.domain, previous[0].domain,
                                          previous[0].domain_from, ngrok_domain())
+            if not no_tunnel and (previous[0].no_tunnel or not on_record):
+                # SAID ALTHOUGH IT WAS ASKED FOR: `--tunnel proxy` may have been typed for the kind of tunnel, by somebody
+                # who no longer knew that this session had none (review R36-1).
+                warn(("this session was kept local until now; " if on_record else
+                      "this session's record does not say whether it was kept local until now; ")
+                     + "from this start on it is published, at a public address. To keep it local: `collab kill`, "
+                     f"then `collab resume {previous[0].session_id} --no-tunnel`")
             try:
                 cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
             except InviteBusy as busy:
@@ -979,10 +1002,9 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             env["COLLAB_NO_TUNNEL"] = "1"
         # Recorded with the session, not only in this one child's environment: the
         # daemon revives a dead hub with its own environment, and that hub must
-        # keep the host's choice (see `HubConfig.no_tunnel`). Each `collab host`
-        # decides afresh, so resuming without the flag publishes the session again;
-        # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
-        # counts as the flag, as the README promises.
+        # keep the host's choice (see `HubConfig.no_tunnel`), as every later
+        # `collab host` and `collab resume` does until `--tunnel` is said.
+        # COLLAB_NO_TUNNEL=1 counts as the flag, as the README promises.
         cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
         cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
         cfg.ready_stamp = STARTING                          # and what the hub before wrote proves nothing of the next
@@ -1070,6 +1092,10 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     if cfg.public_url:
         ok('shared proxy tunnel up' if cfg.tunnel == 'proxy' else
            f"ngrok tunnel up  {dim(ngrok_version() or '')}")
+    elif kept_local:
+        # WHOEVER MEANT TO PUBLISH IT reads here why nobody outside can come in, and what to type.
+        warn("kept local, as this session was before: it has no public address. To publish it: `collab kill`, then "
+             f"`collab resume {cfg.session_id} --tunnel`")
     elif args.no_tunnel:
         warn("tunnel disabled (--no-tunnel)")
     else:
@@ -4451,14 +4477,22 @@ def cmd_resume(args: argparse.Namespace) -> int:
             cfg = HubConfig.load(args.session_id, home) or cfg
             cfg.home = str(home)
         if cfg and not cfg.hub_stamp().alive():
+            from .server.session import says_whether_local
+            local = args.no_tunnel or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+            if not (local or args.tunnel or says_whether_local(cfg)):
+                # ASKED, NOT GUESSED: guessing wrong publishes what somebody kept to their own network (review R35-1).
+                fail("this session's record, from before collab 2.2.0, does not say whether it was kept local; nothing was started. "
+                     f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
+                return 1
+            local = local or (cfg.no_tunnel and not args.tunnel)
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
                 "--no-update-check",
                 *(["--keep"] if args.keep else []),
                 # RESTORES the session, so a host who kept it local gets it
-                # back local after a reboot as after a crash; `collab host
-                # --resume` is the way to publish it again.
-                *(["--no-tunnel"] if args.no_tunnel or cfg.no_tunnel else []),
+                # back local after a reboot as after a crash; `--tunnel` is
+                # the way to publish it again, here and on `collab host`.
+                *(["--no-tunnel"] if local else ["--tunnel"] if args.tunnel else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             code = cmd_host(host_args)
@@ -10108,9 +10142,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a name for the session, shown to everyone")
     h.add_argument("--domain", default="",
                    help="a reserved ngrok domain, so the URL survives a tunnel restart")
-    h.add_argument("--no-tunnel", action="store_true", help="skip ngrok even if installed")
-    h.add_argument("--tunnel", choices=('own', 'proxy', 'auto'),
-                   help="use a per-session tunnel, shared proxy, or the proxy setting")
+    h.add_argument("--no-tunnel", action="store_true",
+                   help="keep it local: no public address, now and whenever it is resumed, until --tunnel")
+    # `False` AND NOT "" WITHOUT A WORD: argparse holds a string of its own against the choices too, and refused it.
+    h.add_argument("--tunnel", nargs="?", const=False, choices=('own', 'proxy', 'auto'),
+                   help="publish a session that was kept local; with a word: use a per-session tunnel, the shared "
+                        "proxy, or the proxy setting")
     h.add_argument("--primary", action="store_true",
                    help="through the shared proxy, make this the session bare-domain "
                         "links reach (implies --tunnel proxy; refused if another "
@@ -10153,7 +10190,9 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--home", default="", metavar="FOLDER", help="explicit participant state folder")
     rs.add_argument("--keep", action="store_true", help="keep this session after the coding agent exits")
     rs.add_argument("--no-daemon", action="store_true", help="do not start listening")
-    rs.add_argument("--no-tunnel", action="store_true", help="disable tunnel when restarting a hosted session")
+    way = rs.add_mutually_exclusive_group()
+    way.add_argument("--no-tunnel", action="store_true", help="disable tunnel when restarting a hosted session")
+    way.add_argument("--tunnel", action="store_true", help="publish a hosted session again, also one that was kept local")
     rs.set_defaults(func=cmd_resume)
 
     lk = sub.add_parser("lock", help="who is using this repo's collab state")
