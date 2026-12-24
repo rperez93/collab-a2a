@@ -361,7 +361,7 @@ def test_a_server_of_the_agents_that_runs_as_another_user_keeps_nobody_from_typi
         os.readlink(f"/proc/{now.unseen.pid}/fd/0")
     said = T.type_words(PROFILE, "p_c", "hello")
     assert said.ok and "codex, as on record" in said.state
-    assert wake._over_the_agent(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")) == ""
+    assert wake._not_to_the_agent(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")) == ""
 
 
 @needs_tmux

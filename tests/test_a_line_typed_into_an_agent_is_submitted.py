@@ -476,6 +476,57 @@ def test_a_line_is_not_typed_into_an_editor_that_an_agent_opened(pane, monkeypat
 
 
 @needs_tmux
+def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_path, monkeypatch):
+    """A wake armed for codex, codex ended, and `codex exec …` in the same shell: to tmux it was that agent still. The line and
+    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it."""
+    programs, ran = tmp_path / "bin", tmp_path / "ran"
+    programs.mkdir()
+    (programs / "codex").write_text(f"#!{sys.executable}\nimport sys, time\nprint('at it', flush=True)\n"
+                                    "import pathlib\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n")
+    (programs / "codex").chmod(0o755)
+    socket = f"collab-lines-{tmp_path.name[-8:]}"
+
+    def tmux(args, runner=None):
+        done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+    def shows(text):
+        until = time.monotonic() + 10
+        while text not in tmux(["capture-pane", "-p", "-t", "a"])[1]:
+            assert time.monotonic() < until, tmux(["capture-pane", "-p", "-t", "a"])[1]
+            time.sleep(0.05)
+    monkeypatch.setattr(wake, "_tmux", tmux)
+    line = f"touch {ran}"                                     # what a shell would do with it
+    try:
+        assert tmux(["new-session", "-d", "-s", "a", "-x", "160", "-y", "30", "env", "PS1=ready$ ", "sh"])[0] == 0
+        shows("ready$")
+        for n, looked in enumerate((True, False)):
+            over = tmp_path / f"over{n}"
+            if not looked:
+                monkeypatch.setattr(wake, "_not_to_the_agent", lambda tty: "")
+            tmux(["send-keys", "-t", "a", f"clear; {programs / 'codex'} exec {over}", "Enter"])
+            shows("at it")
+            code, said = wake.send_keys("a", line, program="codex")
+            assert (code == wake.TRY_AGAIN and wake.what_waits(said) == "lines") is looked, said
+            over.touch()
+            shows("ready$")
+            tmux(["send-keys", "-t", "a", f"echo done{n}", "Enter"])
+            shows(f"done{n}")
+            until = time.monotonic() + (0.5 if looked else 10)
+            while not ran.exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            assert ran.exists() is not looked
+    finally:
+        tmux(["kill-server"])
+
+
+def test_what_waits_for_a_run_without_a_prompt_is_said_as_that(tmp_path):
+    wake.note_in_the_way(tmp_path, wake.what_waits(f"{wake.TAKES_NO_KEYS}: x"))
+    [row] = wake.in_the_way(tmp_path)
+    assert row["what"] == "lines" and "has taken no keys since" in wake.said_in_the_way(row)
+
+
+@needs_tmux
 @pytest.mark.parametrize("front", [None, "itself"])
 def test_a_program_that_is_not_known_as_an_agent_is_typed_into_as_before(pane, monkeypatch, front):
     """A wake can be armed for any program in a terminal. Taken for something over an agent, it was never woken again."""
