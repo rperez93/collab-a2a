@@ -487,15 +487,16 @@ def _line(row: dict[str, Any], seq: int) -> str:
 SIDES = {"holder": "its holder's side", "reporter": "whoever reported it", "verifier": "your own side"}
 
 
-def checks_words(said: Any, name: str) -> str:
+def checks_words(said: Any, marked: str) -> str:
     """«the checks were last changed by NAME (rN) – its holder's side»; "" where nobody changed them. ONE SENTENCE, for what
-    `goal verify` answers, for `goal show`, and for the line that asks somebody to verify."""
+    `goal verify` answers, for `goal show`, and for the line that asks somebody to verify. `marked`: a name as the place
+    it is said in has names, in quotation marks for an agent."""
     if not isinstance(said, dict) or type(said.get("revision")) is not int:
         return ""
     side = [SIDES[s] for s in said.get("side") or [] if isinstance(s, str) and s in SIDES]
     # The holder is as a rule whoever reported it: once is enough.
     side = [s for s in side if s != SIDES["reporter"] or SIDES["holder"] not in side]
-    return f"the checks were {'last changed' if said['revision'] > 1 else 'written'} by {name} (r{said['revision']})" + (f" – {' and '.join(side)}" if side else "")
+    return f"the checks were {'last changed' if said['revision'] > 1 else 'written'} by {marked} (r{said['revision']})" + (f" – {' and '.join(side)}" if side else "")
 
 
 def _checks_line(profile: Any, inbox: Any, said: dict[str, Any]) -> str:
