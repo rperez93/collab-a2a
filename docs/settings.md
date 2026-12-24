@@ -183,6 +183,8 @@ evidence or the short experiment that would settle it. It says in its first word
   account in the session has its own twelve. With yours spent there is no summary, then or later.
 - **What it does not do.** It decides nothing. It runs for Claude Code participants only, and never for a private room. It
   reads about 2,000 bytes of the debate, some six short messages, which go to your own provider.
+- **What can be lost.** Each of the four parts is one line: of one that the model spreads over several, only the first is
+  posted, and if a label has nothing on its own line the whole summary is thrown away, though it was paid for.
 - **What it is told by those who debate.** Their messages may speak to the model. What it finds of that has a place of its
   own in its answer and is never posted: you are told, in NEEDS YOU for an hour and in `collab reasoning`, in the model's
   words, which may be wrong. What remains: a model can be wrong about somebody in the four parts too, and nothing but its
