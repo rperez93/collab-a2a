@@ -604,3 +604,13 @@ def test_the_event_of_a_verification_and_the_line_to_a_verifier_keep_whose_check
     asked = SimpleNamespace(seq=9, body={"op": {"kind": "followup.sent", "body": {"subject_kind": "goal", "subject": goal, "condition": "report_unverified",
                                                                                  "evidence_revision": 3}}, "outcome": {"result": "asked", "checks_by": checks}})
     assert F._kept(asked)["checks_by"] == checks
+
+
+def test_an_edit_that_is_kept_aside_ends_nobodys_hold(client, team):
+    """Its holder was removed, and words put back without evidence named somebody else for it: a dispute, and the goal was held by nobody."""
+    goal, _ = _goal(client, team)
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    team["store"].revoke(team["dave"]["id"])
+    back = _ok(_revise(client, team, "ann", goal, A, _own(client, team, "ann", A), 2, target={"participant": team["eve"]["id"]}))
+    held = team["store"]._db.execute("SELECT assignee_id, state FROM goal_assignments WHERE goal_id=?", (goal,)).fetchall()
+    assert (back["result"], [tuple(h) for h in held]) == ("dispute", [(team["dave"]["id"], "active")])
