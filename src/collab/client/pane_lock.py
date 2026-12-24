@@ -8,6 +8,8 @@ each server counts its panes from %0.
 
 IN THE FOLDER OF THIS USER'S OWN SETTINGS, private, and not under XDG_RUNTIME_DIR: a listener that was started without
 that variable would look elsewhere than the dashboard in a terminal that has it.
+ONE LIMIT: it follows COLLAB_CONFIG, so a listener and a dashboard that were started with different ones have no lock in
+common. Whoever sets that asks for a profile of its own.
 
 HELD FOR THE TYPING ALONE, by the system's own lock (`flock`): a process that dies lets go of it. WHOEVER WAITS GIVES UP.
 The listener does not wait (`wait=0`) and says «not now», which is tried again anyway. The dashboard waits a second, and

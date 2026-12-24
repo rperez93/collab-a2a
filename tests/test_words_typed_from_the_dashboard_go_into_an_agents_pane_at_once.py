@@ -246,6 +246,9 @@ def test_both_sides_have_one_name_for_a_pane_however_its_server_is_spelt(tmp_pat
 
 
 def test_whoever_does_not_wait_is_told_at_once_and_one_that_died_holds_nothing(tmp_path):
+    """Two real processes."""
+    import threading
+
     from collab.client import pane_lock
     server = tmp_path / "a.sock"
     server.touch()
@@ -257,6 +260,14 @@ def test_whoever_does_not_wait_is_told_at_once_and_one_that_died_holds_nothing(t
         began = time.monotonic()
         with pane_lock.typing(str(server), "%3") as got:
             assert got is False and time.monotonic() - began < 0.1
+        began = time.monotonic()
+        with pane_lock.typing(str(server), "%3", wait=1.0) as got:
+            assert got is False and 1.0 <= time.monotonic() - began < 1.5, "a second, and no longer"
+        # KILLED WHILE SOMEBODY WAITS: the system lets go of it, and the one that waits has it.
+        threading.Timer(0.3, other.kill).start()
+        began = time.monotonic()
+        with pane_lock.typing(str(server), "%3", wait=5.0) as got:
+            assert got is True and time.monotonic() - began < 2.0
     finally:
         other.kill()
         other.wait()
