@@ -33,7 +33,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 from . import operations
 from .cli_reasoner import CliReasoner, no_room, prompt
 from .paid_turn import Paid, Result, Settings, settings
-from .reasoner import QUESTION, Reasoner
+from .reasoner import CUT, QUESTION, Reasoner
 from .turn import CLI_TOKENS, question
 
 HOUR = 3600.0
@@ -172,7 +172,7 @@ class Asking(Paid):
                   seconds=round(outcome.wall, 1), **{k: int(v) for k, v in used.items() if k in ("input", "output")},
                   usage_known=bool(used), actions=[])
         if said is None:
-            return Explained(sent=sent, why="failed", detail=outcome.status)
+            return Explained(sent=sent, why="failed", detail=outcome.detail if outcome.status == CUT else outcome.status)
         if not good:
             return Explained(sent=sent, why="cites")
         return Explained(said["text"], tuple(sorted(set(said["cites"]))), sent)

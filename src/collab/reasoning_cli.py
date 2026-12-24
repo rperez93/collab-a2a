@@ -99,6 +99,7 @@ def gather(profile: Any, hub: Any) -> dict[str, Any]:
     from .client import debate_summary, paid_turn, turn_runner
     from .client.cli_reasoner import CliReasoner, no_room
     from .client.hub_client import HubError
+    from .client.machine_budget import FILE as HOUR, Hour
     root, chosen = Path(profile.dir), paid_turn.settings()
     reasoner = CliReasoner(root, chosen.model)
     agent, why = reasoner.cli(look=True)
@@ -109,8 +110,11 @@ def gather(profile: Any, hub: Any) -> dict[str, Any]:
             budget: dict[str, Any] = {"available": True, **client.budget(chosen.account)}
     except HubError as exc:
         budget = {"available": False, "error": _word(exc, 200)}
+    hour = Hour(paid_turn.lock_path().with_name(HOUR), (chosen.hour_input, chosen.hour_output))
+    kinds, spent = ("input_tokens", "output_tokens"), hour.used(time.time(), look=True)
     return {"on": chosen.on, "cli": agent, "cli_missing": why, "no_room": no_room(agent, chosen.input_tokens), "model": _word(reasoner.model_for(agent)) if agent else "",
             "input_tokens": chosen.input_tokens, "output_tokens": chosen.output_tokens,
+            "machine": {"limits": dict(zip(kinds, hour.most)), "used": None if spent is None else dict(zip(kinds, spent))},
             "stopped": paid_turn.stopped(root), "turn": _word(current.get("state", "")) if current else "",
             "waiting": _findings(record.get("waiting")), "told": _findings(record.get("told")), "turns": _turns(root),
             "set_aside": [{**r, "said": _word(r["said"], 500)} for r in debate_summary.asides(_json_file(root / debate_summary.FILE))][-SHOWN:],
@@ -145,6 +149,9 @@ def _print(found: dict[str, Any], c: Any) -> None:
         c.warn(f"STOPPED: {_over(found['stopped'])}. No turn runs until you say so: `collab reasoning resume`")
     if found["turn"]:
         print(f"now: a turn is {found['turn']}")
+    most, spent = found["machine"]["limits"], found["machine"]["used"]
+    print("used this hour by this machine: " + ("its record cannot be read, and counts as an hour used up" if spent is None else
+          ", ".join(f"{spent[k]} of {most[k]} {k.replace('_', ' ')}" for k in most)) + c.dim("  (no session's policy raises it)"))
     budget = found["budget"]
     if budget["available"]:
         limits = budget.get("limits") if isinstance(budget.get("limits"), dict) else {}
@@ -167,7 +174,7 @@ def _print(found: dict[str, Any], c: Any) -> None:
         print(f"  {_when(row['at'])}  {_word(row['dispute'])}  \u00ab{row['said']}\u00bb")
     print("last turns:" if found["turns"] else c.dim("no turn is on record"))
     for turn in found["turns"]:
-        what = turn.get("status") or turn.get("code") or turn.get("did", "")
+        what = "cut at its limit of output tokens, and lost" if turn.get("status") == "cut" else turn.get("status") or turn.get("code") or turn.get("did", "")
         figures = "" if turn.get("did") not in ("asked", "question", "debate") else f"  {turn.get('input', 'unknown')} in, {turn.get('output', 'unknown')} out"
         did = "; ".join(f"{a['kind']}: {a['code']}" for a in turn["actions"])
         print(f"  {turn.get('ts', '')}  { {'question': 'a question: ', 'debate': 'a debate: '}.get(turn.get('did'), '') }{what}{figures}" + (f"  ·  {did}" if did else ""))

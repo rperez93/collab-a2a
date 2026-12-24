@@ -19,7 +19,7 @@ from collab.client import reasoner as R
 from collab.client import paid_turn as PT
 from collab.client import turn_runner as TR
 from collab.client.hub_client import HubError
-from test_a_reasoning_turn_is_paid_for_once import case, fake, world  # noqa: F401 – fixture
+from test_a_reasoning_turn_is_paid_for_once import Gives, case, fake, world  # noqa: F401 – fixture
 
 OVER = {"at": 1_800_000_000.0, "input": 8001, "cap": 8000}
 
@@ -120,6 +120,25 @@ def test_turns_what_waits_and_what_was_told_are_shown_without_a_word_of_them(per
     for part in ("1 of 1 turns", "5400 in, 60 out", "followup.sent: ok", "budget_exhausted", "g_3  holder blocked"):
         assert part in told, told
     assert "SECRET" not in told + json.dumps(found)
+
+
+def test_what_the_machine_used_is_shown_and_looking_writes_nothing(person, capsys, monkeypatch):
+    from collab.client.machine_budget import FILE
+    monkeypatch.setattr(PT, "lock_path", lambda: person.root / "lock")
+    runner = person.world.runner(Gives(R.Outcome(R.CUT, detail="cut at 4,000 tokens", usage={"input": 5400, "output": 4000})))
+    runner.offer([case(1)])
+    assert runner.tick().status == R.CUT
+    logcap.flush()
+    assert _json(person, capsys)["machine"] == {"limits": {"input_tokens": 96_000, "output_tokens": 16_000},
+                                                "used": {"input_tokens": 5400, "output_tokens": 4000}}
+    person.run()
+    said = capsys.readouterr().out
+    assert "by this machine: 5400 of 96000 input tokens, 4000 of 16000 output tokens" in said
+    assert "cut at its limit of output tokens, and lost  5400 in, 4000 out" in said
+    (person.root / FILE).write_text("{")
+    assert _json(person, capsys)["machine"]["used"] is None and (person.root / FILE).read_text() == "{"
+    person.run()
+    assert "counts as an hour used up" in capsys.readouterr().out
 
 
 def test_a_figure_nobody_gave_and_a_hub_that_is_away_are_said_to_be_unknown(person, capsys):

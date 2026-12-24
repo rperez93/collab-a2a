@@ -39,7 +39,7 @@ def paid(profile: Any, op_id: str, outcome: Any) -> None:
         if not diagnostics.tracing_enabled():
             return
         from ..orchestration_schema import new_op_id
-        from .reasoner import AUTH, LATE, REFUSED, SILENT
+        from .reasoner import AUTH, CUT, LATE, REFUSED, SILENT
         if diagnostics._root is None:                       # `collab ask --explain` asks in a process of its own
             from .daemon_files import DaemonPaths
             diagnostics.begin(DaemonPaths(profile.dir).root, "dashboard")
@@ -49,7 +49,7 @@ def paid(profile: Any, op_id: str, outcome: Any) -> None:
         elif outcome.ok:
             _ended(op_id, "action" if outcome.actions or outcome.answer else "no_action", seconds=outcome.wall, used=outcome.usage)
         else:
-            error = {AUTH: "auth", LATE: "timeout", SILENT: "timeout", REFUSED: outcome.detail}.get(outcome.status, "other")
+            error = {AUTH: "auth", LATE: "timeout", SILENT: "timeout", CUT: "cut", REFUSED: outcome.detail}.get(outcome.status, "other")
             _ended(op_id, "failed", seconds=outcome.wall, error=error, used=outcome.usage)
     except Exception:                                         # noqa: BLE001 – a record is never worth a turn
         pass

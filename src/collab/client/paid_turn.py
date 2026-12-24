@@ -3,7 +3,9 @@
 What the review's turns (`turn_runner`) and a person's question (`explain`) have in
 common, and the only code that may call a reasoner. OFF unless `orchestration_reasoner` is
 switched on. That is a setting and not a guard: any program running as you can switch it
-on, and what it can spend then is bounded by the session's reasoning turns an hour.
+on, and what it can spend then is bounded by the session's reasoning turns an hour, and by
+the most that this machine lets its account spend, whatever the session says
+(`machine_budget`): asked before the hub is, and again as the turn starts.
 
 WHAT IS ON DISK, a file for each of the two, is what a restart must know, and it is
 written before the thing it speaks of: a reservation asked for, a turn started, how it
@@ -37,7 +39,8 @@ from typing import Any, Callable, Mapping
 from .. import logcap
 from ..orchestration_schema import TURN_INPUT_TOKENS, TURN_OUTPUT_TOKENS, Invalid, new_op_id, validate
 from . import operations
-from .reasoner import Outcome, Reasoner, Turn
+from .machine_budget import FILE as HOUR, INPUT_TOKENS, OUTPUT_TOKENS, Hour
+from .reasoner import UNAVAILABLE, Outcome, Reasoner, Turn
 from .turn import Case, over_cap
 
 STOPPED = "turns-stopped.json"
@@ -99,6 +102,8 @@ class Settings:
     input_tokens: int = TURN_INPUT_TOKENS
     output_tokens: int = TURN_OUTPUT_TOKENS
     account: str = ""
+    hour_input: int = INPUT_TOKENS                          # the machine's own, for all its turns together
+    hour_output: int = OUTPUT_TOKENS
 
 
 def settings() -> Settings:
@@ -114,9 +119,14 @@ def settings() -> Settings:
     def tokens(name: str, most: int) -> int:
         found = of(name, most)
         return min(found, most) if type(found) is int and found > 0 else most
+
+    def an_hour(name: str, otherwise: int) -> int:
+        found = of(name, otherwise)
+        return max(0, found) if type(found) is int else otherwise   # 0 is none at all, and not «as shipped»
     return Settings(of("orchestration_reasoner", "off") == "cli", str(of("orchestration_model", "") or ""),
                     tokens("orchestration_turn_input_tokens", TURN_INPUT_TOKENS),
-                    tokens("orchestration_turn_output_tokens", TURN_OUTPUT_TOKENS), str(of("orchestration_account", "") or ""))
+                    tokens("orchestration_turn_output_tokens", TURN_OUTPUT_TOKENS), str(of("orchestration_account", "") or ""),
+                    an_hour("orchestration_hour_input_tokens", INPUT_TOKENS), an_hour("orchestration_hour_output_tokens", OUTPUT_TOKENS))
 
 
 @dataclass(frozen=True)
@@ -219,6 +229,16 @@ class Paid:
 
     # -- the budget --------------------------------------------------------------------
 
+    def _hour(self, chosen: Settings) -> Hour:
+        """This machine's own, beside its lock. For whoever holds that."""
+        return Hour((self._lock_at or lock_path()).with_name(HOUR), (chosen.hour_input, chosen.hour_output))
+
+    @staticmethod
+    def _at_most(chosen: Settings) -> tuple[int, int]:
+        """What one turn can use: of output, what it is held to and not what it is asked for."""
+        from .cli_reasoner import OUTPUT_CEILING
+        return chosen.input_tokens, max(chosen.output_tokens, OUTPUT_CEILING)
+
     def _op(self, kind: str, **body: Any) -> dict[str, Any]:
         """Without a policy revision: what was used is used under any policy."""
         return validate({"op_id": new_op_id(), "kind": kind, "session": self.profile.session_id, "body": body})
@@ -238,6 +258,11 @@ class Paid:
     def _reserve(self, chosen: Settings, reason: str) -> dict[str, Any] | Result:
         # THE FULL CAPS, always: what the CLI adds is not known, and what is left over is
         # given back when the turn is settled.
+        if not self._hour(chosen).has_room(self._at_most(chosen), self._clock()):
+            self._not_before = self._clock() + AGAIN
+            self._log("not_reserved", code="machine_hour_spent")
+            self._spent()
+            return Result("spent")
         request_id = f"rq_{uuid.uuid4().hex}"
         op = self._op("budget.reserve", request_id=request_id, reason=reason, input_tokens=chosen.input_tokens,
                       output_tokens=chosen.output_tokens, **({"account": chosen.account} if chosen.account else {}))
@@ -277,7 +302,7 @@ class Paid:
         return Result("refused", status=code)
 
     def _spent(self) -> None:
-        """The hub has no turn left this hour."""
+        """The hub, or this machine, has no turn left this hour."""
 
     def _release(self, current: dict[str, Any]) -> Result:
         self._end(self._op("budget.release", request_id=current["request_id"]))
@@ -350,13 +375,20 @@ class Paid:
 
     def _run(self, turn: Turn, reasoner: Reasoner, current: dict[str, Any], chosen: Settings) -> Outcome:
         """Ask it and end its reservation. The record already says «started»."""
-        self._running = reasoner
-        self._about_to_run()
-        try:
-            outcome = self._came_to = reasoner.run(turn)
-        finally:
-            self._running = None
+        hour, request_id = self._hour(chosen), current["request_id"]
+        # AGAIN HERE: a reservation that outlived its run may have waited while others used the hour.
+        if hour.begin(request_id, self._at_most(chosen), self._clock()):
+            self._running = reasoner
+            self._about_to_run()
+            try:
+                outcome = self._came_to = reasoner.run(turn)
+            finally:
+                self._running = None
+        else:
+            outcome = Outcome(UNAVAILABLE, detail="this machine's hour is spent, or could not be written down", sent=False)
         used = outcome.usage if isinstance(outcome.usage, Mapping) else {}
+        hour.end(request_id, self._clock(), sent=outcome.sent, used={
+            k: int(used[k]) for k in ("input", "output") if type(used.get(k)) in (int, float) and used[k] >= 0})
         if not outcome.sent:
             end = self._op("budget.release", request_id=current["request_id"])
         else:

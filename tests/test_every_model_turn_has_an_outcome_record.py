@@ -74,6 +74,7 @@ NOTHING_IN_IT = R.answer([], SECRET, usage={"input": 900, "output": 7})
     (R.Outcome(R.AUTH, detail="auth"), "failed", "auth", (None, None)),
     (R.Outcome(R.REFUSED, detail="rate_limit"), "failed", "rate_limit", (None, None)),
     (R.Outcome(R.REFUSED, detail=SECRET), "failed", "other", (None, None)),
+    (R.Outcome(R.CUT, detail="cut at 4,000 tokens", usage={"input": 4458, "output": 4000}), "failed", "other", (4458, 4000)),
 ])
 def test_a_reserved_turn_has_one_record_of_what_it_came_to(world, traced, step, outcome, error, tokens):  # noqa: F811
     runner = world.runner(_answers(step) if isinstance(step, R.Outcome) else fake(*([dict(step)] if step else [])))
@@ -111,6 +112,17 @@ def test_a_turn_of_which_nothing_was_sent_and_one_given_back_have_no_record(worl
     runner.offer([case()])
     runner.tick()
     assert world.states() == ["released"] and traced() == []
+
+
+def test_a_turn_that_this_machines_hour_did_not_let_begin_has_no_record(world, traced, monkeypatch):  # noqa: F811
+    """No model was asked. The hour can be used up between the reservation and the turn."""
+    from collab.client import machine_budget
+    monkeypatch.setattr(machine_budget.Hour, "begin", lambda self, *a, **kw: False)
+    asked = []
+    runner = world.runner(SimpleNamespace(run=asked.append, stop=lambda: None))
+    runner.offer([case()])
+    runner.tick()
+    assert asked == [] and world.states() == ["released"] and traced() == []
 
 
 def test_with_the_trace_off_a_turn_writes_nothing_and_begins_no_record(world, tmp_path, monkeypatch):  # noqa: F811

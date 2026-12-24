@@ -91,6 +91,17 @@ def fake(*steps):
     return R.FakeReasoner(list(steps) or [R.answer([ASK], "SECRET reason", usage={"input": 5400, "output": 60})])
 
 
+class Gives:
+    """A reasoner that gives these outcomes, one a turn: for those that `FakeReasoner`'s program cannot play."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.turns = list(outcomes), []
+
+    def run(self, turn):
+        self.turns.append(turn)
+        return self.outcomes.pop(0)
+
+
 # --- off --------------------------------------------------------------------------------------
 
 def test_switched_off_a_hundred_passes_start_no_program_and_reserve_nothing(world, monkeypatch):
@@ -507,6 +518,106 @@ def test_what_an_earlier_run_left_does_not_hold_up_a_turn_of_this_one(world):
     assert again.tick().did == "asked" and len(reasoner.turns) == 1
 
 
+# --- the machine's own hour -------------------------------------------------------------------
+
+def _raised(world):
+    """A member's human raised every limit of the session to its ceiling."""
+    from collab.server.policy import LIMITS
+    limits = {**DEFAULT_SESSION_POLICY["limits"], **{k: v for k, v in LIMITS.items() if k.startswith("reasoning_")}}
+    world.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, "limits": limits}})
+
+
+def test_a_sessions_policy_cannot_raise_what_this_machine_spends(world):
+    """In shared mode any member's human may change the policy, and a guest's could have every other account spend 120 times as
+    much. 1,500 out is about what a real turn used."""
+    _raised(world)
+    reasoner = fake(*[R.answer(usage={"input": 4500, "output": 1500}) for _ in range(40)])
+    runner = world.runner(reasoner)
+    for n in range(40):
+        world.now += 301                                    # past the wait after a refusal
+        runner.offer([case(n % 9, evidence=100 + n)])
+        runner.tick()
+        if n == 10:
+            break
+    assert len(reasoner.turns) == 9, "used 12,000 after eight, so a ninth begins and a tenth does not"
+    world.now += 3600
+    runner.offer([case(1, evidence=900)])
+    assert runner.tick().did == "asked", "an hour later there is room"
+
+
+def test_every_participant_of_the_machine_spends_from_the_one_hour(world):
+    from collab.client.machine_budget import FILE
+    _raised(world)
+    lock = world.tmp / "machine" / "lock"
+    world.on = Settings(on=True, hour_input=20_000)
+    first, second = fake(R.answer(usage={"input": 13_000, "output": 10})), fake()
+    ann, bob = world.runner(first, lock=lock), world.runner(second, who="bob", lock=lock)
+    ann.offer([case()]), bob.offer([case()])
+    assert ann.tick().did == "asked" and (lock.parent / FILE).exists()
+    before = world.ledger()
+    found = bob.tick()
+    assert found.did == "spent" and second.turns == [] and world.ledger() == before, "the hub was asked for a turn that cannot begin"
+    assert [r["code"] for r in world.log("bob") if r.get("did") == "not_reserved"] == ["machine_hour_spent"]
+
+
+@pytest.mark.parametrize("usage, counted", [({"input": 5400, "output": 60}, [(5400, 60)]), ("unknown", [(8000, 4000)]),
+                                            ({"output": 4000}, [(8000, 4000)]), (None, [])])
+def test_a_turn_is_counted_in_full_until_it_says_what_it_used(world, usage, counted):
+    """Before it starts, so that a machine that dies in it does not forget it. `None`: nothing was sent."""
+    from collab.client.machine_budget import FILE
+    path, during = world.tmp / "ann" / FILE, []
+
+    class Looks:
+        def run(self, turn):
+            during.extend((r["input"], r["output"]) for r in json.loads(path.read_text()))
+            return R.Outcome(R.UNAVAILABLE, sent=False) if usage is None else R.Outcome(R.LATE, usage=usage)
+    runner = world.runner(Looks())
+    runner.offer([case()])
+    runner.tick()
+    assert during == [(8000, 4000)] and [(r["input"], r["output"]) for r in json.loads(path.read_text())] == counted
+
+
+@pytest.mark.parametrize("text", ["{", "[3]", '{"a": 1}', '[{"id": "x", "at": 1e999, "input": 1, "output": NaN}]'])
+def test_a_record_that_cannot_be_read_is_an_hour_used_up_and_no_more(world, text):
+    from collab.client.machine_budget import FILE
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    (world.tmp / "ann" / FILE).write_text(text)
+    runner.offer([case()])
+    assert runner.tick().did == "spent" and world.ledger() == []
+    world.now += 1800
+    assert runner.tick().did == "spent"
+    world.now += 1801
+    assert runner.tick().did == "asked" and len(reasoner.turns) == 1
+
+
+def test_a_clock_that_was_set_back_does_not_hold_a_turn_for_longer_than_an_hour(tmp_path):
+    from collab.client.machine_budget import Hour
+    hour = Hour(tmp_path / "hour", (8000, 4000))
+    assert hour.begin("rq_1", (8000, 4000), now=100_000.0) and not hour.has_room((1, 1), now=50_000.0)
+    hour.end("rq_none", 50_000.0, sent=True, used={})       # any write
+    assert not hour.has_room((1, 1), now=53_599.0) and hour.has_room((8000, 4000), now=53_601.0)
+
+
+def test_a_turn_that_the_disk_does_not_count_does_not_start(world, monkeypatch):
+    from collab.client import machine_budget
+    monkeypatch.setattr(machine_budget.Hour, "_keep", lambda self, rows: False)
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    assert runner.tick().status == R.UNAVAILABLE and reasoner.turns == [] and world.states() == ["released"]
+
+
+def test_a_turn_cut_at_our_own_limit_does_not_hold_up_the_next(world):
+    """It is no outage. The figures it reported are what it is charged."""
+    reasoner = Gives(R.Outcome(R.CUT, detail="cut at 4,000 tokens", usage={"input": 5000, "output": 4000}), R.Outcome(R.OK))
+    runner = world.runner(reasoner)
+    runner.offer([case(1)])
+    assert runner.tick().status == R.CUT and world.ledger()[0]["used_output"] == 4000
+    runner.offer([case(2)])
+    assert runner.tick().did == "asked" and len(reasoner.turns) == 2
+
+
 # --- it dies ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("where,asked,ends", [
@@ -622,5 +733,8 @@ def test_the_settings_are_held_to_the_contracts_caps(monkeypatch):
              "orchestration_model": "m", "orchestration_account": "a"}
     monkeypatch.setattr(runtime_settings, "get", given.__getitem__)
     assert PT.settings() == Settings(True, "m", 8000, 500, "a")
+    assert (PT.settings().hour_input, PT.settings().hour_output) == (96_000, 16_000), "where the registry has neither"
+    given |= {"orchestration_hour_input_tokens": 0, "orchestration_hour_output_tokens": 500_000}
+    assert (PT.settings().hour_input, PT.settings().hour_output) == (0, 500_000), "none at all, and more than as shipped"
     given["orchestration_reasoner"] = "anything"
     assert PT.settings().on is False
