@@ -3477,7 +3477,11 @@ class Tui:
             from .composer import Composer
             model = self.model
             self.composer = Composer(model.profile, snapshot=lambda: model.snapshot,
-                                     offered=lambda: self.dash.offered if self.dash is not None else [])
+                                     offered=lambda: self.dash.offered if self.dash is not None else [],
+                                     panes=lambda: self.dash.panes if self.dash is not None else ())
+        if self.dash is not None:
+            from .dashboard import look_for_panes
+            look_for_panes(self)
         self.composer.open()
 
     def _present(self, win) -> None:
@@ -3926,6 +3930,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         return curses.wrapper(loop)
     finally:
         _THEME_POLLING[0] = False
+        if tui.composer is not None:
+            tui.composer.finish()
         if tui.dash is not None and tui.dash.scripts is not None:
             tui.dash.scripts.stop()                         # a script that runs ends with the screen it is for
         if tui.dash is not None:
