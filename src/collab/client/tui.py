@@ -2458,8 +2458,10 @@ class Tui:
         the ones that are not are the ones that get it wrong; a dropped frame is
         repainted a quarter of a second later and nobody sees it.
         """
+        from ..config import one_reading
         try:
-            self._draw(win)
+            with one_reading():                             # and not a dozen for one paint
+                self._draw(win)
         except curses.error:
             try:
                 win.refresh()
