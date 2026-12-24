@@ -252,6 +252,9 @@ def text(row: Mapping[str, Any], voice: str) -> str:
     from .goal_delivery import may_delegate, part_of
     brief = json.loads(row["brief"])
     tail += (" " + part_of(brief) + may_delegate(brief)).rstrip()
+    if brief.get("taken_back"):
+        # WHAT THE JUDGE SEES is this conversation, and in it the output that said this goal was reported.
+        tail += " A report shown before this was of an earlier revision: the goal was changed since, and that report no longer counts."
     room = TEXT_MAX - _counted("/goal " + head + tail)
     quoted = json.dumps(said, ensure_ascii=False)
     while (over_by := _counted(quoted) - room) > 0 and said:

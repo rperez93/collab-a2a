@@ -259,7 +259,8 @@ def _was_changed(env: Any, me: str) -> str:
     if not (isinstance(op, dict) and op.get("kind") == "goal.revise" and isinstance(outcome, dict) and outcome.get("result") == "committed"):
         return ""
     goal, told = outcome.get("goal_id"), outcome.get("changed_for")
-    return goal if (me and isinstance(told, list) and me in told and env.sender_id != me and isinstance(goal, str)
+    told = [*(told if isinstance(told, list) else []), outcome.get("taken_from")]
+    return goal if (me and me in told and env.sender_id != me and isinstance(goal, str)
                     and followup._ID.match(goal)) else ""
 
 
@@ -494,7 +495,7 @@ def checks_words(said: Any, name: str) -> str:
     side = [SIDES[s] for s in said.get("side") or [] if isinstance(s, str) and s in SIDES]
     # The holder is as a rule whoever reported it: once is enough.
     side = [s for s in side if s != SIDES["reporter"] or SIDES["holder"] not in side]
-    return f"the checks were last changed by {name} (r{said['revision']})" + (f" – {' and '.join(side)}" if side else "")
+    return f"the checks were {'last changed' if said['revision'] > 1 else 'written'} by {name} (r{said['revision']})" + (f" – {' and '.join(side)}" if side else "")
 
 
 def _checks_line(profile: Any, inbox: Any, said: dict[str, Any]) -> str:
@@ -529,31 +530,36 @@ def _split_line(inbox: Any, row: dict[str, Any]) -> str:
 
 
 #: What a change took from a goal by saying nothing of it (`goals.SETTLED`), in words of Collab's own.
-DROPPED = {"depends_on": "what it waited for", "scope": "its scope", "budget": "its budget", "ownership": "who owns what in it",
+DROPPED = {"depends_on": "what it waited for, or some of it", "scope": "its scope", "budget": "its budget", "ownership": "who owns what in it",
            "subagents": "the leave to use sub-agents"}
 
 
-def lost_words(dropped: list[Any]) -> str:
-    """« Settled before and not any more: …», or "". A field this build does not know is left out."""
-    found = [DROPPED[k] for k in dropped if isinstance(k, str) and k in DROPPED]
-    return f" Settled before and gone with the change: {', '.join(found)}." if found else ""
+def lost_words(outcome: Any) -> str:
+    """« Settled before and gone with the change: …. Settled otherwise now: …», or "". A field this build does not know is left out."""
+    said = ""
+    for key, begins in (("dropped", "Settled before and gone with the change"), ("altered", "Settled otherwise now")):
+        names = outcome.get(key) if isinstance(outcome, dict) else None
+        if found := [DROPPED[k] for k in names if isinstance(k, str) and k in DROPPED] if isinstance(names, list) else []:
+            said += f" {begins}: {', '.join(found)}."
+    return said
 
 
 def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
     from ..names import quoted
-    by, revision, lost = "somebody", "", ""
+    by, revision, lost, goal = "somebody", "", "", row["subject"]
     for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP):
         by, at = quoted(env.sender), (env.body.get("outcome") or {}).get("revision")
         revision = f" (revision {at})" if type(at) is int else ""
-        dropped = (env.body.get("outcome") or {}).get("dropped")
-        lost = lost_words(dropped if isinstance(dropped, list) else [])
         outcome = env.body.get("outcome") or {}
+        lost = lost_words(outcome)
+        if "intake" not in (env.body.get("op") or {}):
+            return (f"Collab check: {by} gave goal {goal} on{revision}, its words as they were, and you had reported it done: that report is kept "
+                    f"and no longer counts. Nothing is asked of you. `collab goal show {goal}` has both.")
         if outcome.get("checks_changed") is True:
             lost = (" THE CHECKS changed, and it was its holder's side that changed them." if outcome.get("by_holder") is True else
                     " Its checks changed too.") + lost
         if outcome.get("was") == "reported":
             lost += " It had been reported done: that report is kept and no longer counts."
-    goal = row["subject"]
     return (f"Collab check: {by} changed what goal {goal} asks for{revision}, which you had settled, changed or reported.{lost} Whoever holds it is told by collab. "
             f"`collab goal show {goal}` has it as it is now. If you find it wrong, say so to them; earlier words put back with no new "
             "evidence are not taken at once but put to somebody to decide.")
