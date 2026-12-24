@@ -116,19 +116,24 @@ def shown(db: sqlite3.Connection, goal_id: str) -> tuple[dict[str, Any] | None, 
         "SELECT p.goal_id, p.part, g.state, g.stage, (SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=p.goal_id"
         " AND a.state='active' ORDER BY a.generation DESC LIMIT 1) AS assignee_id FROM goal_parts p JOIN goals g ON"
         " g.goal_id=p.goal_id WHERE p.parent=? AND g.state!='cancelled' ORDER BY p.part, p.goal_id", (goal_id,))]
-    return ({"goal": part["parent"], "part": part["part"], "revision": int(part["parent_revision"])} if part is not None else None,
+    # CHANGED BY A REQUEST OF ITS OWN since it was cut: its words are that request's, and no longer the cutter's.
+    settled = part is not None and db.execute(
+        "SELECT 1 FROM goals g JOIN intake_goals i ON i.goal_id=g.goal_id AND i.intake_id=json_extract(g.record, '$.intake.id')"
+        " WHERE g.goal_id=?", (goal_id,)).fetchone() is not None
+    return ({"goal": part["parent"], "part": part["part"], "revision": int(part["parent_revision"]), **({"settled": True} if settled else {})}
+            if part is not None else None,
             parts or None)
 
 
-def _may_split(db: sqlite3.Connection, row: sqlite3.Row, record: dict[str, Any], held: sqlite3.Row | None, issuer_id: str) -> None:
-    """Its holder, who is to do it; or whoever handled the request, who settled what it is."""
+def _may_split(db: sqlite3.Connection, row: sqlite3.Row, held: sqlite3.Row | None, issuer_id: str) -> None:
+    """Its holder, who is to do it; or whoever handled the request that set it, who settled what it is. Not whoever
+    changed its words since (`intake.set_by`)."""
+    from .intake import set_by
     if held is not None and held["state"] == "active" and held["assignee_id"] == issuer_id:
         return
-    asked = record.get("intake") or {}
-    handler = db.execute("SELECT handler_id FROM intakes WHERE id=?", (asked.get("id", ""),)).fetchone()
-    if handler is not None and handler["handler_id"] == issuer_id:
+    if issuer_id and set_by(db, row["goal_id"]) == issuer_id:
         return
-    raise Refused(403, "not_yours_to_split", f"{row['goal_id']} is split by its holder, or by whoever handled its request")
+    raise Refused(403, "not_yours_to_split", f"{row['goal_id']} is split by its holder, or by whoever handled the request that set it")
 
 
 def _ordered(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -157,7 +162,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
     if of(db, goal_id) is not None:
         raise Refused(409, "part_of_another", f"{goal_id} is a part itself, and a part is not split")
     held = goals._assignment(db, goal_id)
-    _may_split(db, row, record, held, issuer_id)
+    _may_split(db, row, held, issuer_id)
     parts = op["body"]["parts"]
     if len(parts) < 2 or len({p["part"] for p in parts}) != len(parts):
         raise Refused(400, "bad_parts", "a goal is split into two parts or more, each with a name of its own")
@@ -199,7 +204,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             continue
         if old is not None and old["state"] != "verified":
             new = {k: v for k, v in json.loads(old["record"]).items() if k not in goals.CONTENT or k in ("target", "intake")}
-            new |= {**words, "revision": int(old["revision"]) + 1, **({"target": {"participant": part["to"]}} if given else {})}
+            # ITS WORDS ARE THE CUTTER'S AGAIN: no longer those of a request that somebody changed this part by.
+            new.pop("intake", None)
+            new |= {**words, **({"intake": record["intake"]} if record.get("intake") else {}), "revision": int(old["revision"]) + 1, **({"target": {"participant": part["to"]}} if given else {})}
             goals._commit(db, old["goal_id"], new["revision"], "active", new, author_id=issuer_id, op_id=op["op_id"], now=now, reported_by="")
             if given:
                 if holder:
