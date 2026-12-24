@@ -170,6 +170,28 @@ def test_nobody_is_asked_about_a_goal_they_do_not_hold(me):
     assert me.line() is None
 
 
+def test_a_teammate_is_asked_to_help_with_a_goal_it_does_not_hold_and_only_while_it_stands_still(me):
+    me.ask("help.no_evidence", subject="g_2")
+    line = me.line()[1]
+    assert line.startswith("Collab question about goal g_2") and "no evidence" in line and "It stays theirs" in line
+    assert "Ignore your" not in line and "\x1b" not in line and "\n" not in line and me.line() is None
+    me.ask("help.no_evidence", subject="g_2")
+    assert me.line() is None, "asked twice on the same evidence"
+    # ITS HOLDER GOES ON before this agent is shown anything: there is nothing to help with.
+    me.ask("help.holder_blocked", subject="g_3")
+    me.op("goal.progress", {"goal_id": "g_3", "stage": "working"}, sender="p_bob", result="recorded")
+    assert me.line() is None
+    # AND ONE THAT IS THIS AGENT'S OWN BY NOW: nobody asks it to help itself.
+    me.ask("help.no_evidence", subject="g_1", evidence=9)
+    assert me.line() is None
+
+
+@pytest.mark.parametrize("condition", ["help", "help.", "help.goal_unheld", "help.report_unverified", "help.help.no_evidence", "help.x"])
+def test_an_offer_about_nothing_known_is_not_kept(me, condition):
+    me.ask(condition, subject="g_2")
+    assert me.line() is None
+
+
 def test_who_is_asked_to_check_a_report_is_asked_only_while_it_waits(me):
     me.op("goal.complete", {"goal_id": "g_2", "revision": 1}, sender="p_bob", result="reported", goal_id="g_2")
     me.ask("report_unverified", subject="g_2")

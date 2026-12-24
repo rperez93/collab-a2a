@@ -7,9 +7,9 @@ same read the sender makes), each finding's row is put beside what this reviewer
 has already done about it, and the one step due is taken.
 
 * `ask` is `followup.sent` through the outbox, a fixed sentence, to one participant.
-* `offer` and `handoff` are worked out, remembered and logged. THEY ARE NOT SENT:
-  no operation carries one yet. What they are for the ladder is time – the wait
-  after them runs, and a person is told at the end of it.
+* `offer` is `followup.sent` too, to one teammate who has room, under a condition of its own (`help.…`): once for a
+  stall and its evidence, whoever reviews. It gives nobody the goal; its holder has it, and is not asked again.
+* `handoff` says to the hub who was chosen for a goal nobody holds (`_give`).
 * `settle` puts a debate that goes round to whoever the hub has decide it: `dispute.open`, a fixed question and
   two options. ONCE A THREAD: the hub keeps one dispute for each, and one that was decided is not opened again
   by a daemon. Where nobody outside the debate is here to decide, a person is told at once.
@@ -37,7 +37,7 @@ from typing import Any, Callable, Mapping
 
 from .. import diagnostics
 from . import followup, turn_trace
-from .followup import ASK, HANDOFF, HUMAN, NOT_TAKEN, NOTHING, OFFER, PUT, SEEN, SETTLE, WHY, Person, Step, issue_of, next_step
+from .followup import ASK, HANDOFF, HELP, HUMAN, NOT_TAKEN, NOTHING, OFFER, PUT, SEEN, SETTLE, WHY, Person, Step, issue_of, next_step
 from .followup_taken import Taken
 from .review_loop import Finding
 from .review_sender import GOAL_MOVED, ReviewSender, adopted
@@ -191,7 +191,7 @@ class FollowUps:
             step = self._step(finding, row, policy, asked, float(served))
             if step.do == NOTHING:
                 continue
-            if step.do in (ASK, SETTLE) and not self.sender.can_send(now()):
+            if step.do in (ASK, OFFER, SETTLE) and not self.sender.can_send(now()):
                 continue                    # before it is remembered: the next pass asks
             if self.taken.take(finding, step.do, float(served)):
                 moved += self._do(finding, step, float(served), self._able(finding, asked, float(served), step, policy))
@@ -252,8 +252,14 @@ class FollowUps:
         elif step.do == HANDOFF:
             return self._give(finding, step)
         elif step.do == OFFER:
-            logger.info("%s about %s to %s is due and is not sent: no operation carries one yet",
-                        step.do, finding.subject, step.to)
+            _, outcome = self.sender.submit("followup.sent", {
+                "subject": finding.subject, "subject_kind": finding.subject_kind,
+                "condition": f"{HELP}.{finding.condition.partition('.')[0]}",
+                "evidence_revision": finding.evidence_revision, "question": step.text}, to=step.to)
+            if outcome.get("state") == "refused":
+                logger.info("the offer about %s was refused (%s)", finding.subject, outcome.get("code"))
+                if outcome.get("code") in GOAL_MOVED:
+                    return [finding.subject]
         elif step.do == HUMAN:
             standing = {_key(f) for f in self._standing()}
             self._said = {**{k: v for k, v in self._said.items() if k in standing}, _key(finding): step.text}

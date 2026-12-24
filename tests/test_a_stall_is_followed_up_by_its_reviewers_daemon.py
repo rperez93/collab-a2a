@@ -187,7 +187,7 @@ def ladder(tmp_path, monkeypatch):
     profile.save(make_current=False)
     sender = ReviewSender("p_ann", profile)
     made = FollowUps(profile, sender)
-    made.ops, made.candidates, made.at = [], [], 10_000.0
+    made.ops, made.candidates, made.at, made.monkey = [], [], 10_000.0, monkeypatch
     made.outcome = {"state": "recorded"}
     monkeypatch.setattr(operations, "submit", lambda p, op: made.ops.append(op) or made.outcome)
     monkeypatch.setattr(light_http, "get_json", lambda *a, **k: made.answer)
@@ -226,6 +226,43 @@ def _pass(ladder, *findings, looked=(), people=PEOPLE, later=0.0):
     before = len(ladder.ops)
     reread = ladder.round(lambda: 0.0)
     return [(op["target"]["participant"], op["body"]["subject"]) for op in ladder.ops[before:]], reread
+
+
+def _with_room(ladder):
+    """liv is here, and what she has left was read a moment ago, whenever she is looked at."""
+    from collab.client.scheduler import Candidate
+
+    def there(self):
+        return [Candidate(id="p_liv", present=True, cli="codex", context_pct=20, context_at=self.at, account="a_liv", ours=True,
+                          quotas={"five_hour": {"used_pct": 30, "observed_at": self.at, "resets_at": self.at + 3600}})]
+    ladder.monkey.setattr(FollowUps, "_candidates", there)
+
+
+def test_a_teammate_who_has_room_is_asked_to_help_once_and_is_given_nothing(ladder):
+    """The step was worked out and logged, and sent to nobody: between the question and a person there was only time."""
+    _with_room(ladder)
+    ladder.answer = _answer(ladder, _row(condition="promise_overdue.tests"))
+    stall = _stall(condition="promise_overdue.tests")
+    people = {**PEOPLE, "p_liv": Person(True)}
+    assert _pass(ladder, stall, people=people)[0] == [("p_bob", "g_1")]
+    assert _pass(ladder, stall, people=people, later=followup.WAIT + 1)[0] == [("p_liv", "g_1")]
+    offer = ladder.ops[-1]
+    assert offer["kind"] == "followup.sent" and set(offer["body"]) == {"subject", "subject_kind", "condition", "evidence_revision", "question"}
+    assert (offer["body"]["condition"], offer["body"]["evidence_revision"]) == ("help.promise_overdue", 7)
+    assert followup.ladder(offer["body"]["condition"]) == (), "an offer is followed up about like a stall"
+    assert [_pass(ladder, stall, people=people, later=60)[0] for _ in range(10)] == [[]] * 10
+    _pass(ladder, stall, people=people, later=followup.WAIT + 1)
+    assert "needs a person" in ladder.lines()[0] and len(ladder.ops) == 2
+
+
+def test_an_offer_that_cannot_go_now_is_not_remembered_as_made(ladder):
+    _with_room(ladder)
+    people = {**PEOPLE, "p_liv": Person(True)}
+    _pass(ladder, _stall(), people=people)
+    ladder.monkey.setattr(ReviewSender, "can_send", lambda self, now: False)
+    assert _pass(ladder, _stall(), people=people, later=followup.WAIT + 1)[0] == [] and "offer" not in ladder.taken.of(_stall())
+    ladder.monkey.setattr(ReviewSender, "can_send", lambda self, now: True)
+    assert _pass(ladder, _stall(), people=people, later=1)[0] == [("p_liv", "g_1")], "and is made at the next pass"
 
 
 def test_nothing_is_done_before_the_hub_lists_the_finding(ladder):

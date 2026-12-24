@@ -220,7 +220,10 @@ def _listed_reviews(profile: Any) -> dict[str, Any]:
             if isinstance(found, list) else []
     assigned = {r["subject"]: {"reviewer": r.get("reviewer"), "coverage": r.get("coverage"),
                                "counts": r.get("counts") is True} for r in rows("assignments")}
-    issues, more = rows("issues"), answer.get("more") if isinstance(answer.get("more"), dict) else {}
+    from .followup import HELP
+    # THE OFFER ABOUT A STALL IS NO SECOND ONE: it has a key of its own at the hub, and one goal that stood still was two issues.
+    issues = [r for r in rows("issues") if str(r.get("condition") or "").partition(".")[0] != HELP]
+    more = answer.get("more") if isinstance(answer.get("more"), dict) else {}
     return {"assigned": assigned, "open": len(issues),
             "issues": [{k: r.get(k) for k in ("issue", "subject_kind", "subject", "condition", "state")}
                        for r in issues[:ISSUES_KEEP]],
