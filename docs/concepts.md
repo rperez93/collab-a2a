@@ -675,7 +675,8 @@ Two limits. A question about its work that nothing brings along within a day is 
 those was addressed to the agent is remembered, that one named it with `@` is not.
 
 **A list narrows what wakes a slot for new work; it never keeps from a slot that its work has ended or changed**: a goal
-cancelled, given to somebody else or split always wakes, and so does a new revision of one that the agent has already been
+cancelled, given to somebody else or split always wakes, and so does word that somebody changed a goal the agent had settled,
+changed or reported, and a new revision of one that the agent has already been
 given. And it narrows the five kinds it names;
 whatever is in none of them wakes as it always did: the hub's security alarm, a remote request and its outcome, a private request
 and its questions, an open task offered to it, a request of its own that was not run, a conversation worker that fails, and

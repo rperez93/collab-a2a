@@ -20,7 +20,8 @@ BY FORM ALONE, asked of no model:
 
 WHAT ALWAYS WAKES, whatever the list, has the kind "" here: the hub's security alarm, a remote request and its outcome, a
 private request and its questions, that work under way is to STOP OR HAS CHANGED (a goal cancelled, given to somebody else,
-split; a new revision of one that the agent was given: it went on by the old words), and whatever is not known. IN DOUBT IT WAKES: a turn too many costs a turn, and one too few costs what somebody waited for."""
+split; a new revision of one that the agent was given: it went on by the old words), that somebody changed the words of
+a goal it had settled, changed or reported, and whatever is not known. IN DOUBT IT WAKES: a turn too many costs a turn, and one too few costs what somebody waited for."""
 from __future__ import annotations
 
 import json
@@ -118,7 +119,8 @@ def message(line: str, name: str) -> str:
 def line(row: dict[str, Any]) -> str:
     """The kind of a row of `followup_notices`, whose line is not made yet: making it marks it as shown."""
     from . import followup_notices as notices
-    if row.get("kind") in (notices.CANCELLED, notices.MOVED, notices.SPLIT):
+    # THAT WORDS IT HAD SETTLED WERE CHANGED stands in nobody's way, and is none of the five: it was held back as a «blocker».
+    if row.get("kind") in (notices.CANCELLED, notices.MOVED, notices.SPLIT, notices.CHANGED):
         return ""
     return "review" if row.get("kind") == notices.SENT_BACK else "blocker"
 

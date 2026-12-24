@@ -288,7 +288,7 @@ def test_a_question_that_was_held_back_for_a_day_is_dropped_and_said_and_another
     assert wake_on.left_waiting(me.profile, real() + 2 * N.WAITS + 120) == [], "and not for ever"
 
 
-@pytest.mark.parametrize("kind, of", [(N.SENT_BACK, "review"), (N.CANCELLED, ""), (N.MOVED, ""), (N.SPLIT, ""), (N.HOLD, "blocker"),
+@pytest.mark.parametrize("kind, of", [(N.SENT_BACK, "review"), (N.CANCELLED, ""), (N.MOVED, ""), (N.SPLIT, ""), (N.CHANGED, ""), (N.HOLD, "blocker"),
                                       (N.DECIDES, "blocker"), (N.LEFT, "blocker"), ("goal", "blocker")])
 def test_work_that_is_to_stop_always_wakes(kind, of):
     """An agent that wants to hear of direct messages alone would work on at a goal that was cancelled."""
