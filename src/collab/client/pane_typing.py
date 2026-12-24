@@ -242,7 +242,7 @@ def _look(target: Pane, pane_process: int, tty: str, anyway: str = "") -> str:
             raise NotTyped(f"{now.unseen.name} runs over {target.name} in pane {pane} as another user, and the terminal takes whole lines, as at a "
                            "password: it may take your words for its own. `c` in the team panel goes there", token)
         return f"at your word: {now.unseen.name} may have read it, and not {target.name}"
-    if now.line_mode is not False:
+    if pane_front.reads_no_keys(now) is not False:
         token = f"{first.name}:{first.pid}:lines"
         if token != anyway:
             why = ("takes no keys: your words would wait in the terminal, and the shell would run them as commands when it ends"
@@ -271,8 +271,10 @@ def _is_tied(pid: int, target: Pane) -> bool:
     """A fact that ties this process to the participant: Collab's own mark in its environment, or the folder it works in."""
     with contextlib.suppress(OSError):
         env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        if target.home and b"COLLAB_HOME=" + os.fsencode(target.home) in env:
-            return True
+        said = next((one.removeprefix(b"COLLAB_HOME=") for one in env if one.startswith(b"COLLAB_HOME=")), b"")
+        if target.home and said:
+            # IT SAYS WHOSE IT IS, and the folder is not asked: two agents of one repository work in the same.
+            return os.path.realpath(said) == os.path.realpath(os.fsencode(target.home))
     with contextlib.suppress(OSError):
         return bool(target.folder) and os.path.realpath(f"/proc/{pid}/cwd") == os.path.realpath(target.folder)
     return False

@@ -384,7 +384,7 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
     run your words as commands, and `ssh` or `docker` may have one inside. So is an agent that
     Collab does not know by its program's name;
   - an agent is there that nothing ties to this one: it is not the process on record, it does
-    not work in its folder and does not carry its `COLLAB_HOME`. One that you started again in
+    not carry its `COLLAB_HOME`, and it does not work in its folder or carries somebody else's. One that you started again in
     the same pane and folder is typed into, and the line says that it is another process;
   - the window has `synchronize-panes` on, which copies keys to all its panes;
   - over the agent another program has the terminal, such as an editor opened from its prompt, or
@@ -394,7 +394,10 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
 - *What it cannot see.* A program that runs as another user does not say whether it has the
   terminal. An MCP server under `sudo` is one, for as long as its agent lives, so such a program
   counts only while the terminal takes whole lines, as at a password. `sudo vim`, opened from the
-  agent, is therefore typed into.
+  agent, is therefore typed into. A pager or an editor at the end of a pipe (`… | less`) is known
+  by its name, from a short list. And goose reads whole lines, so for goose that mode says
+  nothing: `goose run …`, which reads no keys, is typed into. That is by what is known of goose;
+  it was not measured.
 - *An agent that is busy, asks something or has a draft is typed into.* Shown once for each on
   Linux with Claude Code 2.1.358, against a stand-in for its API: idle, in a turn, running a
   tool, with a question open and with a draft, no rule stood in the way; with an editor opened

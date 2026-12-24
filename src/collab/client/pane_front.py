@@ -9,10 +9,12 @@ AN AGENT'S NAME SOMEWHERE IN FRONT IS NOT ENOUGH. Two cases had one there, and t
 * An agent's program that reads no keys (`codex exec …`, `claude -p …`): the line and its Enter waited in the terminal, and the
   shell ran them when it ended.
 
-So `other` is a program that is no agent and HAS THE TERMINAL FOR ITS OWN: as its input, and as its output or its errors. A
-tool that an agent runs has pipes or nothing there. Not one that the agent was started FROM (a shell's script, a launcher), which only
+So `other` is a program that is no agent and HAS THE TERMINAL FOR ITS OWN: as its input, and as its output or its errors. By its
+name, or as `/dev/tty`, which is what an editor has that a wrapper started with `</dev/tty`. And A PAGER AT THE END OF A PIPE
+(`… | less`) has a pipe for its input and reads its keys elsewhere: known by its name, and only with the terminal as its output. A
+tool that an agent runs has pipes or nothing there, and an MCP server's errors may go to the terminal, so those alone are no sign. Not one that the agent was started FROM (a shell's script, a launcher), which only
 waits for it. And `line_mode` is the terminal's own word that whoever is in front takes whole lines and not keys, which every
-agent's full screen turns off. IT IS A PROXY: a program may well read whole lines.
+agent's full screen turns off. IT IS A PROXY: a program may well read whole lines. `LINE_READERS` do, and for them it says nothing.
 
 `unseen` IS ONE OF ANOTHER USER'S, which does not say what it has: `sudo`, and whatever runs under it. NEVER `other`. It counted as
 having the keys, and an MCP server started as `sudo docker run -i …` is in front for as long as its agent lives, with pipes and nothing
@@ -42,6 +44,17 @@ _ELSEWHERE = ("/claude/versions/", "/@anthropic-ai/claude-code/")
 #: Where a process does not say what its input is (no /proc): the ones an agent opens for a person, by name. Not complete.
 _OPENED = frozenset({"vi", "vim", "nvim", "view", "nano", "pico", "emacs", "emacsclient", "micro", "hx", "helix", "kak", "joe", "ed", "ne", "mcedit",
                      "less", "more", "most", "man", "fzf", "top", "htop", "tig", "lazygit", "ssh", "sudo", "su"})
+
+
+#: Of those, what stands at the end of a pipe and reads its keys from the terminal all the same.
+_PAGERS = frozenset({"less", "more", "most", "vim", "nvim", "view"})
+#: One that is run for what it writes to its output, and so draws on its errors: `file=$(ls | fzf)`.
+_PICKERS = frozenset({"fzf"})
+
+#: Agents that read lines and have no full screen: between two prompts their terminal takes whole lines, and what is typed is
+#: read at the next. Refused there, they would be refused FOR BEING BUSY. BY WHAT IS KNOWN OF IT AND NOT MEASURED: goose is not
+#: installed where this was written. What it costs: `goose run …`, which reads no keys, leaves the words to the shell.
+LINE_READERS = frozenset({"goose"})
 
 
 @dataclass(frozen=True)
@@ -121,9 +134,12 @@ def _has_the_terminal(one: Program, tty: str) -> bool | None:
         return one.name in _OPENED
 
     def at(number: int) -> bool:
-        return os.readlink(f"/proc/{one.pid}/fd/{number}") == tty
+        # `/dev/tty` is each process's own terminal, and this one is in the list of `tty`'s.
+        return os.readlink(f"/proc/{one.pid}/fd/{number}") in (tty, "/dev/tty")
     try:
-        return at(0) and (at(1) or at(2))
+        if at(0):
+            return at(1) or at(2)
+        return one.name in _PAGERS and at(1) or one.name in _PICKERS and at(2)
     except PermissionError:
         return None
     except OSError:
@@ -144,4 +160,12 @@ def _line_mode(tty: str) -> bool | None:
         os.close(file)
 
 
-__all__ = ["Front", "Program", "is_agent", "look"]
+def reads_no_keys(front: Front) -> bool | None:
+    """Would a line wait in the terminal for whoever comes after the agent in front? None: the terminal does not say. For both who
+    type: a person can overrule it, and a line of the listener's can wait."""
+    if not front.agents or front.agents[0].name in LINE_READERS:
+        return False
+    return front.line_mode
+
+
+__all__ = ["Front", "LINE_READERS", "Program", "is_agent", "look", "reads_no_keys"]
