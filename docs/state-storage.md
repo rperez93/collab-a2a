@@ -363,7 +363,7 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
 4. **Last round.** The standby copies what is still missing.
 5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
-6. **Serve.** The standby's machine becomes the host, under the next term. Listeners look for the session again and find it at the address they were told. The old host becomes a member and ends its own hub and tunnel.
+6. **Serve.** The standby's machine becomes the host, under the next term. Listeners look for the session again and find it at the address they were told. The old host becomes a member and ends its own hub and tunnel. A standby that kept its address open with `--url` has no tunnel of collab's: the session is on record there as kept local, `collab host` and `collab resume` start none for it, and the address its owner leads there works for as long as it leads to the hub's port. `--tunnel` starts one.
 
 **What a crash does:**
 

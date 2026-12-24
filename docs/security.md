@@ -695,12 +695,14 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **Your token goes to your session's hub and nobody else's.** Before a request
   that carries it, collab asks the host, without it, which session it answers
   for. Another session, a former host of this one, or no clear answer gets
-  nothing, and the request waits. Only a host that shows it is older than the
-  question – a 404, or an answer without the field – is used as before, and not
-  even that once the session has changed hosts. A command trusts
-  the answer for fifteen seconds and the listener for as long as it stays
-  connected, so what is sent just as an address changes hands can still carry
-  the token. When you join again, the proof that you are
+  nothing, and the request waits. A host that names no session – a 404, or an
+  answer without the field – gets nothing either: every host since 2.0.0 names
+  it. The session is asked for again on each connection that will carry the
+  token, as it is opened. Only through a proxy that the environment names do a
+  command and the listener ask by a request of its own instead, and what is sent
+  just as the address changes hands can then still carry the token. An address of
+  this machine is never reached through such a proxy. Under which term the host
+  serves, a command asks every fifteen seconds and the listener when it connects. When you join again, the proof that you are
   who you were is sent only if the host names that session **and** the address
   is the one it was saved for – or one the session's host says, signed, that it
   is published at. That is how a member who was away comes back by a fresh link
@@ -796,7 +798,9 @@ Be clear-eyed about the limits.
   do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
   local too, and so does `collab host`, bare or with `--resume`. Only `--tunnel`
-  (or `--primary`, which asks for one) publishes it. Where the record is from before
+  (or `--primary`, which asks for one) publishes it. `COLLAB_NO_TUNNEL=1` in
+  the environment counts as `--no-tunnel`: it is kept with the session in the same
+  way, and wins over `--tunnel` for as long as it is set. Where the record is from before
   2.2.0 and does not say, both start nothing until you say `--no-tunnel` or `--tunnel`. A
   shared machine proxy — started by `collab host` when the `proxy` setting or
   `--tunnel proxy` asks for it, or by hand (`collab.proxy_main`) — routes the
