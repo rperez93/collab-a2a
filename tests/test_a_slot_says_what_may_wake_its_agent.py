@@ -170,6 +170,24 @@ async def test_a_goal_waits_for_the_next_wake_and_is_then_typed_once(daemon):  #
 
 
 @pytest.mark.asyncio
+async def test_a_new_revision_of_a_goal_that_the_agent_has_wakes_it(daemon):  # noqa: F811
+    """It went on by the old words until something else woke it. One that it was never given is new work, in any revision."""
+    slot("s_goal", "p_ann", ["direct"])
+    daemon.clock[0] = time.time()
+    await _noted(daemon, _goal(daemon))
+    daemon.waker.succeeded(None)
+    assert await _beat(daemon) and len(daemon.typed) == 1
+    daemon.waker._set(woke_from=0.0)                        # nothing has woken it since
+    await _noted(daemon, _goal(daemon, revision=2, seq=11, objective="fix the q4 report"))
+    assert wake_on.goals(daemon.profile.dir) == [], "and no dashboard says that it waits"
+    assert await _beat(daemon) and "q4" in daemon.typed[1]
+    daemon.waker._set(woke_from=0.0)
+    await _noted(daemon, _goal(daemon, goal_id="g_2", seq=12))
+    await _noted(daemon, _goal(daemon, goal_id="g_2", revision=2, seq=13))
+    assert not await _beat(daemon) and [g["revision"] for g in wake_on.goals(daemon.profile.dir)] == [2]
+
+
+@pytest.mark.asyncio
 async def test_a_goal_that_is_listed_is_typed_as_before(daemon):  # noqa: F811
     slot("s_goal", "p_ann", ["goal"])
     daemon.clock[0] = time.time()
@@ -273,6 +291,24 @@ async def test_a_decision_its_worker_needs_waits_and_a_worker_that_fails_does_no
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(worker_notices, "_due", lambda *a, **kw: ({}, [{"id": "e1"}], "it fails", "f"))
         assert worker_notices.only_decisions(daemon.profile.dir) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_decision_that_waited_out_its_wake_does_not_wait_for_another_as_a_new_one_comes(daemon, monkeypatch):  # noqa: F811
+    from collab import worker_notices
+    slot("s_goal", "p_ann", ["direct"])
+    daemon.clock[0] = time.time()
+    asked, claimed = ["e1"], []
+    monkeypatch.setattr(worker_notices, "only_decisions", lambda root: tuple(asked))
+    monkeypatch.setattr(worker_notices, "claim", lambda *a, **kw: claimed.append(tuple(asked)))
+    await daemon._maybe_worker_notice()
+    assert claimed == []
+    daemon.clock[0] += 60
+    daemon.waker.succeeded(None)
+    daemon.waker._set(attempted_at=0.0)
+    asked.append("e2")
+    await daemon._maybe_worker_notice()
+    assert claimed == [("e1", "e2")]
 
 
 # -- what it costs -------------------------------------------------------------------------------

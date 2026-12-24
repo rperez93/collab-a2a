@@ -657,7 +657,7 @@ collab config team '[{"slot": "codex-1", "agent": "codex", "wake_on": ["goal", "
 
 | `wake_on` | wakes the agent for |
 |---|---|
-| `goal` | a goal it is given, or a new revision of one |
+| `goal` | a goal it is given |
 | `direct` | a message addressed to it |
 | `mention` | a message to the room with `@` and its whole name |
 | `review` | that a report of its own was rejected |
@@ -674,8 +674,9 @@ on every dashboard of this machine.
 One limit: of more than 40 messages that wait, the oldest are cut from the wake (`collab recv` still has them). That one of
 those was addressed to the agent is remembered, that one named it with `@` is not.
 
-**A list narrows what wakes a slot for new work; it never keeps from it that its work has ended**: a goal cancelled, given
-to somebody else or split always wakes. And it narrows the five kinds it names;
+**A list narrows what wakes a slot for new work; it never keeps from a slot that its work has ended or changed**: a goal
+cancelled, given to somebody else or split always wakes, and so does a new revision of one that the agent has already been
+given. And it narrows the five kinds it names;
 whatever is in none of them wakes as it always did: the hub's security alarm, a remote request and its outcome, a private request
 and its questions, an open task offered to it, a request of its own that was not run, a conversation worker that fails, and
 anything collab does not recognise. The standing
