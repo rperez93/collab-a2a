@@ -170,7 +170,7 @@ class ReviewTurns:
     def _the_summing(self) -> Any:
         if self._summing is None:
             from .debate_summary import Summing
-            self._summing = Summing(self.profile, hub=self._hub)
+            self._summing = Summing(self.profile, hub=self._hub, say=self._say)
         return self._summing
 
     def _worker_off(self) -> bool:

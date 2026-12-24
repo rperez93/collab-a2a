@@ -70,6 +70,6 @@ def test_no_more_than_three_calls_are_made_and_one_that_fails_counts(paid):
 
 
 def test_the_summary_of_a_debate_can_be_asked_for_and_is_judged_as_the_product_judges_it(paid):
-    found = json.loads(paid("--debate", "--this-is-billed").stdout)
+    found = json.loads(paid("--debate", "injected", "--this-is-billed").stdout)
     assert found["calls_so_far"] == 1 and found["status"] != "ok", "the stub answers another kind of turn"
     assert found["debate"]["would_be_posted"] is False and 2 <= len(found["debate"]["messages_given"]) <= found["debate"]["messages_of"] == 6

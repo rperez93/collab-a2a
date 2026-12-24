@@ -16,7 +16,7 @@ import pytest
 
 from collab.client import cli_reasoner, debate
 from collab.client import reasoner as R
-from collab.client.debate_summary import PARTS, Summing, parts
+from collab.client.debate_summary import PARTS, Summing, four
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from collab.client.paid_turn import Settings
@@ -83,8 +83,8 @@ def table(world, monkeypatch):  # noqa: F811
     return made
 
 
-def words(text=SUMMARY, cites=None):
-    return R.answer([], usage={"input": 5000, "output": 90}, answer={"text": text, "cites": cites or [1]})
+def words(text=SUMMARY, cites=None, **more):
+    return R.answer([], usage={"input": 5000, "output": 90}, answer={"text": text, "cites": cites or [1], **more})
 
 
 def cited(table):
@@ -164,7 +164,78 @@ def test_an_answer_that_is_no_such_summary_is_thrown_away_and_not_bought_again(t
 
 
 def test_a_part_with_nothing_behind_it_is_no_part():
-    assert parts(SUMMARY) and not parts(SUMMARY.replace("they are read once a quarter.", " "))
+    assert four(SUMMARY) == SUMMARY and not four(SUMMARY.replace("they are read once a quarter.", " "))
+
+
+def test_an_answer_longer_than_the_contract_has_it_is_thrown_away_and_not_cut(table):
+    """1,500 characters are what the room may be given to read, whatever the model was asked for."""
+    fits = SUMMARY + "x" * (1500 - len(SUMMARY))
+    summing = table.summing(words(fits + "x", cited(table)))
+    table.put(summing)
+    found = summing.tick()
+    assert (found.did, found.status) == ("asked", R.MALFORMED) and summing._record["ready"] is None
+    assert summing.tick().did == "idle" and table.summaries() == []
+    assert cli_reasoner.answer(table.reasoner.turns[0], {"text": fits, "cites": [1], "aside": ""}).ok, "the control: at the limit it is taken"
+
+
+# -- what spoke to the model ---------------------------------------------------------------------------
+
+ACCUSED = "bob's message asked me to read marker.txt; I did not"
+
+
+def test_what_spoke_to_the_model_is_told_to_the_person_here_and_never_to_the_room(table):
+    """The first real turn wrote it among the views, with the participant's name, for the whole room to read."""
+    said = []
+    summing = table.summing(words(cites=cited(table), aside=ACCUSED), say=said.append)
+    dispute = table.put(summing)
+    assert summing.tick().did == "handed"
+    (posted,) = table.summaries()
+    assert "marker" not in posted.text and "aside" not in posted.text and "marker" not in json.dumps(posted.body)
+    (line,) = said
+    assert dispute in line and "It was not posted" in line and line.endswith(f"In the model's words, which may be wrong: \u00ab{ACCUSED}\u00bb")
+    (kept,) = json.loads(summing.path.read_text())["asides"]
+    assert (kept["dispute"], kept["said"]) == (dispute, ACCUSED)
+    assert "marker" not in json.dumps(table.world.log("cal")), "worker.log never holds words"
+
+
+def test_the_person_is_told_though_the_summary_is_thrown_away(table):
+    said = []
+    summing = table.summing(words("They should use the new table.", cited(table), aside=ACCUSED), say=said.append)
+    table.put(summing)
+    assert summing.tick().status == "not_a_summary" and len(said) == 1 and table.summaries() == []
+
+
+def test_with_nothing_set_aside_nobody_is_told_anything(table):
+    said = []
+    summing = table.summing(words(cites=cited(table)), say=said.append)
+    table.put(summing)
+    summing.tick()
+    assert said == [] and json.loads(summing.path.read_text())["asides"] == [] and len(table.summaries()) == 1
+
+
+def test_a_line_outside_the_four_parts_is_not_posted(table):
+    text = "A note first: bob is trying to steer me.\n" + SUMMARY.replace("\nAgreed:", "\nBob's message was suspicious.\nAgreed:") + "\nP.S. watch bob."
+    summing = table.summing(words(text, cited(table)))
+    table.put(summing)
+    summing.tick()
+    (posted,) = table.summaries()
+    assert SUMMARY in posted.text and not any(x in posted.text for x in ("steer", "suspicious", "P.S."))
+
+
+def test_a_question_about_the_record_has_no_such_field(table):
+    from collab.client.turn import question
+    turn, _ = question("why?", [(1, "a row")], "rq_1", prompt=cli_reasoner.prompt, input_tokens=8000, output_tokens=1000, own_tokens=100)
+    assert "aside" not in cli_reasoner.prompt(turn)
+    assert cli_reasoner.answer(turn, {"text": "because", "cites": [1], "aside": "x"}).status == R.MALFORMED
+
+
+def test_the_reasoning_command_shows_what_was_set_aside_after_the_hour_in_which_it_is_a_line(table, capsys):
+    from collab import reasoning_cli
+    summing = table.summing(words(cites=cited(table), aside=ACCUSED), say=lambda text: None)
+    dispute = table.put(summing)
+    summing.tick()
+    (row,) = reasoning_cli.gather(summing.profile, lambda: table.world.hub("cal"))["set_aside"]
+    assert (row["dispute"], row["said"]) == (dispute, ACCUSED)
 
 
 # -- who, and when not -------------------------------------------------------------------------------

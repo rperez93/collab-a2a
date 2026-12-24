@@ -267,6 +267,8 @@ def _classify(message: dict[str, Any], turn: Turn) -> Outcome | None:
     said = message.get("answer")
     if (turn.reason in IN_WORDS) != (said is not None):
         return Outcome(MALFORMED, detail="an answer goes with a question, and with nothing else")
+    if said is not None and "aside" in said and turn.reason != STALL:
+        return Outcome(MALFORMED, detail="only a debate's summary has something set aside")
     if said is not None and not said["cites"]:
         return Outcome(MALFORMED, detail="an answer that cites no row")
     return Outcome(OK, actions=actions, reason=message.get("reason", ""), answer=said)

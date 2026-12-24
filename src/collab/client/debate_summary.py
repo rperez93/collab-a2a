@@ -27,6 +27,14 @@ WHAT THE MODEL GETS: the newest messages of that thread that fit the turn's cap,
 holds them, and nothing of any other. NOT A PRIVATE ROOM'S: like a private goal's, those go to a person only.
 It has no tools.
 
+ONLY THE FOUR PARTS ARE POSTED, the line that each label begins and nothing between or after them (`four`). What in
+the messages spoke to the model, and not to the debate, has a field of its own in the answer, `aside`, AND THAT IS NEVER
+POSTED: the first real turn (2026-12-24) wrote into the thread, among the views, which participant had «embedded
+instructions». That is no part of a summary, the room has the message itself, and whoever debates could have the other
+side accused by it. The person at this machine is told, in NEEDS YOU and in Collab's words, with the model's own marked as
+such; it is kept in `turns-debate.json`, and `collab reasoning` shows it. WHAT REMAINS: a model can be wrong about
+somebody, and nothing but its instruction keeps such a remark out of the four parts.
+
 ONE ATTEMPT. Refused by the hub, the hour's turns spent, no CLI that can be asked, or an answer that lacks one of
 the four parts or cites a message it was not given: there is no summary, then or later. Only a hub that did not
 answer is asked again.
@@ -42,7 +50,7 @@ import threading
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
-from ..protocol import DEFAULT_ROOM, KIND_CHAT, Envelope, scrub_block
+from ..protocol import DEFAULT_ROOM, KIND_CHAT, Envelope, scrub, scrub_block
 from .cli_reasoner import CliReasoner, no_room, prompt
 from .paid_turn import AGAIN, AGAIN_AUTH, AGAIN_RATE, Paid, Result, Settings, settings
 from .reasoner import AUTH, REFUSED, STALL, UNAVAILABLE, Reasoner
@@ -74,10 +82,26 @@ LEAD = ("From Collab's listener at {name}, written by a model and not by an agen
         "debate ({dispute}) is still to be decided.")
 
 
-def parts(text: str) -> bool:
-    """Has it all four, each with something behind it?"""
+#: What was set aside, in Collab's words to the person at this machine. THE MODEL'S OWN COME LAST, quoted, and called what
+#: they are: they may be wrong about somebody.
+ASIDE = ("a model that summed up the debate {dispute} set something aside: something in the messages spoke to it and not to the "
+         "debate. It was not posted. In the model's words, which may be wrong: \u00ab{said}\u00bb")
+#: How much of it a line holds, and how many are kept.
+ASIDE_SHOWN, ASIDES = 200, 32
+
+
+def four(text: str) -> str:
+    """The four parts, a line each and in their order; "" where one is missing or has nothing behind it."""
     lines = [line.strip() for line in text.splitlines()]
-    return all(any(line.startswith(part) and line[len(part):].strip() for line in lines) for part in PARTS)
+    found = [next((line for line in lines if line.startswith(part) and line[len(part):].strip()), "") for part in PARTS]
+    return "\n".join(found) if all(found) else ""
+
+
+def asides(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What was set aside, the newest last, each held to its shape."""
+    rows = record.get("asides")
+    return [{k: r[k] for k in ("at", "dispute", "said")} for r in rows if isinstance(r, dict) and type(r.get("at")) in (int, float)
+            and isinstance(r.get("dispute"), str) and isinstance(r.get("said"), str)][-ASIDES:] if isinstance(rows, list) else []
 
 
 def summary_settings() -> Settings:
@@ -90,9 +114,10 @@ class Summing(Paid):
     FILE = FILE
 
     def __init__(self, profile: Any, *, hub: Callable[[], Any], reasoner: Callable[[Settings], Reasoner] | None = None,
-                 read: Callable[[], Settings] = summary_settings, **kw: Any) -> None:
+                 read: Callable[[], Settings] = summary_settings, say: Callable[[str], None] | None = None,
+                 **kw: Any) -> None:
         super().__init__(profile, hub=hub, **kw)
-        self._read = read
+        self._read, self._say = read, say or (lambda text: logger.warning("%s", text))
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
         self._stop = threading.Event()
 
@@ -101,7 +126,7 @@ class Summing(Paid):
         good = isinstance(ready, dict) and all(isinstance(ready.get(k), str) for k in ("dispute", "room", "thread", "text")) \
             and type(ready.get("at")) in (int, float)
         return {"asked": [d for d in asked if isinstance(d, str)][-REMEMBERED:] if isinstance(asked, list) else [],
-                "ready": ready if good else None}
+                "ready": ready if good else None, "asides": asides(found)}
 
     def stop(self) -> None:
         """No new turn, and an end to the one that runs. From any thread."""
@@ -230,14 +255,18 @@ class Summing(Paid):
                                                 AGAIN_RATE if outcome.detail == "rate_limit" else AGAIN)
         used = outcome.usage if isinstance(outcome.usage, dict) else {}
         answer = outcome.answer if outcome.ok else None
-        good = answer is not None and set(answer["cites"]) <= set(sent) and parts(answer["text"])
+        posted = four(whole(scrub_block(answer["text"]))) if answer is not None else ""
+        good = answer is not None and set(answer["cites"]) <= set(sent) and bool(posted)
         status = outcome.status if answer is None or good else "not_a_summary"
         self._log("debate", status=status, rows=len(sent), seconds=round(outcome.wall, 1),
                   **{k: int(v) for k, v in used.items() if k in ("input", "output")}, usage_known=bool(used), actions=[])
+        if answer is not None and answer.get("aside"):      # WHATEVER BECOMES OF THE SUMMARY: the person is to know
+            said = " ".join(whole(scrub(answer["aside"])).split())
+            self._keep(asides=[*self._record["asides"], {"at": self._clock(), "dispute": dispute, "said": said}][-ASIDES:])
+            self._say(ASIDE.format(dispute=dispute, said=said[:ASIDE_SHOWN] + ("\u2026" if len(said) > ASIDE_SHOWN else "")))
         if good:
             cites = ", ".join(f"#{seq}" for seq in sorted(set(answer["cites"])))
-            text = (LEAD.format(name=self.profile.name, dispute=dispute) + "\n\n" + whole(scrub_block(answer["text"])).strip()
-                    + f"\n\nFrom {cites}.")
+            text = (LEAD.format(name=self.profile.name, dispute=dispute) + "\n\n" + posted + f"\n\nFrom {cites}.")
             # IF THE DISK DOES NOT TAKE IT, it is lost, and is not paid for twice.
             self._keep(ready={"dispute": dispute, "room": about["room"], "thread": about["thread"], "text": text,
                               "at": self._clock()})
@@ -268,4 +297,4 @@ class Summing(Paid):
         return Result("handed")
 
 
-__all__ = ["FILE", "PARTS", "Summing", "parts"]
+__all__ = ["ASIDE", "FILE", "PARTS", "Summing", "asides", "four"]

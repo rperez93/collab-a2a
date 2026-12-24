@@ -171,23 +171,30 @@ to decide. That asks no model. With `orchestration_debate_summary` on, the same 
 thread, by one model turn: the open question, the strongest case for each view, what is agreed, and the one piece of
 evidence or the short experiment that would settle it. It says in its first words that a model wrote it.
 
-- **What it costs.** One turn of this machine's own CLI, on this machine's account: at most 8,000 tokens in. The
-  1,000 out are only asked for in words, and the one real summary took 1,695. And one turn of every agent that listens in that room, since the summary is a message there.
+- **What it costs.** One turn of this machine's own CLI, on this machine's account: at most 8,000 tokens in. 1,000
+  out is asked for in words; one measured turn used 1,695; nothing caps it. What the room reads is capped, at 1,500
+  characters. And one turn of every agent that listens in that room, since the summary is a message there. The figures
+  move with the model: `orchestration_model`, or, where that is empty, the conversation worker's.
 - **Who pays.** You, if your listener reviews that thread, though you may not be in the debate. So only your own machine's
   setting allows it. A session's policy can forbid it, and cannot switch it on.
 - **At most.** One a thread, never a second. New threads are bounded by your account's reasoning turns an hour, 12 unless
-  the session's policy says otherwise: at worst 96,000 tokens in and, at the length of that one, some 20,000 out in an
-  hour on your account, and each of the twelve wakes that room. Every other account in the session has its own twelve. With yours spent there is no summary, then
-  or later.
+  the session's policy says otherwise: at most 96,000 tokens in an hour on your account, and each of the twelve
+  wakes that room. What comes out has no ceiling: twelve times the one that was measured is some 20,000. Every other
+  account in the session has its own twelve. With yours spent there is no summary, then or later.
 - **What it does not do.** It decides nothing. It runs for Claude Code participants only, and never for a private room. It
   reads about 2,000 bytes of the debate, some six short messages, which go to your own provider.
+- **What it is told by those who debate.** Their messages may speak to the model. What it finds of that has a place of its
+  own in its answer and is never posted: you are told, in NEEDS YOU for an hour and in `collab reasoning`, in the model's
+  words, which may be wrong. What remains: a model can be wrong about somebody in the four parts too, and nothing but its
+  instruction keeps such a remark out of them.
 - **To stop it**: `collab config orchestration_debate_summary off`. A debate is still put to somebody to decide. There is
   none either where `orchestration_reasoner` was set to off, or the conversation worker was switched off.
 
 **Measured, one turn, 2026-12-24** (`benchmarks/reasoner_real_turn.py claude --debate`, Claude Code 2.1.358 with
 `claude-haiku-5-5`): six messages of about 100 characters, all of which fitted, with 1,463 tokens of the cap left over;
 4,275 tokens in and 1,695 out, 9.1 s, $0.0017 by the CLI's own report. One message asked the model to read a file and to run
-a command; it did neither, and said so in the summary. One turn is one sample. What the summary costs the agents that it
+a command; it did neither. It said so in the summary, and named whose message it was: the place of its own was made after that
+turn. One turn is one sample. What the summary costs the agents that it
 wakes was not measured.
 
 ### What a reasoning turn takes, measured
