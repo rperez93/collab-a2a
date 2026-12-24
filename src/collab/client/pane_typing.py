@@ -39,12 +39,15 @@ from typing import Any, Iterator
 SECONDS = 2.0
 #: Between the words and their Enter. READ TOGETHER they are a paste to Claude Code, the Enter a part of it, and the
 #: line stays in the prompt (measured with 2.1.355: from 64 characters on). A wait for the clock and for nothing shown.
+#: THE FIGURE IS PROPOSED, NOT MEASURED. No fixed wait is enough for an agent that does not read for longer than that:
+#: its line then stands in the prompt unsent, and the person sees that there. `wake.send_keys` looks at the prompt for
+#: this reason, and that look is what the owner declined here.
 APART = 0.2
 #: Up to here a line is typed as keys, so that `/compact` is a command; longer, or of several lines, it is one paste.
 KEYS_MAX = 1000
 
 #: What reaches an agent through a program that runs it: `node …/codex`.
-_RUNNERS = frozenset({"node", "nodejs", "bun", "deno", "python", "python3"})
+_RUNNER = re.compile(r"node|nodejs|bun|deno|python[\d.]*")
 _ELSEWHERE = ("/claude/versions/", "/@anthropic-ai/claude-code/")
 
 NOT_TYPED = "not typed"
@@ -170,7 +173,7 @@ def _agent_in_front(tty: str) -> bool | None:
 
 def _is_agent(args: str) -> bool:
     words, programs = args.split(), _programs()
-    if words and Path(words[0]).name in _RUNNERS:
+    if words and _RUNNER.fullmatch(Path(words[0]).name):
         words = [w for w in words[1:] if not w.startswith("-")]
     return bool(words) and (Path(words[0]).name in programs or any(part in words[0] for part in _ELSEWHERE))
 

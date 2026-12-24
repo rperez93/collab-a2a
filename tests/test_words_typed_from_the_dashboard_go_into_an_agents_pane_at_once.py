@@ -27,7 +27,8 @@ PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", nam
 
 #: It asks for pastes to be marked, as the agents do, and writes each read on a line of its own.
 AGENT = r'''
-import os, sys, tty
+import os, sys, termios, tty
+before = termios.tcgetattr(0)
 tty.setraw(0)
 sys.stdout.write("\x1b[?2004h? "); sys.stdout.flush()
 with open(sys.argv[1], "a", buffering=1) as log:
@@ -37,6 +38,7 @@ with open(sys.argv[1], "a", buffering=1) as log:
         if got == b"\x04":
             break
         print(repr(got), file=log)
+termios.tcsetattr(0, termios.TCSANOW, before)       # or the shell behind it would run nothing, whatever was typed
 '''
 
 
@@ -127,6 +129,8 @@ def test_words_for_an_agent_that_has_ended_are_never_typed_into_its_shell(room):
     assert not said.ok and said.state == T.NOT_TYPED and "no agent there" in said.detail and "collab bring" in said.detail and not said.unknown
     time.sleep(0.3)
     assert not ran.exists()
+    room.tmux("send-keys", "-t", room.pane, f"touch {ran}", "Enter")
+    room.until(ran.exists)                                  # the control: typed there, it would have run
 
 
 @needs_tmux
