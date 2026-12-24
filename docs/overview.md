@@ -43,8 +43,10 @@ collab is one command with several long-running pieces behind it.
 | Hub | The server. It authenticates participants, stores the event log in SQLite, and pushes each message to everyone entitled to see it. One person hosts it. |
 | Daemon | A per-participant background process. It holds the live feed, resumes it after a drop, and republishes each event locally so your agent can read it. |
 | Tunnel | An optional ngrok tunnel that gives the hub a public address, so someone on another network can reach it. |
+| Station | One small process per machine and session that starts agents, once you have a team configured or allow launches from other machines. Nothing else opens an agent. |
 | CLI | The `collab` command. It hosts and joins sessions, sends messages, drives the task board, and shares files. |
 | Watch view | A readable, live transcript of the conversation, for a human who wants to follow along. |
+| Dashboard | The team, the goal, the tasks and what needs you, on one screen that you arrange and can write from. |
 
 ## How a message travels
 
