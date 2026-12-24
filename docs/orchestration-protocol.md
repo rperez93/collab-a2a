@@ -533,7 +533,7 @@ A `launch.request` aimed at another machine names that machine (`target.machine`
 
 **Choosing who carries it out.** The hub picks the executor inside the commit. It is the one participant on that machine that is:
 - not revoked;
-- fresh: its feed is open, or it re-sent its capabilities within 15 minutes;
+- here, by the same rule as for a tie-breaker: its feed is open or closed less than 30 seconds ago, and only where the hub has seen no feed of it, its capabilities came within the last 15 minutes;
 - carrying `station: {"remote_launch": "ask" | "allow"}` in its capability document. The daemon that runs the machine's station publishes that only once the machine's owner has turned remote launches on; a missing field means deny.
 - the one whose enrolled key was the first to claim that machine's id. An id is what each member says of itself, so another that names the same one is refused when it tries to open it (`machine_claimed`, and the session is told), and is not chosen.
 
@@ -554,6 +554,8 @@ An agent that the host's own machine started has `launched: {op, by, on, host: t
 **The brief** is not carried out with the launch. The executor drops it, and the issuer's own daemon sends it to the new participant once the executor has reported `joined`. A `joined` with the detail `already running` started nobody, and gets no brief.
 
 **Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`.
+
+**When nobody reports.** A launch given to another member that ends with no word of it is ended by the hub, 10 to 20 seconds after its lifetime: a `launch.status` from `collab`, with an empty `issuer`, `class: timeout` and the state `unavailable` – or `uncertain`, if the executor had asked for an invite for the agent, which may then have been started. It says nothing of a launch that somebody has reported on, however long ago, nor of one that the issuer's own machine carries out.
 
 **State only moves forward.** Each request's state has a rank:
 
