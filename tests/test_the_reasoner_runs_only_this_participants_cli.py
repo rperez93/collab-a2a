@@ -140,7 +140,8 @@ def test_a_turn_goes_through_the_participants_own_cli_with_the_workers_isolation
     ours = seen["args"]
     ours[ours.index("--model") + 1] = "m"
     differ = [(a, b) for a, b in zip(flags[1:], ours) if a != b]
-    assert len(flags) - 1 == len(ours)
+    # Beside them only what holds claude to one request of so many tokens.
+    assert ours[len(flags) - 1:] == (["--max-turns", "1"] if agent == "claude" else [])
     if agent == "claude":
         ((theirs, mine),) = differ
         assert json.loads(theirs) == worker_runtime.OUTPUT_SCHEMA and json.loads(mine) == C.schema(_turn())
@@ -148,6 +149,24 @@ def test_a_turn_goes_through_the_participants_own_cli_with_the_workers_isolation
         assert differ == [] and json.loads(seen["files"]["response-schema.json"]) == C.schema(_turn())
     assert seen["env"]["PWD"] == seen["cwd"] and "COLLAB_SESSION" not in seen["env"] and seen["env"]["COLLAB_WORKER"] == "1"
     assert "CLAUDECODE" not in seen["env"] and "ANTIGRAVITY_AGENT" not in seen["env"]
+
+
+@pytest.mark.parametrize("own, held", [(None, "4000"), ("2500", "2500"), ("64000", "4000"), ("much", "4000"), ("0", "4000")])
+def test_claude_is_held_to_a_number_of_tokens_and_to_one_request(stubs, monkeypatch, own, held):
+    """It asked its API for up to 128,000, and for an answer that did not fit five times over."""
+    if own is not None:
+        monkeypatch.setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", own)
+    reasoner = stubs.on("claude")
+    stubs.plays(said=SAID, usage={"input_tokens": 1, "output_tokens": 1})
+    assert reasoner.run(_turn()).ok
+    assert stubs.seen["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == held and stubs.seen["args"][-2:] == ["--max-turns", "1"]
+
+
+def test_codex_is_given_nothing_that_it_might_not_know(stubs):
+    reasoner = stubs.on("codex")
+    stubs.plays(said=SAID, usage={"input_tokens": 1, "output_tokens": 1})
+    assert reasoner.run(_turn()).ok
+    assert "--max-turns" not in stubs.seen["args"] and "CLAUDE_CODE_MAX_OUTPUT_TOKENS" not in stubs.seen["env"]
 
 
 def test_the_prompt_is_all_of_ours_and_says_what_is_data(stubs):

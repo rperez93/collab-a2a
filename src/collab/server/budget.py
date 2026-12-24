@@ -72,8 +72,8 @@ CREATE INDEX IF NOT EXISTS turn_reservations_at ON turn_reservations(at);
 KINDS = frozenset({"budget.reserve", "budget.settle", "budget.release"})
 
 #: The plan's rolling window and its defaults: twelve turns at the per-turn
-#: caps (8,000 in, 1,000 out). The number of turns is the session policy's
-#: `reasoning_turns_per_hour`; this is what an envelope that leaves it out means.
+#: caps (8,000 in, 1,000 out). Each is the session policy's to say (`limits`);
+#: this is what an envelope that leaves one out means.
 WINDOW_SECONDS = 3600.0
 TURNS = 12
 INPUT_TOKENS = TURNS * TURN_INPUT_TOKENS
@@ -111,8 +111,9 @@ def _account(db: sqlite3.Connection, label: str | None, holder_id: str) -> str:
 
 def limits(policy_doc: dict[str, Any]) -> tuple[int, int, int]:
     """(turns, input tokens, output tokens) per window, from the session's envelope."""
-    turns = (policy_doc.get("limits") or {}).get("reasoning_turns_per_hour", TURNS)
-    return int(turns), INPUT_TOKENS, OUTPUT_TOKENS
+    said = policy_doc.get("limits") or {}
+    return (int(said.get("reasoning_turns_per_hour", TURNS)), int(said.get("reasoning_input_tokens_per_hour", INPUT_TOKENS)),
+            int(said.get("reasoning_output_tokens_per_hour", OUTPUT_TOKENS)))
 
 
 def _spent(db: sqlite3.Connection, column: str, value: str, now: float) -> list[tuple]:

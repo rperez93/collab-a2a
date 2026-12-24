@@ -647,7 +647,9 @@ KINDS: dict[str, Spec] = {
                               "limits": record({name: integer(0, 100_000) for name in (
                                   "reasoning_turns_per_hour", "concurrent_goals_per_agent",
                                   "launches_per_hour", "retries_per_task", "reassignments_per_task",
-                                  "children_per_agent", "delegation_depth")}),
+                                  "children_per_agent", "delegation_depth")}
+                                  | {"reasoning_input_tokens_per_hour": integer(0, 11_520_000),
+                                     "reasoning_output_tokens_per_hour": integer(0, 1_440_000)}),
                               "escalate": record({"after_failed_reassignments": integer(0, 100),
                                                   "on_unknown_capacity": choice("ask_human", "small_budget")}),
                               "stop": many(ident, 16), "replicate_private_rooms": flag,
