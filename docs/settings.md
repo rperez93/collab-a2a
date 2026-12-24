@@ -185,8 +185,9 @@ not by what the hub says. A goal that a model made of somebody's request with no
 the session may still set a goal for the agent, or change the words of yours. Such a goal starts nothing and is not typed to an agent that was started by
 itself: whoever set it is told why, and it waits for you under NEEDS YOU on every dashboard of this machine. `s` there starts the agent for
 that one goal, or gives it to the one that runs. The others go on waiting, and so does the same goal if somebody changes it afterwards; the agent is ended
-by itself as below. `collab bring --wake NAME`, while the agent is not running, starts it as one of yours: **every goal that waits is then typed to it**,
-and it is yours to end. In a session with a single orchestrator only the orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
+by itself as below. `collab bring`, while the agent is not running, starts it as one of yours, and it is yours to end; what
+waited for the key until then goes on waiting for it, since another agent of yours can type that command too. Goals that come afterwards are typed to it
+like to any agent you brought. In a session with a single orchestrator only the orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
 for launches. Messages of others do not wake an agent that was started by itself either: they wait for its next wake, which one of your own side's goals or messages
 brings, and NEEDS YOU counts them. Who sent a message is what the hub says; whoever hosts the session could lie about it.
 

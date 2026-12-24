@@ -851,7 +851,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                     keep["called"] = previous["called"]     # chosen once, and "" is a choice too
                 station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
                                          "op_id": op_id, "started_by": "station",
-                                         **({"auto": plan["auto"]} if plan.get("auto") else {})})
+                                         **{k: plan[k] for k in ("auto", "let_in") if plan.get(k)}})
                 with station._state_lock:
                     station._inflight[name] = op_id
             except _Outcome as outcome:
@@ -1559,13 +1559,14 @@ def _asked_of(station: Station, slot: str, op: dict[str, Any], issuer: str) -> N
     who asks is as a rule an agent of ours with a brief for it, and nobody is there. By a person's key it gets that one goal;
     by anything it is given an hour of standing still instead of five minutes, since somebody may write to it again."""
     entry = station.slots.get(slot) if slot else None
-    if entry is None or not isinstance(entry.get("auto"), dict) or _a_guests(station, issuer) and issuer != entry.get("participant_id"):
+    if entry is None or not (isinstance(entry.get("auto"), dict) or _by_key(op)) or _a_guests(station, issuer) and issuer != entry.get("participant_id"):
         return
-    auto = {**entry["auto"], "asks": int(entry["auto"].get("asks") or 0) + 1}
+    if isinstance(entry.get("auto"), dict):
+        entry = {**entry, "auto": {**entry["auto"], "asks": int(entry["auto"].get("asks") or 0) + 1}}
     if _by_key(op):
         new = _waiting_now(entry, station.session_id, op["body"]["goal_id"])
-        auto["let_in"] = [*[k for k in auto.get("let_in") or [] if k not in new], *new][-LET_IN:]
-    station.slots.put(slot, {**entry, "auto": auto})
+        entry = {**entry, "let_in": [*[k for k in entry.get("let_in") or [] if k not in new], *new][-LET_IN:]}
+    station.slots.put(slot, entry)
 
 
 def _is_somebodys(station: Station, slot: str) -> None:
@@ -1656,8 +1657,8 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
     return {**_resolve(station, slot), "start_daemon": True,
             **({"auto": {"goal": str(op["body"].get("goal_id") or ""), "at": round(time.time(), 3)}} if by_itself else {}),
             # BY A PERSON'S KEY, for one goal: ended like the others and open to that goal alone, and not the one at a time.
-            **({"auto": {"goal": op["body"]["goal_id"], "at": round(time.time(), 3), "key": True,
-                         "let_in": _waiting_now(entry, station.session_id, op["body"]["goal_id"])}} if _by_key(op) else {})}
+            **({"auto": {"goal": op["body"]["goal_id"], "at": round(time.time(), 3), "key": True},
+                "let_in": _waiting_now(entry, station.session_id, op["body"]["goal_id"])} if _by_key(op) else {})}
 
 
 def _station_home(home: str) -> bool:
