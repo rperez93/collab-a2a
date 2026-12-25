@@ -4,10 +4,13 @@ What a process has imported it keeps for as long as it runs, and there are as ma
 runs in a process of its own, since this one has long loaded everything."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 import collab
 
@@ -47,3 +50,48 @@ def test_the_commands_and_the_listener_ask_the_same_function():
     from collab import cli, skill_requests
     for name in ("_skill_requests", "_throttle", "SKILL_STATES", "REQUEST_ID_RE", "SKILL_REQUEST_TTL", "MAX_OPEN_PER_PEER"):
         assert getattr(cli, name) is getattr(skill_requests, name)
+
+
+#: What httpx's command line brings, where it is installed.
+COMMAND_LINE = {"rich", "pygments", "click", "httpx._main"}
+with_rich = pytest.mark.skipif(not all(importlib.util.find_spec(name) for name in ("rich", "pygments", "click")),
+                               reason="httpx's command line cannot be loaded here: rich, pygments or click is not installed")
+
+
+@with_rich
+def test_httpx_by_itself_brings_its_command_line(tmp_path):
+    """The fault itself: 4.9 MiB of a listener's own memory, 38.64 with and 33.73 without. If httpx no longer does this,
+    `httpx_alone` has nothing left to do."""
+    assert COMMAND_LINE <= _loaded("import httpx", tmp_path)
+
+
+@with_rich
+def test_a_listener_has_httpx_without_its_command_line(tmp_path):
+    """THROUGH `daemon_main`, for the order decides: one import of httpx before `httpx_alone`, anywhere under it, and the three are
+    there for good. And httpx is whole: a client is made, `main` is there, and its command line can still be had by its name."""
+    held = _loaded("import collab.daemon_main, httpx\nassert callable(httpx.main)\nhttpx.Client().close()", tmp_path)
+    assert "httpx" in held and not held & COMMAND_LINE
+    assert COMMAND_LINE <= _loaded("import collab.daemon_main, httpx._main", tmp_path)
+
+
+@pytest.mark.parametrize("body, loads", [("from ._main import main", True), ("", True), ("raise ImportError('broken')", False)],
+                         ids=["lets the failure through", "has no command line", "is broken"])
+def test_a_listener_starts_whatever_another_httpx_makes_of_it(tmp_path, body, loads):
+    """AN HTTPX OF ANOTHER VERSION, in place of the real one. One that lets the failure through would end the listener at its start,
+    for the sake of 4.9 MiB: the import is made again as anybody makes it. One that is broken by itself says so itself."""
+    package = tmp_path / "other" / "httpx"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(body + "\n")
+    if "_main" in body:
+        (package / "_main.py").write_text("main = print\n")
+    held = _loaded(f"""
+import sys
+sys.path.insert(0, {str(package.parent)!r})
+import collab.httpx_alone
+assert sys.modules.get("httpx._main", ...) is not None, "the mark was left behind"
+try:
+    import httpx
+except ImportError as exc:
+    assert str(exc) == "broken", exc
+""", tmp_path)
+    assert ("httpx" in held) is loads

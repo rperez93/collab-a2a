@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25 (2.5.0, continued: what a listener never uses it does not load)
+* **Not yet in the bundle, later than the pin**: a listener imports httpx without httpx's own command line (`httpx_alone.py`), asks which skill requests wait without loading every command (`skill_requests.py`), and only a host's looks for the hub's record (`resources.own_roots`). What it does is as it was. The pin and verification stamps are unchanged.
+
 ## 2026-12-25 (2.5.0, continued: what a listener frees goes back)
 * **Not yet in the bundle, later than the pin**: a listener tells glibc at its start from which size on a block has a mapping of its own, so that Python's table of interned names, freed about every twenty to twenty-five minutes, no longer stays with it (`daemon_main.give_large_blocks_back`). The hub, the station, the dashboard and the commands are as they were. The pin and verification stamps are unchanged.
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import sys
 
+# FIRST OF ALL: whoever imports httpx first decides whether its command line comes with it, 4.9 MiB for good.
+from . import httpx_alone  # noqa: F401
 from . import logcap
 from .config import SessionProfile
 from .client.daemon import run_daemon
