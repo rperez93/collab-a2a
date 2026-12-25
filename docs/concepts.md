@@ -243,6 +243,10 @@ When a task's owner changes (release, hand-off, acceptance), the previous owner
 and the participant it is offered to each get one direct notice, so nobody has
 to poll the board.
 
+An `update` of a task's title or detail made against a revision that is no
+longer the current one is not applied. Its words are kept aside: its sender and
+the task's owner see them in `collab task show`, and the owner may take them.
+
 Claiming is the mechanism that prevents duplicated work: the hub refuses a
 second claim and names the current owner.
 A finished task cannot be reclaimed; propose a new one instead.

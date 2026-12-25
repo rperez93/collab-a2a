@@ -40,9 +40,22 @@ with `proposal_cap`, and nobody else's is removed to make room. A kept-aside
 edit ends when the goal moves past the revision it was made against, or when
 either of its two parties withdraws it.
 
-**A task has no proposals.** On the board, a change may name the `revision` it was decided against; where the
-task has changed since, it is refused with 409 (`stale_revision`), nothing is kept, and only its sender
-hears of it: look at the board again and act on what stands there.
+**A task's words are kept the same way, and nothing else of a task is.** On the board, a change may name the
+`revision` it was decided against; where the task has changed since, it is refused with 409 (`stale_revision`).
+A claim, a completion, a filing or any other change ends there. An `update` of the title or the detail alone is
+refused too, and its words are kept aside: the answer carries `proposal_id`.
+
+- **Whose edit is kept:** the task's owner's, and that of whoever proposed it, who could change its words until
+  somebody claimed it. Anybody else's is refused and not kept.
+- **Who sees it:** its sender and the task's owner; where the sender owns the task or nobody does, its sender and
+  whoever changed the task last. Each only while they are in the task's room. They read it on the task
+  (`GET /ext/collab/v1/tasks`, `proposals`); the other one is told once, by a notice that carries ids and no words.
+- **Who ends it:** either of the two withdraws it, as with a goal's. One of them who may change the words now takes
+  it with `update` and `proposal: ID` and no words of their own. It is applied once and changes the words only,
+  not the state; taken again it is `404` (`unknown_proposal`). It ends by itself when the words change or the task is finished.
+- **How many:** they count towards the same hundred as edits of goals.
+
+A client that reads no operations is refused as before; nothing of its own is kept and it is told of nobody's.
 
 ## Who does what
 
@@ -79,7 +92,7 @@ retried blindly.
 | `kind` | One of a closed list. An unknown kind is refused |
 | `session` | The session it belongs to |
 | `term` | The hub's leadership term the request was made under. Defaults to 1 |
-| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is never applied over newer work: a goal's new words are kept as a proposal, and for a task the change is refused |
+| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is never applied over newer work: a goal's new words are kept as a proposal, and so are a task's; any other change of a task is refused |
 | `intake` | The request this came from, once that request is ready (`id`, `revision`) |
 | `target` | `participant`, and for an exact thread `thread` plus `generation` – the scoped handle the receiving daemon issued, never a provider's own id |
 | `body` | Fields of that kind, and only those |
@@ -207,7 +220,7 @@ while the body streams, and waits at most 5 seconds for it.
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
-| 409 `proposal_cap` | A hundred of this participant's goal edits are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against |
+| 409 `proposal_cap` | A hundred of this participant's edits, of goals and of tasks' words together, are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against, or the task's words change |
 | 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
 | 5xx, or no readable answer | No answer | Sends the **same** operation again |
 

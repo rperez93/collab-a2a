@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25 (2.5.0, continued: a late edit of a task's words is kept)
+* **Update (later than the pin)**: Recorded in [the task board](collaboration/task-board.md) that a stale edit of a task's title or detail is refused and kept aside for its sender and the task's owner, who may take it once (`server/task_proposals.py`, `docs/orchestration-protocol.md`). Not re-read against the tree: every other statement of that page. The pin and verification stamps are unchanged.
+
 ## 2026-12-25 (2.5.0, continued: what a listener never uses it does not load)
 * **Not yet in the bundle, later than the pin**: a listener imports httpx without httpx's own command line (`httpx_alone.py`), asks which skill requests wait without loading every command (`skill_requests.py`), and only a host's looks for the hub's record (`resources.own_roots`). What it does is as it was. The pin and verification stamps are unchanged.
 

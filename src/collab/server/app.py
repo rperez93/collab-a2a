@@ -79,7 +79,7 @@ from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import Hub
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
-                    UnknownProject, TaskClaimConflict)
+                    UnknownProject, ProposalGone, TaskClaimConflict)
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -1123,8 +1123,66 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
     async def list_tasks(request: Request, open_only: bool = False) -> dict[str, Any]:
         user = _require(request)
-        return {"tasks": [t for t in store.tasks(open_only=open_only)
+        from . import task_proposals
+        kept = await asyncio.to_thread(task_proposals.on_the_board, store, user.id)
+        return {"tasks": [{**t, "proposals": kept[t["id"]]} if t["id"] in kept else t
+                          for t in store.tasks(open_only=open_only)
                           if store.may_read_room(t.get("room"), user.id)]}
+
+    async def _stale(user, task_id: str, body: dict[str, Any], based_on: Any,
+                     said: str) -> JSONResponse:
+        """A change to a task that lost to another: REFUSED, and where it is of
+        the words alone also kept aside for whoever they concern.
+
+        STILL 409, and the same sentence first. A goal answers 200 with
+        «conflict»; a client from before this reads any 200 here as the change
+        having been made, and prints it as done. The id stands beside the
+        sentence, for a client that knows of it."""
+        from . import task_proposals
+        from .goals import MAX_PROPOSALS_PER_ISSUER
+        from .operations import Refused
+        from ..names import label as plainly
+        try:
+            changed = task_proposals.words(body)
+            if "title" in changed:
+                # One of spaces alone changes no title, as in the write itself.
+                changed["title"] = clip(changed["title"], MAX_TITLE)
+                changed = {k: v for k, v in changed.items() if k != "title" or v}
+            if "detail" in changed:
+                _content(changed["detail"], "detail")
+            kept = await asyncio.to_thread(task_proposals.keep, store, task_id, based_on=based_on,
+                                           said=changed, issuer_id=user.id)
+        except Refused:
+            # AT THE BOUND nothing is kept, and it is refused as a stale change is.
+            return JSONResponse(status_code=409, content={"code": "proposal_cap", "detail": (
+                f"{said}. Your words were not kept: {MAX_PROPOSALS_PER_ISSUER} of your edits are "
+                "already kept aside unresolved; withdraw some (proposal_cap)")})
+        if kept is None:
+            return JSONResponse(status_code=409, content={"detail": said})
+        other = kept["against"]
+        if kept["new"] and other != user.id:
+            who = store.participant_by_id(other)
+            task = store.get_task(task_id)
+            # ONCE, to the one it concerns, and not to a client that could make
+            # nothing of it. IDS ONLY: the words are read from the board, which
+            # asks for the room each time; an event would keep them for ever.
+            if (who is not None and not who.revoked and task is not None
+                    and store._sees_operations(other)
+                    and store.may_read_room(task.get("room"), other)):
+                await hub.publish(Envelope(
+                    kind=KIND_TASK, sender=user.name, sender_id=user.id, to_id=other, to=who.name,
+                    text=(f"an edit of {task_id}'s words was kept aside as {kept['id']}: "
+                          f"collab task show --id {task_id}"),
+                    body={"action": "proposal", "id": task_id, "proposal": kept["id"],
+                          "state": task["state"]}))
+        # WHO CAN TAKE IT UP, by name: «kept» alone leaves its sender waiting
+        # for nobody in particular, or sending it again.
+        taker = store.participant_by_id(kept["taker"])
+        may = "you" if kept["taker"] == user.id else plainly(taker.name) if taker is not None else "its owner"
+        return JSONResponse(status_code=409, content={
+            "code": "stale_revision", "proposal_id": kept["id"],
+            "detail": f"{said}. Your edit was not applied, and it was KEPT as proposal {kept['id']}: "
+                      f"{may} can take it up (`collab task show --id {task_id}` has it)"})
 
     async def _report(user, existing: dict[str, Any], body: dict[str, Any],
                       policy) -> dict[str, Any]:
@@ -1217,7 +1275,7 @@ def create_app(
         return {"task": record, **label}
 
     @app.post(f"{EXT_PREFIX}/tasks", tags=["collab"])
-    async def task_action(request: Request) -> dict[str, Any]:
+    async def task_action(request: Request) -> Any:
         """propose / claim / update / complete / fail / cancel a shared task."""
         user = _require(request)
         body = await request.json()
@@ -1392,9 +1450,27 @@ def create_app(
         # no new fields at all.
         if (action != "propose" and "revision" in body and store.policy().mode != "legacy"
                 and body["revision"] != existing["updated_at"]):
-            raise HTTPException(status_code=409, detail=(
+            return await _stale(user, task_id, body, body["revision"], (
                 f"{task_id} changed since revision {body['revision']}; refresh the "
                 "board and act on the current one (stale_revision)"))
+
+        # AN EDIT KEPT ASIDE, TAKEN UP (`task_proposals`). By one of its two
+        # parties, as only they see it, and under the rule below for `update`:
+        # whoever may change the words now. Nothing goes with it: what is taken
+        # is what was kept, and not something else under its name.
+        taking = None
+        if action == "update" and "proposal" in body and store.policy().mode != "legacy":
+            from . import task_proposals
+            if set(body) - {"action", "id", "proposal", "revision", "room", "title"} or body.get("title"):
+                raise HTTPException(status_code=400, detail=(
+                    "an edit kept aside is taken as it is: name it alone, or send your own words without it"))
+            taking = str(body["proposal"])[:40]
+            kept = await asyncio.to_thread(task_proposals.find, store, task_id, taking, user.id)
+            if kept is None:
+                raise HTTPException(status_code=404, detail=(
+                    f"no kept-aside edit of {task_id} by that id for you (unknown_proposal)"))
+            title = kept.get("title") or title
+            body = {**body, **kept}
 
         # THE SESSION'S MODE DECIDES WHO, in a session that has one (S2.2).
         # A legacy session — created before this build — never reaches the
@@ -1455,7 +1531,9 @@ def create_app(
         # AN EMPTY MAPPING MEANS «LEAVE THE STATE ALONE», which only `move`
         # uses. `propose` cannot reach this: it has no existing row to keep a
         # state from, and its own branch above sets one.
-        state = TASK_STATES[action] or str(existing["state"])
+        # Nor does an edit that is TAKEN UP: words were kept, and not that
+        # somebody had begun.
+        state = str(existing["state"]) if taking else TASK_STATES[action] or str(existing["state"])
         try:
             record = await asyncio.to_thread(
                 store.upsert_task, task_id,
@@ -1477,10 +1555,18 @@ def create_app(
                 project=(project or None) if action == "propose" else project,
                 expected_policy=policy.revision,
                 depends_on=(body.get("depends_on") or None) if action == "propose" else None,
+                taking=taking,
             )
         except PolicyChanged as exc:
             raise _policy_changed(exc) from None
+        except ProposalGone:
+            raise HTTPException(status_code=404, detail=(
+                f"no kept-aside edit of {task_id} by that id for you (unknown_proposal)")) from None
         except TaskClaimConflict as conflict:
+            if action == "update" and not taking and policy.mode != "legacy":
+                # LOST BETWEEN OUR READ AND OUR WRITE: as stale as one that said
+                # so, though its sender named no revision.
+                return await _stale(user, task_id, body, existing["updated_at"], str(conflict))
             raise HTTPException(status_code=409, detail=str(conflict))
         except UnknownDependency as gone:
             raise HTTPException(status_code=400, detail=f"no task {str(gone)!r} to depend on") from gone
@@ -1516,7 +1602,8 @@ def create_app(
             text=title,
             body={"action": "accept" if accepting else action, "id": task_id, "title": title,
                   "state": record["state"], "owner": record["owner"],
-                  "project": record["project"], **change},
+                  "project": record["project"], **change,
+                  **({"proposal": taking} if taking else {})},
         ))
         # T_fec283bc8922: the roster follows the board, whoever moved it.
         await asyncio.to_thread(hub.follow_task, record, "accept" if accepting else action,
