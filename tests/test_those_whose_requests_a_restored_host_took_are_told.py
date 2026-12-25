@@ -154,6 +154,7 @@ def test_a_telling_from_anybody_else_or_about_anything_else_changes_nothing(outb
     more = o.recorded()
     assert o.hear(o.says([more], others={"a later build": "may say more"})) == [more], "and passes over what it does not know"
     told = o.box.get(o.mine)
+    assert told["answer"] == {"operation": {}}, "and what that host had made of it is still known"
     assert o.hear(good) == [] and o.box.get(o.mine) == told, "said twice, it is one telling"
 
 
