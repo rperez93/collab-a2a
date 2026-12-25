@@ -314,8 +314,9 @@ class Outbox:
                 if key not in keys:
                     keys[key] = signed(key)
                 if keys[key]:
-                    db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, background=1, told=0 WHERE op_id=?",
-                               (FORMER_HOST, json.dumps({"code": FORMER_HOST}), now, op_id))
+                    # THE ANSWER STAYS: which goal a request had made is read from it, to know a goal for this side's own
+                    # (`own_side`), and that is so whichever host has the session.
+                    db.execute("UPDATE ops SET state=?, finished_at=?, background=1, told=0 WHERE op_id=?", (FORMER_HOST, now, op_id))
                     changed.append(op_id)
         return changed
 
