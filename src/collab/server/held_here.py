@@ -59,8 +59,10 @@ AGAIN = (KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY)
 
 #: Routes whose write is an event or an operation, and so found in the file. Held by a test, one by one.
 IN_THE_RECORD = ("messages", "remote-messages", "tasks", "projects", "comments", "task-prs", "files", "ops", "join")
-#: Routes that change nothing a person did: figures that are sent again, and the first half of an approval.
-NOT_A_WRITE = ("stats", "activity", "capabilities")
+#: Routes that change nothing a person did: figures that are sent again, and a listener's answer to «which targets may I
+#: name» (`remote_targets`), which is handed to whoever waits for it and kept nowhere. Noted, it stood in this host's file
+#: as something that member had written, and the hub had kept of the question what it says it does not.
+NOT_A_WRITE = ("stats", "activity", "capabilities", "remote-targets")
 
 
 class Answered:

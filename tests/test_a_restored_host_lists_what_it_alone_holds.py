@@ -430,6 +430,19 @@ def test_every_other_route_that_writes_is_noted_as_it_is_answered(hub):
     assert len(noted.rows) == seen, "what was refused was not taken"
 
 
+def test_a_listeners_answer_about_its_targets_is_no_write_of_a_persons(hub):
+    """`collab remote targets --to NAME` is answered by that member's listener with a POST. The gate took it for something the
+    member had done: a line in this host's file, and one more write that its person was to ask them about."""
+    routes = {route.path for route in hub.app.routes if "remote-targets/" in getattr(route, "path", "") and "POST" in route.methods}
+    assert routes == {V1 + "/remote-targets/{question}"}
+    noted = held_here.Answered(SimpleNamespace(last_route=lambda: "https://standby.example"), hub.path.parent)
+    who = SimpleNamespace(display_name="bob", id="p_bob")
+    noted.note({"method": "POST", "path": V1 + "/remote-targets/tq_" + "a1" * 12, "user": who}, 200)
+    assert noted.rows == [] and not (hub.path.parent / held_here.OTHER).exists()
+    noted.note({"method": "POST", "path": V1 + "/rooms", "user": who}, 200)
+    assert len(noted.rows) == 1 and (hub.path.parent / held_here.OTHER).exists(), "and this one is"
+
+
 OTHERS = {
     "POST shared-skills": {"name": "a-skill", "description": "d", "content": SKILL, "sha256": hashlib.sha256(SKILL.encode()).hexdigest()},
     "POST rooms": {"name": "side"},
