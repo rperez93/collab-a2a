@@ -26,10 +26,10 @@ def give_large_blocks_back() -> bool:
     makes another of the same size and frees the old one.
 
     THE OLD ONE STAYED. glibc gives a large block a mapping of its own, which ends as the block is freed – but raises the size
-    that counts as large to that of any such block it sees freed. After the first, the next table can come out of the
-    ordinary heap, where what is freed in the middle is kept. SAYING THE SIZE AT ALL ends the raising (mallopt(3)). 1 MiB is
-    under this table and over nearly everything else a listener asks for. A table of half the size, 65,536 places, would not be
-    covered; a listener is past it with the 33,734 names that are alive after its imports.
+    that counts as large to that of any such block it sees freed. After the first, the next table can come out of a heap –
+    the main one or a thread's – and what is freed in the middle of a heap is kept. SAYING THE SIZE AT ALL ends the raising
+    (mallopt(3)). 1 MiB is under this table and over nearly everything else a listener asks for. A table of half the size,
+    65,536 places, would not be covered; a listener is past it with the 33,734 names that are alive after its imports.
 
     WHAT IT COSTS: the size at which glibc gives back the top of its heap stops rising as well, so a block under 1 MiB that is
     taken and freed there costs more. One read of 900 KiB took 15 µs before and 158 after, measured once. No way was found by
