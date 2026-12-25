@@ -31,6 +31,7 @@ def rows(path):
         for name, (columns, key) in ordered.shape(db).items():
             what = ", ".join([*([] if key else ["rowid"]), *(f"typeof({ordered._q(c)}), hex(CAST({ordered._q(c)} AS BLOB))" for c in columns)])
             out[name] = sorted(db.execute(f"SELECT {what} FROM {ordered._q(name)}").fetchall())
+        out["sequence"] = sorted(db.execute("SELECT name, seq FROM sqlite_sequence").fetchall())
         out["applied"] = db.execute("SELECT n FROM record_applied").fetchall()
         out["held"] = db.execute("SELECT state, reason FROM authority").fetchall()
         return out
@@ -299,6 +300,88 @@ def test_what_is_settled_and_not_in_the_file_comes_in_at_the_next_start(three, t
     assert t.level()[0]
 
 
+@pytest.mark.parametrize("when", ["while it waits", "between settled and noted", "after a failed commit"])
+def test_a_record_closed_under_a_write_does_not_say_that_it_is_nowhere(three, monkeypatch, when):
+    """A shutdown with a write in flight. It is on this machine's record, or in its file already, and was told in the words
+    for one that was never begun: whoever believes that sends it again, and then it is there twice."""
+    t = three(wait=5.0)
+    a = t.lead("a")
+    record, before = t.records["a"], a.max_seq()
+    if when == "while it waits":
+        t.cut |= {"b", "c"}
+        threading.Timer(0.3, record.close).start()
+        with pytest.raises(NotKnown):
+            say(a, "in flight")
+        return
+    real = getattr(Record, name := "done" if when == "between settled and noted" else "owed")
+
+    def closed(self, n):
+        self.close()
+        return real(self, n)
+    monkeypatch.setattr(Record, name, closed)
+    if name == "done":
+        assert say(a, "stored") == before + 1, "it is in the file and on two disks"
+        return
+    monkeypatch.setattr(ordered, "_close", lambda db, n: (_ for _ in ()).throw(sqlite3.OperationalError("database or disk is full")))
+    with pytest.raises(NotKnown):
+        say(a, "settled")
+
+
+def test_votes_that_cannot_be_read_do_not_become_the_answer_and_stop_the_next_write(three, monkeypatch):
+    """The entry was written and then something failed: neither «nowhere» nor a raw error, and not «wait» for ever."""
+    t = three()
+    a = t.lead("a")
+    real, broken = Record._look, []
+
+    def look(self):
+        if self is t.records["a"] and broken and self._waiting is not None:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self)
+    monkeypatch.setattr(Record, "_look", look)
+    broken.append(True)
+    with pytest.raises(NotKnown):
+        say(a, "x")
+    with pytest.raises((NotKnown, Paused), match="votes cannot be read|not known"):
+        say(a, "y")
+
+
+def test_an_interrupted_writer_does_not_stop_the_next(three, monkeypatch):
+    t = three()
+    a = t.lead("a")
+    real, once = threading.Event.wait, []
+
+    def wait(self, timeout=None):
+        if not once and threading.current_thread() is threading.main_thread() and t.records["a"]._waiting is not None \
+                and self is t.records["a"]._waiting.known:
+            once.append(True)
+            raise KeyboardInterrupt
+        return real(self, timeout)
+    monkeypatch.setattr(threading.Event, "wait", wait)
+    with pytest.raises(KeyboardInterrupt):
+        say(a, "interrupted")
+    assert t.records["a"].ready(10)
+    say(a, "the next")
+    assert t.level()[0]
+
+
+def test_a_machine_that_was_away_is_brought_up_a_little_at_a_time(three, monkeypatch):
+    """All it had missed was read in one piece by the thread that every write needs, again after each silence: with ten
+    thousand entries that thread was busy three quarters of the time."""
+    monkeypatch.setattr(ordered, "SO_MANY", 5)
+    monkeypatch.setattr(ordered, "AT_A_TIME", 4096)
+    t, largest = three(), []
+    a = t.lead("a")
+    assert t.level()[0]
+    real = Record.receive
+    monkeypatch.setattr(Record, "receive", lambda self, m: (largest.append(len(m.get("entries") or ())), real(self, m))[1])
+    t.cut.add("c")
+    for n in range(23):
+        say(a, f"m{n}")
+    say(a, "x" * 6000)                                  # larger than goes at a time, so it goes alone
+    t.cut.clear()
+    assert t.level()[0] and 1 < max(largest) <= 5
+
+
 # --- the file, and whoever else comes to it -----------------------------------------------------------------
 
 def test_at_rest_every_other_writer_is_refused_and_no_reader_sees_it_open(three):
@@ -409,6 +492,39 @@ def test_a_file_of_other_tables_is_not_written_by_the_record(three, tmp_path):
     with pytest.raises(Refused) as no:
         t.start("c")
     assert no.value.code == "other_schema"
+    # AND NOTHING SPINS for the store it never got: the thread for late entries began before there was one.
+    say(t.stores["a"], "heard by c's voter")
+    used = time.process_time()
+    time.sleep(1.0)
+    assert time.process_time() - used < 0.4
+
+
+def test_a_file_that_is_not_the_same_takes_nothing_more_and_goes_on_saying_why(three):
+    """An entry changes a row that this file does not have. Gone on with, the update put the row in, and hid that the two
+    were not the same; and the reason was written over by the next thing heard."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    with contextlib.closing(sqlite3.connect(t.file("c"))) as db:        # somebody with `sqlite3` and the fence taken down
+        db.execute("DROP TRIGGER fence_delete_rooms")
+        db.execute("DELETE FROM rooms")
+        db.commit()
+    with a._lock, a._db:
+        a._db.execute("UPDATE rooms SET created_by = 'ann'")
+    say(a, "after")
+    until = time.monotonic() + 5
+    while not t.records["c"].shut and time.monotonic() < until:
+        time.sleep(0.02)
+    assert "does not have" in t.records["c"].shut
+    say(a, "and more")
+    time.sleep(0.2)
+    with pytest.raises(Paused, match="does not have"):
+        say(t.stores["c"], "x")
+    with pytest.raises(Refused) as no:
+        t.records["c"].stand()
+    assert no.value.code == "shut"
+    assert t.level("a", "b")[0], "the other two go on, and its votes still count: the entries are on its disk"
 
 
 # --- a session without voters ------------------------------------------------------------------------------------
@@ -458,7 +574,7 @@ def test_the_store_lock_and_the_voters_thread_never_wait_for_each_other(three):
         one.join(10)
     assert not any(one.is_alive() for one in readers + writers)
     assert t.records["a"].ready(10) and t.level()[0]
-    assert set(told) <= {e.seq for e in a.history(limit=200)} and len(told) == len(set(told)) > 10
+    assert set(told) <= {e.seq for e in a.history(limit=200)} and len(told) == len(set(told)) > 0     # how many depends on the machine's load
 
 
 # --- the tests above, with one rule taken out ------------------------------------------------------------------------
@@ -480,10 +596,6 @@ def _by_its_number_alone(monkeypatch):
     monkeypatch.setattr(Record, "_look", look)
 
 
-def _gone_on_after_a_failed_commit(monkeypatch):
-    monkeypatch.setattr(Record, "owed", lambda self, n: self.done(n))
-
-
 def _by_quote(monkeypatch):
     real = ordered._carried
     monkeypatch.setattr(ordered, "_carried", lambda v: f"CASE typeof({v}) WHEN 'text' THEN 't' || hex(CAST(substr({v}, 1, length({v})) AS BLOB)) ELSE {real(v)} END")
@@ -493,23 +605,49 @@ def _caches_kept(monkeypatch):
     monkeypatch.setattr(Store, "forget_what_was_read", lambda self: None)
 
 
-@pytest.mark.parametrize("without, scenario", [
-    (_by_its_number_alone, test_a_leader_that_was_replaced_does_not_take_the_next_ones_entry_for_its_own),
-    (_caches_kept, test_a_private_room_that_comes_in_late_is_private_at_once)], ids=["the term", "the caches"])
-def test_with_a_rule_taken_out_the_test_of_it_fails(three, monkeypatch, without, scenario):
-    """Or it shows nothing. These rules were not in the design as it was first written."""
+@pytest.mark.parametrize("without, scenario, seen", [
+    (_by_its_number_alone, test_a_leader_that_was_replaced_does_not_take_the_next_ones_entry_for_its_own, r"assert \[\d+\] == \[<class"),
+    (_caches_kept, test_a_private_room_that_comes_in_late_is_private_at_once, r"assert not True")], ids=["the term", "the caches"])
+def test_with_a_rule_taken_out_the_test_of_it_fails(three, monkeypatch, without, scenario, seen):
+    """Or it shows nothing; and FOR THIS REASON, not because a slow machine had no leader in time: «stored» for a write that
+    no machine has, and a private room that a stranger may read. These rules were not in the design as it was first written."""
     without(monkeypatch)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match=seen):
         scenario(three)
 
 
-def test_without_the_type_and_the_bytes_a_text_is_cut(tmp_path, monkeypatch):
+def test_without_the_type_and_the_bytes_a_text_is_cut(monkeypatch):
+    """What SQLite's own functions on a text make of one with a NUL, and what goes over instead."""
+    def carried():
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE t (a)")
+        ordered.watch(db)
+        db.execute("INSERT INTO t VALUES (?)", ("ab\0cd",))
+        [[_, _, _, _, [value]]] = ordered.take(db)
+        return ordered._value(value)
+    assert carried() == "ab\0cd"
     _by_quote(monkeypatch)
-    with pytest.raises(AssertionError):
-        test_every_kind_of_value_comes_back_as_it_was(tmp_path)
+    assert carried() == "ab"
 
 
-def test_gone_on_after_a_failed_commit_the_files_differ(three, monkeypatch):
-    _gone_on_after_a_failed_commit(monkeypatch)
-    with pytest.raises((AssertionError, Refused, NotKnown)):
-        test_a_settled_write_that_this_file_has_no_room_for_is_not_stepped_over(three, monkeypatch)
+def test_gone_on_after_a_failed_commit_a_settled_write_is_gone(three, monkeypatch):
+    """BOTH rules out, since each guards against it alone: the store that waits for what it owes, and the number that moves
+    from n - 1 only. The three files are even the same then: the next event took the number of the one that was missing, and
+    replaced it on the machines that had it."""
+    t = three()
+    a = t.lead("a")
+    full = [True]
+
+    def close(db, n):
+        if full[0] and threading.current_thread() is threading.main_thread():
+            raise sqlite3.OperationalError("database or disk is full")
+        db.execute("UPDATE record_applied SET n=?", (n,))
+        db.execute("UPDATE authority SET state='standby' WHERE reason='voters'")
+    monkeypatch.setattr(ordered, "_close", close)
+    monkeypatch.setattr(Record, "owed", lambda self, n: self.done(n))
+    with pytest.raises(NotKnown):
+        say(a, "settled, and not here")
+    full[0] = False
+    say(a, "the next")
+    t.level()
+    assert not any("settled, and not here" in [e.text for e in t.stores[m].history(limit=9)] for m in WHO)

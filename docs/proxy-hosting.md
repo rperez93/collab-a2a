@@ -193,7 +193,9 @@ processes of one machine that are killed at every step; nothing in collab calls
 them. The way from a session's file to such a record is written too
 (`server/ordered.py`): with it, no write of a store is one before two of three
 machines have it on disk. It is held to the same three properties with a store
-in each of three processes, and no hub uses it. What they still lack is listed there: a
+in each of three processes, and no hub uses it. It costs more than a round trip:
+with all three voters on ONE disk and no line between them a message took 12.4 ms
+against 1.84, and on a slow disk 179 against 24.4. What the rules still lack is listed in `server/quorum.py`: a
 machine that keeps standing for election can end a healthy leader's term.
 
 **What a member sees when it has no connection.** After a minute its
