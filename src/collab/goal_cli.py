@@ -391,10 +391,14 @@ def _explained(code: str, detail: str, goal: str) -> str:
 
 
 def _way_back(hub, args: Any, profile: Any, names: dict[str, str]) -> str:
-    """For a former holder that reports on a goal NOBODY HOLDS: how its report comes to count; "" for everybody else.
+    """For a goal that THIS MACHINE'S DAEMON let go undelivered, and nobody has taken: how a report on it comes to count.
 
-    A goal is let go by the daemon where nothing can be typed to its agent, and that agent may have been told of it by hand.
-    It did the work, its report was «kept as evidence» with exit 0, and the goal stayed open for somebody to do again."""
+    Its agent may have been told of it by hand. It did the work, its report was «kept as evidence» with exit 0, and the goal
+    stayed open for somebody to do again. "" for every other: who released a goal knows it, and reads what it always did."""
+    from .client.goal_delivery import Deliveries
+    box = Deliveries(profile.dir)
+    if not box.path.exists() or not box.offered(args.goal_id):
+        return ""
     goal, me = hub.goal(args.goal_id), getattr(profile, "participant_id", "")
     if args.goal_action == "release" or not isinstance(goal.get("unheld"), dict) or goal["unheld"].get("why") != "released":
         return ""
