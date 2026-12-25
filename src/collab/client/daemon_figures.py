@@ -57,10 +57,11 @@ def pending_for_you(profile: Any, inbox: Any, *, now: float | None = None) -> li
     now = time.time() if now is None else now
     out: list[dict[str, Any]] = []
     try:
-        from .. import cli
+        # NOT FROM `cli`, which has the same names: it is 1.4 MiB for good (`skill_requests`).
+        from ..skill_requests import SKILL_REQUEST_TTL, _skill_requests
         events = inbox.all_events(SKILL_WINDOW)
         asked = {env.seq: _epoch(env.ts) for env in events}
-        for item in cli._skill_requests(_LocalHistory(inbox), profile):
+        for item in _skill_requests(_LocalHistory(inbox), profile):
             at = asked.get(item.get("seq"))
             state = item.get("state", "pending")
             if state not in ("pending", "throttled") and (at is None or now - at > ANSWERED_FOR):
@@ -68,7 +69,7 @@ def pending_for_you(profile: Any, inbox: Any, *, now: float | None = None) -> li
             row = {"kind": "skill_request", "id": item["id"], "from": item.get("from", ""),
                    "asked_at": at, "state": state, "strength": item.get("strength", "ordinary")}
             if at is not None:
-                row["expires_at"] = at + cli.SKILL_REQUEST_TTL
+                row["expires_at"] = at + SKILL_REQUEST_TTL
             out.append(row)
     except Exception:                                         # noqa: BLE001
         pass
