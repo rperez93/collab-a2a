@@ -1810,13 +1810,26 @@ class Store:
             raise ValueError(step)
         with self._lock:
             try:
+                if self.gave_up:                # `stop_writing`: open for this one step
+                    self._db.execute("PRAGMA query_only=OFF")
                 result = getattr(authority, step)(self._db, *args)
                 self._db.commit()
             except Exception:
                 self._db.rollback()
                 raise
+            finally:
+                if self.gave_up:
+                    self._db.execute("PRAGMA query_only=ON")
             self.term = result["term"]
             return result
+
+    def stop_writing(self) -> None:
+        """No write on this connection from here on, for a file that could not be marked as given up: its fence still says
+        «active», and a request that had passed the gate went on to be stored and was answered so. It needs no disk."""
+        self.gave_up = True
+        with self._lock:
+            self._db.rollback()
+            self._db.execute("PRAGMA query_only=ON")
 
     def forget_refused_write(self) -> None:
         """After the fence refused a write: end the transaction it left open.
