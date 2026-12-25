@@ -213,16 +213,23 @@ started: by `collab host --resume`, or by the daemon that revives it.
 ### Before you start a host from a backup
 
 > **Do not bring a restored host up while its successor cannot be reached.** If the session was handed to another machine
-> after the backup was made, the restored host does not know of it. It serves, it answers «stored», and **what it accepts is
-> lost to whoever wrote it** once it hears of its successor.
+> after the backup was made, the restored host does not know of it. It serves, it answers «stored», and once it hears of its
+> successor **what it accepted stays there: whoever wrote it is not told**, and the session may never have it.
 
 After a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
 answer may be a closed laptop. Open that one first. Then:
 
-- **What the restored host accepted stays in its own file** and never reaches the session. Its log says so once, when it lets go:
-  «what was written to it here since is in this file only», in `hub.log`.
-- **Nobody is told.** The author's machine holds the write as recorded and does not send it again. If that line is in
-  the log, tell whoever wrote in that time.
+- **What the restored host accepted stays in its own file.** When it hears of its successor it takes nothing more, and then writes a
+  list of what it took and may alone hold: `held-here-only.json`, in the session's folder, with who wrote, what kind, its id and
+  when. Not the words themselves; they are in `hub.db` beside it. It says «may»: some of it can be in the session all the same,
+  and this host cannot know.
+- **You are told, on that machine.** `collab status` there (with `--json`: `held_here`), and NEEDS YOU on its dashboard, say how many writes, by whom and where the
+  list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved · ask
+  them, then delete PATH».
+- **Whoever wrote is told nothing.** Their machines count the write as done and do not send it again. Ask them whether the session has
+  what they wrote.
+- **When the list comes.** A host that was closed before it heard of the new one writes it when it is next started; one that took
+  nothing writes none. If the disk is full there is only a line in `hub.log`, and the list is tried again at the next start.
 - **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15
   seconds, or every 5 minutes where the standby last said that it was still waiting.
 - **A backup older than that address knows of no successor, and nothing ends it.** The same holds where the session has since moved
@@ -240,7 +247,8 @@ own address, says that it still takes itself for the host. Do not go by the plai
 `collab url`: the first says neither, the second still calls the session «host», and the third still prints this machine's old link.
 And do not try it with `collab host --resume`, which starts the host if nothing has replaced it.
 
-**Where nothing ends it, nothing on that machine tells you**: `"is_host"` stays `true`, and the hub goes on answering. If you know that
+**Where nothing ends it, nothing on that machine tells you**: `"is_host"` stays `true`, the hub goes on answering, and there is no list,
+because the host never learns that it should write one. If you know that
 somebody else hosts the session now, stop this one yourself with `collab kill`, and ask its host for a fresh link to join by.
 
 ### How a member knows the host
