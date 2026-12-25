@@ -225,6 +225,14 @@ CONTENT = ("objective", "scope", "depends_on", "acceptance", "budget", "batch",
 #: not a disagreement.
 MAX_PROPOSALS_PER_ISSUER = 100
 
+#: Before a TASK's id in `proposals.subject` (`task_proposals`). A client could
+#: name a task like a goal until the hub refused it, and a session from before
+#: may hold one: its edits would be shown with that goal, and ended by it.
+TASK = "task:"
+
+#: The states a task does not come back from; nothing is kept for its words then.
+TASK_OVER = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED")
+
 #: Revisions one goal may have. A goal revised a thousand times is two agents
 #: fighting over it, and each revision is a row kept for the dispute check;
 #: past this, revising is refused and a new goal is the way on.
@@ -1669,7 +1677,17 @@ def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
             "SELECT id, subject, based_on, current, kind, issuer_id, against_id, created_at"
             " FROM proposals WHERE issuer_id=? OR against_id=?"
             " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id)).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(r) for r in rows if _within_reach(store, r["subject"], viewer_id)]
+
+
+def _within_reach(store, subject: str, viewer_id: str) -> bool:
+    """A goal is in no room. A task may be in a private one, and somebody taken
+    out of it is a party still and a member no longer: asked at every read."""
+    if not subject.startswith(TASK):
+        return True
+    with store._lock:
+        row = store._db.execute("SELECT room FROM tasks WHERE id=?", (subject[len(TASK):],)).fetchone()
+    return row is not None and store.may_read_room(row["room"], viewer_id)
 
 
 def withdraw(store, proposal_id: str, by_id: str) -> bool:
@@ -1677,6 +1695,10 @@ def withdraw(store, proposal_id: str, by_id: str) -> bool:
     of the revision it collided with — its two parties, and nobody else.
     False when there is no such proposal for this participant (the same answer
     whether it never existed or is somebody else's)."""
+    with store._lock:
+        row = store._db.execute("SELECT subject FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    if row is None or not _within_reach(store, row["subject"], by_id):
+        return False
     with store._lock:
         cur = store._db.execute(
             "DELETE FROM proposals WHERE id=? AND (issuer_id=? OR against_id=?)",

@@ -115,6 +115,10 @@ class UnknownDependency(ValueError):
     """A task named as a dependency does not exist."""
 
 
+class ProposalGone(ValueError):
+    """The edit kept aside was taken, withdrawn or overtaken before this."""
+
+
 class TaskClaimConflict(ValueError):
     """A competing claim or completion won before this write acquired the lock."""
 
@@ -2211,8 +2215,13 @@ class Store:
                     expected_updated_at: float | None = None,
                     project: str | None = None,
                     expected_policy: int | None = None,
-                    depends_on: list[str] | None = None) -> dict[str, Any]:
+                    depends_on: list[str] | None = None,
+                    taking: str | None = None) -> dict[str, Any]:
         """Create or update one task.
+
+        `taking` names the edit kept aside whose words these are
+        (`task_proposals`): it must still be there, HERE, under the lock that
+        ends it, so of two who take it at once one does.
 
         `join_open_batch` resolves the open batch HERE, inside the same lock as
         the insert, rather than being handed an id the caller read earlier. The
@@ -2245,6 +2254,11 @@ class Store:
             if expected_updated_at is not None and (
                     existing is None or existing["updated_at"] != expected_updated_at):
                 raise TaskClaimConflict("Task changed; refresh the board before retrying")
+            if taking is not None:
+                from .goals import TASK
+                if self._db.execute("SELECT 1 FROM proposals WHERE id=? AND subject=?",
+                                    (taking, TASK + task_id)).fetchone() is None:
+                    raise ProposalGone(taking)
             # Claim validation belongs inside the write lock. Two idle agents
             # can inspect the same unowned task before either request arrives.
             if claim_owner is not None and (
@@ -2326,10 +2340,25 @@ class Store:
                 )
             # Whatever was reported is not what is there any more.
             self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
+            if existing is not None and (
+                    taking is not None
+                    or (title or existing["title"]) != existing["title"]
+                    or (detail is not None and detail != existing["detail"])
+                    or state in (COMPLETED_STATE, "TASK_STATE_CANCELED")):
+                self._end_task_proposals(task_id)
             self._task_rev += 1
             self._db.commit()
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row)
+
+    def _end_task_proposals(self, task_id: str) -> None:
+        """Inside a held lock: the edits kept aside on this task end. They were
+        written against words that stand no more, or of a task that is over;
+        kept, they would count against their authors' bound for ever, as a
+        goal's did (`goals._commit`, review G-a). NOT at a claim, a report or a
+        filing: those move a task's revision and leave its words."""
+        from .goals import TASK
+        self._db.execute("DELETE FROM proposals WHERE subject=?", (TASK + task_id,))
 
     # --- report and verify (S2.2) -------------------------------------------------
 
@@ -2397,6 +2426,10 @@ class Store:
                 self._db.execute("UPDATE tasks SET state='TASK_STATE_WORKING', updated_at=?,"
                                  " detail=? WHERE id=?", (now, detail, task_id))
             self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
+            if verified or detail != row["detail"]:
+                # A REJECTION'S NOTE IS WORDS: taken after it, an edit of the
+                # detail would have wiped the note its author never saw.
+                self._end_task_proposals(task_id)
             self._task_rev += 1
             self._db.commit()
         return self.get_task(task_id)
@@ -2439,6 +2472,18 @@ class Store:
                 " AND json_extract(payload, '$.body.id') = ?"
                 " AND json_extract(payload, '$.body.action') = 'propose'"
                 " ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+        return (row["sender_id"] or "") if row else ""
+
+    def task_last_changed_by(self, task_id: str) -> str:
+        """The participant whose act last moved this task's revision; "" when no
+        event of it is kept. Not a comment, a pull request or a notice, which
+        leave the revision where it was."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT sender_id FROM events WHERE kind='task' AND recipient_id IS NULL"
+                " AND json_extract(payload, '$.body.id') = ?"
+                " AND json_extract(payload, '$.body.action') NOT IN ('comment','pr','pr-remove')"
+                " ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
         return (row["sender_id"] or "") if row else ""
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:

@@ -3163,6 +3163,8 @@ def _describe_task(task: dict[str, Any], *, as_json: bool = False,
         print(f"  {'last change':<12} {seen}")
     if task.get("detail"):
         print(f"\n  {said(task['detail'])}")
+    for kept in task.get("proposals") or []:
+        _describe_kept_aside(task, kept)
     # THE PULL REQUESTS, PLURAL. A task carries as many as the work took — a
     # fix and its test, a rework after review — and showing only the newest
     # would hide the half of the work somebody is looking for.
@@ -3181,6 +3183,26 @@ def _describe_task(task: dict[str, Any], *, as_json: bool = False,
     else:
         print(dim(f"\n  yours to take: collab task claim --id {said(task['id'])}"))
     return 0
+
+
+def _describe_kept_aside(task: dict[str, Any], kept: Any) -> None:
+    """An edit of this task's words that lost to another change, for its two
+    parties: whose it is, what it would say, and what this reader can do."""
+    if not isinstance(kept, dict) or not isinstance(kept.get("words"), dict):
+        return
+    print(f"\n  {'kept aside':<12} {said(str(kept.get('id')))} "
+          + dim(f"an edit by {said(str(kept.get('by') or '?'))}, made before the task last changed"))
+    for field in ("title", "detail"):
+        if field in kept["words"]:
+            print(f"    {field}: {said(str(kept['words'][field])) or dim('(cleared)')}")
+    if kept.get("yours_to_take") is True:
+        print(dim(f"    to accept it: give the task these words, `collab task update --id"
+                  f" {said(str(task['id']))} …`"))
+    else:
+        print(dim("    the task's owner can accept it, or whoever proposed the task while nobody has it"))
+    print(dim("    to decline it, leave it: nothing is applied, and it ends when the words change or the"
+              " task is finished"))
+    print(dim(f"    to end it now: DELETE /ext/collab/v1/proposals/{said(str(kept.get('id')))}"))
 
 
 def cmd_project(args: argparse.Namespace) -> int:

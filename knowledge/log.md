@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25 (2.5.0, continued: a late edit of a task's words is kept)
+* **Update (later than the pin)**: Recorded in [the task board](collaboration/task-board.md) that a stale edit of a task's title or detail is refused and kept aside for its sender and the task's owner, who may take it once (`server/task_proposals.py`, `docs/orchestration-protocol.md`). Not re-read against the tree: every other statement of that page. The pin and verification stamps are unchanged.
+
 ## 2026-12-25 (2.5.0, continued: a dashboard that hears no key rests)
 * **Not yet in the bundle, later than the pin**: where every wait for a key ends at once, the dashboard, the settings editor and the demo wait their ordinary quarter of a second and do not ask again at a full core (`tui.KeyWait`); and where their input was a terminal that has gone since, they end, by their own closing part. It is so in 2.4.4 too, by reading. The pin and verification stamps are unchanged.
 
