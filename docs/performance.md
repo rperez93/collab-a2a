@@ -251,7 +251,7 @@ a dozen times over.
 | … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
-| Each daemon, resident, reviewing | 50.7–51.1 MiB (about 53 MB) | 60 MB |
+| Each daemon, resident, reviewing, in its first minutes | 50.7–51.1 MiB (about 53 MB) | 60 MB |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
 | Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
@@ -273,9 +273,68 @@ write took about 3 s, and so did every request.
 0.8 KiB on the wire for each listener; it was sent in 6–7 ms at the median and 9–20 ms at p95. Every one of
 the 240 was in all eight inboxes once. Eight messages a second is far more than agents say.
 
-Not measured: hours of idling, a 24-hour soak,
+### Eight hours of a session at work
+
+`benchmarks/growth.py`, in the night to 2026-12-25: eight listeners, the hub, the station and one dashboard, with stand-ins
+for the agents. 1,150 commands, none failed, and a sample a minute.
+**These figures are of the listener before its memory was mended.**
+
+| What | Measured over the eight hours | Bound |
+|---|---|---|
+| Dashboard, CPU | 0.66% of a core | 1% |
+| Dashboard, resident, at most | 43.5 MiB: met, by little | 45 MiB |
+| Dashboard, growth | 0.67 MiB an hour | 1 MiB an hour |
+| **Each listener, resident, at most** | **63.9–74.5 MiB (67–78 MB): not met** | 60 MB, which is 57.2 MiB |
+| Each listener, CPU, at work | 1.05–1.09% of a core | 1%, for an idle one |
+| The hub, resident | 90 MiB after an hour, 100 MiB after eight | none in the plan |
+| Station | 0.02% of a core, 27.8 MiB, no growth | 0.2%, 40 MB |
+
+**A listener grew in steps** of 1.6 to 1.8 MiB (counted where its own memory stood 1.4 MiB or more above two samples before), some twenty minutes apart at the soonest. The first came after about an hour
+and took all eight over 60 MB. There were 71 in the eight hours, and 16 falls of 2.3 to 5.2 MiB between them. They had not
+stopped: four listeners took one a quarter of an hour before the end. In 104 minutes the listener of 2.4.4 took none after
+its first minutes, and ten times the messages brought no more of them: they go by the hour.
+
+**On Linux with glibc the symptom is mended, and the cause is not found.** A listener now has the C library give
+each large block back as soon as it is freed (`daemon_main.give_large_blocks_back`). With the same size set from outside,
+two listeners took no step in 174 minutes (40.8 and 40.9 MiB of their own at minute ten, 41.7 and 41.9 at the end), where
+two unchanged ones beside them took four each and ended at 46.3 and 48.2.
+
+The mend itself was run for 110 minutes, two listeners with it beside two without. The two without it took one step (at
+57.5 minutes) and three (at 57.5, 76 and 94.5), and the two with it none. Of its own, which is its anonymous memory and
+swap without the pages that come from files, each held 42.5 and 46.2 MiB at the end without it, and 41.1 and 42.3 with
+it. The main heap grew by 3.5 and 3.4 MiB after minute 20 without it, and by 0.04 and 0.00 with it. A witness, added
+after the rules were fixed, counts the larger mappings too: 1.68 and 5.86 MiB more without it, 0.04 and 0.00 with it.
+Processor time over the whole run was 0.614% and 0.609% of a core without it, 0.655% and 0.613% with it; over the last
+thirty minutes 0.609% and 0.626%, 0.664% and 0.627%. One of the two with it stood 7.0% above the other three, for a
+reason not known, and the pair 3.6% above the other pair. The limits were 0.76% for each and 10% for the pair. The rules
+for steps and heap were fixed in writing before any of these four had taken a step. The limits for its processor time
+were fixed after those who fixed them had seen interim figures of this same run.
+
+**The mend ends the steps: that is shown. Whether the mended listener stays within «at most 60 MB» (57.2 MiB) past its
+first minute is NOT shown:** its whole memory, which that bound is about, was not recorded. By estimate, with the 14.8
+to 15.1 MiB that the eight hours show between the two measures, the two stood at about 56 and 57 MiB after 110 minutes,
+one of them on the bound, and both still crept by a little under 0.1 MiB in the last thirty minutes. At first their own
+memory was held against the bound and the condition was called met; that is withdrawn. So the conditions for taking the
+mend in were changed three times after they were written: how many steps the unchanged two had to take, the limits for
+processor time, and this one, which was not shown and did not keep the mend out.
+
+**The steps were not the whole of the difference to 2.4.4.** In the same measure, a listener's own memory, three
+listeners of 2.4.4 ended at 34.3 to 34.9 MiB after 104 minutes, in a run of their own. The mended one stands some 7 MiB
+above that, and was already 6 to 7 MiB above it after ten minutes, before any step. What those are has not been looked
+into.
+
+What points to the cause: with the paths of the settings files kept once made, the first step came at 87 minutes and not
+at 60. macOS and musl are unmeasured, and nothing is done there; Android's C library and a 32-bit glibc
+were not checked. **The mended listener has not been measured for eight hours**: 110 minutes are what there is, and 174 with
+the size set from outside.
+
+**The dashboard and the hub took steps of that size too**, three and two in the eight hours. The dashboard met its
+bound for memory by little: 43.5 MiB of 45, with room for less than one step more. Whether theirs have the same cause was not
+looked into, and the mend is the listener's alone.
+
+Not measured: eight hours of the mended listener, hours of idling, a 24-hour soak,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
-holds the bounds and lists what it does not measure, and why.
+holds the bounds and lists what it does not measure or finds not met, and why.
 
 ## What other people's talk costs an agent that takes no part
 
