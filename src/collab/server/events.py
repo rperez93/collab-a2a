@@ -104,7 +104,7 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                     break
                 if isinstance(item, Question):
                     # A NAME OF ITS OWN AND NO ID: a listener that does not know it passes over it, and nobody's place moves.
-                    yield {"event": "ask", "data": json.dumps(item)}
+                    yield {"event": item.event, "data": json.dumps(item)}
                     continue
                 if resume_from is not None and resume_from <= top and item.seq <= cursor:
                     continue  # a publish during replay was also queued live

@@ -185,6 +185,10 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
 - `collab pause '<reason>'` stops new work for the whole session when
   something is wrong; everybody sees who paused and why. `collab unpause`
   lifts it. Use it for a real stop, and say why.
+- A notice «your … request op_… may not be in the session» means that the host
+  which recorded it had already lost the session. `collab again op_…` sends that
+  request as it was; where the session has it, nothing is done twice. Do not make
+  the request anew. The command refuses every request that no such notice names.
 
 ## Reporting and verifying
 

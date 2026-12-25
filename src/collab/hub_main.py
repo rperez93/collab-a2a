@@ -543,7 +543,7 @@ def main() -> int:
         os.kill(os.getpid(), signal.SIGTERM)    # as `_follow_the_agent` does, and why
 
     moved = host_role.Watch(cfg, store, handed_over)
-    moved.answered = app.state.answered
+    moved.answered, moved.tell_authors = app.state.answered, app.state.tell_authors
     moved.start()
     registry = RegistryHeartbeat(cfg)
     registry.start()

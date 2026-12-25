@@ -66,7 +66,16 @@ BACKOFF_CAP = 60.0
 #: if they ever did, the hub's `replayed` makes it harmless.
 LEASE = 20.0
 
-FINISHED = ("recorded", "refused", "expired", "withdrawn")
+#: Recorded, by a host that said later, signed, that it had lost the session by then (`client/former_host.py`): it MAY not be
+#: in the session. Nothing sends it again but its person (`Outbox.again`).
+FORMER_HOST = "former_host"
+
+FINISHED = ("recorded", "refused", "expired", "withdrawn", FORMER_HOST)
+
+#: What our own loops send and nobody asked for. What became of one is the loop's own to act on, and it is told to nobody;
+#: and it stays as it is when its host lets go, since a loop that found it unrecorded would send it again by itself.
+OUR_LOOPS = ("review.assign", "review.finding", "recovery.attempt",
+             "budget.reserve", "budget.settle", "budget.release")      # a reasoning turn's (R3.7)
 
 #: Ops whose ORDER is the person's intent: a later one of the family replaces
 #: any still unsent (review C15). `collab pause` queued while the hub was
@@ -168,6 +177,12 @@ class Outbox:
             for column in ("background", "told"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE ops ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            if "host" not in columns:
+                # WHICH HOST RECORDED IT: its term and signing key, as it had proved them on that very connection, "" for one
+                # that proved nothing. What that host says of it later is believed by this and by nothing else.
+                # AN OLDER COLLAB THAT OPENS THIS FILE names the columns it writes, so its entries have "" here; and it takes a
+                # `former_host` entry for one that is neither waiting nor answered: it sends it to nobody and tells nobody.
+                db.execute("ALTER TABLE ops ADD COLUMN host TEXT NOT NULL DEFAULT ''")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -268,35 +283,67 @@ class Outbox:
                 "ORDER BY queued_at LIMIT ?", (now, now, limit))]
 
     def settle(self, op_id: str, state: str, answer: dict[str, Any], *,
-               now: float | None = None, background: bool = False) -> None:
+               now: float | None = None, background: bool = False, host: Any = None) -> None:
         """A definitive answer: recorded, refused or expired. `background`:
-        settled by the daemon, with nobody in front of it to be told."""
+        settled by the daemon, with nobody in front of it to be told. `host`:
+        the term, with its key, that whoever answered had proved."""
         assert state in FINISHED
         now = time.time() if now is None else now
         with self._db() as db:
-            db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, lease_until=0, background=? "
+            db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, lease_until=0, background=?, host=? "
                        "WHERE op_id=? AND state='queued'",
-                       (state, _bounded_answer(answer), now, int(background), op_id))
+                       (state, _bounded_answer(answer), now, int(background), _host(host), op_id))
+
+    def of_a_former_host(self, ids: list[str], term: int, signed: Callable[[str], bool], *,
+                         now: float | None = None) -> list[str]:
+        """A host says that it took these after it may have lost the session. Those of them that THIS outbox has as recorded by
+        THAT host, in THAT term, are no longer «recorded», and their person is told once (`untold`). `signed(key)`: is what it
+        says signed with this key? Everything else named changes nothing. The ids that changed."""
+        now, changed, keys = time.time() if now is None else now, [], {}
+        with self._db() as db:
+            for op_id in ids:
+                row = db.execute("SELECT op, host FROM ops WHERE op_id=? AND state='recorded'", (op_id,)).fetchone()
+                of, _, key = (row[1] if row is not None else "").partition(" ")
+                if not key or of != str(term):
+                    continue
+                kind = ""
+                with contextlib.suppress(ValueError, AttributeError):
+                    kind = str(json.loads(row[0]).get("kind", ""))
+                if kind in OUR_LOOPS:
+                    continue
+                if key not in keys:
+                    keys[key] = signed(key)
+                if keys[key]:
+                    db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, background=1, told=0 WHERE op_id=?",
+                               (FORMER_HOST, json.dumps({"code": FORMER_HOST}), now, op_id))
+                    changed.append(op_id)
+        return changed
+
+    def again(self, op_id: str, *, now: float | None = None) -> bool:
+        """Its person asks for one that a former host had taken to be sent once more, AS IT WAS and under its own id: a session
+        that has it all the same answers `replayed` and does nothing twice. False for any other entry."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            return db.execute("UPDATE ops SET state='queued', answer='{}', host='', queued_at=?, attempts=0, next_at=0, lease_until=0,"
+                              " deferred_until=0, finished_at=0, background=0, told=0 WHERE op_id=? AND state=?",
+                              (now, op_id, FORMER_HOST)).rowcount == 1
 
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
-        person who asked has not been told about yet (review C5). Not the review
-        loop's (R3.1): nobody asked for those, and what a refusal of one means
-        is the loop's own to act on."""
+        person who asked has not been told about yet (review C5), and those that
+        a former host had taken. Not our loops' (R3.1): nobody asked for those."""
         if not self.path.exists():
             return []
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
-                              " background=1 AND told=0 AND state IN ('refused','expired')"
-                              " ORDER BY finished_at").fetchall()
+                              " background=1 AND told=0 AND state IN ('refused','expired',?)"
+                              " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
         out = []
         for op_id, text, state, answer, at in rows:
             kind, said = "", {}
             with contextlib.suppress(ValueError, AttributeError):
                 kind = str(json.loads(text).get("kind", ""))
-            if kind in ("review.assign", "review.finding", "recovery.attempt",
-                        # Nor a reasoning turn's (R3.7): the turn runner reads its own answers.
-                        "budget.reserve", "budget.settle", "budget.release"):
+            if kind in OUR_LOOPS:
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
@@ -390,7 +437,7 @@ class Outbox:
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False, "not_run": []}
+                 "full": False, "not_run": [], FORMER_HOST: []}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
@@ -401,6 +448,7 @@ class Outbox:
         except sqlite3.Error:
             return empty
         not_run: list[dict[str, Any]] = []
+        former: list[str] = []
         try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
@@ -409,6 +457,8 @@ class Outbox:
                 not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
                     "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
                     " ('refused','expired') ORDER BY finished_at LIMIT 10")]
+            # UNTIL IT IS SENT AGAIN OR ITS DAY IS OVER, told or not: said once in passing, it has to be found again.
+            former = [r[0] for r in db.execute("SELECT op_id FROM ops WHERE state=? ORDER BY finished_at LIMIT 10", (FORMER_HOST,))]
         except sqlite3.Error:
             return empty
         finally:
@@ -418,7 +468,7 @@ class Outbox:
                 "deferred_until": deferred if deferred and deferred > now else None,
                 "full": count >= MAX_QUEUED or size >= MAX_QUEUED_BYTES - 16_384,
                 # C5: requests the daemon settled as not run, not yet said.
-                "not_run": not_run}
+                "not_run": not_run, FORMER_HOST: former}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:
@@ -449,6 +499,10 @@ class Outbox:
     @staticmethod
     def _prune(db, now: float) -> None:
         db.execute("DELETE FROM ops WHERE state!='queued' AND finished_at<?", (now - KEEP_FINISHED,))
+
+
+def _host(proved: Any) -> str:
+    return f"{int(proved)} {proved.key}" if proved and getattr(proved, "key", "") else ""
 
 
 def submit(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
@@ -535,6 +589,11 @@ def describe_untold(row: dict[str, Any]) -> str:
     answer = row.get("answer") or {}
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
+    if row["state"] == FORMER_HOST:
+        # «MAY NOT»: part of what such a host names went over with the session, and it cannot know which.
+        return (f"Collab request: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} may not be in the session – the "
+                f"host that recorded it had lost the session to another one by then, and says so. Nothing was sent again. `collab again "
+                f"{row['op_id']}` sends it as it was: where the session has it, nothing is done twice")
     # EACH SAYS ONLY WHAT IS KNOWN (F4). «Before it reached the hub» was said
     # of the hub's own 410 too – an answer FROM the hub – and of an op sent
     # and never answered, which may well have run.
@@ -628,9 +687,9 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         outbox.unanswered(op_id)
         raise
     kept = {"operation": answer.get("operation"), "replayed": bool(answer.get("replayed"))}
-    outbox.settle(op_id, "recorded", kept)
+    outbox.settle(op_id, "recorded", kept, host=getattr(hub, "served_by", None))
     return {"state": "recorded", **answer}
 
 
 __all__ = ["Backpressure", "OpIdReused", "Outbox", "describe_untold", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
-           "LEASE", "FINISHED", "ask_again", "backoff", "submit"]
+           "LEASE", "FINISHED", "FORMER_HOST", "OUR_LOOPS", "ask_again", "backoff", "submit"]

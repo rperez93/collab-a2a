@@ -914,6 +914,8 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # while the station ran the new one.
         submitted(op, began, "failed", error_class="denied")
         return "refused", f"not run: {reused}   {tag}"
+    if row["state"] == operations.FORMER_HOST and operations._same_request(row["op"], op) and box.again(op["op_id"]):
+        row = {**row, "state": "queued"}        # taken by a host that had lost the session: sent, and not only asked about
     if row["state"] in operations.FINISHED:
         # `--request <id>` after the hub already answered: asked again with
         # the op as built now, so content that moved under the id is the

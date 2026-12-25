@@ -217,7 +217,7 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
     # second request. Kept here by a digest of what was asked — never the
     # words — and the queued op itself is sent again.
     import hashlib
-    from .operations import Backpressure, Outbox
+    from .operations import FORMER_HOST, Backpressure, Outbox
     asked = hashlib.sha256(json.dumps([text, to, supersedes, reply_room]).encode()).hexdigest()[:24]
     # LOOKED FOR AND WRITTEN DOWN IN ONE: typed twice at one moment, each found none and made its own.
     with _alone(profile):
@@ -235,6 +235,9 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
             # NEVER RECORDED: over. The same words now are a new request.
             remember(profile, same, state="refused")
             same = None
+        if same and queued is not None and queued["state"] == FORMER_HOST and Outbox(profile.dir).again(rows[same]["op_id"]):
+            # THE SAME WORDS, TYPED AGAIN after its host had lost the session: the same request, and now to the host that has it.
+            queued = {**queued, "state": "queued"}
         if same and not (queued is not None and queued["state"] == "queued"):
             # RECORDED – or sent and never answered, which may have been: it is
             # that request, said as such. Recorded by the listener with nobody

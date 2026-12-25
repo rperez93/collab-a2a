@@ -2581,6 +2581,8 @@ def create_app(
     # counts a try.
     store.fence()
     from .held_here import Answered
+    from .tell_authors import install as install_tell_authors
+    app.state.tell_authors = install_tell_authors(app, hub, store, session_id)
     app.state.answered = Answered(app.state.replica_enrolment, Path(store.path).parent)
     app.add_middleware(AuthorityGate, store=store, answered=app.state.answered)
     return app

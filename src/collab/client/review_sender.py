@@ -411,6 +411,11 @@ def _known(box: Any, op_id: str) -> dict[str, Any]:
     row = box.get(op_id)
     if row is None:
         return {"state": "unknown"}
+    from .operations import FORMER_HOST
+    if row["state"] == FORMER_HOST:
+        # TO A LOOP IT STAYS «recorded»: one that found it to be neither that nor waiting could send it again by itself. Its
+        # person has been told, and decides (`Outbox.again`).
+        return {"state": "recorded"}
     return {"state": row["state"], **(row.get("answer") or {})}
 
 

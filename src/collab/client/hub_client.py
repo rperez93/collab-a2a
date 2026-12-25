@@ -230,6 +230,9 @@ class HubClient:
     _verified_url: str | None = None
     _verified_at = 0.0
     _term_offered: int | None = None
+    #: The term, with its key, that the host proved when it was last asked; None for one that proved none. NOT the one on
+    #: file, which another process may have moved on meanwhile.
+    served_by: Any = None
     #: What asks on each connection as it is opened (`asks_first`); None where nothing can.
     _asks = None
 
@@ -363,7 +366,7 @@ class HubClient:
         if proof.fault:
             raise (WrongSession() if proof.fault == "wrong" else
                    StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))
-        self._term_offered = proof.proved
+        self._term_offered = self.served_by = proof.proved
 
     def _accepted(self) -> None:
         """An authenticated answer came back good: the term it proved is remembered now."""

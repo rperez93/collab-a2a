@@ -186,7 +186,7 @@ def give_up(store: Any, role: Role) -> bool:
 
 
 def let_go(cfg: HubConfig, store: Any, role: Role, begun: dict[str, Any] | None,
-           answered: held_here.Answered | None = None) -> None:
+           answered: held_here.Answered | None = None, tell_authors: Any = None) -> None:
     """Another host proved that it has the session: take nothing more, list for this machine's person what only this
     host has, and be a member from here on. NEVER RAISES, since the hub ends after it whatever became of each step.
 
@@ -205,7 +205,7 @@ def let_go(cfg: HubConfig, store: Any, role: Role, begun: dict[str, Any] | None,
         except Exception as worse:                            # noqa: BLE001
             logger.warning("and its connection could not be closed for writing: %s", type(worse).__name__)
     if moved:
-        held_here.tell(cfg, role.successor, begun, answered)
+        held_here.tell(cfg, role.successor, begun, answered, tell_authors)
     if not marked:
         try:
             store.move_authority("give_up", getattr(role.term, "key", "") or "unknown", _REPLACED.format(int(role.term)))
@@ -297,6 +297,8 @@ class Watch(threading.Thread):
         self.cfg, self.store, self.end, self.quit = cfg, store, end, threading.Event()
         #: What was answered as done and is no event (`app.state.answered`), set by whoever has the app.
         self.answered: held_here.Answered | None = None
+        #: Says to those who are connected which of their requests this host took (`server/tell_authors.py`), set likewise.
+        self.tell_authors: Any = None
         self.begun: dict[str, Any] | None = None
         self._unsure()
 
@@ -336,7 +338,7 @@ class Watch(threading.Thread):
                         self._unsure(sure=upto, asked=asked, noted=noted)
                 if role.successor:
                     logger.warning("%s", role.said)
-                    let_go(self.cfg, self.store, role, self.begun, self.answered)
+                    let_go(self.cfg, self.store, role, self.begun, self.answered, self.tell_authors)
                     self.end()
                     return
             except Exception as exc:                          # noqa: BLE001 – it asks again

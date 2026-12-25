@@ -23,7 +23,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from collab import succession
-from collab.client import operations
 from collab.compatibility import request_headers
 from collab.config import SessionProfile
 from collab.server import held_here, host_role
@@ -467,25 +466,3 @@ def test_a_host_that_never_had_a_standby_notes_nothing(hub):
     hub.app.state.replica_enrolment.last_route = lambda: ""
     assert hub.client.post(V1 + "/rooms", headers=hub.bob, json={"name": "side"}).status_code == 200
     assert hub.app.state.answered.rows == []
-
-
-# --- the limit that remains ----------------------------------------------------------------------
-
-def test_the_limit_that_remains_the_members_outbox_says_recorded(machine, tmp_path):  # noqa: F811
-    """NOT MENDED, and held here so that nobody takes it for mended: the list is for this machine's person alone. The
-    member's operation was answered, so its outbox counts it as done, never sends it again and has nothing to tell. That no
-    OTHER part of the member's machine tells them is not shown here: none runs after the host has ended."""
-    ann = member(machine)
-    new, proves = silent_successor(machine)
-    p = machine.start()
-    theirs = SessionProfile(session_id=machine.cfg.session_id, url=machine.now().local_url, name="ann", host_name="alice",
-                            token=ann.token, participant_id=ann.id, home=str(tmp_path / "ann"))
-    theirs.dir.mkdir(parents=True)
-    op = {**_op("intake.create", body={"text": "please"}), "session": machine.cfg.session_id}
-    outcome = operations.submit(theirs, op)
-    assert outcome["state"] == "recorded", outcome
-    new.key = proves
-    assert p.wait(timeout=60) == 0
-    assert op["op_id"] in {w["id"] for w in listed(machine)["writes"]}
-    box = operations.Outbox(theirs.dir)
-    assert box.get(op["op_id"])["state"] == "recorded" and box.untold() == [] and box.due() == []
