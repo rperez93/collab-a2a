@@ -6435,6 +6435,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         payload["recorded_state"] = recorded
     if hint := status.get("hint"):
         payload["hint"] = hint
+    # WHAT THIS MACHINE TOOK AS A HOST THAT NO LONGER WAS ONE: nobody else is told, so it is said until the list is deleted.
+    from .server import held_here
+    if line := held_here.said(profile.dir):
+        payload["held_here"] = {**held_here.found(profile.dir), "says": line}
     from .client import away
     if seen := away.seen(status, state=payload["state"]):
         # THE SAME WORDS as the dashboard's: that this listener has no connection, and since when.
@@ -6577,6 +6581,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
     heading(f"collab session {payload['session_id']}")
+    if held := payload.get("held_here"):
+        warn(held["says"])
     for key in ("name", "host", "url", "hub_port", "state", "recorded_state",
                 "others_connected", "unread",
                 "last_seq", "daemon_pid", "agent", "agent_pid",
