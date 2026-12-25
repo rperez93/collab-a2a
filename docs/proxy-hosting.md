@@ -190,7 +190,10 @@ trip to another machine (the table in the section above). Until that is
 shown, no setting turns it on. The voting rules themselves are written
 (`server/quorum.py`) and held to those three properties on real files, in
 processes of one machine that are killed at every step; nothing in collab calls
-them, and no write passes through them. What they still lack is listed there: a
+them. The way from a session's file to such a record is written too
+(`server/ordered.py`): with it, no write of a store is one before two of three
+machines have it on disk. It is held to the same three properties with a store
+in each of three processes, and no hub uses it. What they still lack is listed there: a
 machine that keeps standing for election can end a healthy leader's term.
 
 **What a member sees when it has no connection.** After a minute its
