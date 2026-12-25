@@ -4355,6 +4355,10 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             print(dim("      path unavailable — restore it before resuming"))
         if "messages" in row:
             print(dim(f"      {row['messages']} messages · {row['open_tasks']} open tasks"))
+        if row.get("hosted_at"):
+            print(f"      this machine no longer hosts it; its host is at {row['hosted_at']}")
+        if row.get("held_here"):
+            warn(row["held_here"]["says"])
     print(dim("  collab resume <id> [--home <state-folder>]"))
     print(dim("  resumes in the saved working path; your shell stays where it is"))
     return 0
@@ -6746,6 +6750,13 @@ def cmd_url(args: argparse.Namespace) -> int:
     if cfg is None:
         fail("only the host can rotate the invite for a session" if rotate else
              "only the host can print the invite line for a session")
+        return 1
+    if getattr(profile, "is_host", True) is False:
+        # IT WAS THE HOST, and its records still hold the link of then: printed, it opened nothing.
+        fail(f"this machine no longer hosts the session; its host is at {profile.url}, and only that one has a link")
+        from .server import held_here
+        if line := held_here.said(profile.dir):
+            warn(line)
         return 1
     try:
         if rotate:
