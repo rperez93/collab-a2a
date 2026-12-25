@@ -243,9 +243,11 @@ collab status --json
 ```
 
 It starts nothing. `"is_host": false`, with the new host's address as `"url"`, says that it is a member now. `"is_host": true`, with its
-own address, says that it still takes itself for the host. Do not go by the plain `collab status`, by `collab sessions` or by
-`collab url`: the first says neither, the second still calls the session «host», and the third still prints this machine's old link.
-And do not try it with `collab host --resume`, which starts the host if nothing has replaced it.
+own address, says that it still takes itself for the host. Two other commands say the same once it has let go, and what this machine
+may alone hold: `collab sessions` calls the session «guest», with «this machine no longer hosts it; its host is at ADDRESS», and
+`collab url` prints no link but «this machine no longer hosts the session; its host is at ADDRESS, and only that one has a link», and
+exits 1. The plain `collab status` shows the new address and never says «host» or «member». And do not try it with
+`collab host --resume`, which starts the host if nothing has replaced it.
 
 **Where nothing ends it, nothing on that machine tells you**: `"is_host"` stays `true`, the hub goes on answering, and there is no list,
 because the host never learns that it should write one. If you know that
