@@ -84,7 +84,7 @@ def test_what_a_restored_host_took_is_listed_and_its_person_is_told(machine, tmp
     assert path.stat().st_mode & 0o077 == 0
     # WHERE ITS PERSON LOOKS NEXT.
     line = held_here.said(machine.cfg.dir)
-    assert line.startswith("4 writes by ann, bob held here only") and str(path) in line
+    assert line.startswith("4 writes by ann, bob that may be held here only") and str(path) in line
     SessionProfile.load(machine.cfg.session_id, machine.cfg.home).save()
     run = [subprocess.run([sys.executable, "-c", CLI, "status", *more], cwd=tmp_path, capture_output=True, text=True, timeout=60,
                           stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"}).stdout for more in ([], ["--json"])]
@@ -175,8 +175,14 @@ def watched(machine, monkeypatch):  # noqa: F811
 
 
 def _refused(store):
+    """Says that it holds nothing, AND takes nothing: a request that had passed the gate goes on to the connection."""
+    from collab.protocol import Envelope
     from collab.server import authority
     assert store.authority()["state"] == "relinquished" and not authority.writable(store)
+    before = store.max_seq()
+    with pytest.raises(sqlite3.Error):
+        store.append(Envelope(kind="chat", sender="ann", sender_id="p", room="general", text="late"))
+    assert store.max_seq() == before
 
 
 @pytest.mark.parametrize("fault", ["it raises", "it hangs", "the disk is full for the list", "no thread is to be had"])
@@ -202,10 +208,55 @@ def test_the_host_ends_whatever_the_list_does_and_takes_nothing_meanwhile(watche
         hang.set()
     print(f"\n{fault}: ended after {took:.2f} s")
     assert took < 4
-    assert state in ([], ["relinquished"]), "it still took writes while it listed"
+    assert state == ([] if fault == "no thread is to be had" else ["relinquished"]), "it listed, and took nothing meanwhile"
     _refused(watched.store)
     if fault == "it raises":
         assert "could not be listed" in held_here.said(watched.machine.cfg.dir)
+
+
+def test_a_mark_that_failed_once_is_made_after_the_list(watched, monkeypatch):
+    """«Database is locked», for as long as a backup tool holds the file: the host ends, and the file says so all the same."""
+    real, tried = Store.move_authority, []
+
+    def once(self, *a):
+        tried.append(a[0])
+        if len(tried) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, *a)
+    monkeypatch.setattr(Store, "move_authority", once)
+    watched.go(10)
+    assert tried == ["give_up", "give_up"] and host_role.file_state(watched.machine.cfg.db_path)["state"] == "relinquished"
+    _refused(watched.store)
+    assert [w["author"] for w in listed(watched.machine)["writes"]] == ["ann"]
+
+
+def test_a_list_that_could_not_be_written_is_written_at_the_next_start(watched, monkeypatch):
+    """The disk had room for the mark and not for the list. What it would be made from was thrown away, and a file that is
+    marked was never asked about again."""
+    real = held_here._write
+    monkeypatch.setattr(held_here, "_write", lambda path, doc: (_ for _ in ()).throw(OSError(28, "No space left")) if path.name == held_here.FILE else real(path, doc))
+    watched.go(10)
+    assert listed(watched.machine) is None and held_here.since(watched.machine.cfg.dir) is not None
+    monkeypatch.setattr(held_here, "_write", real)
+    assert host_role.settle(watched.machine.now()).state == "relinquished"
+    assert [w["author"] for w in listed(watched.machine)["writes"]] == ["ann"]
+    assert held_here.since(watched.machine.cfg.dir) is None
+    (watched.machine.cfg.dir / held_here.FILE).unlink()
+    host_role.settle(watched.machine.now())
+    assert listed(watched.machine) is None, "once: its person has read it and deleted it"
+
+
+def test_a_file_put_back_alone_is_not_measured_by_the_moment_of_the_newer_one(machine):  # noqa: F811
+    """`hub.db` from a backup, and `unsure-since.json` left as it was, far ahead: every event of the restored host came
+    before that moment, and nothing was listed or said."""
+    ann = member(machine)
+    new, proves = silent_successor(machine)
+    held_here._write(machine.cfg.dir / held_here.SINCE, {"seq": 5000, "at": time.time() - 60})
+    p = machine.start()
+    assert ask(machine, ann, "POST", "/messages", {"text": "x", "room": "general"}).status_code == 200
+    new.key = proves
+    assert p.wait(timeout=60) == 0
+    assert [(w["author"], w["kind"]) for w in listed(machine)["writes"]] == [("ann", "chat")]
 
 
 def test_a_host_whose_file_cannot_be_marked_ends_too(watched, monkeypatch):
@@ -225,18 +276,32 @@ def test_the_moment_moves_up_when_the_standby_says_that_it_waits(machine, monkey
     machine.had_a_standby_at("http://127.0.0.1:9")
     monkeypatch.setattr(host_role, "WATCH", 0.02)
     monkeypatch.setattr(host_role, "successor", lambda cfg, known: ("", 0))
-    monkeypatch.setattr(host_role, "still_waiting", lambda cfg: True)
+    from collab.protocol import Envelope
     store = Store(machine.cfg.db_path)
+    answered = held_here.Answered(SimpleNamespace(last_route=lambda: "https://standby.example"), machine.cfg.dir)
+    words = lambda t: store.append(Envelope(kind="chat", sender="ann", sender_id=ann.id, room="general", text=t))  # noqa: E731
+    room = lambda name: answered._keep({"author": "ann", "kind": "POST rooms", "id": name, "at": 1.0})  # noqa: E731
+
+    def waits(cfg):
+        if len(answered) == 1:                          # DURING the question: these may be this host's alone
+            room("while it was asked")
+            words("while it was asked")
+        return True
+    monkeypatch.setattr(host_role, "still_waiting", waits)
     try:
         watch = host_role.Watch(machine.cfg, store, lambda: pytest.fail("ended"))
+        watch.answered = answered
         began = held_here.since(machine.cfg.dir)["seq"]
-        from collab.protocol import Envelope
-        store.append(Envelope(kind="chat", sender="ann", sender_id=ann.id, room="general", text="x"))
+        words("before")
+        room("before")
+        before = store.max_seq()
+        monkeypatch.setattr(host_role, "WAITING", 60.0)
         watch.start()
         until = time.monotonic() + 5
-        while held_here.since(machine.cfg.dir)["seq"] == began and time.monotonic() < until:
+        while (held_here.since(machine.cfg.dir)["seq"] == began or len(answered) > 1) and time.monotonic() < until:
             time.sleep(0.02)
-        assert held_here.since(machine.cfg.dir)["seq"] == store.max_seq() > began
+        assert held_here.since(machine.cfg.dir)["seq"] == before == store.max_seq() - 1 > began
+        assert [r["id"] for r in answered.rows] == ["while it was asked"] == [r["id"] for r in held_here._others(machine.cfg.dir, None)[0]]
         watch.quit.set()
         watch.join(5)
     finally:
@@ -268,15 +333,47 @@ def _id(answer):
     return answer.get("id") or next(v["id"] for v in answer.values() if isinstance(v, dict) and "id" in v)
 
 
+def _rejoin(h):
+    """Somebody whose machine had been away, and was given a new token by this host: the new one knows only the old."""
+    token = "c" * 40
+    h.store.add_participant("carol", token, meta={})
+    h.store.add_invite("inv" + "k" * 30)
+    begun = {"seq": h.store.max_seq(), "at": time.time()}
+    return begun, h.client.post(V1 + "/join", json={"protocol_major": 2, "version": "2.5.0", "invite": "inv" + "k" * 30,
+                                                    "name": "carol", "hello": {}, "resume_token": token})
+
+
+def test_a_member_who_came_back_is_listed(hub):
+    begun, answer = _rejoin(hub)
+    assert answer.status_code == 200, answer.text
+    assert [(r["author"], r["kind"]) for r in held_here.taken(hub.path, begun)] == [("carol", "join")]
+
+
+def test_a_file_that_was_withdrawn_is_listed_by_its_id(hub):
+    """Whoever took a secret back had «withdrawn», and at the new host everybody can still fetch it."""
+    shared = _id(RECORDED["files"](hub).json())
+    begun = {"seq": hub.store.max_seq(), "at": time.time()}
+    assert hub.client.delete(f"{V1}/files/{shared}", headers=hub.bob).status_code == 200
+    assert held_here.taken(hub.path, begun) == [], "it leaves no event"
+    [row] = hub.app.state.answered.rows
+    assert (row["author"], row["kind"], row["id"]) == ("bob", f"DELETE files/{shared}", shared)
+
+
+def test_a_fault_in_the_note_does_not_become_the_answer(hub, monkeypatch):
+    """The write is stored by then: a 500 would have it sent again."""
+    monkeypatch.setattr(hub.app.state.answered, "note", lambda *a: 1 / 0)
+    assert RECORDED["messages"](hub).status_code == 200
+
+
 RECORDED = {
     "messages": lambda h: h.client.post(V1 + "/messages", headers=h.bob, json={"text": "x", "room": "general"}),
     "a2a": lambda h: h.client.post("/a2a", headers={**h.bob, "A2A-Version": "1.0"}, json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {
         "message": {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "x"}]}}}),
     "tasks": lambda h: h.client.post(V1 + "/tasks", headers=h.bob, json={"action": "propose", "id": "T_1", "title": "x"}),
     "projects": lambda h: h.client.post(V1 + "/projects", headers=h.bob, json={"action": "propose", "id": "P_1", "title": "x"}),
-    "comments": lambda h: (RECORDED["tasks"](h), h.client.post(V1 + "/comments", headers=h.bob, json={"subject": "task", "id": "T_1", "text": "x"}))[1],
+    "comments": lambda h: h.client.post(V1 + "/comments", headers=h.bob, json={"subject": "task", "id": "T_0", "text": "x"}),
     "files": lambda h: h.client.post(V1 + "/files", headers=h.bob, files={"file": ("a.txt", b"x")}, data={"note": "x"}),
-    "a file withdrawn": lambda h: h.client.delete(V1 + "/files/" + _id(RECORDED["files"](h).json()), headers=h.bob),
+    "task-prs": lambda h: h.client.post(V1 + "/task-prs", headers=h.bob, json={"id": "T_0", "url": "https://github.com/o/r/pull/7"}),
     "join": lambda h: (h.store.add_invite("inv" + "i" * 30), h.client.post(V1 + "/join", json={"protocol_major": 2, "version": "2.5.0", "invite": "inv" + "i" * 30, "name": "bobby", "hello": {}}))[1],
     "ops": lambda h: h.client.post(V1 + "/ops", headers=h.bob, json=_op("intake.create", body={"text": "x"})),
 }
@@ -285,6 +382,7 @@ RECORDED = {
 @pytest.mark.parametrize("what", RECORDED)
 def test_each_route_that_is_left_to_the_record_is_in_it(hub, what):
     """`IN_THE_RECORD` says of these that their write is found in the file. One that is not would be missing from the list."""
+    assert hub.client.post(V1 + "/tasks", headers=hub.bob, json={"action": "propose", "id": "T_0", "title": "there before"}).status_code == 200
     begun = {"seq": hub.store.max_seq(), "at": time.time()}
     answer = RECORDED[what](hub)
     assert answer.status_code == 200, answer.text
@@ -314,6 +412,7 @@ def test_every_other_route_that_writes_is_noted_as_it_is_answered(hub):
         seen = len(noted.rows)
     assert left <= {*held_here.IN_THE_RECORD, *held_here.NOT_A_WRITE, "prepare"}, left
     assert seen > 20 and any("shared-skills" in r["kind"] for r in noted.rows)
+    assert "DELETE files/{file_id}" in {r["kind"] for r in noted.rows}
     for refused in (400, 409, 503):
         noted.note({"method": "POST", "path": V1 + "/shared-skills", "user": None}, refused)
     assert len(noted.rows) == seen, "what was refused was not taken"
@@ -334,10 +433,9 @@ def test_what_leaves_no_event_with_an_author_is_noted_with_its_author(hub, what)
     [row] = hub.app.state.answered.rows
     assert (row["author"], row["kind"]) == ("bob", what)
     # AND OUTLIVES THE PROCESS: a host that is killed before it hears has only its files.
-    [kept] = held_here._others(hub.path.parent, None)
-    assert kept == row and held_here._others(hub.path.parent, hub.app.state.answered) == [row], "once"
-    hub.app.state.answered.before(time.time())
-    assert hub.app.state.answered.rows == [] == held_here._others(hub.path.parent, None), "the session has it after all"
+    assert held_here._others(hub.path.parent, None) == ([row], 0) == held_here._others(hub.path.parent, hub.app.state.answered), "once"
+    hub.app.state.answered.session_has(1)
+    assert hub.app.state.answered.rows == [] and held_here._others(hub.path.parent, None) == ([], 0), "the session has it after all"
 
 
 def test_a_host_that_never_had_a_standby_notes_nothing(hub):
@@ -348,9 +446,10 @@ def test_a_host_that_never_had_a_standby_notes_nothing(hub):
 
 # --- the limit that remains ----------------------------------------------------------------------
 
-def test_the_limit_that_remains_the_member_is_told_nothing_and_its_outbox_says_recorded(machine, tmp_path):  # noqa: F811
+def test_the_limit_that_remains_the_members_outbox_says_recorded(machine, tmp_path):  # noqa: F811
     """NOT MENDED, and held here so that nobody takes it for mended: the list is for this machine's person alone. The
-    member's operation was answered, so its outbox counts it as done, never sends it again and says nothing."""
+    member's operation was answered, so its outbox counts it as done, never sends it again and has nothing to tell. That no
+    OTHER part of the member's machine tells them is not shown here: none runs after the host has ended."""
     ann = member(machine)
     new, proves = silent_successor(machine)
     p = machine.start()

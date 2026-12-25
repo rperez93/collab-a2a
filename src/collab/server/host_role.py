@@ -166,6 +166,10 @@ def still_waiting(cfg: HubConfig) -> bool:
         kept.last_route(), cfg.session_id, kept.standby["signing"], deadline=ASK) == ""
 
 
+#: Why such a file is relinquished. An ordinary handoff has another reason, and nothing to list.
+_REPLACED = "replaced under term {}"
+
+
 def give_up(store: Any, role: Role) -> bool:
     """Write into a file that says it holds the session that another host proved
     it does. From this ONE commit no write is taken here, by any hub that is ever
@@ -174,7 +178,7 @@ def give_up(store: Any, role: Role) -> bool:
     R9b-3). Whether it did: a file that had given the session away took nothing since."""
     if store.authority()["state"] in (authority.ACTIVE, authority.FROZEN):
         store.move_authority("give_up", getattr(role.term, "key", "") or "unknown",
-                             f"replaced under term {int(role.term)}")
+                             _REPLACED.format(int(role.term)))
         logger.warning("this file was from before the session was handed over (term %s); what was written to it "
                        "here since is in this file only", int(role.term))
         return True
@@ -187,15 +191,26 @@ def let_go(cfg: HubConfig, store: Any, role: Role, begun: dict[str, Any] | None,
     host has, and be a member from here on. NEVER RAISES, since the hub ends after it whatever became of each step.
 
     A FILE THAT CANNOT BE WRITTEN ANY MORE, on a full disk, cannot be marked either. It was asked about again and again
-    then, and the host never ended. So the store itself is told to say that it holds nothing (`Store.gave_up`), which is
-    what every route asks before it writes; and the next start learns the same again before it serves."""
+    then, and the host never ended. So its connection writes no more (`Store.stop_writing`), and it says that it holds
+    nothing, which every route asks first. The mark is tried once more after the list, since a lock that somebody held is
+    a passing thing; and where that fails too, the next start learns the same again before it serves."""
+    marked = moved = True
     try:
         moved = give_up(store, role)
     except Exception as exc:                                  # noqa: BLE001
-        store.gave_up = moved = True
+        marked = False
         logger.warning("this file could not be marked as given up (%s); the host ends all the same", type(exc).__name__)
+        try:
+            store.stop_writing()
+        except Exception as worse:                            # noqa: BLE001
+            logger.warning("and its connection could not be closed for writing: %s", type(worse).__name__)
     if moved:
         held_here.tell(cfg, role.successor, begun, answered)
+    if not marked:
+        try:
+            store.move_authority("give_up", getattr(role.term, "key", "") or "unknown", _REPLACED.format(int(role.term)))
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("nor afterwards (%s): the next start asks again", type(exc).__name__)
     try:
         retire(cfg, role)
     except Exception as exc:                                  # noqa: BLE001
@@ -205,17 +220,24 @@ def let_go(cfg: HubConfig, store: Any, role: Role, begun: dict[str, Any] | None,
 def settle(cfg: HubConfig) -> Role:
     """`look`, and what follows from it for the file. Only while no hub runs on it."""
     role = look(cfg)
+    if role.state == authority.RELINQUISHED and (begun := held_here.since(cfg.dir)) is not None and str(
+            file_state(cfg.db_path).get("reason") or "").startswith(_REPLACED.format("")):
+        # MARKED, AND NOT LISTED: it was killed between the two, or the disk had no room for the list.
+        held_here.tell(cfg, role.successor, begun)
     if role.state not in (authority.ACTIVE, authority.FROZEN) or (
             role.state == authority.ACTIVE and not role.successor):
         return role
     from ..protocol import DEFAULT_ROOM, KIND_SYSTEM, Envelope
     from .store import Store
     if role.successor:
-        store = Store(cfg.db_path)
         try:
-            moved = give_up(store, role)
-        finally:
-            store.close()
+            with contextlib.closing(Store(cfg.db_path)) as store:
+                moved = give_up(store, role)
+        except sqlite3.Error as exc:
+            # KNOWN TO BE ANOTHER'S, so it is not started, marked or not. This raised out of the hub's start: a traceback
+            # in its log, and nothing said to anybody.
+            moved = True
+            logger.warning("this file could not be marked as given up (%s); it is not started all the same", type(exc).__name__)
         if moved:
             # WHAT AN EARLIER RUN TOOK, one that ended before it heard: a laptop closed and opened again.
             held_here.tell(cfg, role.successor, held_here.since(cfg.dir))
@@ -278,14 +300,14 @@ class Watch(threading.Thread):
         self.begun: dict[str, Any] | None = None
         self._unsure()
 
-    def _unsure(self, sure: int | None = None, asked: float = 0.0) -> None:
+    def _unsure(self, sure: int | None = None, asked: float = 0.0, noted: int = 0) -> None:
         """From when on what is taken here may be this host's alone. Nothing for a host that never had a standby: no
         other one can have the session. `sure`: the last event before the standby said that it still waits."""
         try:
             if sure is not None:
-                self.begun = held_here.unsure_from(self.cfg.dir, sure, sure=True)
+                self.begun = held_here.unsure_from(self.cfg.dir, sure, asked=asked)
                 if self.answered is not None:
-                    self.answered.before(asked)
+                    self.answered.session_has(noted)
             elif self.begun is None:
                 from .replica_routes import Enrolment
                 if Enrolment(self.cfg.dir / "replica").last_route():
@@ -303,13 +325,15 @@ class Watch(threading.Thread):
                         held["state"] == authority.ACTIVE and time.monotonic() < due):
                     continue
                 self._unsure()
-                upto, asked = self.store.max_seq() if self.begun is not None else 0, time.time()
+                # ALL THREE BEFORE THE QUESTION: what is taken while it is out may be this host's alone.
+                noted, asked = len(self.answered) if self.answered is not None else 0, time.time()
+                upto = self.store.max_seq() if self.begun is not None else 0
                 role = Role(held["state"], *successor(self.cfg, held["term"]))
                 if held["state"] == authority.ACTIVE and not role.successor:
                     waits = still_waiting(self.cfg)
                     due = time.monotonic() + (WAITING if waits else UNSURE)
                     if waits:
-                        self._unsure(sure=upto, asked=asked)
+                        self._unsure(sure=upto, asked=asked, noted=noted)
                 if role.successor:
                     logger.warning("%s", role.said)
                     let_go(self.cfg, self.store, role, self.begun, self.answered)

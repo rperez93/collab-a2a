@@ -28,6 +28,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -36,7 +37,7 @@ from typing import Any, Iterable
 from urllib.parse import quote
 
 from ..atomic import discard, scratch
-from ..protocol import KIND_ACTIVITY, KIND_HELLO, KIND_OP, KIND_PRESENCE
+from ..protocol import KIND_ACTIVITY, KIND_HELLO, KIND_PRESENCE
 
 logger = logging.getLogger("collab.hub")
 
@@ -57,7 +58,7 @@ NAMED = 4
 AGAIN = (KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY)
 
 #: Routes whose write is an event or an operation, and so found in the file. Held by a test, one by one.
-IN_THE_RECORD = ("messages", "remote-messages", "tasks", "projects", "comments", "files", "ops", "join")
+IN_THE_RECORD = ("messages", "remote-messages", "tasks", "projects", "comments", "task-prs", "files", "ops", "join")
 #: Routes that change nothing a person did: figures that are sent again, and the first half of an approval.
 NOT_A_WRITE = ("stats", "activity", "capabilities")
 
@@ -72,49 +73,64 @@ class Answered:
 
     def __init__(self, enrolment: Any, directory: Path | str) -> None:
         self.enrolment, self.path, self.rows, self.more = enrolment, Path(directory) / OTHER, [], 0
+        self._lock = threading.Lock()                   # the event loop notes, the thread that asks the standby lets go
 
     def note(self, scope: Any, status: int) -> None:
         if status >= 400 or not self.enrolment.last_route():
             return
         path = str(scope.get("path") or "")
         first = path.partition("/ext/collab/v1/")[2].split("/")[0]
-        if not first or first in IN_THE_RECORD or first in NOT_A_WRITE or path.endswith("/prepare"):
+        # TAKING A FILE BACK IS NO EVENT, though sharing it is one: whoever withdrew it had «withdrawn», and at the new
+        # host everybody can still fetch it.
+        if not first or first in NOT_A_WRITE or path.endswith("/prepare") or (
+                first in IN_THE_RECORD and scope.get("method") != "DELETE"):
             return                                      # and `/a2a`, `/rest`: each is a message
-        if len(self.rows) >= MOST:
-            self.more += 1
-            return
-        self.rows.append({"author": str(getattr(scope.get("user"), "display_name", "") or ""), "author_id": str(getattr(scope.get("user"), "id", "") or ""),
-                          "kind": f"{scope.get('method')} {path.partition('/ext/collab/v1/')[2]}"[:200], "id": path.rpartition("/")[2][:80], "at": time.time()})
-        with contextlib.suppress(OSError), open(self.path, "a", encoding="utf-8", opener=_private) as kept:
-            kept.write(json.dumps(self.rows[-1], ensure_ascii=False) + "\n")
+        about = re.findall(r"/([^/]*[_-][0-9A-Za-z]{6,}|[0-9a-f]{8,})(?=/|$)", path)
+        self._keep({"author": str(getattr(scope.get("user"), "display_name", "") or ""), "author_id": str(getattr(scope.get("user"), "id", "") or ""),
+                          "kind": f"{scope.get('method')} {path.partition('/ext/collab/v1/')[2]}"[:200], "id": about[-1][:80] if about else "", "at": time.time()})
 
-    def before(self, moment: float) -> None:
-        """The session's, all that was answered before: the standby has said since that it still waits."""
-        self.rows, self.more = [r for r in self.rows if r["at"] >= moment], 0
-        with contextlib.suppress(OSError):
-            self.path.unlink(missing_ok=True)
-            for row in self.rows:
-                with open(self.path, "a", encoding="utf-8", opener=_private) as kept:
-                    kept.write(json.dumps(row, ensure_ascii=False) + "\n")
+    def _keep(self, row: dict[str, Any]) -> None:
+        with self._lock:
+            if len(self.rows) >= MOST:
+                self.more += 1
+                return
+            self.rows.append(row)
+            with contextlib.suppress(OSError), open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+                kept.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def session_has(self, first: int) -> None:
+        """The first so many are the session's: they were there when the standby was asked, and it still waits. BY THEIR
+        NUMBER and not by a clock, which steps back on some machines."""
+        with self._lock:
+            self.rows, self.more = self.rows[first:], 0
+            with contextlib.suppress(OSError):
+                self.path.unlink(missing_ok=True)
+                if self.rows:
+                    with open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+                        kept.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in self.rows)
 
 
 def _private(path: str, flags: int) -> int:
     return os.open(path, flags, 0o600)
 
 
-def _others(directory: Path, answered: Answered | None) -> list[dict[str, Any]]:
-    """What earlier runs noted, and this one, each once."""
+def _others(directory: Path, answered: Answered | None) -> tuple[list[dict[str, Any]], int]:
+    """What earlier runs noted, and this one, each once; and how many more there were."""
     rows = list(answered.rows) if answered is not None else []
-    seen, kept = {json.dumps(r, sort_keys=True) for r in rows}, []
+    seen, kept, over = {json.dumps(r, sort_keys=True) for r in rows}, [], 0
     with contextlib.suppress(OSError), open(directory / OTHER, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if len(kept) >= MOST:
-                break
+                over += 1
+                continue
             with contextlib.suppress(ValueError, RecursionError):
                 row = json.loads(line)
                 if isinstance(row, dict) and json.dumps(row, sort_keys=True) not in seen:
                     kept.append(row)
-    return kept + rows
+    return kept + rows, over + (answered.more if answered is not None else 0)
 
 
 # --- from when on ------------------------------------------------------------------------
@@ -143,12 +159,16 @@ def since(directory: Path | str) -> dict[str, Any] | None:
     return found if type(found.get("seq")) is int and isinstance(found.get("at"), (int, float)) else None
 
 
-def unsure_from(directory: Path | str, seq: int, *, sure: bool = False) -> dict[str, Any]:
-    """The moment in the file, made now if there is none. `sure`: the standby has just said that it waits, so all before
-    `seq` is the session's, and the moment moves up. A file that cannot be written leaves it in the caller's memory."""
-    if not sure and (kept := since(directory)) is not None:
+def unsure_from(directory: Path | str, seq: int, *, asked: float | None = None) -> dict[str, Any]:
+    """The moment in the file, made now if there is none. `asked`: when the standby was asked that has just said that it
+    waits, so all up to `seq` is the session's, and the moment moves up. A file that cannot be written leaves it in the
+    caller's memory.
+
+    ONE THAT IS AHEAD OF THE SESSION'S FILE IS OF ANOTHER FILE: `hub.db` was put back from a backup and this was not.
+    Kept, it left out everything that such a host took, and that is the host this is about."""
+    if asked is None and (kept := since(directory)) is not None and kept["seq"] <= seq:
         return kept
-    now = {"seq": int(seq), "at": time.time()}
+    now = {"seq": int(seq), "at": time.time() if asked is None else asked}
     with contextlib.suppress(OSError):
         _write(Path(directory) / SINCE, now)
     return now
@@ -160,12 +180,16 @@ def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
     """What the file holds since then that somebody wrote: through a connection of its own, so that a list that hangs
     holds no lock that the end of the hub needs."""
     with contextlib.closing(sqlite3.connect(f"file:{quote(str(database))}?mode=ro", uri=True, timeout=2)) as db:
-        rows = []
+        rows, hosts = [], {row[0] for row in db.execute("SELECT id FROM participants WHERE is_host = 1")}
         for seq, kind, room, sender, sender_id, ts, op_id, op_kind, payload in db.execute(
                 "SELECT e.seq, e.kind, e.room, e.sender, e.sender_id, e.ts, o.op_id, o.kind,"
                 " CASE WHEN e.kind IN ('chat') THEN '' ELSE substr(e.payload, 1, 65536) END"
                 " FROM events e LEFT JOIN operations o ON o.seq = e.seq AND o.seq > 0"
                 " WHERE e.seq > ? AND COALESCE(e.sender_id, '') != '' ORDER BY e.seq", (begun["seq"],)):
+            if kind == KIND_HELLO and sender_id not in hosts:
+                # LET IN, or let in again: a hello from anybody but the host is `/join`'s. At the new host they are nobody,
+                # or their token is the one from before, which their machine has replaced by this host's.
+                rows.append({"author": sender, "author_id": sender_id, "kind": "join", "id": sender_id, "seq": seq, "room": "", "at": ts})
             if kind in AGAIN:
                 continue
             about = op_id or ""
@@ -178,9 +202,6 @@ def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
                 "SELECT o.op_id, o.kind, o.issuer_id, p.name, o.created_at FROM operations o LEFT JOIN participants p"
                 " ON p.id = o.issuer_id WHERE o.created_at >= ? AND o.seq <= 0 ORDER BY o.created_at", (begun["at"],)):
             rows.append({"author": name or issuer, "author_id": issuer, "kind": kind, "id": op_id, "at": at})
-        # WHO WAS LET IN. The event of it is one of `AGAIN`, and at the new host they are nobody: their token is this one's.
-        for name, member, at in db.execute("SELECT name, id, joined_at FROM participants WHERE joined_at >= ? ORDER BY joined_at", (begun["at"],)):
-            rows.append({"author": name, "author_id": member, "kind": "join", "id": member, "at": at})
     return rows
 
 
@@ -197,8 +218,8 @@ def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | 
         rows = taken(cfg.db_path, begun)
     except Exception as exc:                            # noqa: BLE001 – said below, in the file too
         rows, why = [], f"the session's file could not be read ({type(exc).__name__}: {exc})"[:300]
-    rows += _others(Path(cfg.dir), answered)
-    more = answered.more if answered is not None else 0
+    others, more = _others(Path(cfg.dir), answered)
+    rows += others
     if not rows and not why:
         return
     before = _read(path)                                # of an earlier time that nobody has read yet
@@ -211,8 +232,9 @@ def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | 
     kept, more = rows[:MOST], count - min(len(rows), MOST)
     authors = _authors(rows)
     _write(path, {
-        "what": "Taken by this host after the session may have gone to another one. Held here only, as far as this host "
-                "knows: nothing was sent on. The words are in hub.db beside this file. Tell whoever wrote; then delete this file.",
+        "what": "Taken by this host after the session may have gone to another one, so it may be held here only: this host "
+                "cannot know, and nothing was sent on. The words are in hub.db beside this file. Ask whoever wrote whether the "
+                "session has it; then delete this file.",
         "session": cfg.session_id, "session_is_served_at": successor, "since": begun["at"], "written_at": time.time(),
         "count": count, "authors": authors[:200], "more": more,
         **({"could_not_list": why} if why else {}), "writes": kept})
@@ -228,6 +250,10 @@ def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answe
     def run() -> None:
         try:
             _list(cfg, successor, begun, answered)
+            # ONLY NOW. Taken away although the list could not be written, what had been noted was gone with it, and the
+            # next start had nothing to try again with (`host_role.settle`).
+            for name in (SINCE, OTHER):
+                (Path(cfg.dir) / name).unlink(missing_ok=True)
         except BaseException as exc:                    # noqa: BLE001 – a full disk among them
             logger.warning("what this host alone holds could not be written to %s: %s; it is in %s, from event %s on",
                            Path(cfg.dir) / FILE, type(exc).__name__, cfg.db_path, begun.get("seq"))
@@ -238,9 +264,6 @@ def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answe
         if writer.is_alive():
             logger.warning("the list of what this host alone holds is not written after %.0f s; the host ends all the same. "
                            "It is in %s, from event %s on", WITHIN, cfg.db_path, begun.get("seq"))
-        else:
-            for name in (SINCE, OTHER):
-                (Path(cfg.dir) / name).unlink(missing_ok=True)
     except Exception as exc:                            # noqa: BLE001 – no thread to be had, a folder that is gone
         logger.warning("what this host alone holds was not listed: %s", type(exc).__name__)
 
@@ -276,8 +299,8 @@ def said(directory: Path | str) -> str:
         what = "what this machine took for the session after it may have moved could not be listed"
     else:
         number = held["count"] if held["count"] is not None else "some"
-        what = f"{number} write{'' if held['count'] == 1 else 's'} by {who or 'somebody'} held here only, taken after the session may have moved"
-    return f"{what} · tell them, then delete {held['path']}"
+        what = f"{number} write{'' if held['count'] == 1 else 's'} by {who or 'somebody'} that may be held here only, taken after the session may have moved"
+    return f"{what} · ask them, then delete {held['path']}"
 
 
 __all__ = ["Answered", "FILE", "OTHER", "SINCE", "WITHIN", "found", "said", "since", "taken", "tell", "unsure_from"]

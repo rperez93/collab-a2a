@@ -393,7 +393,9 @@ class AuthorityGate:
             if self.answered is not None:
                 async def noted(message, _send=send) -> None:
                     if message["type"] == "http.response.start":
-                        self.answered.note(scope, message["status"])
+                        # NOT INTO THE ANSWER: what was done is done, and a fault here made it a 500 that is sent again.
+                        with contextlib.suppress(Exception):
+                            self.answered.note(scope, message["status"])
                     await _send(message)
                 send = noted
         await self.app(scope, receive, send)
