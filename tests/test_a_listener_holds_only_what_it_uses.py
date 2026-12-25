@@ -46,7 +46,12 @@ assert [(r["id"], r["state"], r["expires_at"] - r["asked_at"]) for r in found] =
 
 
 def test_the_commands_and_the_listener_ask_the_same_function():
-    """Two copies would drift, and the dashboard would show a request that `collab skills requests` does not list."""
+    """Two copies would drift, and the dashboard would show a request that `collab skills requests` does not list.
+
+    READ IN THE SOURCE AS WELL: `is` tells two functions apart, and says nothing of a small number, which Python has once however
+    often it is written down."""
+    source = Path(collab.__file__).with_name("cli.py").read_text(encoding="utf-8").splitlines()
+    assert not [line for line in source if line.startswith(("SKILL_STATES =", "REQUEST_ID_RE =", "SKILL_REQUEST_TTL =", "MAX_OPEN_PER_PEER ="))]
     from collab import cli, skill_requests
     for name in ("_skill_requests", "_throttle", "SKILL_STATES", "REQUEST_ID_RE", "SKILL_REQUEST_TTL", "MAX_OPEN_PER_PEER"):
         assert getattr(cli, name) is getattr(skill_requests, name)
