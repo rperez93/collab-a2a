@@ -90,6 +90,18 @@ def test_what_a_restored_host_took_is_listed_and_its_person_is_told(machine, tmp
                           stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"}).stdout for more in ([], ["--json"])]
     assert line in run[0], run[0]
     assert json.loads(run[1])["held_here"]["count"] == 4 and json.loads(run[1])["is_host"] is False
+    # AND THE TWO THAT STILL SPOKE AS THE HOST: a link that opened nothing, and «host» in the list of sessions.
+    def types(*argv):
+        return subprocess.run([sys.executable, "-c", CLI, *argv], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL, env={**os.environ, "NO_COLOR": "1"})
+    url, rows = types("url"), types("sessions")
+    said = url.stdout + url.stderr
+    assert url.returncode == 1 and f"no longer hosts the session; its host is at {new.url}" in said and line in said, said
+    assert machine.cfg.invite not in said and types("url", "--rotate").returncode == 1
+    assert f"{machine.cfg.session_id}  guest" in rows.stdout and f"no longer hosts it; its host is at {new.url}" in rows.stdout
+    assert line in rows.stdout + rows.stderr
+    [row] = json.loads(types("sessions", "--json").stdout)
+    assert (row["role"], row["hosted_at"], row["held_here"]["count"]) == ("guest", new.url, 4)
     # NOTHING WAS SENT: the new host was asked who it is, and no more.
     assert new.leaked() == [] and not any(b"POST" in r.split(b"\r\n")[0] for r in new.raw)
     assert "held-here" not in "".join(r.decode(errors="replace") for r in new.raw)
