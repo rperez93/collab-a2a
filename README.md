@@ -2194,6 +2194,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab reasoning` | what this machine's reasoning turns are doing and cost (off by default); `resume` lets them go on after one went over its cap, by a code typed at your own terminal |
 | `collab ask "why did the plan change?"` | answer from the session's own record, citing each row; read-only, no model. `--goal ID`, `--since-last`, `--json` |
 | `collab pause "reason"` · `collab unpause` | stop new work across the session, with the reason shown to everybody; let it start again |
+| `collab again REQUEST` | send one of your requests again, under its own id, after a notice that [a host which had lost the session](docs/state-storage.md#before-you-start-a-host-from-a-backup) had recorded it; any other request is refused |
 | `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |
 | `collab url [--rotate]` | reprint the join line, or `--rotate` to retire it and mint a new one without ending the session (host) |

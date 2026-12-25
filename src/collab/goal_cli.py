@@ -185,9 +185,50 @@ def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     for p, action in ((pause, "pause"), (unpause, "resume")):
         add_session_flag(p)
         p.set_defaults(func=func, pause_action=action)
+    again = sub.add_parser("again", help="send a request again that a host had recorded after it lost the session")
+    again.add_argument("request", metavar="REQUEST", help="its id, op_…, as the notice names it")
+    add_session_flag(again)
+    again.set_defaults(func=func, pause_action="again")
+
+
+def run_again(args: Any, profile: Any) -> int:
+    """`collab again op_…` (H6.6): the request as it was, under its own id, to the host that has the session. ONLY one that a
+    former host had taken: of any other entry this machine knows nothing that would call for sending it twice, and says what it
+    does know. The mark is looked at again as it is taken off (`Outbox.again`), so two of these at once send it once."""
+    from .cli import fail, ok
+    from .client import operations
+    from .launch_cli import _send_from_outbox
+    ok, fail = _cleaned(ok), _cleaned(fail)
+    box = operations.Outbox(profile.dir)
+    row = box.get(args.request) if box.path.exists() else None
+    tag = f"[{args.request}]"
+    state = row["state"] if row is not None else ""
+    if state != operations.FORMER_HOST or not box.again(args.request):
+        why = {"": "this participant has no request by that id here (one is kept for a day after its answer)",
+               "recorded": "it is recorded, and no host has said since that it had lost the session by then",
+               "queued": "it is still waiting for its answer, and this machine sends it by itself",
+               "withdrawn": "it was withdrawn by a later one"}.get(state, "")
+        if state == operations.FORMER_HOST:
+            why = "somebody else has just sent it"
+        elif state in ("refused", "expired"):
+            why = f"it ended as «{state}»; make the request anew if it is still wanted"
+        fail(f"not sent: {why}. `collab again` is only for a request that a notice names   {tag}")
+        return 1
+    outcome = _send_from_outbox(profile, box, args.request)
+    if outcome["state"] == "recorded":
+        ok((f"the session had it already: nothing was done twice   {tag}") if outcome.get("replayed")
+           else f"recorded by the session's host   {tag}")
+        return 0
+    if outcome["state"] == "queued":
+        fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
+    else:
+        fail(f"not taken ({outcome.get('code') or outcome['state']}: {str(outcome.get('detail') or '')[:200]})   {tag}")
+    return 1
 
 
 def run_pause(args: Any, profile: Any) -> int:
+    if args.pause_action == "again":
+        return run_again(args, profile)
     from .cli import fail, ok
     ok, fail = _cleaned(ok), _cleaned(fail)
     reason = (args.reason or "").strip()

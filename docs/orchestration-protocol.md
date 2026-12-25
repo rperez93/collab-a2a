@@ -206,6 +206,13 @@ op_id once, so a request handed over by the command and again from the feed
 runs once. A request in a contract version or kind the hub did not agree at
 join is refused before it is queued.
 
+**When the host that recorded it had lost the session.** A host started from a backup made before a handoff records requests until it
+hears of its successor. As it lets go it puts an event `former-host` on the open feeds, without an id: `{session, term, to, ids,
+signature}`, at most 200 ids of the reader's own requests, signed with that host's signing key. A reader that does not know the event
+passes over it. collab's client acts on it only for a request that its outbox has as recorded by a host that had proved that term and
+that key. Its entry is then `former_host` and no longer `recorded`, its person is told once, and `collab again ID` sends the same
+operation, which the session's host answers `replayed` if it has it.
+
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
 

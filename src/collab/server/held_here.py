@@ -9,8 +9,9 @@ IN THE ORDER: it stops accepting (`give_up`, one commit), THEN it lists, THEN it
 the list and not longer, whatever the list does: a host that stays because it could not write a file is the fault that
 `host_role` is there to prevent.
 
-NOTHING IS SENT. The list is a file of this machine's, `held-here-only.json` in the session's folder, and `collab status`
-and the dashboard on this machine say that it is there. Who wrote, what kind, its id and when; never the words, which stay
+THE LIST IS SENT TO NOBODY. It is a file of this machine's, `held-here-only.json` in the session's folder, and `collab status`
+and the dashboard on this machine say that it is there. Those who are connected are told of their own requests besides, by
+their ids (`server/tell_authors.py`). Who wrote, what kind, its id and when; never the words, which stay
 in `hub.db` beside it.
 
 TOO MUCH RATHER THAN TOO LITTLE. It holds what was taken since this host last had reason to believe that the session is
@@ -214,10 +215,12 @@ def _authors(rows: Iterable[dict[str, Any]]) -> list[str]:
     return list(seen)
 
 
-def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | None) -> None:
+def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | None, found: list[dict[str, Any]]) -> None:
+    """Write the list. `found` is given the rows of the session's file, whatever becomes of the writing."""
     path, why = Path(cfg.dir) / FILE, ""
     try:
         rows = taken(cfg.db_path, begun)
+        found += rows
     except Exception as exc:                            # noqa: BLE001 – said below, in the file too
         rows, why = [], f"the session's file could not be read ({type(exc).__name__}: {exc})"[:300]
     others, more = _others(Path(cfg.dir), answered)
@@ -243,15 +246,17 @@ def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | 
     logger.warning("%s", said(Path(cfg.dir)) or f"see {path}")
 
 
-def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answered | None = None) -> None:
-    """Write the list, if there is anything in it. NEVER RAISES AND NEVER TAKES LONGER THAN `WITHIN`: it runs on a thread
-    that the process does not wait for."""
+def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answered | None = None,
+         authors: Any = None) -> None:
+    """Write the list, if there is anything in it, and then have `authors(rows)` tell those who are connected. NEVER RAISES
+    AND NEVER TAKES LONGER THAN `WITHIN`, both together: it runs on a thread that the process does not wait for."""
     if begun is None:
         return
 
     def run() -> None:
+        rows: list[dict[str, Any]] = []
         try:
-            _list(cfg, successor, begun, answered)
+            _list(cfg, successor, begun, answered, rows)
             # ONLY NOW. Taken away although the list could not be written, what had been noted was gone with it, and the
             # next start had nothing to try again with (`host_role.settle`).
             for name in (SINCE, OTHER):
@@ -259,6 +264,11 @@ def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answe
         except BaseException as exc:                    # noqa: BLE001 – a full disk among them
             logger.warning("what this host alone holds could not be written to %s: %s; it is in %s, from event %s on",
                            Path(cfg.dir) / FILE, type(exc).__name__, cfg.db_path, begun.get("seq"))
+        if authors is not None and rows:                # it has a shorter limit of its own
+            try:
+                authors(rows)
+            except Exception as exc:                    # noqa: BLE001 – the list is written, and the host ends
+                logger.warning("those whose requests this host had recorded could not be told: %s", type(exc).__name__)
     try:
         writer = threading.Thread(target=run, daemon=True, name="held-here")
         writer.start()

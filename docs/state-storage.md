@@ -214,7 +214,7 @@ started: by `collab host --resume`, or by the daemon that revives it.
 
 > **Do not bring a restored host up while its successor cannot be reached.** If the session was handed to another machine
 > after the backup was made, the restored host does not know of it. It serves, it answers «stored», and once it hears of its
-> successor **what it accepted stays there: whoever wrote it is not told**, and the session may never have it.
+> successor **what it accepted stays there**, and the session may never have it. Only some of those who wrote are told.
 
 After a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
 answer may be a closed laptop. Open that one first. Then:
@@ -226,8 +226,12 @@ answer may be a closed laptop. Open that one first. Then:
 - **You are told, on that machine.** `collab status` there (with `--json`: `held_here`), and NEEDS YOU on its dashboard, say how many writes, by whom and where the
   list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved · ask
   them, then delete PATH».
-- **Whoever wrote is told nothing.** Their machines count the write as done and do not send it again. Ask them whether the session has
-  what they wrote.
+- **Whoever is connected when it ends is told of their own requests**: goals, private requests, launches and whatever else
+  goes through a machine's outbox. Their listener says once which request «may not be in the session», and `collab again
+  REQUEST-ID` sends it as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
+- **All others who wrote are told nothing.** That is everybody who was not connected in that moment, or whose listener or whose host
+  is older than this; and, connected or not, whoever wrote a message, a task, a comment or a file, of which their machines keep no record.
+  A host that was closed before it heard of its successor tells nobody at its next start. Ask them whether the session has what they wrote.
 - **When the list comes.** A host that was closed before it heard of the new one writes it when it is next started; one that took
   nothing writes none. If the disk is full there is only a line in `hub.log`, and the list is tried again at the next start.
 - **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15

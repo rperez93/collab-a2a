@@ -53,6 +53,9 @@ class Question(dict):
     """Something put to one member's listener (`Hub.ask`), in the queue of its feed beside the events. NO EVENT: it has no
     number, and is in no history."""
 
+    #: The name it goes under on the feed: a listener passes over one that it does not know.
+    event = "ask"
+
 
 class Hub:
     def __init__(self, store: Store, *, session_id: str, host_name: str,
@@ -233,19 +236,24 @@ class Hub:
             await self._deliver(env)
         return env
 
-    async def ask(self, participant: str, question: dict[str, Any]) -> bool:
+    async def ask(self, participant: str, question: dict[str, Any], *, event: str = "ask") -> bool:
         """Put a question to the open feeds of one member, and keep nothing of it. False where none is open. A FEED THAT IS
         FULL IS PASSED OVER and not closed, as it is for an event: nothing is lost by it that has to be sent again."""
-        put = False
+        put, said = False, Question(question)
+        said.event = event
         async with self._lock:
             for sub in self._subs.get(participant, []):
                 if not sub.close_reason:
                     try:
-                        sub.queue.put_nowait(Question(question))
+                        sub.queue.put_nowait(said)
                         put = True
                     except asyncio.QueueFull:
                         continue
         return put
+
+    def waiting(self, participants: Any) -> bool:
+        """Is there anything in the feeds of these that they have not taken yet?"""
+        return any(not sub.queue.empty() for one in participants for sub in self._subs.get(one, []) if not sub.close_reason)
 
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:

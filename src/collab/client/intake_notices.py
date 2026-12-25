@@ -162,12 +162,12 @@ def _voice(profile: Any, requester: Any, intake_id: str) -> tuple[Any, str]:
 def _unsent(profile: Any, op_id: Any) -> bool:
     """May this operation still be on its way to the hub, as this machine's outbox has it?"""
     import sqlite3
-    from .operations import Outbox
+    from .operations import FINISHED, Outbox
     try:
         row = Outbox(profile.dir).get(str(op_id or ""))
     except (OSError, sqlite3.Error):
         return True                         # busy: asked again at the next pass
-    return row is not None and row["state"] not in ("recorded", "refused", "expired", "withdrawn")
+    return row is not None and row["state"] not in FINISHED
 
 
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,

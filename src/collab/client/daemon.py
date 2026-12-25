@@ -1647,6 +1647,33 @@ class Daemon:
                 logger.info("a question of the hub's was not answered (%s)", type(exc).__name__)
         tasks.add(asyncio.create_task(answer()))
 
+    #: What one host may say as it lets go, in pieces of 200 ids; more than that is not read.
+    FORMER_HOST_SAYS, FORMER_HOST_BYTES = 16, 32 * 1024
+    #: And read once more after this long. NOT SEEN HAPPENING, BUT POSSIBLE: the command's answer and this event come by two
+    #: connections, and an entry whose «recorded» comes second is still «queued» when it is looked for – then nothing changes,
+    #: and it says «recorded» for good. A test puts the two in that order.
+    FORMER_HOST_AGAIN = 5.0
+    _former_host_said: Any = None
+
+    def _hear_a_former_host(self, data: str) -> None:
+        """This hub says that it had lost the session, and which of this participant's requests it took since. It ends in a
+        moment, and what it said is acted on here, in the outbox, without it (`client/former_host.py`)."""
+        tasks = self._former_host_said = {task for task in (self._former_host_said or ()) if not task.done()}
+        if len(tasks) >= self.FORMER_HOST_SAYS or len(data) > self.FORMER_HOST_BYTES:
+            return
+
+        async def hear() -> None:
+            from . import former_host                         # here: few listeners ever hear one
+            for wait in (0.0, self.FORMER_HOST_AGAIN):
+                await asyncio.sleep(wait)
+                try:
+                    if changed := await asyncio.to_thread(former_host.heard, self.profile, data):
+                        logger.warning("%d request(s) were recorded by a host that had lost the session by then: %s", len(changed),
+                                       ", ".join(changed[:5]))
+                except Exception as exc:                      # noqa: BLE001 – the outbox stays as it is
+                    logger.warning("what a former host said was not taken in (%s)", type(exc).__name__)
+        tasks.add(asyncio.create_task(hear()))
+
     def _forward_operations(self) -> None:
         """Catch up on this participant's own requests from the persisted cursor.
 
@@ -5643,6 +5670,9 @@ class Daemon:
                     continue
                 if event.event == "ask":
                     self._answer_the_hub(event.data)
+                    continue
+                if event.event == "former-host":
+                    self._hear_a_former_host(event.data)
                     continue
                 if event.event != "collab":
                     continue
