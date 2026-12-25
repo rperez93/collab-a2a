@@ -853,8 +853,9 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
 
 NOT_MEASURED = {
     "eight agents for eight hours":
-        "no test may run for hours; benchmarks/growth.py does, by hand; the hour's worth of work above finds a leak per frame, refresh or "
-        "poll, and not one that needs time, a terminal or agents to show",
+        "no test may run for hours; benchmarks/growth.py does, and did in the night to 2026-12-25 (docs/performance.md): "
+        "the dashboard met its three bounds, memory by little (43.5 MiB of 45), and each of eight listeners, before their memory was "
+        "mended, passed 60 MB after about an hour; the mended one is measured for under two hours, and not shown to keep the 60 MB",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
 }
 
