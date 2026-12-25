@@ -1,0 +1,515 @@
+"""The ordered record of a store's writes (`server/ordered.py`, H6.5): each commit is settled by a majority of three
+machines before it is one, and the three files are then the same.
+
+A `Store` for each machine, on real files. IN ONE PROCESS here, each with its own threads; in three that are killed in
+test_three_stores_keep_one_history.py. No hub stands in front of any of it, and what a hub would answer is not tested:
+section 13 of the design says what has to be met first. Nothing in collab gives a store such a record."""
+from __future__ import annotations
+
+import contextlib
+import json
+import shutil
+import sqlite3
+import threading
+import time
+
+import pytest
+
+from collab.protocol import Envelope
+from collab.server import authority, ordered
+from collab.server.ordered import NotKnown, Paused, Record, TooLarge
+from collab.server.quorum import Refused, Voter
+from collab.server.store import Store
+
+WHO = ("a", "b", "c")
+
+
+def rows(path):
+    """Everything in the file, types and rowids too."""
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        out = {}
+        for name, (columns, key) in ordered.shape(db).items():
+            what = ", ".join([*([] if key else ["rowid"]), *(f"typeof({ordered._q(c)}), hex(CAST({ordered._q(c)} AS BLOB))" for c in columns)])
+            out[name] = sorted(db.execute(f"SELECT {what} FROM {ordered._q(name)}").fetchall())
+        out["applied"] = db.execute("SELECT n FROM record_applied").fetchall()
+        out["held"] = db.execute("SELECT state, reason FROM authority").fetchall()
+        return out
+
+
+class Three:
+    """Three machines in this process, and the lines between them."""
+
+    def __init__(self, folder, wait=1.0, voter=Voter):
+        self.folder, self.wait, self.voter = folder, wait, voter
+        self.cut: set[str] = set()                      # machines that nobody reaches
+        first = Store(folder / "first.db")
+        first.add_participant("alice", "h" * 40, is_host=True, meta={})
+        self.ann = first.add_participant("ann", "a" * 40, meta={}).id
+        first.add_room("general", "alice")
+        first.close()
+        ordered.for_voters(folder / "first.db")
+        self.records, self.stores = {}, {}
+        for me in WHO:
+            shutil.copy(folder / "first.db", self.file(me))
+            Voter.enrol(folder / f"{me}-votes.db", me, WHO).close()
+        for me in WHO:
+            self.start(me)
+
+    def file(self, me):
+        return self.folder / f"{me}.db"
+
+    def start(self, me):
+        def send(machine, message):
+            if me in self.cut or machine in self.cut or machine not in self.records:
+                return None
+            answer = self.records[machine].receive(json.loads(json.dumps(message)))
+            return None if me in self.cut or machine in self.cut else json.loads(json.dumps(answer))
+        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter)
+        self.stores[me] = Store(self.file(me), record=self.records[me])
+
+    def lead(self, me):
+        for _ in range(20):
+            if self.records[me].stand() and self.records[me].ready(5):
+                return self.stores[me]
+            time.sleep(0.05)
+        raise AssertionError(f"{me} does not lead: {self.records[me].why}")
+
+    def level(self, *who):
+        """Wait until these machines' files have all that is settled."""
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            if len({self.records[m].applied for m in who or WHO}) == 1 and not any(self.records[m]._waiting for m in who or WHO):
+                break
+            time.sleep(0.02)
+        said = [rows(self.file(m)) for m in who or WHO]
+        return all(one == said[0] for one in said), said[0]
+
+    def close(self):
+        for me in WHO:
+            self.records[me].close()
+            with contextlib.suppress(sqlite3.Error):
+                self.stores[me].close()
+
+
+@pytest.fixture()
+def three(tmp_path):
+    made = []
+
+    def make(**more):
+        made.append(Three(tmp_path, **more))
+        return made[-1]
+    yield make
+    for one in made:
+        one.close()
+
+
+def say(store, text, sender="ann", sender_id="p_ann"):
+    return store.append(Envelope(kind="chat", sender=sender, sender_id=sender_id, room="general", text=text)).seq
+
+
+# --- the same three files ------------------------------------------------------------------------
+
+def test_what_one_store_writes_is_in_all_three_files(three):
+    """By the store's own methods, those that replace a row, ignore one, count one up and take one away among them."""
+    t = three()
+    a = t.lead("a")
+    say(a, "one")
+    a.upsert_task("T_1", title="with a NUL: ab\0cd, and ñ, \U0001f600, '' and \"", state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="ann")
+    a.upsert_task("T_1", title="again", state="TASK_STATE_WORKING", owner="ann", room="general", created_by="ann", detail="NUL \0 here")
+    a.set_policy("shared")
+    a.add_room("side", "ann", private=True, creator_id=t.ann)
+    a.add_room_member("side", t.ann, added_by="alice")
+    a.remove_room_member("side", t.ann)
+    a.put_capabilities(t.ann, {"clis": ["x"]})
+    a.put_capabilities(t.ann, {"clis": ["y"]})
+    a.rename(t.ann, "anna")
+    a.replace_invite("i" * 40, ttl_seconds=60, max_uses=3)
+    a.consume_invite("i" * 40)
+    same, held = t.level()
+    assert same and held["applied"][0][0] >= 8 and held["held"] == [("standby", "voters")]
+    assert t.stores["b"].private_rooms().keys() == {"side"} and t.stores["b"].participant_by_id(t.ann).name == "anna"
+
+
+def test_every_kind_of_value_comes_back_as_it_was(tmp_path):
+    """A text with a NUL was cut there by SQLite's own `quote()`: one machine had the whole of it and two its beginning.
+    Not -0.0, which comes back as 0.0."""
+    values = [None, 0, -1, 2**63 - 1, -2**63, 0.1, 1e-320, 1.7976931348623157e308, float("inf"), 1735083485.8261743, "", "x", "ab\0cd", "\0",
+              "it's «so» \U0001f600\n", b"", b"\x00\xff'", "1", "9.0", "NULL"]
+    here, there = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
+    for db in (here, there):
+        db.execute("CREATE TABLE t (a, b)")
+        db.execute("CREATE TABLE k (a, b, c, PRIMARY KEY (a, b)) WITHOUT ROWID")
+        db.commit()
+    tables = ordered.watch(here)
+    here.executemany("INSERT INTO t VALUES (?, ?)", [(v, i) for i, v in enumerate(values)])
+    here.executemany("INSERT INTO k VALUES (?, ?, ?)", [("key\0" + str(i), i, v) for i, v in enumerate(values)])
+    here.execute("UPDATE k SET a = a || '!', c = NULL WHERE b < 3")
+    here.execute("DELETE FROM t WHERE b = 1")
+    here.execute("UPDATE t SET rowid = 900 WHERE b = 2")
+    taken = json.loads(json.dumps(ordered.take(here)))
+    ordered.put(there, tables, taken)
+    for tab in ("t", "k"):
+        ask = f"SELECT typeof(a), hex(CAST(a AS BLOB)), a, b{', typeof(c), c' if tab == 'k' else ', rowid'} FROM {tab} ORDER BY b"
+        assert repr(here.execute(ask).fetchall()) == repr(there.execute(ask).fetchall())
+    assert ordered.take(here) == [], "taken once"
+
+
+@pytest.mark.parametrize("rows, code", [
+    ([["I", "nosuch", None, ["i1"], ["n"]]], "other_schema"), ([["I", "t", None, ["i1"], ["n"]]], "bad_entry"),
+    ([["I", "t", None, ["i1"], ["n", "x1); DROP TABLE t; --"]]], "bad_entry"), ([["I", "t", None, ["t31"], ["n", "tZZ"]]], "bad_entry"),
+    ([["D", "t", None, None, None]], "bad_entry"), ([["X", "t", ["i1"], None, None]], "bad_entry"), ("DROP TABLE t", "bad_entry"), ([[1]], "bad_entry"),
+    ([["I", "t", None, ["i1"], ["n", "t" + "ff"]]], "bad_entry"), ([["I", ["t"], None, ["i1"], ["n", "n"]]], "bad_entry")])
+def test_an_entry_that_is_none_is_refused_and_nothing_of_it_is_run(rows, code):
+    """It comes from another machine. A name is one of this file's own or none, and a value is bound and never read as SQL."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (a, b)")
+    with pytest.raises(Refused) as no:
+        ordered.put(db, ordered.shape(db), rows)
+    assert no.value.code == code
+    assert db.execute("SELECT count(*) FROM t").fetchone() == (0,)
+
+
+# --- a majority, and none ------------------------------------------------------------------------------
+
+def test_a_write_is_one_only_when_a_second_machine_has_it(three):
+    """The answer follows the commit, so what is asked is this: at the moment `append` returns, the entry is on two disks."""
+    t = three()
+    a = t.lead("a")
+    t.cut.add("c")
+    n = say(a, "with one of two")
+    held = [m for m in ("a", "b") if t.records[m]._ask(lambda m=m: t.records[m].voter.last()[1]) == t.records["a"].applied]
+    assert n and held == ["a", "b"]
+    t.cut.clear()
+    assert t.level()[0]
+
+
+def test_without_a_majority_nothing_is_stored_and_a_pause_is_said_at_once(three):
+    t = three(wait=0.5)
+    a = t.lead("a")
+    say(a, "before")
+    before = a.max_seq()
+    t.cut |= {"b", "c"}
+    with pytest.raises(NotKnown):
+        say(a, "nobody else has this")
+    assert a.max_seq() == before, "what is not settled is seen by nobody, this machine's own readers included"
+    began = time.monotonic()
+    for _ in range(5):
+        with pytest.raises(NotKnown):
+            say(a, "refused")
+    assert time.monotonic() - began < 0.4, "one wait for one loss"
+    with pytest.raises(Paused):
+        say(t.stores["b"], "b does not lead")
+    # AND ENDS BY ITSELF: the entry was on this machine's record all the time.
+    t.cut.clear()
+    assert t.records["a"].ready(10)
+    assert a.max_seq() == before + 1 and [e.text for e in a.history(limit=5)][-1] == "nobody else has this"
+    say(a, "after")
+    assert t.level()[0]
+
+
+def test_a_private_room_that_comes_in_late_is_private_at_once(three):
+    """Who may read a room is kept between reads. The room was made, not settled, and rolled back; a read in the pause kept
+    «no such private room»; it came in by the record, and everybody could read it until the next room was made."""
+    t = three(wait=0.3)
+    a = t.lead("a")
+    t.cut |= {"b", "c"}
+    with pytest.raises(NotKnown):
+        a.add_room("secret", "ann", private=True, creator_id=t.ann)
+    assert a.may_read_room("secret", "p_somebody"), "there is no such room yet"
+    t.cut.clear()
+    assert t.records["a"].ready(10)
+    assert not a.may_read_room("secret", "p_somebody")
+    assert t.level()[0] and not t.stores["c"].may_read_room("secret", "p_somebody")
+
+
+def test_a_leader_that_was_replaced_does_not_take_the_next_ones_entry_for_its_own(three):
+    """Both are number n, and only the term tells them apart. By the number alone it answered «stored» for a write that no
+    machine has, and its file had a history of its own."""
+    t = three(wait=30.0)
+    a = t.lead("a")
+    say(a, "both have this")
+    assert t.level()[0]
+    t.cut.add("a")
+    said = []
+
+    def write():
+        try:
+            said.append(say(a, "a's own"))
+        except (NotKnown, Paused) as exc:
+            said.append(type(exc))
+    writer = threading.Thread(target=write)
+    writer.start()
+    until = time.monotonic() + 5
+    while t.records["a"]._waiting is None and time.monotonic() < until:
+        time.sleep(0.01)
+    b = t.lead("b")
+    say(b, "b's first")
+    say(b, "b's second")
+    t.cut.clear()
+    say(b, "b's third")
+    writer.join(10)
+    assert said == [NotKnown], said
+    same, _ = t.level()
+    assert same and "a's own" not in [e.text for e in t.stores["a"].history(limit=20)]
+    with pytest.raises(Paused):
+        say(a, "it leads no more")
+
+
+def test_a_settled_write_that_this_file_has_no_room_for_is_not_stepped_over(three, monkeypatch):
+    """The voter's file took it and the session's could not: a full disk. Its caller rolled back and went on, and the next
+    write was made on a file without it, and the number stepped over it."""
+    t = three()
+    a = t.lead("a")
+    real, full = ordered._close, [True]
+
+    def close(db, n):
+        if full[0] and threading.current_thread() is threading.main_thread():
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(db, n)
+    monkeypatch.setattr(ordered, "_close", close)
+    with pytest.raises(NotKnown):
+        say(a, "settled, and not here")
+    full[0] = False
+    assert t.records["a"].ready(10)
+    say(a, "the next")
+    assert [e.text for e in a.history(limit=2)] == ["settled, and not here", "the next"]
+    assert t.level()[0]
+
+
+def test_what_is_settled_and_not_in_the_file_comes_in_at_the_next_start(three, tmp_path):
+    """A death between the voter's file and the session's."""
+    t = three()
+    a = t.lead("a")
+    old = tmp_path / "a-before.db"
+    with contextlib.closing(sqlite3.connect(t.file("a"))) as db, contextlib.closing(sqlite3.connect(old)) as copy:
+        db.backup(copy)
+    for n in range(4):
+        say(a, f"m{n}")
+    assert t.level()[0]
+    t.records["a"].close()
+    a.close()
+    for f in tmp_path.glob("a.db*"):
+        f.unlink()
+    shutil.copy(old, t.file("a"))
+    time.sleep(0.2)
+    t.start("a")
+    until = time.monotonic() + 10
+    while t.records["a"].applied < t.records["b"].applied and time.monotonic() < until:
+        time.sleep(0.02)
+    assert t.level()[0]
+
+
+# --- the file, and whoever else comes to it -----------------------------------------------------------------
+
+def test_at_rest_every_other_writer_is_refused_and_no_reader_sees_it_open(three):
+    """`collab url --rotate` opens a store of its own beside a running hub, and so does an older collab."""
+    t = three()
+    a = t.lead("a")
+    with contextlib.closing(Store(t.file("a"))) as other:
+        assert ordered.is_voters(other.authority())
+        with pytest.raises(sqlite3.IntegrityError, match="not_authority"):
+            say(other, "around it")
+    with contextlib.closing(sqlite3.connect(t.file("a"))) as db:
+        seen, done = set(), threading.Event()
+
+        def look():
+            with contextlib.closing(sqlite3.connect(t.file("a"))) as reader:
+                while not done.is_set():
+                    seen.add(authority.read(reader)["state"])
+        watcher = threading.Thread(target=look)
+        watcher.start()
+        for n in range(20):
+            say(a, str(n))
+        done.set()
+        watcher.join(5)
+        assert seen == {"standby"} and db.execute("SELECT count(*) FROM events").fetchone()[0] == a.max_seq()
+
+
+def test_a_copy_of_a_session_is_not_a_voters_file(tmp_path):
+    """Both say `standby`. One function tells them apart, by the reason."""
+    store = Store(tmp_path / "s.db")
+    store._db.execute("UPDATE authority SET state='standby', reason=''")
+    store._db.commit()
+    assert not ordered.is_voters(store.authority())
+    store.close()
+    with pytest.raises(Refused) as no:
+        ordered.for_voters(tmp_path / "s.db")
+    assert no.value.code == "not_active"
+
+
+def test_a_commit_around_the_record_closes_it(three):
+    """`with db:` commits in C and not through `commit()`. Such a write is lost to nobody and comes one entry late, after it
+    was visible here: so the next statement ends the record, loudly."""
+    t = three()
+    a = t.lead("a")
+    a._db.execute("BEGIN IMMEDIATE")
+    a._db.execute("INSERT INTO rooms (name, created_at, created_by) VALUES ('x', 0, 'y')")
+    sqlite3.Connection.commit(a._db)
+    with pytest.raises(Refused) as no:
+        a.max_seq()
+    assert no.value.code == "around_the_record"
+
+
+def test_with_db_is_an_entry_like_any_other(three):
+    t = three()
+    a = t.lead("a")
+    with a._lock, a._db:
+        a._db.execute("INSERT INTO rooms (name, created_at, created_by) VALUES ('x', 0.5, 'y')")
+    with pytest.raises(ZeroDivisionError), a._lock, a._db:
+        a._db.execute("INSERT INTO rooms (name, created_at, created_by) VALUES ('z', 0.5, 'y')")
+        1 / 0
+    same, held = t.level()
+    assert same and len(held["rooms"]) == 2
+
+
+def test_a_transaction_that_changed_nothing_is_no_entry_and_leaves_the_file_shut(three):
+    t = three()
+    a = t.lead("a")
+    n = t.records["a"].applied
+    with a._lock:
+        a._db.execute("BEGIN IMMEDIATE")
+        a._db.execute("DELETE FROM rooms WHERE name = 'nosuch'")
+        a._db.commit()
+    assert t.records["a"].applied == n and ordered.is_voters(a.authority())
+    say(a, "and it goes on")
+
+
+@pytest.mark.parametrize("sql", ["CREATE TABLE x (a)", "ALTER TABLE rooms ADD COLUMN x", "DROP TABLE rooms", "COMMIT", "UPDATE authority SET state='active'"])
+def test_what_an_entry_cannot_carry_is_refused(three, sql):
+    t = three()
+    a = t.lead("a")
+    with pytest.raises(Refused) as no:
+        a._db.execute(sql)
+    assert no.value.code == "not_in_a_record"
+    with pytest.raises(Refused):
+        a._db.executescript(sql)
+
+
+def test_a_write_that_is_too_large_is_refused_before_anything_is_written(three, monkeypatch):
+    t = three()
+    a = t.lead("a")
+    monkeypatch.setattr(ordered, "MOST", 4096)
+    n, before = t.records["a"].applied, a.max_seq()
+    with pytest.raises(TooLarge):
+        say(a, "x" * 7000)
+    assert a.max_seq() == before and t.records["a"]._ask(lambda: t.records["a"].voter.last()[1]) == n
+    say(a, "a small one")
+
+
+def test_a_file_of_other_tables_is_not_written_by_the_record(three, tmp_path):
+    """A new version changes the tables when it opens the file. Entries made before could then never come in."""
+    t = three()
+    t.lead("a")
+    t.records["c"].close()
+    t.stores["c"].close()
+    time.sleep(0.2)
+    with contextlib.closing(sqlite3.connect(t.file("c"))) as db:
+        db.execute("ALTER TABLE rooms ADD COLUMN of_a_later_version TEXT")
+        db.commit()
+    with pytest.raises(Refused) as no:
+        t.start("c")
+    assert no.value.code == "other_schema"
+
+
+# --- a session without voters ------------------------------------------------------------------------------------
+
+def test_a_store_without_a_record_is_as_it_was(tmp_path):
+    """The connection is SQLite's own, with nothing in it; the file has no table of this. The comparison with the version
+    before, statement by statement, is in benchmarks/ordered_record.py."""
+    store = Store(tmp_path / "s.db")
+    say(store, "x")
+    assert type(store._db) is sqlite3.Connection
+    assert store._db.execute("SELECT count(*) FROM temp.sqlite_master").fetchone()[0] == 0
+    names = {r[0] for r in store._db.execute("SELECT name FROM sqlite_master")}
+    assert "record_applied" not in names and store.authority()["state"] == "active"
+    store.close()
+
+
+def test_the_store_lock_and_the_voters_thread_never_wait_for_each_other(three):
+    """Four writers and four readers on the leader, a line that is cut and mended: all of them end. The voter's thread takes
+    no lock of the store's, which a committer holds while it waits for that thread."""
+    t = three(wait=0.3)
+    a = t.lead("a")
+    done, told = threading.Event(), []
+
+    def writes(k):
+        for n in range(15):
+            try:
+                told.append(say(a, f"{k}-{n}"))
+            except (NotKnown, Paused):
+                time.sleep(0.02)
+
+    def reads():
+        while not done.is_set():
+            a.max_seq(), a.private_rooms(), a.tasks()
+    readers = [threading.Thread(target=reads, daemon=True) for _ in range(4)]
+    writers = [threading.Thread(target=writes, args=(k,), daemon=True) for k in range(4)]
+    for one in readers + writers:
+        one.start()
+    for _ in range(3):
+        time.sleep(0.2)
+        t.cut |= {"b", "c"}
+        time.sleep(0.5)
+        t.cut.clear()
+    for one in writers:
+        one.join(60)
+    done.set()
+    for one in readers:
+        one.join(10)
+    assert not any(one.is_alive() for one in readers + writers)
+    assert t.records["a"].ready(10) and t.level()[0]
+    assert set(told) <= {e.seq for e in a.history(limit=200)} and len(told) == len(set(told)) > 10
+
+
+# --- the tests above, with one rule taken out ------------------------------------------------------------------------
+
+def _by_its_number_alone(monkeypatch):
+    """The committer waits until so many entries are settled, and asks nothing else."""
+    real = Record._look
+
+    def look(self):
+        mine = self._waiting
+        if mine is None or mine.known.is_set():
+            return real(self)
+        if self.voter.settled >= mine.n:
+            mine.settled = True
+            mine.known.set()
+        self._waiting = None
+        real(self)
+        self._waiting = mine
+    monkeypatch.setattr(Record, "_look", look)
+
+
+def _gone_on_after_a_failed_commit(monkeypatch):
+    monkeypatch.setattr(Record, "owed", lambda self, n: self.done(n))
+
+
+def _by_quote(monkeypatch):
+    real = ordered._carried
+    monkeypatch.setattr(ordered, "_carried", lambda v: f"CASE typeof({v}) WHEN 'text' THEN 't' || hex(CAST(substr({v}, 1, length({v})) AS BLOB)) ELSE {real(v)} END")
+
+
+def _caches_kept(monkeypatch):
+    monkeypatch.setattr(Store, "forget_what_was_read", lambda self: None)
+
+
+@pytest.mark.parametrize("without, scenario", [
+    (_by_its_number_alone, test_a_leader_that_was_replaced_does_not_take_the_next_ones_entry_for_its_own),
+    (_caches_kept, test_a_private_room_that_comes_in_late_is_private_at_once)], ids=["the term", "the caches"])
+def test_with_a_rule_taken_out_the_test_of_it_fails(three, monkeypatch, without, scenario):
+    """Or it shows nothing. These rules were not in the design as it was first written."""
+    without(monkeypatch)
+    with pytest.raises(AssertionError):
+        scenario(three)
+
+
+def test_without_the_type_and_the_bytes_a_text_is_cut(tmp_path, monkeypatch):
+    _by_quote(monkeypatch)
+    with pytest.raises(AssertionError):
+        test_every_kind_of_value_comes_back_as_it_was(tmp_path)
+
+
+def test_gone_on_after_a_failed_commit_the_files_differ(three, monkeypatch):
+    _gone_on_after_a_failed_commit(monkeypatch)
+    with pytest.raises((AssertionError, Refused, NotKnown)):
+        test_a_settled_write_that_this_file_has_no_room_for_is_not_stepped_over(three, monkeypatch)

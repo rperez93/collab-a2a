@@ -33,8 +33,8 @@ leader. Its writer can only be told that it is not known (`NOT_KNOWN`).
 
 WHAT IS MISSING, and why this holds no session:
 
-* The hub's writes do not pass through a record like this one. That is a change of its own, after a design that
-  somebody else has read.
+* The hub's writes do not pass through a record like this one. A `Store` can be given one (`server/ordered.py`), and
+  nothing gives it: what a hub in front of it has to meet first is written down and not built.
 * STANDING ENDS A HEALTHY LEADER'S TERM. One that cannot win – a standby that is behind, a machine that was taken out –
   still raises the term, and the leader gives way: whoever keeps standing pauses the session for good. Raft asks
   first, without raising the term, whether it could win and whether the others hear a leader. TO BE BUILT before any

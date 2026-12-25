@@ -525,7 +525,11 @@ def test_nothing_in_collab_reaches_it_and_nothing_switches_it_on():
     assert no.value.code == "quorum_unproven"
     names = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if re.search(
         r"^\s*(from|import)\s[^\n]*\bquorum\b|import_module\([^\n]*quorum|no_quorum|COLLAB_\w*(QUORUM|PROMOT)", p.read_text(encoding="utf-8"), re.M)}
-    assert names == {"server/quorum.py"}, names
+    assert names == {"server/quorum.py", "server/ordered.py"}, names
+    # THE RECORD BESIDE IT is reached by nothing either: a store is given one by its caller, and nobody gives it.
+    reach = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if re.search(
+        r"^\s*(from|import)\s[^\n]*\bordered\b|import_module\([^\n]*ordered|\bStore\([^\n]*record", p.read_text(encoding="utf-8"), re.M)}
+    assert reach == set(), reach
     from collab.server.permissions import MATRIX
     assert not re.search(r"quorum|promot", (SRC / "runtime_settings.py").read_text(encoding="utf-8"), re.I)
     assert MATRIX["standby.promote"] == ("deferred", "deferred")

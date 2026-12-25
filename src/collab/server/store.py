@@ -511,7 +511,9 @@ class Store:
     #: Set where the session is another host's and this file could not be marked so (`host_role.let_go`).
     gave_up = False
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, record: Any = None) -> None:
+        """`record`: an `ordered.Record`, whose machines then have each write before it is one. Nothing in collab gives it
+        (H6.5); without it the connection is SQLite's own, as ever."""
         self.path = str(path)
         if self.path != ":memory:":
             private_folder(Path(self.path).parent)
@@ -527,7 +529,7 @@ class Store:
         # (`PRAGMA data_version`, which SQLite moves for exactly that).
         self._task_rev = 0
         self._task_rows: dict[tuple, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db = sqlite3.connect(self.path, check_same_thread=False) if record is None else record.connect(self.path)
         self._db.row_factory = sqlite3.Row
         with self._lock:
             # Goals (S2.3) keep their schema beside the code that writes them;
@@ -613,6 +615,17 @@ class Store:
             #: lock (`GET /identity`). Set here and in `move_authority`, the
             #: only place it moves.
             self.term = authority.read(self._db)["term"]
+        if record is not None:
+            record.attach(self)
+
+    def forget_what_was_read(self) -> None:
+        """Drop what is kept from one read to the next, under the lock: rows came into this file by this connection and by no
+        method of this class. `PRAGMA data_version` does not move for one's own commits, and the counters below move where a
+        method writes: a private room that came in that way was readable by everybody until the next one was made."""
+        self._task_rev += 1
+        self._task_rows.clear()
+        self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+        self._rooms_cache = None
 
     def _migrate_and_backfill(self) -> None:
         self._migrate()
