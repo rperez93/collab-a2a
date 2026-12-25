@@ -527,8 +527,24 @@ def test_nothing_in_collab_reaches_it_and_nothing_switches_it_on():
         r"^\s*(from|import)\s[^\n]*\bquorum\b|import_module\([^\n]*quorum|no_quorum|COLLAB_\w*(QUORUM|PROMOT)", p.read_text(encoding="utf-8"), re.M)}
     assert names == {"server/quorum.py", "server/ordered.py"}, names
     # THE RECORD BESIDE IT is reached by nothing either: a store is given one by its caller, and nobody gives it.
-    reach = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if re.search(
-        r"^\s*(from|import)\s[^\n]*\bordered\b|import_module\([^\n]*ordered|\bStore\([^\n]*record", p.read_text(encoding="utf-8"), re.M)}
+    # Read as Python and not line by line: an import over several lines is in use here, and so is a call.
+    import ast
+
+    def reaches(tree):
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and "ordered" in {
+                    part for name in [getattr(node, "module", None) or "", *(a.name for a in node.names)] for part in name.split(".")}:
+                return True
+            if isinstance(node, ast.Call):
+                called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if called == "import_module" and any("ordered" in str(getattr(a, "value", "")) for a in node.args):
+                    return True
+                if called == "Store" and (len(node.args) > 1 or any(k.arg in ("record", None) for k in node.keywords)):
+                    return True
+        return False
+    for walked_past in ("from . import (\n    a,\n    ordered,\n)", "Store(\n    p,\n    record=r)", "module.Store(p, r)", "import collab.server.ordered as o"):
+        assert reaches(ast.parse(walked_past)), walked_past
+    reach = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if reaches(ast.parse(p.read_text(encoding="utf-8")))}
     assert reach == set(), reach
     from collab.server.permissions import MATRIX
     assert not re.search(r"quorum|promot", (SRC / "runtime_settings.py").read_text(encoding="utf-8"), re.I)

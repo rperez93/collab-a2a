@@ -164,7 +164,8 @@ def told(folder, me):
 
 def everything(path):
     with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
-        out = {"applied": db.execute("SELECT n FROM record_applied").fetchone()}
+        out = {"applied": db.execute("SELECT n FROM record_applied").fetchone(),
+               "sequence": sorted(db.execute("SELECT name, seq FROM sqlite_sequence").fetchall())}
         for name, (columns, key) in ordered.shape(db).items():
             what = ", ".join([*([] if key else ["rowid"]), *(f"typeof({ordered._q(c)}), hex(CAST({ordered._q(c)} AS BLOB))" for c in columns)])
             out[name] = sorted(db.execute(f"SELECT {what} FROM {ordered._q(name)}").fetchall())
@@ -203,7 +204,7 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
             if does == "says":
                 n += 1
                 asked.append((machines[who], machines[who].ask("say", f"m {n}"), f"m {n}"))
-                machines[who].wait(asked[-1][1], 5)
+                machines[who].wait(asked[-1][1], wait + 10)
             elif does == "stands":
                 assert machines[who].wait(machines[who].ask("stand"), 5).get("ok") is True
             else:
@@ -281,6 +282,7 @@ def test_one_history_nothing_acknowledged_lost_and_no_operation_twice(tmp_path):
     total = [0] * 5
     for seed in range(8):
         (tmp_path / str(seed)).mkdir()
+        print(f"\nseed {seed} begins", end="", flush=True)   # so that one that fails is known by its number
         said = schedule(tmp_path / str(seed), seed)
         print("\nseed %d: %d stored, %d not known, %d refused, %d killed, %d led" % (seed, *said), end="")
         total = [a + b for a, b in zip(total, said)]
@@ -296,5 +298,6 @@ def test_a_leader_that_takes_its_own_disk_for_enough_is_seen(tmp_path):
         schedule(tmp_path, 0, rule="alone", end=6.0, script=steps)
     # AND WITH THE RULE IN, the same steps break nothing.
     (tmp_path / "again").mkdir()
-    stored, not_known, *_ = schedule(tmp_path / "again", 0, script=steps)
+    # Six seconds for a majority: this asks for exact numbers, and one fsync behind another program's took 2.7.
+    stored, not_known, *_ = schedule(tmp_path / "again", 0, script=steps, wait=6.0)
     assert (stored, not_known) == (1, 1)
