@@ -30,6 +30,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [goal](#goal)
 - [pause](#pause)
 - [unpause](#unpause)
+- [again](#again)
 - [ask](#ask)
 - [who-can](#who-can)
 - [inquire](#inquire)
@@ -915,6 +916,19 @@ usage: collab unpause [-h] [--session SESSION] [reason]
 
 positional arguments:
   reason
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## again
+
+```text
+usage: collab again [-h] [--session SESSION] REQUEST
+
+positional arguments:
+  REQUEST            its id, op_…, as the notice names it
 
 options:
   -h, --help         show this help message and exit
