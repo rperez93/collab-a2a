@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25 (2.5.0, continued: what a listener frees goes back)
+* **Not yet in the bundle, later than the pin**: a listener tells glibc at its start from which size on a block has a mapping of its own, so that Python's table of interned names, freed every half hour or so, no longer stays with it (`daemon_main.give_large_blocks_back`). The hub, the station, the dashboard and the commands are as they were. The pin and verification stamps are unchanged.
+
 ## 2026-12-24 (2.5.0, continued: a restored host says what it alone holds)
 * **Not yet in the bundle, later than the pin**: a host started from a backup made before a handoff lists what it took and may alone hold when it hears of its successor (`server/held_here.py`, `docs/state-storage.md`), and `collab status` and the dashboard on that machine say so; whoever wrote is told nothing. No concept page describes it, and none is claimed as verified against it. The pin and verification stamps are unchanged.
 
