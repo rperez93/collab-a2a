@@ -1428,6 +1428,7 @@ def test_daemon_main_captures_its_logging_into_the_capped_file(tmp_path, monkeyp
 
     seen = []
     monkeypatch.setattr(daemon_main, "setup_logging", lambda: None)
+    monkeypatch.setattr(daemon_main, "give_large_blocks_back", lambda: True)     # it would stay so in this process
     monkeypatch.setattr(daemon_main, "capture_logging_into", seen.append)
     monkeypatch.setattr(daemon_main.logcap, "watch", lambda *p: None)
     monkeypatch.setattr(daemon_main.logcap, "flush", lambda *a: True)

@@ -28,23 +28,28 @@ def _glibc() -> bool:
 glibc_only = pytest.mark.skipif(not _glibc(), reason="the C library here is not glibc")
 
 #: Three blocks of the table's size, one after another. For each: did it lie in a mapping made for it, and is that place
-#: still mapped once it is freed?
+#: still mapped once it is freed? MADE FOR IT BY GLIBC'S OWN MARK on the block (`IS_MMAPPED`, the second bit of the size it
+#: keeps before it) and not in `[heap]`. Not by the mapping's size: the kernel joins it with a neighbour, and a block of 1,900
+#: KiB was seen in one line of 3,952.
 BLOCKS = """
 import ctypes, json
 libc = ctypes.CDLL(None)
 libc.malloc.restype, libc.malloc.argtypes, libc.free.argtypes = ctypes.c_void_p, [ctypes.c_size_t], [ctypes.c_void_p]
-def mapped(at):
+def lies(at):
     for line in open("/proc/self/maps"):
         low, high = (int(x, 16) for x in line.split()[0].split("-"))
         if low <= at < high:
-            return True
-    return False
+            return "heap" if "[heap]" in line else "elsewhere"
+    return ""
+def its_own(block):
+    size = ctypes.c_size_t.from_address(block - ctypes.sizeof(ctypes.c_size_t)).value
+    return bool(size & 2) and lies(block) == "elsewhere"
 said = []
 for _ in range(3):
     block = libc.malloc(1900 * 1024)
-    there = mapped(block)
+    own = its_own(block)
     libc.free(block)
-    said.append([there, mapped(block)])
+    said.append([own, bool(lies(block))])
 print(json.dumps(said))
 """
 
@@ -59,9 +64,10 @@ def _run(code: str) -> str:
 
 @glibc_only
 def test_without_it_the_second_block_stays():
-    """The fault itself. If a C library no longer does this, the call has nothing left to do."""
+    """The fault itself: the first has a mapping of its own and is gone; the next two lie in the heap and stay. If a C library
+    no longer does this, the call has nothing left to do."""
     first, *later = json.loads(_run(BLOCKS))
-    assert first == [True, False] and later == [[True, True]] * 2
+    assert first == [True, False] and later == [[False, True]] * 2
 
 
 @glibc_only
@@ -90,7 +96,7 @@ assert daemon_main.give_large_blocks_back() is True
 assert dict(os.environ) == before
 print(subprocess.run([sys.executable, "-c", %r], capture_output=True, text=True, check=True).stdout)
 """ % BLOCKS)
-    assert json.loads(said)[1] == [True, True]
+    assert json.loads(said)[1] == [False, True]
 
 
 @pytest.mark.parametrize("missing", ["gnu_get_libc_version", "mallopt"])

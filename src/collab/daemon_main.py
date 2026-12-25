@@ -19,21 +19,26 @@ _M_MMAP_THRESHOLD = -3                                       # glibc's malloc.h
 def give_large_blocks_back() -> bool:
     """Have what this process frees in one large piece go back to the system. True where the C library took the order.
 
-    A LISTENER GREW BY 1.7 TO 1.9 MiB AT A TIME, some twenty minutes apart, by the hour and not by the message. That is the size
-    of Python's table of interned names with 131,072 places. `pathlib` interns every part of every path, and a listener makes the same few
-    paths afresh on each beat: 32 new names a second (24 in 2.4.4), counted over three minutes in an idle one. Dead names
-    fill the table, and Python makes another of the same size and frees the old one.
+    A LISTENER GREW BY 1.7 TO 1.9 MiB AT A TIME, the first after an hour and then twenty minutes apart at the closest, by the
+    hour and not by the message. That is the size of Python's table of interned names with 131,072 places. `pathlib` interns
+    every part of every path, and a listener makes the same few paths afresh on each beat: 32 new names a second (24 in 2.4.4),
+    counted over three minutes in an idle one. Dead names fill the table about every twenty to twenty-five minutes, and Python
+    makes another of the same size and frees the old one.
 
     THE OLD ONE STAYED. glibc gives a large block a mapping of its own, which ends as the block is freed – but raises the size
-    that counts as large to that of any such block it sees freed. After the first, the next table comes out of the heap of
-    whichever thread was running, and what is freed in the middle of a heap is kept. SAYING THE SIZE AT ALL ends the raising
-    (mallopt(3)). 1 MiB is under the table and over nearly everything else a listener asks for.
+    that counts as large to that of any such block it sees freed. After the first, the next table can come out of the
+    ordinary heap, where what is freed in the middle is kept. SAYING THE SIZE AT ALL ends the raising (mallopt(3)). 1 MiB is
+    under this table and over nearly everything else a listener asks for. A table of half the size, 65,536 places, would not be
+    covered; a listener is past it with the 33,734 names that are alive after its imports.
 
-    MEASURED, in one session for 110 minutes with a note every half minute, a listener's own memory: two as they were went from
-    40.1 and 40.0 MiB to 46.5 and 42.6, in steps; two with this size set from outside, by MALLOC_MMAP_THRESHOLD_, from 40.9
-    and 40.8 to 41.9 and 41.7, with no step.
-    2.4.4 makes the names too and did not grow in 104 minutes; what else differs between the two is not known.
-    [THE LAST FIGURES OF THAT RUN, 175 MINUTES, GO HERE]
+    WHAT IT COSTS: the size at which glibc gives back the top of its heap stops rising as well, so a block under 1 MiB that is
+    taken and freed there costs more. One read of 900 KiB took 15 µs before and 158 after, measured once. No way was found by
+    which a listener does that often.
+
+    MEASURED for 174 minutes, two listeners of each kind, one run, with a note every half minute; a listener's own memory. As they
+    were: from 40.1 and 40.0 MiB at ten minutes to 48.2 and 46.3, in four steps each. With this size set from outside, by
+    MALLOC_MMAP_THRESHOLD_: from 40.9 and 40.8 to 41.9 and 41.7, with no step. 2.4.4 makes the names too and did not grow in
+    104 minutes; what else differs between the two is not known.
 
     BY A CALL AND NOT BY THE VARIABLE, which every program a listener starts would have inherited. For the listener alone: it is
     what runs for days. NOTHING HAPPENS where there is no glibc, and nothing is raised: a listener that cannot be told this is
@@ -50,7 +55,7 @@ def give_large_blocks_back() -> bool:
 
 
 def main() -> int:
-    # BEFORE ANYTHING ELSE: a thread's heap keeps what it was given until then.
+    # BEFORE ANYTHING LARGE IS FREED, so that no table is ever put in the heap.
     give_large_blocks_back()
     setup_logging()
     if len(sys.argv) < 2:
