@@ -126,7 +126,16 @@ def test_every_get_route_is_listed_here(client, session):
               # audience: `goal.set` is a session-audience kind by design (the
               # contract's Spec), so a goal given to one participant is read by
               # every participant that reads operations, as on the feed.
-              "/ext/collab/v1/goals/{goal_id}"}
+              "/ext/collab/v1/goals/{goal_id}",
+              # A member's bound target for remote requests, in that member's
+              # listener's own words and kept nowhere. The route reads who is
+              # here, who opened which machine and the session's policy, and no
+              # room, message, task or file: there is no canary to plant. Nor
+              # does a room decide who may ask. That is held, with every refusal
+              # the same, by test_every_no_is_the_same_no and
+              # test_whom_the_session_does_not_let_launch_is_not_told in
+              # test_a_sender_may_ask_which_targets_it_may_name.py.
+              "/ext/collab/v1/remote-targets"}
     assert present - swept - exempt == set()
 
 
