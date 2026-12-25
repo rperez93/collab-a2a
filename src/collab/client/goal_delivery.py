@@ -369,6 +369,12 @@ class Deliveries:
     def _no_offer(db: Any, goal_id: str) -> None:
         db.execute("UPDATE goals SET reason=? WHERE goal_id=? AND reason=?", (_CLAIMED, goal_id, OFFERED_HERE))
 
+    def offered(self, goal_id: str) -> bool:
+        """Did this daemon let it go for a claim, and has nobody had it since?"""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM goals WHERE goal_id=? AND state='cancelled' AND reason=? LIMIT 1",
+                              (goal_id, OFFERED_HERE)).fetchone() is not None
+
     def came_before(self, goal_id: str, revision: int) -> bool:
         """Is there an earlier revision of it here, whatever became of that one?"""
         with self._db() as db:
@@ -1829,7 +1835,8 @@ def to_offer(profile: Any, goal_id: str, revision: int) -> bool:
     """Is this goal, which cannot be typed here, to be let go for whoever claims it (4.6, «Unverified exact addressing»)?
 
     ONLY WHERE THERE IS AN AGENT AND NO WAY TO IT: a wake is armed that no goal can be typed through. Without one nobody may
-    be here at all, and what becomes of such a goal is `auto_start`'s and the wait's.
+    be here at all, and what becomes of such a goal is `auto_start`'s and the wait's. NOT A COMMAND OF THE PERSON'S OWN: where it
+    goes is not known here, and whatever is said to this agent, a reviewer's question too, goes through it.
 
     ONCE A GOAL, the first time it comes here. Given back to this agent by anybody, it is kept and reported `stopped`, as every
     such goal was: let go each time, no such agent could hold one, and one that had claimed it lost it under its hands as
@@ -1838,10 +1845,11 @@ def to_offer(profile: Any, goal_id: str, revision: int) -> bool:
     NOT WHERE A STREAM EVER WAS, or is what is armed: such an agent reads of the goal there (`listen_line`) and does it, and the
     stream may only be starting anew. NOR WHERE A THREAD WAS EVER BOUND: a launcher that an update is just writing is
     not known for ours for a second, and what cannot be undone is not done on that. Any fault is no."""
+    from .. import wake
     from . import auto_start, daemon_files, thread_binding
     try:
         command = thread_binding._wake_command(profile) or []
-        if (not never_typed_into(profile) or list(command[3:5]) == ["--to", "listen"] or daemon_files.watchers_dir(profile).exists()
+        if (not never_typed_into(profile) or not (wake.recipe_of(command) or thread_binding.ours(command)) or list(command[3:5]) == ["--to", "listen"] or daemon_files.watchers_dir(profile).exists()
                 or thread_binding.load(profile) is not None or auto_start.away(profile)):
             return False
         box = Deliveries(profile.dir)

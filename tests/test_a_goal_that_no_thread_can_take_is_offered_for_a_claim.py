@@ -22,10 +22,9 @@ from whole_daemon import World, until
 
 C = "/usr/bin/collab"
 LISTEN = [C, "wake", "deliver", "--to", "listen", "--target", wake.LISTEN_TARGET]
-#: Agents that are there, with no address that a goal can be typed to: a CLI that nobody measured, a pane that is not pinned, a
-#: command of the person's own.
+#: Agents that are there, with no address that a goal can be typed to: a CLI that nobody measured, a pane that is not pinned.
 NO_WAY = {"unmeasured": [C, "wake", "deliver", "--to", "claude", "--target", "abc"],
-          "not pinned": [C, "wake", "deliver", "--to", "tmux", "--target", "%1"], "their own": ["/usr/bin/true"]}
+          "not pinned": [C, "wake", "deliver", "--to", "tmux", "--target", "%1"]}
 
 
 @pytest.fixture
@@ -131,6 +130,13 @@ def test_only_where_an_agent_is_there_and_was_never_given_its_words(world, monke
         assert goal_delivery.to_offer(world.profile, "g_new", 1) is False
     _arm(world, LISTEN)
     assert goal_delivery.to_offer(world.profile, "g_new", 1) is False
+    # A COMMAND OF THE PERSON'S OWN goes where nobody here knows; a recipe of ours that begins a new run each time does not
+    # reach the open session. Asked only: nothing here runs either.
+    _arm(world, ["/usr/bin/true"])
+    assert goal_delivery.to_offer(world.profile, "g_new", 1) is False
+    for agent in ("agy", "gemini", "claude-exec"):
+        _arm(world, wake.recipe(agent).command(cwd="/tmp"))
+        assert goal_delivery.to_offer(world.profile, "g_new", 1) is True, agent
     # A PINNED PANE is typed into, and never asked about here: nothing of it is «unsupported».
     _arm(world, [C, "wake", "deliver", "--to", "tmux", "--target", "%1", "--expect-pid", "1", "--expect-command", "claude"])
     assert goal_delivery.to_offer(world.profile, "g_new", 1) is False
@@ -168,7 +174,7 @@ def test_a_claimed_goal_is_given_once_to_whoever_claimed_it_and_not_to_the_first
 
 def test_an_agent_that_claims_it_by_hand_keeps_it(world):
     """Given back to an agent that cannot be typed to, by itself: it was let go again each time."""
-    _arm(world, NO_WAY["their own"])
+    _arm(world, NO_WAY["not pinned"])
 
     def meanwhile(daemon):
         goal = world.goal("one")
@@ -234,7 +240,7 @@ def test_changed_while_the_offer_was_on_its_way_it_stays_and_is_reported(world, 
 
 def test_a_claimed_goal_stays_under_the_hands_that_work_on_it_when_its_words_change(world):
     """Its next revision was let go as the first had been, and the agent worked on for nobody."""
-    _arm(world, NO_WAY["their own"])
+    _arm(world, NO_WAY["not pinned"])
 
     def meanwhile(daemon):
         goal = world.goal("one")
@@ -274,7 +280,7 @@ def test_whoever_did_it_all_the_same_is_told_how_its_report_counts(world, capsys
     from collab import goal_cli
     if mode == "single":
         world.store.set_policy("single", orchestrator_id=world.people["hal"].id, set_by="test")
-    _arm(world, NO_WAY["their own"])
+    _arm(world, NO_WAY["not pinned"])
 
     def report(goal, as_json=False):
         code = goal_cli.run(SimpleNamespace(goal_action="complete", goal_id=goal, pr=[], commit=["a" * 40], json=as_json), world.profile)
@@ -295,6 +301,16 @@ def test_whoever_did_it_all_the_same_is_told_how_its_report_counts(world, capsys
     world.run(meanwhile)
 
 
+def test_a_goal_let_go_by_hand_is_reported_on_as_ever(world, capsys):
+    """Whoever released it knows that. A script that goes by the exit goes by what it always was."""
+    from types import SimpleNamespace
+    from collab import goal_cli
+    goal = world.goal("one")
+    world.op("cal", "goal.release", {"goal_id": goal, "revision": 1})
+    assert goal_cli.run(SimpleNamespace(goal_action="complete", goal_id=goal, pr=[], commit=["a" * 40], json=False), world.profile) == 0
+    assert "NOBODY HOLDS IT" not in capsys.readouterr().out
+
+
 def test_the_person_there_reads_how_their_agent_takes_it(world):
     from collab.client.panels import Context, needs_you
     ctx = Context(snapshot={}, events=[], me_id="p_c", me_name="cal", now=0.0, held_goals={"offered": [{"goal_id": "g_1", "revision": 1}]})
@@ -305,7 +321,7 @@ def test_the_person_there_reads_how_their_agent_takes_it(world):
 # -- what passes in a moment ----------------------------------------------------------------------------
 
 def test_a_stream_that_was_here_and_is_away_for_a_moment_keeps_the_goal(world):
-    _arm(world, NO_WAY["their own"])
+    _arm(world, NO_WAY["not pinned"])
     with daemon_files.watching(world.profile):
         pass
 
