@@ -215,6 +215,29 @@ def test_where_nothing_can_be_kept_it_starts_all_the_same_and_says_so_once(live_
 
 
 @linux
+@pytest.mark.parametrize("why", ["told not to", "a tree one may only read"])
+def test_after_a_pull_where_nothing_can_be_kept_it_says_so_too(live_server, package, tmp_path, why):
+    """EACH COMPILED FILE IS THERE, and one is of an older source. Only missing ones were counted, and it said nothing."""
+    subprocess.run([sys.executable, "-m", "compileall", "-q", str(package)], check=True, env=_env(package, tmp_path))
+    pulled = package / "collab" / "client" / "daemon.py"
+    pulled.write_text(pulled.read_text() + "\n# pulled\n")
+    folders = [package, *(p for p in package.rglob("*") if p.is_dir())]
+    if why != "told not to":
+        if os.geteuid() == 0:
+            pytest.skip("root may write everywhere")
+        [one.chmod(0o555) for one in folders]
+    try:
+        listener = Listener(live_server, package, tmp_path / "one", "bob", **({"PYTHONDONTWRITEBYTECODE": "1"} if why == "told not to" else {}))
+        try:
+            assert listener.lives() < IN_TIME
+            assert listener.says().count("1 file had to be compiled and could not be kept") == 1 and not listener.was_started_again()
+        finally:
+            assert listener.end() == "nobody"
+    finally:
+        [one.chmod(0o755) for one in folders]
+
+
+@linux
 def test_a_file_that_does_not_compile_is_passed_over(live_server, package, tmp_path):
     (package / "collab" / "aa_broken.py").write_text("def (:\n")
     listener = Listener(live_server, package, tmp_path / "one", "bob")
@@ -296,7 +319,7 @@ def test_told_not_to_write_it_does_not_even_where_somebody_else_has(package, tmp
 
 
 def test_with_everything_compiled_it_is_not_started_again(package, tmp_path, monkeypatch):
-    """Nor does the look cost anything to speak of: 0.9 ms for a listener's 303 files."""
+    """Nor does the look cost anything to speak of: 2.8 ms for a listener's 304 files."""
     monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("started again"))
     monkeypatch.setattr(first_start, "BEGAN", time.time() + 60)
     monkeypatch.setattr(first_start, "cost", "")
