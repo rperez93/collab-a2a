@@ -16,7 +16,7 @@ moment. With everything compiled, the look at the files: 2.8 ms.
 
 IT NEVER KEEPS A LISTENER FROM STARTING. Where nothing can be written – an install of somebody else's, a full disk,
 PYTHONDONTWRITEBYTECODE, which is obeyed – it goes on as it is and says so in its log (`cost`). What it only compiles ahead has a
-time limit. Once is all: the second time it goes on whatever it finds.
+time limit, and where that has passed it is not started again. Once is all: the second time it goes on whatever it finds.
 """
 from __future__ import annotations
 
@@ -30,7 +30,6 @@ BEGAN = time.time()
 
 #: Said to the program that comes after, and to nobody it starts.
 MARK = "COLLAB_LISTENER_STARTED_AGAIN"
-UNFINISHED = "unfinished"
 
 #: Seconds for compiling what is not needed yet. All of it took 0.7; whoever started a listener waits 20 for it to be live.
 LIMIT = 8.0
@@ -125,15 +124,19 @@ def again() -> None:
     second = os.environ.pop(MARK, "")
     try:
         kept, lost = _compiled()
-        if second == UNFINISHED:
-            cost = f"compiling the rest of the package was given up after {LIMIT:g} s: {HIGHER}"
         if lost:
-            cost = (f"{lost} file{'s' if lost > 1 else ''} had to be compiled and could not be kept (a folder that cannot be written, or a Python that was told "
-                    f"not to): {HIGHER}")
+            cost = (f"{lost} file{'s' if lost > 1 else ''} had to be compiled and could not be kept (a folder that cannot be written, or a "
+                    f"Python that was told not to): {HIGHER}")
         # TOLD NOT TO WRITE, it does not: `compileall` would, and a hub beside it can have written meanwhile.
         if not kept or second or sys.dont_write_bytecode or os.name != "posix":
             return
-        os.environ[MARK] = "1" if _the_rest() else UNFINISHED
+        if not _the_rest():
+            # NOT STARTED AGAIN THEN. This program has what it needs in memory, and the next one would read it all from the disk that has
+            # just not answered: with one that stayed silent it had not begun after 25 s, and without the restart it was through in
+            # 2.3, at a limit of 2. It costs this listener what the line says, and only here.
+            cost = f"compiling the rest of the package was given up after {LIMIT:g} s: {HIGHER}"
+            return
+        os.environ[MARK] = "1"
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
     except (Exception, _GivenUp):                            # noqa: BLE001 – it starts as it always did, whatever `_the_rest` lets out
         os.environ.pop(MARK, None)
