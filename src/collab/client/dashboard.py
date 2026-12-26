@@ -955,11 +955,11 @@ def start_for_goal(profile: Any, waits: dict[str, Any]) -> str:
     from .. import launch_cli
     from .. import orchestration_schema as schema
     from .auto_start import for_a_person
-    if [waits["goal_id"], waits.get("revision")] not in [[row.get("goal_id"), row.get("revision")] for row in for_a_person(profile)]:
+    if not any(all(row.get(k) == waits.get(k) for k in ("goal_id", "revision", "participant")) for row in for_a_person(profile)):
         return f"goal {waits['goal_id']} was changed or taken back since it was shown: look again"
     op = launch_cli._with_policy(profile, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": profile.session_id,
                                            "target": {"participant": waits["participant"]},
-                                           "body": {"reason": "human", "goal_id": waits["goal_id"]}})
+                                           "body": {"reason": "human", "goal_id": waits["goal_id"], "revision": waits["revision"]}})
     state, said = launch_cli.request(profile, op)
     lines = [said]
     if state in launch_cli.IN_FLIGHT:

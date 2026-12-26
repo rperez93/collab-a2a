@@ -192,7 +192,7 @@ agent cannot be ended, NEEDS YOU asks you to close its window; nothing is typed 
 
 *Where this is not exact.* The list of members is up to 20 seconds old when a start is decided, so a start can overlap a join: that agent is given
 nothing and is ended at the next look, within a quarter of a minute. While the list cannot be read (the hub does not answer, or your machine has slept)
-an agent that runs is not ended, not after its hour either, and is given nothing; and a goal that has waited five minutes by then is reported. A
+the listener gives the agent nothing. The usual idle and completion limits still apply. A goal that has waited five minutes by then is reported. A
 participant of your own that takes over 30 seconds to join is taken for a stranger for that time. And with `participant_refresh_interval` above 20 the
 list is too old most of the time: leave it lower where you use this.
 
@@ -203,10 +203,11 @@ agent included, can write them.
 **Whose goal starts it.** One that your own side both gave to that agent and last worded. This machine checks that, and the words, against its own
 records of what your participants sent, which go back one day. A goal that a model made of a request with nobody looking (`orchestration_refine`) is not
 yours by that. One without such a record starts nothing and waits under NEEDS YOU, where `s` gives it to the agent, that one goal and no other. In 2.5.0
-that key is offered only where every member of the session is yours.
+that key is offered only where every member of the session is yours. Check the revision beside the goal. If the goal changes
+before the station receives your request, it asks you to look again.
 
 **How to stop it.** `collab config orchestration_assign running` (or taking back either of the other words) stops new starts. An agent that is running then
-is not ended by that: it ends as below, or when you close its window.
+continues until it ends as below or you close its window. NEEDS YOU still counts messages held for its next wake.
 
 What happens then:
 

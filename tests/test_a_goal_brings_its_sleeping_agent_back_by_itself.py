@@ -157,4 +157,3 @@ def test_a_goal_starts_the_agent_that_had_gone_until_somebody_joins(alone):
 
 def came_session(home):
     return next(p.name for p in (home / "sessions").iterdir() if (p / "profile.json").exists())
-

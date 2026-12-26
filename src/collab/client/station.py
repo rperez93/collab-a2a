@@ -255,8 +255,15 @@ class Station:
             reconciled = self.reconcile()
             return {"terminal": terminal, "reconciled": reconciled, "terminal_note": why}
         if op == "stop":
-            reaped, orphaned = self.reap()
-            self._stopping.set()
+            # A worker opens its window outside _acting. Reaping its reservation now
+            # loses the slot and lets the window appear after a successful stop.
+            # Enrolment can outlast the IPC deadline, so let the caller retry.
+            with self._acting:
+                with self._state_lock:
+                    if self._inflight:
+                        raise StationRefused("a launch is still in progress, try stopping again when it finishes", "busy")
+                reaped, orphaned = reap_owned(self)
+                self._stopping.set()  # before another execute can reserve a slot
             return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
         if op == "end_unused":
             return self.end_unused(listeners=request.get("listeners") is True)
@@ -398,15 +405,6 @@ class Station:
             self._spared = unseen if listeners else None
             self._stopping.set()
         return {"state": "stopping", "agents": [], "unseen": sorted(unseen or ()), "unread": unseen is None}
-
-    def reap(self) -> tuple[list[str], list[str]]:
-        """Stop what this station started and can still prove is its own."""
-        try:
-            with self._acting:
-                return reap_owned(self)
-        except Exception as exc:                              # noqa: BLE001
-            logger.warning("reaping failed (%s)", type(exc).__name__)
-            return [], []
 
     def slot_lock(self, slot: str) -> threading.Lock:
         with self._state_lock:
@@ -827,7 +825,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 if remote:
                     plan["still"] = lambda: admits(station.session_id, op, shown)
                 if "immediate" in plan:
-                    _asked_of(station, progress["slot"], op, issuer_id)
+                    _asked_of(station, progress["slot"], issuer_id, plan.get("approved"))
                     receipt = plan["immediate"]
                     station.journal.mark(op_id, "submitted", receipt=receipt)
                     station.journal.mark(op_id, "acknowledged", receipt=receipt)
@@ -1565,13 +1563,16 @@ def _no_key(station: Station, entry: dict[str, Any]) -> str:
     return auto_start.closed(profile, str(entry["slot"]))[1] if profile is not None else "the slot's participant state is gone"
 
 
-def _waiting_now(entry: dict[str, Any], session_id: str, goal: str) -> list[str]:
-    """[«goal:revision»] of the goal as it waits there now: what a guest makes of it later was given by nobody's key."""
+def _approved_goal(entry: dict[str, Any], session_id: str, body: dict[str, Any]) -> str:
+    """The key names the revision shown. Reading it afresh after the trip through the hub gave away a later edit."""
     from ..config import SessionProfile
     from . import auto_start
     profile = SessionProfile.load_from(Path(str(entry.get("home") or "/nonexistent")) / "sessions" / session_id)
+    goal = body["goal_id"]
     row = auto_start.the_goal(profile, goal) if profile is not None else None
-    return [f"{goal}:{row['revision']}"] if row is not None else []
+    if row is None or row["revision"] != body.get("revision"):
+        raise _Outcome("needs_local_action", "stale_target", f"goal {goal} was changed or taken back since it was shown: look again")
+    return f"{goal}:{row['revision']}"
 
 
 #: Goals given to one agent by a person's key, remembered on its slot.
@@ -1583,20 +1584,19 @@ def _a_guests(station: Station, issuer: str) -> bool:
     return any(e.get("participant_id") == issuer and e.get("started_by") == "station" and e.get("side") != "own" for e in station.slots.all().values())
 
 
-def _asked_of(station: Station, slot: str, op: dict[str, Any], issuer: str) -> None:
+def _asked_of(station: Station, slot: str, issuer: str, approved: str | None) -> None:
     """Something was asked of an agent that runs and WAS STARTED BY ITSELF. It stays so.
 
     Whoever asked, it became «theirs» once: not ended, not counted, and open to every guest's goal that waited. But the one
     who asks is as a rule an agent of ours with a brief for it, and nobody is there. By a person's key it gets that one goal;
     by anything it is given an hour of standing still instead of five minutes, since somebody may write to it again."""
     entry = station.slots.get(slot) if slot else None
-    if entry is None or not (isinstance(entry.get("auto"), dict) or _by_key(op)) or _a_guests(station, issuer) and issuer != entry.get("participant_id"):
+    if entry is None or not (isinstance(entry.get("auto"), dict) or approved) or _a_guests(station, issuer) and issuer != entry.get("participant_id"):
         return
     if isinstance(entry.get("auto"), dict):
         entry = {**entry, "auto": {**entry["auto"], "asks": int(entry["auto"].get("asks") or 0) + 1}}
-    if _by_key(op):
-        new = _waiting_now(entry, station.session_id, op["body"]["goal_id"])
-        entry = {**entry, "let_in": [*[k for k in entry.get("let_in") or [] if k not in new], *new][-LET_IN:]}
+    if approved:
+        entry = {**entry, "let_in": [*[k for k in entry.get("let_in") or [] if k != approved], approved][-LET_IN:]}
     station.slots.put(slot, entry)
 
 
@@ -1653,8 +1653,11 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
         # AN AGENT HERE THAT NOBODY OF OURS HAD LAUNCHED asks for another: no person of this machine did. One of ours, or
         # `s` in the dashboard, starts it; and one that was started by itself is not that agent's to keep.
         raise _Outcome("needs_local_action", "denied", f"whoever asks for {entry['slot']} was not started here by this machine's own side")
-    if _by_key(op) and (why := _no_key(station, entry)):
-        raise _Outcome("needs_local_action", "denied", f"nothing is given by the key now: {why}"[:200])
+    approved = None
+    if _by_key(op):
+        if why := _no_key(station, entry):
+            raise _Outcome("needs_local_action", "denied", f"nothing is given by the key now: {why}"[:200])
+        approved = _approved_goal(entry, station.session_id, op["body"])
     if station.slots.alive(entry):
         # The brief travels as a direct message that this participant's OWN
         # listener turns into a wake. A running CLI with a stopped listener
@@ -1664,11 +1667,9 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
                            f"{entry['slot']} is running but its listener is stopped: start it "
                            f"(`collab daemon start` under its home), then retry the same request "
                            f"with --request {op['op_id']}")
-        return {"immediate": {"state": "joined", "participant_id": participant, "slot": entry["slot"],
-                              "name": entry.get("name", ""),
-                              "detail": "running; the brief arrives as a direct message" if not _by_key(op) else
-                              "running, and has that goal now" if _waiting_now(entry, station.session_id, op["body"]["goal_id"]) else
-                              "running, and that goal waits there no more"}}
+        return {"approved": approved, "immediate": {
+            "state": "joined", "participant_id": participant, "slot": entry["slot"], "name": entry.get("name", ""),
+            "detail": "running, and has that goal now" if approved else "running; the brief arrives as a direct message"}}
     team, profiles = _settings()
     slot = next((s for s in team if s["slot"] == entry["slot"]), None) or {
         "slot": entry["slot"], "agent": entry.get("agent", ""), "launch": "on_demand"}
@@ -1693,7 +1694,7 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
             **({"auto": {"goal": str(op["body"].get("goal_id") or ""), "at": round(time.time(), 3)}} if by_itself else {}),
             # BY A PERSON'S KEY, for one goal: ended like the others and open to that goal alone, and not the one at a time.
             **({"auto": {"goal": op["body"]["goal_id"], "at": round(time.time(), 3), "key": True},
-                "let_in": _waiting_now(entry, station.session_id, op["body"]["goal_id"])} if _by_key(op) else {})}
+                "let_in": [approved]} if approved else {})}
 
 
 def _station_home(home: str) -> bool:

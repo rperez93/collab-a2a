@@ -63,4 +63,3 @@ def test_a_pin_is_never_exchanged_for_the_public_roots():
         assert client._client._transport._pool._ssl_context is pinned
     finally:
         client.close()
-

@@ -175,6 +175,9 @@ def test_the_person_sees_how_many_wait(by_itself, monkeypatch):
     assert (row["messages"], row["participant"], row["runs"]) == (1, "p_ann", True)
     [said] = needs_you.held(type("C", (), {"held_goals": {"to_start": [row]}, "snapshot": {}})())
     assert said.startswith("ann: 1 message of others wait for its next wake")
+    # Turning off future starts leaves this agent running, and its messages still wait.
+    runtime_settings.set_value("orchestration_assign", "running")
+    assert auto_start.for_a_person(by_itself.profile) == [row]
 
 
 @pytest.mark.asyncio

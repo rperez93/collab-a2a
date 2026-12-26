@@ -578,4 +578,3 @@ def _trim_summaries(db: sqlite3.Connection) -> None:
                          " memory_summaries").fetchone()[0]) > MAX_SUMMARY_BYTES:
         db.execute("DELETE FROM memory_summaries WHERE rowid = (SELECT rowid FROM"
                    " memory_summaries ORDER BY built_at LIMIT 1)")
-

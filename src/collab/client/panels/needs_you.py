@@ -213,8 +213,9 @@ def held(ctx: Context) -> list[str]:
             from ...names import quoted
             who = quoted(" ".join(scrub(_name(ctx, row.get("by"))).split())[:40])       # a name can be «hal of your side»
             does = f"gives {name} this one" if row.get("runs") is True else f"starts {name} for this one"
+            revision = f" r{row['revision']}" if type(row.get("revision")) is int else ""
             out.append((f"s {does}: " if not keyed else f"{name}: ")
-                       + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal}")
+                       + f"goal {goal}{revision} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal}")
             keyed = True
         elif isinstance(row, dict) and isinstance(row.get("not_ended"), str):
             name, who = (" ".join(scrub(str(row.get(k) or "")).split())[:40] for k in ("name", "not_ended"))

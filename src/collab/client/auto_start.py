@@ -323,6 +323,10 @@ def for_a_person(profile: Any) -> list[dict[str, Any]]:
                 there = _directory(session_id, who)
                 if there is not None and company(there, session_id)[0] == "stranger" and _read_file(there / FILE).get("left") == row.get("stamp"):
                     out.append({"not_ended": company(there, session_id)[1], "slot": slot, "name": name})
+                # Taking back permission for future starts leaves this one running.
+                # Its held messages still need to be visible to the person.
+                if there is not None and (unread := _held_messages(there, session_id)):
+                    out.append({"messages": unread, "participant": who, "name": name, "runs": True})
             if who and isinstance(row.get("joined"), str) and not SlotBook.alive(row):
                 # THE WAY ON, whatever the settings say by now: its agent was ended because somebody joined, and its goal waits.
                 there = _directory(session_id, who)
@@ -340,8 +344,6 @@ def for_a_person(profile: Any) -> list[dict[str, Any]]:
             out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "by": goal["issuer"], "participant": who,
                      "name": str(row.get("name") or slot), "runs": SlotBook.alive(row)} for goal in (Deliveries(where).unbound() if theirs else [])
                     if [goal["goal_id"], goal["revision"]] in theirs and not _let_in(row, goal)]
-            if where and started(row) and (unread := _held_messages(where, session_id)):
-                out.append({"messages": unread, "participant": who, "name": str(row.get("name") or slot), "runs": True})
     except Exception:                                         # noqa: BLE001
         pass
     return out
@@ -390,7 +392,9 @@ def look(profile: Any, *, holds: Any, now: float | None = None) -> str:
             if code == "stranger":
                 return _somebody_joined(profile, row, why)
             if code == "unknown":
-                return f"slot {row['slot']}: nothing is given to the agent that was started by itself, since {why}"
+                # Only input needs a fresh roster. Skipping local cleanup here
+                # restarted the idle clock after every outage of five minutes.
+                return _end_if_over(profile, row, now, held=f"slot {row['slot']}: nothing is given to the agent that was started by itself, since {why}")
         else:
             _gone_on_with(profile, runs=True)
         by_itself, held_ids = isinstance(row.get("auto"), dict), {one for one, _ in _theirs(_read(profile))}
@@ -671,7 +675,7 @@ def _somebody_joined(profile: Any, row: dict[str, Any], why: str) -> str:
             box.wait_again(goal_id, int(goal["revision"]))
     return str(answer.get("detail") or "") if isinstance(answer, dict) else ""
 
-def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
+def _end_if_over(profile: Any, row: dict[str, Any], now: float, *, held: str = "") -> str:
     from .goal_delivery import Deliveries
     slot, goal = str(row["slot"]), str(row["auto"].get("goal") or "")
     said = f"slot {slot} was started {'at your key' if row['auto'].get('key') else 'by itself'} for goal {goal}"
@@ -684,7 +688,7 @@ def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
     why = ("its goal is done" if not ours and quiet >= SETTLED and not row["auto"].get("asks") else
            "it was idle for an hour" if quiet >= IDLE else "")
     if not why:
-        return said
+        return held or said
     if quiet < IDLE and _asks_or_drafts(row):
         return f"{said}; that is done, and something is open or written in its prompt"
     if quiet < JOBS_AT_MOST and _jobs(row):

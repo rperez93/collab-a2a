@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-26 (2.5.0, release review)
+* **Later than the pin** – the station checks the goal revision shown in NEEDS YOU and refuses to stop mid-launch. While the roster is stale, automatic agents receive no input and their idle limits still apply. Turning off future starts keeps held message counts visible. The pin and verification stamps are unchanged.
+
 ## 2026-12-25 (2.5.0, continued: a listener's first start)
 * **Not yet in the bundle, later than the pin**: a listener that finds that it compiled files as it started compiles the rest and starts itself again, once, by `exec` (`collab/first_start.py`): the same process, without the up to 17 MiB that compiling left with it. Where nothing can be written it goes on and says so in its log. The pin and verification stamps are unchanged.
 

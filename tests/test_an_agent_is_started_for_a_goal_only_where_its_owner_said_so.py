@@ -280,11 +280,15 @@ def at_work(world, monkeypatch):
     return world
 
 
-def test_it_is_ended_once_its_goal_is_done_and_its_pane_stands_still(at_work):
+@pytest.mark.parametrize("stale", [False, True])
+def test_it_is_ended_once_its_goal_is_done_and_its_pane_stands_still(at_work, monkeypatch, stale):
+    """Finished work releases the slot even if the roster stops refreshing."""
     world = at_work
     for _ in range(40):
         assert "was started by itself" in world.look(15) and world.runs(), "ended with its goal open"
     world.box.finished("g_1", 1, "reported")
+    if stale:
+        monkeypatch.setattr("collab.client.own_side.company", lambda *a: ("unknown", "stale roster"))
     world.screen = "> all done"
     world.look(15)
     for _ in range(int(A.SETTLED / 15) - 1):
@@ -294,14 +298,23 @@ def test_it_is_ended_once_its_goal_is_done_and_its_pane_stands_still(at_work):
     assert not world.runs() and world.st.fake.closed == ["builder"]
     [row] = [r for r in world.st.describe_slots() if r["slot"] == "builder"]
     assert (row["state"], row["detail"], row["participant_id"]) == ("exited", world.look(15), "p_builder")
-    # THE NEXT GOAL starts it again, as the same member.
+    # THE NEXT GOAL starts it again, as the same member, once the roster is fresh.
     world.goal("g_2", seq=2)
+    if stale:
+        world.look(15)
+        assert not world.runs()
+        monkeypatch.setattr("collab.client.own_side.company", lambda *a: ("ours", ""))
     world.look(15)
     assert world.runs() and len(world.st.enrolled) == 2
 
 
-def test_it_is_ended_after_an_hour_of_standing_still_whatever_it_has(at_work):
+@pytest.mark.parametrize("stale", [False, True])
+def test_it_is_ended_after_an_hour_of_standing_still_whatever_it_has(at_work, monkeypatch, stale):
+    """A lost roster blocked input, but it also kept the one automatic slot occupied forever."""
     world = at_work
+    if stale:
+        monkeypatch.setattr("collab.client.own_side.company", lambda *a: ("unknown", "stale roster"))
+        assert A.shut(world.profile)
     for _ in range(int(A.IDLE / 60)):
         world.look(60)
         assert world.runs()
@@ -745,6 +758,27 @@ def _lines(world):
     return needs_you.held(SimpleNamespace(held_goals=goal_delivery.figures(world.hal), snapshot={"participants": [{"id": "p_gus", "name": "gus"}]}))
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_the_key_cannot_give_away_a_later_revision_while_the_request_travels(world, told, monkeypatch, running):
+    """The dashboard checked before sending, then the station let in whichever revision it found."""
+    if running:
+        world.goal()
+        world.look()
+        assert world.runs()
+    world.goal("g_8", seq=8, issuer="p_gus", op_id=GUEST)
+    world.look(15)
+    send = _by
+
+    def after_edit(st, op, issuer):
+        world.goal("g_8", seq=9, revision=2, issuer="p_gus", objective="changed", op_id="op_" + "6" * 32)
+        return send(st, op, issuer)
+
+    monkeypatch.setitem(globals(), "_by", after_edit)
+    assert "look again" in _press(world, monkeypatch)
+    assert world.runs() == running
+    assert not world.st.slots.get("builder").get("let_in")
+
+
 def test_one_key_starts_it_for_that_one_goal(world, told, monkeypatch):
     """It was one key for every goal that waited, and for those to come."""
     assert _press(world, monkeypatch) is None, "nothing waits there, so it is no key of the dashboard's"
@@ -752,10 +786,10 @@ def test_one_key_starts_it_for_that_one_goal(world, told, monkeypatch):
     world.goal("g_8", seq=2, issuer="p_gus", op_id="op_" + "8" * 32)
     world.look()
     first, second = _lines(world)
-    assert first.startswith('s starts builder for this one: goal g_1 from "gus" waits for you, with no record here that your own side gave it')
+    assert first.startswith('s starts builder for this one: goal g_1 r1 from "gus" waits for you, with no record here that your own side gave it')
     assert second.startswith("builder: goal g_8 ")
     assert _press(world, monkeypatch).startswith("joined")
-    assert (world.pressed["target"], world.pressed["body"]) == ({"participant": "p_builder"}, {"reason": "human", "goal_id": "g_1"})
+    assert (world.pressed["target"], world.pressed["body"]) == ({"participant": "p_builder"}, {"reason": "human", "goal_id": "g_1", "revision": 1})
     assert world.runs() and _beat(world) == ["g_1"]
     world.look(15)
     assert "at your key for goal g_1" in world.look(15) and [row["goal_id"] for row in A.for_a_person(world.hal)] == ["g_8"]

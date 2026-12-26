@@ -101,6 +101,11 @@ retried blindly.
 | `body` | Fields of that kind, and only those |
 | `ttl_seconds` | How long it stays valid: 1 to 3,600, default 300 |
 
+When you press `s` to give a waiting goal to an agent, the dashboard sends a
+`wake.request` with `reason` set to `human`, the `goal_id` and its `revision` in the body.
+The station checks that this revision still waits for that participant. A missing
+or stale revision gives the agent nothing, even if the agent is already running.
+
 **The issuer is not a field.** The hub takes it from the authenticated request,
 and stamps the sequence number and the time itself. A request that names its
 own issuer is refused.

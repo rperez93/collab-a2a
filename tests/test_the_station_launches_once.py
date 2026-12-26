@@ -512,6 +512,40 @@ def test_execute_replies_reserved_at_once_while_the_slow_part_runs_on_a_worker(s
     assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
 
 
+def test_stop_cannot_forget_a_slot_while_its_window_is_being_opened(station, monkeypatch):
+    """Reaping a reservation before the worker opened its window left an agent behind a stopped station."""
+    entered, resume = threading.Event(), threading.Event()
+    opening = station.fake.open
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert resume.wait(10)
+        return opening(*args, **kwargs)
+
+    monkeypatch.setattr(station.fake, "open", delayed)
+    op = _launch({"slot": "builder"})
+    try:
+        assert _execute(station, op, wait=False)["state"] == "reserved"
+        assert entered.wait(5)
+        with pytest.raises(StationRefused) as refused:
+            station.handle({"op": "stop"})
+        assert refused.value.kind == "busy" and not station._stopping.is_set()
+        assert station.slots.get("builder")["op_id"] == op["op_id"]
+    finally:
+        resume.set()
+        # The receipt can be visible one scheduling step before the worker
+        # gives up its slot. Wait for the worker even when the assertion fails.
+        import time
+        until = time.monotonic() + 10
+        while station._inflight and time.monotonic() < until:
+            time.sleep(0.01)
+    assert station.handle({"op": "stop"})["reaped"] == ["builder"]
+    assert station.fake.closed == ["builder"] and station.fake.children["builder"].poll() is not None
+    with pytest.raises(StationRefused) as refused:
+        _execute(station, _launch({"slot": "builder"}))
+    assert refused.value.kind == "stopping"
+
+
 def test_the_slot_limit_is_checked_before_any_effect(station, monkeypatch):
     """Review finding 3: the limit used to be met at `slots.put`, after the CLI
     had started — an untracked agent nobody would ever stop."""

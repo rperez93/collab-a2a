@@ -489,7 +489,7 @@ KINDS: dict[str, Spec] = {
         target="optional", milestone="M1"),
     "launch.status": Spec(_STATUS, actor="target", milestone="M1"),
     "wake.request": Spec(_body({"reason": choice(*WAKE_REASONS), "brief": text(4000),
-                                "goal_id": ident}, ("reason",)),
+                                "goal_id": ident, "revision": REVISION}, ("reason",)),
                          target="participant", milestone="M1"),
     "wake.status": Spec(_STATUS, actor="target", milestone="M1"),
 

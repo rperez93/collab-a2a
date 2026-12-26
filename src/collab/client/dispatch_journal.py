@@ -380,4 +380,3 @@ class DispatchJournal:
 def _check_id(op_id: str) -> None:
     if not isinstance(op_id, str) or not OP_ID.match(op_id):
         raise ValueError("an op_id is op_ followed by 32 hex digits")
-

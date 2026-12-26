@@ -95,4 +95,3 @@ def test_with_no_path_the_stations_records_are_read_beside_the_sessions(tmp_path
     monkeypatch.setattr(station_ipc, "station_dir", lambda session_id, create=True: absent)
     assert _run(["logs", "report"]) == 0
     assert read == [str(session)] and not absent.exists()
-
