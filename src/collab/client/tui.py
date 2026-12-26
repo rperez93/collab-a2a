@@ -3818,6 +3818,47 @@ def _apply_theme_palette(win=None) -> None:
             pass
 
 
+class KeyWait:
+    """The wait for a key, kept to its length whatever the terminal answers.
+
+    `getch` answers -1 for «no key came in time», and the same -1 AT ONCE where its input is at an end or may not be read. Taken for the
+    first, that was asked again without a pause: a dashboard whose terminal had gone and that no hangup reached (under `nohup`, or a
+    terminal that is not its controlling one) used 99.8 % of a core until somebody found it, where 0.4 % is its ordinary; so did one with its
+    input from /dev/null, and one in the background with words waiting in the terminal, 98.2 % (2026-12-25). A closed window was never such
+    a case: there the kernel's hangup ends it.
+
+    NOBODY WAITS FOR IT: until it has happened several times in a row the rest of the time is spent watching the input, which a key ends.
+    One early -1 is nothing: ncurses answers so to a mouse report it cannot use, and a signal brings it."""
+
+    TIMES = 4
+
+    def __init__(self, seconds: float, fd: int = 0) -> None:
+        self.seconds, self.fd, self._early, self._asked = seconds, fd, 0, 0.0
+
+    def ask(self) -> None:
+        """Before each wait for a key."""
+        self._asked = time.monotonic()
+
+    def came(self) -> None:
+        self._early = 0
+
+    def none_came(self) -> None:
+        """After a wait that brought no key: the rest of it, where it ended early."""
+        import select
+        left = self.seconds - (time.monotonic() - self._asked)
+        if left < self.seconds / 2:
+            self._early = 0
+            return
+        try:
+            ready = bool(select.select([self.fd], [], [], left)[0])
+        except (OSError, ValueError):                       # it is closed
+            ready = True
+        self._early = self._early + 1 if ready else 0
+        if self._early < self.TIMES:
+            return
+        time.sleep(max(0.0, self.seconds - (time.monotonic() - self._asked)))
+
+
 def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         model: "Model | None" = None, follow_layout: bool = False) -> int:
     """The viewer. ``model`` is for the simulated session: hand one in and the
@@ -3885,6 +3926,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
         last_side = 0.0
+        keys = KeyWait(POLL_SECONDS)
         while True:
             now = time.time()
             if now - last_side > 1.0:
@@ -3899,9 +3941,12 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             # is what made a fast scroll lag behind the hand and then carry on
             # travelling after it stopped. Drained in one go, a spin moves the
             # pane once, by the whole distance.
+            keys.ask()
             key = win.getch()
             if key == -1:
+                keys.none_came()
                 continue
+            keys.came()
             win.timeout(0)
             try:
                 while key != -1:
