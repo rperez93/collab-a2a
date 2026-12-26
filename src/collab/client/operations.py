@@ -76,6 +76,14 @@ FINISHED = ("recorded", "refused", "expired", "withdrawn", FORMER_HOST)
 #: and it stays as it is when its host lets go, since a loop that found it unrecorded would send it again by itself.
 OUR_LOOPS = ("review.assign", "review.finding", "recovery.attempt",
              "budget.reserve", "budget.settle", "budget.release")      # a reasoning turn's (R3.7)
+#: And these when a former host had taken them: what a machine says of itself, for each goal it was given and each question it
+#: put, which nobody asked for and which nobody could decide to say again. NOT `goal.progress` and `dispute.open`, though our
+#: loops send those too: a person's own commands make them, and the entry does not say which of the two it was.
+NOBODY_ASKED = (*OUR_LOOPS, "goal.ack", "followup.sent")
+#: Requests in one line about a former host. ONE LINE FOR ALL that wait to be said, and not one each: typed by the wake each is a
+#: turn of the agent's, and one telling can bring hundreds. More than these come in the next line, since each has to be named to be
+#: sent again.
+IN_ONE_LINE = 10
 
 #: Ops whose ORDER is the person's intent: a later one of the family replaces
 #: any still unsent (review C15). `collab pause` queued while the hub was
@@ -178,8 +186,10 @@ class Outbox:
                 if column not in columns:
                     db.execute(f"ALTER TABLE ops ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             if "host" not in columns:
-                # WHICH HOST RECORDED IT: its term and signing key, as it had proved them on that very connection, "" for one
-                # that proved nothing. What that host says of it later is believed by this and by nothing else.
+                # WHICH HOST RECORDED IT: its term and signing key, as it had proved them to this client, "" for one that proved
+                # nothing. What that host says of it later is believed by this and by nothing else. PROVED UP TO 15 s BEFORE
+                # (`hub_client.VERIFIED_SECONDS`) and not once a connection: where the address changed hands in between, the entry
+                # has the other host's key, and the worst of it is a true telling that is not believed.
                 # AN OLDER COLLAB THAT OPENS THIS FILE names the columns it writes, so its entries have "" here; and it takes a
                 # `former_host` entry for one that is neither waiting nor answered: it sends it to nobody and tells nobody.
                 db.execute("ALTER TABLE ops ADD COLUMN host TEXT NOT NULL DEFAULT ''")
@@ -309,7 +319,7 @@ class Outbox:
                 kind = ""
                 with contextlib.suppress(ValueError, AttributeError):
                     kind = str(json.loads(row[0]).get("kind", ""))
-                if kind in OUR_LOOPS:
+                if kind in NOBODY_ASKED:
                     continue
                 if key not in keys:
                     keys[key] = signed(key)
@@ -332,14 +342,14 @@ class Outbox:
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
-        a former host had taken. Not our loops' (R3.1): nobody asked for those."""
+        a former host had taken, ten in one row. Not our loops' (R3.1): nobody asked for those. `told` takes a row's `op_id`."""
         if not self.path.exists():
             return []
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
                               " background=1 AND told=0 AND state IN ('refused','expired',?)"
                               " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
-        out = []
+        out, former = [], []
         for op_id, text, state, answer, at in rows:
             kind, said = "", {}
             with contextlib.suppress(ValueError, AttributeError):
@@ -348,12 +358,15 @@ class Outbox:
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
-            out.append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at})
+            (former if state == FORMER_HOST else out).append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at})
+        for i in range(0, len(former), IN_ONE_LINE):
+            these = former[i:i + IN_ONE_LINE]
+            out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
         return out
 
     def told(self, op_id: str) -> None:
         with self._db() as db:
-            db.execute("UPDATE ops SET told=1 WHERE op_id=?", (op_id,))
+            db.executemany("UPDATE ops SET told=1 WHERE op_id=?", [(one,) for one in op_id.split()])
 
     def unanswered(self, op_id: str, *, retry_after: float | None = None,
                    now: float | None = None, may_be_recorded: bool = True) -> None:
@@ -592,6 +605,12 @@ def describe_untold(row: dict[str, Any]) -> str:
     code = answer.get("code")
     if row["state"] == FORMER_HOST:
         # «MAY NOT»: part of what such a host names went over with the session, and it cannot know which.
+        of = row.get("of") or [(row["op_id"], row.get("kind"))]
+        if len(of) > 1:
+            named = ", ".join(f"{one} ({scrub(str(kind or 'request'))})" for one, kind in of)
+            return (f"Collab request: {len(of)} of your requests may not be in the session – the host that recorded them had lost the session to "
+                    f"another one by then, and says so: {named}. Nothing was sent again. `collab again ID` sends one as it was: where the "
+                    f"session has it, nothing is done twice")
         return (f"Collab request: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} may not be in the session – the "
                 f"host that recorded it had lost the session to another one by then, and says so. Nothing was sent again. `collab again "
                 f"{row['op_id']}` sends it as it was: where the session has it, nothing is done twice")
@@ -693,4 +712,4 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
 
 
 __all__ = ["Backpressure", "OpIdReused", "Outbox", "describe_untold", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
-           "LEASE", "FINISHED", "FORMER_HOST", "OUR_LOOPS", "ask_again", "backoff", "submit"]
+           "LEASE", "FINISHED", "FORMER_HOST", "NOBODY_ASKED", "OUR_LOOPS", "ask_again", "backoff", "submit"]

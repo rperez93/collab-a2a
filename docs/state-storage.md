@@ -226,12 +226,18 @@ answer may be a closed laptop. Open that one first. Then:
 - **You are told, on that machine.** `collab status` there (with `--json`: `held_here`), and NEEDS YOU on its dashboard, say how many writes, by whom and where the
   list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved · ask
   them, then delete PATH».
-- **Whoever is connected when it ends is told of their own requests**: goals, private requests, launches and whatever else
-  goes through a machine's outbox. Their listener says once which request «may not be in the session», and `collab again
-  REQUEST-ID` sends it as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
+- **Whoever is connected when it ends is told of their own requests**: goals, private requests, launches and
+  the rest that a person or an agent asks for by a command, the first 2,000 of each member. Their listener says once which «may not be in the session», and `collab again
+  REQUEST-ID` sends one as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
+- **What their machines had said by themselves is not marked and not named**: that a goal arrived, review findings and their questions, who reviews,
+  recovery attempts and entries of the reasoning budget.
 - **All others who wrote are told nothing.** That is everybody who was not connected in that moment, or whose listener or whose host
   is older than this; and, connected or not, whoever wrote a message, a task, a comment or a file, of which their machines keep no record.
-  A host that was closed before it heard of its successor tells nobody at its next start. Ask them whether the session has what they wrote.
+  A host that was closed before it heard of its successor tells nobody at its next start.
+- **Nor is whoever was in the session before, where the host was restored without `host-signing.json`**, as on a new machine from the
+  database alone. It makes a new key, which their machines have not seen proved. What it says as it ends changes nothing there, though they
+  were connected.
+- **Ask those who were not told** whether the session has what they wrote.
 - **When the list comes.** A host that was closed before it heard of the new one writes it when it is next started; one that took
   nothing writes none. If the disk is full there is only a line in `hub.log`, and the list is tried again at the next start.
 - **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15
