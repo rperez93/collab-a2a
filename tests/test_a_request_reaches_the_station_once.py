@@ -132,8 +132,13 @@ def test_a_request_whose_outbox_cannot_be_read_now_waits_and_is_not_dropped(prof
 
 def _settle():
     deadline = time.monotonic() + 5
-    while station_forward._following and time.monotonic() < deadline:
-        _real_sleep(0.02)
+    # Thread.start() returns before _follow necessarily registers its key.
+    # An empty set in that gap tore down the fake station under the worker,
+    # which then spent the rest of the test trying to reach a real one.
+    for thread in threading.enumerate():
+        if thread.name == "collab-station-follow":
+            thread.join(max(0.0, deadline - time.monotonic()))
+            assert not thread.is_alive()
     assert not station_forward._following
 
 

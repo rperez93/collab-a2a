@@ -143,7 +143,10 @@ def test_an_outage_is_told_as_one_and_not_as_another_sessions_hub(status, by_a_r
 
 
 def _503(conn):
-    conn.sendall(b"HTTP/1.1 503 Away\r\ncontent-length: 0\r\n\r\n")
+    # One bad answer. This stand-in closes as soon as it sends the 503.
+    # Without saying so, it could also lose the fallback request to that
+    # close. The silent_close cases exercise that separate failure.
+    conn.sendall(b"HTTP/1.1 503 Away\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
 
 
 def _command(url):
@@ -550,7 +553,12 @@ def test_a_listener_behind_a_proxy_of_the_environments_asks_before_its_first_tok
         if ours:
             assert first is not None and paths[first - 1] == ("/health", False), paths
         else:
-            assert first is None and paths[-1][0] in ("/health", "/compatibility"), paths
+            # The first proof after compatibility is now /identity. By
+            # cancellation a reconnect may already be asking again. Check
+            # the proof and every request for a token, not the last path.
+            assert first is None, paths
+            after = paths.index(("/compatibility", False)) + 1
+            assert any(path in ("/identity", "/health") for path, _ in paths[after:]), paths
 
 
 def test_an_address_of_this_machine_is_gone_to_directly_whatever_proxy_the_environment_names(tmp_path, monkeypatch):

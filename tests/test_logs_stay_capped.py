@@ -975,11 +975,14 @@ async def test_a_local_skip_that_did_not_commit_writes_no_line(conversation, tmp
     service = conversation
     _configure(service, tmp_path)
     _incoming(service, 1, "z" * 70_000)                 # past MAX_EVENTS_BYTES
-    monkeypatch.setattr(worker.Store, "commit_turn", lambda self, **kw: False)
-    await service.turn()
-    logcap.flush()
-    assert not (tmp_path / "worker.log").exists()
-    monkeypatch.undo()
+    # Undo only this failed commit. Undoing the fixture's patches as well
+    # exposed the real provider on PATH and changed the participant to Codex
+    # when that happened to be the host running this test.
+    with monkeypatch.context() as failed:
+        failed.setattr(worker.Store, "commit_turn", lambda self, **kw: False)
+        await service.turn()
+        logcap.flush()
+        assert not (tmp_path / "worker.log").exists()
     _configure(service, tmp_path)
     await service.turn()
     row = json.loads(_worker_log(tmp_path).splitlines()[-1])
