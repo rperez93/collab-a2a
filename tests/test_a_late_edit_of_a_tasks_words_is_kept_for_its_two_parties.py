@@ -287,24 +287,116 @@ def test_a_finished_task_keeps_no_edit_of_its_words(client, team):
     assert _late(client, team["bob"], task_id, before).status_code == 409 and _rows(team) == 0
 
 
-def test_it_ends_when_the_words_change_and_not_when_the_task_moves(client, team):
+@pytest.mark.parametrize("change", [{"detail": "dave's own"}, {"title": "dave's own"}])
+def test_it_ends_when_either_word_changes_and_not_when_the_task_moves(client, team, change):
     task_id, before = _claimed(client, team)
     _kept(_late(client, team["bob"], task_id, before))
-    _done(_act(client, team["dave"], "release", id=task_id))
-    _done(_act(client, team["carol"], "claim", id=task_id))
-    assert _rows(team) == 1, "a change of hands ended an edit of the words"
-    _done(_act(client, team["carol"], "update", id=task_id, detail="carol's own"))
+    _done(_act(client, team["carol"], "move", id=task_id, project=""))
+    _done(_act(client, team["dave"], "claim", id=task_id))
+    _done(_act(client, team["dave"], "complete", id=task_id))
+    assert _rows(team) == 1, "a filing, a claim of its own owner's or a report ended an edit of the words"
+    _done(_act(client, team["dave"], "update", id=task_id, **change))
     assert _rows(team) == 0
 
 
-def test_a_rejections_note_is_words_its_author_never_saw(client, team):
-    """The note is written into the detail: a detail taken up after it wiped it."""
+def test_a_cancelled_task_keeps_no_edit(client, team):
     task_id, before = _claimed(client, team)
     _kept(_late(client, team["bob"], task_id, before))
+    _done(_act(client, team["dave"], "cancel", id=task_id))
+    assert _rows(team) == 0
+
+
+def test_an_edit_that_loses_to_the_tasks_end_is_not_kept(client, team, monkeypatch):
+    """Ended between the hub's read and its write, the task passed the route's own check."""
+    task_id, _ = _claimed(client, team, by="dave")
+    write, store = team["store"].upsert_task, team["store"]
+
+    def overtaken(*args, **kw):
+        monkeypatch.setattr(store, "upsert_task", write)
+        _done(_act(client, team["bob"], "cancel", id=task_id))
+        return write(*args, **kw)
+    monkeypatch.setattr(store, "upsert_task", overtaken)
+    lost = _act(client, team["dave"], "update", id=task_id, detail=LATE)
+    assert lost.status_code == 409 and "proposal_id" not in lost.json() and _rows(team) == 0
+
+
+# --- when the task changes hands ----------------------------------------------------
+
+def _heard(client, team, *names):
+    queues = {who: client.portal.call(team["hub"].subscribe, team[who]["id"]).queue for who in names}
+
+    def direct() -> dict:
+        got = {}
+        for who, q in queues.items():
+            events = [q.get_nowait() for _ in range(q.qsize())]
+            got[who] = [e for e in events if e.kind == KIND_TASK and str(e.body["action"]).startswith("proposal")
+                        and e.to_id == team[who]["id"]]
+        return got
+    return direct
+
+
+def test_an_edit_ends_when_its_task_changes_hands_and_its_sender_is_told(client, team):
+    """It stayed with the owner who had let the task go: he could read it and
+    not take it, and the next one, whom the hub named to its sender, was told
+    there was no such edit. A goal's ends when the goal is given on; so here."""
+    task_id, before = _claimed(client, team)
+    kept = _kept(_late(client, team["bob"], task_id, before))
+    also = _kept(_late(client, team["bob"], task_id, before, title="and this"))
+    heard = _heard(client, team, "bob", "carol", "dave")
+    _done(_act(client, team["dave"], "release", id=task_id))
+    got = heard()
+    (told,) = got["bob"]
+    assert got["carol"] == got["dave"] == [] and _rows(team) == 0
+    assert told.body["action"] == "proposal-ended" and told.body["proposals"] == [kept, also]
+    assert kept in told.render_line() and "ended without being applied" in told.render_line()
+    assert LATE not in str(told.to_dict())
+    assert "proposals" not in _board(client, team["dave"], task_id)
+    _done(_act(client, team["carol"], "claim", id=task_id))
+    again = _late(client, team["bob"], task_id, before)
+    assert "carol can take it up" in again.json()["detail"]
+    assert _done(_act(client, team["carol"], "update", id=task_id, proposal=_kept(again)))["detail"] == LATE
+
+
+def test_taking_one_edit_says_to_the_other_ones_sender_that_theirs_ended(client, team):
+    task_id, before = _claimed(client, team)
+    first, second = (_kept(_late(client, team["bob"], task_id, before, detail=d)) for d in ("one", "two"))
+    heard = _heard(client, team, "bob")
+    _done(_act(client, team["dave"], "update", id=task_id, proposal=first))
+    (told,) = heard()["bob"]
+    assert told.body["proposal"] == second and first not in str(told.to_dict())
+
+
+def test_nobody_out_of_the_room_is_told_or_named_as_who_will_take_it(client, team):
+    """An owner taken out of a private room has the task still, and can see nothing of it."""
+    client.post("/ext/collab/v1/rooms", headers=_headers(team["bob"]),
+                json={"name": "secret", "private": True, "members": ["dave"]})
+    task_id, before = _claimed(client, team, room="secret")
+    client.post("/ext/collab/v1/rooms/members", headers=_headers(team["bob"]),
+                json={"room": "secret", "remove": ["dave"]})
+    heard = _heard(client, team, "dave")
+    late = _late(client, team["bob"], task_id, before)
+    assert _kept(late) and heard()["dave"] == []
+    assert "only dave could take it up, and cannot see it now" in late.json()["detail"]
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_a_rejections_note_outlives_an_edit_that_lacks_it(client, team, after):
+    """Written before the note, it wiped the note when it was taken: whether it
+    had been kept before the rejection, or came after it."""
+    task_id, before = _claimed(client, team)
+    if not after:
+        _kept(_late(client, team["bob"], task_id, before))
     _done(_act(client, team["dave"], "complete", id=task_id))
     on = _board(client, team["bob"], task_id)["review"]["on_revision"]
     _done(_act(client, team["carol"], "verify", id=task_id, result="rejected", revision=on, note="totals are off"))
-    assert _rows(team) == 0 and "totals are off" in _board(client, team["dave"], task_id)["detail"]
+    if after:
+        late = _late(client, team["bob"], task_id, before)
+        assert late.status_code == 409 and "proposal_id" not in late.json()
+    assert _rows(team) == 0
+    noted = _board(client, team["dave"], task_id)["detail"]
+    assert "totals are off" in noted
+    _kept(_late(client, team["bob"], task_id, before, detail=noted + "\n\nand more"))
+    _kept(_late(client, team["bob"], task_id, before, title="another title"))
 
 
 # --- 4: the bound, and the older client -----------------------------------------------
@@ -322,6 +414,70 @@ def test_the_bound_is_the_goals_own_and_nobody_elses_edit_makes_room(client, tea
     assert "stale_revision" in over.json()["detail"] and "proposal_id" not in over.json()
     assert _rows(team) == 3
     assert _board(client, team["carol"], other)["proposals"][0]["id"] == theirs
+
+
+def test_a_sender_out_of_the_room_ends_their_own_edit_and_is_shown_no_word_of_it(client, team, monkeypatch):
+    """It counted against their bound for goals and open tasks alike, and they could neither see nor end it."""
+    from collab.server import goals
+    monkeypatch.setattr(goals, "MAX_PROPOSALS_PER_ISSUER", 1)
+    client.post("/ext/collab/v1/rooms", headers=_headers(team["dave"]),
+                json={"name": "secret", "private": True, "members": ["bob"]})
+    hidden, before = _claimed(client, team, room="secret")
+    kept = _kept(_late(client, team["bob"], hidden, before))
+    client.post("/ext/collab/v1/rooms/members", headers=_headers(team["dave"]),
+                json={"room": "secret", "remove": ["bob"]})
+    (one,) = client.get("/ext/collab/v1/snapshot", headers=_headers(team["bob"])).json()["proposals"]
+    assert one["id"] == kept and one["subject"] == one["against_id"] == "" and one["current"] == 0
+    assert LATE not in client.get(TASKS, headers=_headers(team["bob"])).text
+    task_id, then = _claimed(client, team)
+    assert _late(client, team["bob"], task_id, then).json()["code"] == "proposal_cap"
+    assert client.delete(f"/ext/collab/v1/proposals/{kept}", headers=_headers(team["bob"])).status_code == 200
+    _kept(_late(client, team["bob"], task_id, then))
+
+
+def test_edits_of_tasks_put_no_goals_conflict_out_of_view(team):
+    """Fifty of each kind, and the room asked before the limit: fifty late
+    edits of a task hid dave's one goal conflict; dave being taken out of the
+    task's room, his list was empty."""
+    from collab.server import goals, task_proposals
+    store, bob, dave = team["store"], team["bob"]["id"], team["dave"]["id"]
+    for task_id, room in (("T_open", "general"), ("T_hidden", "secret")):
+        store.upsert_task(task_id, title="t", state="TASK_STATE_WORKING", owner="dave", room=room,
+                          created_by="bob", owner_id=dave)
+    store._db.execute("INSERT INTO rooms (name, created_at, private) VALUES ('secret', 1.0, 1)")
+    rows = [("pr_goal", "g_1", 1.0), ("pr_open", "task:T_open", 2.0),
+            *((f"pr_{n}", "task:T_hidden", 3.0 + n) for n in range(60))]
+    store._db.executemany("INSERT INTO proposals VALUES (?,?,1,2,'conflict',?,?,'op','{\"body\": {}}',?)",
+                          [(pid, subject, bob, dave, at) for pid, subject, at in rows])
+    store._db.commit()
+    assert [p["id"] for p in goals.proposals_for(store, dave)] == ["pr_open", "pr_goal"]
+    assert list(task_proposals.on_the_board(store, dave)) == ["T_open"]
+
+
+@pytest.mark.parametrize("what", ["long", "digits", "2**70", "inf", "half a character", "half in the title"])
+@pytest.mark.parametrize("who", ["bob", "olde", "carol"])
+def test_what_cannot_be_kept_is_refused_as_it_always_was(client, team, what, who):
+    """Three of these were a 500 that any member could cause, and one a 413 for
+    whoever would have had nothing kept."""
+    import json
+    task_id, before = _claimed(client, team)
+    said = {"detail": LATE, "revision": before,
+            **{"long": {"detail": "x" * 8001}, "digits": {"revision": int("9" * 400)}, "2**70": {"revision": 2**70},
+               "inf": {"revision": float("inf")}, "half a character": {"detail": "\ud800"},
+               "half in the title": {"title": "\ud800"}}[what]}
+    r = client.post(TASKS, headers={**_headers(team[who]), "Content-Type": "application/json"},
+                    content=json.dumps({"action": "update", "id": task_id, **said}))
+    assert r.status_code == 409 and "stale_revision" in r.json()["detail"], r.text
+    assert ("proposal_id" in r.json()) is (what == "2**70" and who == "bob") and _rows(team) <= 1
+
+
+def test_an_id_that_is_none_of_ours_is_unknown(client, team):
+    import json
+    task_id, _ = _claimed(client, team)
+    for odd in ("\ud800", "pr_x", "", None, 7, ["pr_"]):
+        r = client.post(TASKS, headers={**_headers(team["dave"]), "Content-Type": "application/json"},
+                        content=json.dumps({"action": "update", "id": task_id, "proposal": odd}))
+        assert r.status_code == 404 and "unknown_proposal" in r.json()["detail"], (odd, r.text)
 
 
 def test_an_older_client_is_answered_as_before_and_told_of_nothing(client, team):

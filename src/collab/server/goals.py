@@ -1671,37 +1671,53 @@ def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
     if not viewer_id:
         return []
     # Filtered IN the query: the newest fifty of everybody's, filtered after,
-    # would show a viewer none of theirs once others had made fifty.
+    # would show a viewer none of theirs once others had made fifty. SO TOO FOR
+    # THE ROOM, and FIFTY OF EACH KIND: fifty late edits of a task put a goal's
+    # conflict out of its author's sight, and then, that author being taken out
+    # of the task's room, left the list empty.
+    columns = "p.id, p.subject, p.based_on, p.current, p.kind, p.issuer_id, p.against_id, p.created_at"
+    mine = "(p.issuer_id=? OR p.against_id=?)"
     with store._lock:
-        rows = store._db.execute(
-            "SELECT id, subject, based_on, current, kind, issuer_id, against_id, created_at"
-            " FROM proposals WHERE issuer_id=? OR against_id=?"
-            " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id)).fetchall()
-    return [dict(r) for r in rows if _within_reach(store, r["subject"], viewer_id)]
+        found = store._db.execute(
+            f"SELECT {columns}, 1 AS seen FROM proposals p WHERE {mine} AND substr(p.subject, 1, ?) != ?"
+            " ORDER BY p.created_at DESC LIMIT 50", (viewer_id, viewer_id, len(TASK), TASK)).fetchall()
+        found += store._db.execute(
+            f"SELECT {columns}, {IN_REACH} AS seen FROM proposals p JOIN tasks t ON t.id = substr(p.subject, ?)"
+            f" WHERE {mine} AND substr(p.subject, 1, ?) = ? AND (seen OR p.issuer_id=?)"
+            " ORDER BY p.created_at DESC LIMIT 50",
+            (viewer_id, len(TASK) + 1, viewer_id, viewer_id, len(TASK), TASK, viewer_id)).fetchall()
+    out = []
+    for row in sorted(found, key=lambda r: -r["created_at"]):
+        one = dict(row)
+        if not one.pop("seen"):
+            # THE SENDER'S OWN, of a task in a room they were taken out of: the
+            # id alone, which they were given when it was kept. It counts against
+            # their bound, and what they cannot name they cannot end.
+            one.update(subject="", based_on=0, current=0, against_id="")
+        out.append(one)
+    return out
 
 
-def _within_reach(store, subject: str, viewer_id: str) -> bool:
-    """A goal is in no room. A task may be in a private one, and somebody taken
-    out of it is a party still and a member no longer: asked at every read."""
-    if not subject.startswith(TASK):
-        return True
-    with store._lock:
-        row = store._db.execute("SELECT room FROM tasks WHERE id=?", (subject[len(TASK):],)).fetchone()
-    return row is not None and store.may_read_room(row["room"], viewer_id)
+#: Whether the reader (one parameter) may read the room of task `t`: anybody
+#: may, but a private room's members only. Somebody taken out of it is a party
+#: to an edit still and a member no longer, so this is asked at every read.
+IN_REACH = ("NOT EXISTS (SELECT 1 FROM rooms r WHERE r.name=t.room AND r.private=1 AND NOT EXISTS"
+            " (SELECT 1 FROM room_members m WHERE m.room=r.name AND m.participant_id=?))")
 
 
 def withdraw(store, proposal_id: str, by_id: str) -> bool:
     """End a kept-aside edit: by the participant who sent it, or by the author
     of the revision it collided with — its two parties, and nobody else.
     False when there is no such proposal for this participant (the same answer
-    whether it never existed or is somebody else's)."""
-    with store._lock:
-        row = store._db.execute("SELECT subject FROM proposals WHERE id=?", (proposal_id,)).fetchone()
-    if row is None or not _within_reach(store, row["subject"], by_id):
-        return False
+    whether it never existed or is somebody else's).
+
+    ITS SENDER ALWAYS MAY, also from outside the private room its task is in:
+    it counts against that sender's bound, for goals and open tasks alike. The
+    other party only while they can read the task."""
     with store._lock:
         cur = store._db.execute(
-            "DELETE FROM proposals WHERE id=? AND (issuer_id=? OR against_id=?)",
-            (proposal_id, by_id, by_id))
+            "DELETE FROM proposals WHERE id=? AND (issuer_id=? OR (against_id=? AND (substr(subject, 1, ?) != ?"
+            f" OR EXISTS (SELECT 1 FROM tasks t WHERE t.id = substr(proposals.subject, ?) AND {IN_REACH}))))",
+            (proposal_id, by_id, by_id, len(TASK), TASK, len(TASK) + 1, by_id))
         store._db.commit()
     return cur.rowcount == 1

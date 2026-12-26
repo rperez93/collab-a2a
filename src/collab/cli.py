@@ -3219,8 +3219,8 @@ def _describe_kept_aside(task: dict[str, Any], kept: Any) -> None:
                   f" --proposal {said(str(kept.get('id')))}`"))
     else:
         print(dim("    the task's owner can accept it, or whoever proposed the task while nobody has it"))
-    print(dim("    to decline it, leave it: nothing is applied, and it ends when the words change or the"
-              " task is finished"))
+    print(dim("    to decline it, leave it: nothing is applied, and it ends when the task's words or"
+              " its owner change, or it is finished"))
     print(dim(f"    to end it now: DELETE /ext/collab/v1/proposals/{said(str(kept.get('id')))}"))
 
 
