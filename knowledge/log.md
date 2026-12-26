@@ -3,6 +3,9 @@
 ## 2026-12-25 (2.5.0, continued: a listener's first start)
 * **Not yet in the bundle, later than the pin**: a listener that finds that it compiled files as it started compiles the rest and starts itself again, once, by `exec` (`collab/first_start.py`): the same process, without the up to 17 MiB that compiling left with it. Where nothing can be written it goes on and says so in its log. The pin and verification stamps are unchanged.
 
+## 2026-12-25 (2.5.0, continued: those whose requests a restored host took are told)
+* **Not yet in the bundle, later than the pin**: as such a host ends it tells each member that is connected which of their own requests it had recorded (`server/tell_authors.py`), by id and signed. The member's outbox believes it only for requests recorded by that host in that term (`client/former_host.py`); the entry is `former_host` then, its person is told once, and `collab again ID` sends it. Of messages, comments, tasks, files and projects, which are in no outbox, their author is told once how many there are and between which times.
+
 ## 2026-12-25 (2.5.0, continued: a late edit of a task's words is kept)
 * **Update (later than the pin)**: Recorded in [the task board](collaboration/task-board.md) that a stale edit of a task's title or detail is refused and kept aside for its sender and the task's owner, who may take it once (`server/task_proposals.py`, `docs/orchestration-protocol.md`). Not re-read against the tree: every other statement of that page. The pin and verification stamps are unchanged.
 
@@ -14,9 +17,6 @@
 
 ## 2026-12-25 (2.5.0, continued: what a listener frees goes back)
 * **Not yet in the bundle, later than the pin**: a listener tells glibc at its start from which size on a block has a mapping of its own, so that Python's table of interned names, freed about every twenty to twenty-five minutes, no longer stays with it (`daemon_main.give_large_blocks_back`). The hub, the station, the dashboard and the commands are as they were. The pin and verification stamps are unchanged.
-
-## 2026-12-25 (2.5.0, continued: those whose requests a restored host took are told)
-* **Not yet in the bundle, later than the pin**: as such a host ends it tells each member that is connected which of their own requests it had recorded (`server/tell_authors.py`), by id and signed. The member's outbox believes it only for requests recorded by that host in that term (`client/former_host.py`); the entry is `former_host` then, its person is told once, and `collab again ID` sends it. Of messages, comments, tasks, files and projects, which are in no outbox, their author is told once how many there are and between which times.
 
 ## 2026-12-24 (2.5.0, continued: a restored host says what it alone holds)
 * **Not yet in the bundle, later than the pin**: a host started from a backup made before a handoff lists what it took and may alone hold when it hears of its successor (`server/held_here.py`, `docs/state-storage.md`), and `collab status` and the dashboard on that machine say so; whoever wrote is told nothing. No concept page describes it, and none is claimed as verified against it. The pin and verification stamps are unchanged.
