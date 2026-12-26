@@ -480,12 +480,16 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
             curses.set_escdelay(25)
         except (AttributeError, curses.error):
             pass
+        keys = tui.KeyWait(0.25)
         while True:
             editor.draw(win)
+            keys.ask()
             try:
                 key = win.get_wch()
             except curses.error:
+                keys.none_came()
                 continue
+            keys.came()
             if not editor.handle(key):
                 return
             if editor.mode == "external":

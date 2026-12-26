@@ -356,11 +356,15 @@ def run(*, now: _dt.datetime | None = None) -> int:
 
     def loop(win) -> int:
         _prepare(win)
+        keys = tui.KeyWait(tui.POLL_SECONDS)
         while True:
             panel.draw(win)
+            keys.ask()
             key = win.getch()
             if key == -1:
+                keys.none_came()
                 continue
+            keys.came()
             if key == curses.KEY_RESIZE:
                 tui._on_resize(win)
             elif not panel.handle(key):
@@ -403,6 +407,7 @@ def run_together(*, now: _dt.datetime | None = None,
         _prepare(win)
         left, right = split_windows(win)
         last_side = 0.0
+        keys = tui.KeyWait(tui.POLL_SECONDS)
         while True:
             # Once a second, as the shipped viewer's own loop does: the foot's
             # figures carry stamps, and a model refreshed only at start lets
@@ -419,9 +424,12 @@ def run_together(*, now: _dt.datetime | None = None,
                 pass
             panel.draw(left)
             viewer.draw(right)
+            keys.ask()
             key = win.getch()
             if key == -1:
+                keys.none_came()
                 continue
+            keys.came()
             if key == curses.KEY_RESIZE:
                 tui._on_resize(win)
                 left, right = split_windows(win)
