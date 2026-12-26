@@ -210,6 +210,23 @@ def test_eight_who_take_it_at_once_apply_it_once(client, team):
     assert team["store"].max_seq() == at + 1
 
 
+def test_an_edit_withdrawn_while_it_is_being_taken_is_not_applied(client, team, monkeypatch):
+    """A withdrawal moves no revision of the task, so the write's own check of
+    that does not see it: the edit is asked for again under the write's lock."""
+    from collab.server import goals
+    task_id, before = _claimed(client, team)
+    kept = _kept(_late(client, team["bob"], task_id, before))
+    store, write = team["store"], team["store"].upsert_task
+
+    def withdrawn(*args, **kw):
+        assert goals.withdraw(store, kept, team["bob"]["id"])
+        return write(*args, **kw)
+    monkeypatch.setattr(store, "upsert_task", withdrawn)
+    gone = _act(client, team["dave"], "update", id=task_id, proposal=kept)
+    assert gone.status_code == 404 and "unknown_proposal" in gone.json()["detail"]
+    assert _board(client, team["dave"], task_id)["detail"] == "as agreed"
+
+
 def test_nobody_but_its_two_parties_takes_or_ends_it(client, team):
     """Exactly a goal's rule: a third member is told there is no such edit. And
     of the two, one who may not change the words now may not do it this way."""
