@@ -12,7 +12,7 @@ which is what others know a listener by. It is done before a session is looked a
 `daemon_main` as a program, and nobody who only imports it.
 
 WHAT IT COSTS, once after an install or a pull: 0.9 s of processor time and as much of waiting, and 68 MiB at the highest for that
-moment. With everything compiled, the look at the files: 0.9 ms.
+moment. With everything compiled, the look at the files: 2.8 ms.
 
 IT NEVER KEEPS A LISTENER FROM STARTING. Where nothing can be written – an install of somebody else's, a full disk,
 PYTHONDONTWRITEBYTECODE, which is obeyed – it goes on as it is and says so in its log (`cost`). What it only compiles ahead has a
@@ -47,17 +47,29 @@ cost = ""
 
 
 def _compiled() -> tuple[int, int]:
-    """Of the files imported so far: how many were compiled since this program began and kept, and how many are kept nowhere.
-    READ FROM THE FILES, 303 of them in 0.9 ms. One that somebody else compiled in these moments counts too: then a listener
-    starts again for nothing, which costs it a quarter of a second."""
+    """Of the files imported so far: how many were compiled since this program began and kept, and how many were compiled and are
+    kept nowhere. READ FROM THE FILES, 304 of them in 2.8 ms. One that somebody else compiled in these moments counts as kept: then
+    a listener starts again for nothing, which costs it a quarter of a second.
+
+    KEPT NOWHERE IS ALSO WHAT IS KEPT OF AN OLDER SOURCE, after a pull where nothing can be written: by the time and size of the
+    source that Python notes at the head of each file. Counted by its absence alone, that listener stood higher and said nothing."""
     kept = lost = 0
     for module in list(sys.modules.values()):
-        path = getattr(getattr(module, "__spec__", None), "cached", None)
-        if isinstance(path, str):
-            try:
-                kept += os.stat(path).st_mtime >= BEGAN - 0.05       # a file's clock is a tick behind
-            except OSError:
-                lost += 1
+        spec = getattr(module, "__spec__", None)
+        path = getattr(spec, "cached", None)
+        if not isinstance(path, str):
+            continue
+        try:
+            with open(path, "rb") as file:
+                head, new = file.read(16), os.fstat(file.fileno()).st_mtime >= BEGAN - 0.05       # a file's clock is a tick behind
+            if new:
+                kept += 1
+            elif head[4:8] == bytes(4):                      # else it goes by a hash of the source, and is not of a pull
+                source = os.stat(spec.origin)
+                noted = int.from_bytes(head[8:12], "little"), int.from_bytes(head[12:16], "little")
+                lost += noted != (int(source.st_mtime) & 0xFFFFFFFF, source.st_size & 0xFFFFFFFF)
+        except (OSError, TypeError):
+            lost += not os.path.exists(path)
     return kept, lost
 
 
@@ -96,7 +108,7 @@ def again() -> None:
         if second == UNFINISHED:
             cost = f"compiling the rest of the package was given up after {LIMIT:g} s: {HIGHER}"
         if lost:
-            cost = (f"{lost} files had to be compiled and could not be kept (a folder that cannot be written, or a Python that was told "
+            cost = (f"{lost} file{'s' if lost > 1 else ''} had to be compiled and could not be kept (a folder that cannot be written, or a Python that was told "
                     f"not to): {HIGHER}")
         # TOLD NOT TO WRITE, it does not: `compileall` would, and a hub beside it can have written meanwhile.
         if not kept or second or sys.dont_write_bytecode or os.name != "posix":
