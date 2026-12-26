@@ -11,26 +11,49 @@ term and of a key that verifies it. The feed it came by proves nothing and need 
 WHAT IT DOES: the entry is `former_host` from then on, and its person or agent is told once, by the way of every request that
 was not run. NOTHING IS SENT AGAIN. `collab again ID` does that, for whoever decides it.
 
-IT KNOWS ONLY REQUESTS THAT ARE IN AN OUTBOX: goals, launches, private requests and the like. A message, a task, a comment or a
-file goes straight to the hub and leaves no entry here, so nothing is said of those. Nor is anything heard by a listener that
-is not connected in that moment.
+OF WHAT IS IN NO OUTBOX it says how many (`others`): a message, a task, a comment, a file or a project goes straight to the hub, and no
+entry here could be looked at. That is a notice and nothing else: said once, by the same way, no entry changes, nothing is sent and
+nothing is started. Here there is no entry whose key would prove who speaks, so it is believed only by the key that this host had
+PROVED on the very feed it came by. NOT ONE CHARACTER OF THE HOST'S IS SHOWN: it gives kinds that are on our list, whole numbers and two
+times, and whatever is none of those is dropped (`counted`). The sentence is ours (`operations.describe_untold`).
+
+Nothing is heard by a listener that is not connected in that moment.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
+import time
 from typing import Any
 
 #: Ids in one telling, as the host sends them (`server/tell_authors.py`).
 MOST = 200
+#: The kinds that are said, in this order, and the highest number of one (`server/tell_authors.COUNT`).
+KINDS = ("messages", "comments", "tasks", "files", "projects")
+COUNT = 100_000
+#: How far a time may lie in the past, or ahead of this machine's clock. No such host runs for a year unheard.
+PAST, AHEAD = 366 * 86_400.0, 86_400.0
 
 _ID = re.compile(r"op_[0-9a-f]{32}")
 
 
-def heard(profile: Any, data: str) -> list[str]:
+def counted(others: Any, now: float) -> dict[str, Any] | None:
+    """What is left of it that can be said: known kinds with whole numbers, and two times. None where that is nothing."""
+    if not isinstance(others, dict) or not isinstance(others.get("kinds"), dict):
+        return None
+    first, last = others.get("first"), others.get("last")
+    if any(type(at) not in (int, float) or not math.isfinite(at) for at in (first, last)) or not (
+            now - PAST <= first <= last <= now + AHEAD):
+        return None
+    kinds = {kind: n for kind in KINDS if type(n := others["kinds"].get(kind)) is int and 0 < n <= COUNT}
+    return {"kinds": kinds, "first": int(first), "last": int(last)} if kinds else None
+
+
+def heard(profile: Any, data: str, host: Any = None) -> list[str]:
     """Take in one telling. The ids whose entries changed; [] for anything that is not for this participant or not shown to
-    come from the host that recorded them. Blocking."""
+    come from the host that recorded them. `host`: the term, with its key, that was proved on the feed it came by. Blocking."""
     from .. import succession
     from .operations import Outbox
     try:
@@ -42,13 +65,16 @@ def heard(profile: Any, data: str) -> list[str]:
         return []
     term, ids, signature = said["term"], said["ids"], said.pop("signature")
     if (said["session"] != profile.session_id or not profile.participant_id or said["to"] != profile.participant_id
-            or type(term) is not int or not isinstance(ids, list) or not 0 < len(ids) <= MOST
+            or type(term) is not int or not isinstance(ids, list) or len(ids) > MOST
             or not all(isinstance(one, str) and _ID.fullmatch(one) for one in ids)):
         return []
     box = Outbox(profile.dir)
-    if not box.path.exists():
+    others, key = counted(said.get("others"), time.time()), getattr(host, "key", "")
+    if others and key and int(host) == term and succession.signed_by(key, "former-host", said, signature):
+        box.others_of_a_former_host(signature, f"{term} {key}", others)
+    if not ids or not box.path.exists():
         return []
     return box.of_a_former_host(ids, term, lambda key: succession.signed_by(key, "former-host", said, signature))
 
 
-__all__ = ["MOST", "heard"]
+__all__ = ["COUNT", "KINDS", "MOST", "counted", "heard"]

@@ -4,8 +4,9 @@ kept that «recorded» for good: nothing sent it again, and nobody said that the
 Now that host tells the machines that are connected as it lets go, each of its own requests and by their ids. A machine acts on
 it for requests that its own outbox has as recorded by that very host, says so once to whoever asked, and sends nothing.
 
-WHAT THIS DOES NOT SHOW, because it is not so: a message, a task or a comment is in no outbox, and its author is told nothing; nor
-is anybody who is not connected in that moment, nor by a backup that never hears of its successor."""
+WHAT THIS DOES NOT SHOW, because it is not so: a message, a task or a comment is in no outbox, and of those their author is told only
+how many (test_of_messages_a_restored_host_took_their_author_is_told_how_many.py); and nobody is told who is not connected in that
+moment, nor by a backup that never hears of its successor."""
 
 from __future__ import annotations
 
@@ -67,7 +68,9 @@ def test_a_member_whose_request_a_restored_host_recorded_is_told_once_and_nothin
     World.run(SimpleNamespace(profile=hers), meanwhile)
     assert {mine["op_id"], theirs["op_id"]} <= {w["id"] for w in listed(machine)["writes"]}
     # ONCE, WITH WHAT IS NEEDED TO SEND IT AGAIN, and found again until its day is over.
-    [row] = box.untold()
+    row, *count = box.untold()
+    assert [r["others"]["kinds"] for r in count] == [{"messages": 1}]
+    box.told(count[0]["op_id"])
     line = operations.describe_untold(row)
     assert row["op_id"] == mine["op_id"] and f"`collab again {mine['op_id']}`" in line and "may not be in the session" in line
     assert "intake.create" in line and WORDS not in line

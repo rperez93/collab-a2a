@@ -179,6 +179,12 @@ def unsure_from(directory: Path | str, seq: int, *, asked: float | None = None) 
 
 # --- the list ------------------------------------------------------------------------------
 
+class Row(dict):
+    """One write in the list. `comment`: it is a comment, which the list has under what it is about."""
+
+    comment = False
+
+
 def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
     """What the file holds since then that somebody wrote: through a connection of its own, so that a list that hangs
     holds no lock that the end of the hub needs."""
@@ -195,12 +201,14 @@ def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append({"author": sender, "author_id": sender_id, "kind": "join", "id": sender_id, "seq": seq, "room": "", "at": ts})
             if kind in AGAIN:
                 continue
-            about = op_id or ""
+            about, body = op_id or "", {}
             if not about and payload:
                 with contextlib.suppress(ValueError, AttributeError, RecursionError):
-                    about = (json.loads(payload).get("body") or {}).get("id") or ""
-            rows.append({"author": sender, "author_id": sender_id, "kind": op_kind or kind, "id": str(about or seq),
-                         "seq": seq, "room": room or "", "at": ts})
+                    body = json.loads(payload).get("body") or {}
+                    about = body.get("id") or ""
+            rows.append(Row({"author": sender, "author_id": sender_id, "kind": op_kind or kind, "id": str(about or seq),
+                             "seq": seq, "room": room or "", "at": ts}))
+            rows[-1].comment = isinstance(body, dict) and body.get("action") == "comment"
         for op_id, kind, issuer, name, at in db.execute(
                 "SELECT o.op_id, o.kind, o.issuer_id, p.name, o.created_at FROM operations o LEFT JOIN participants p"
                 " ON p.id = o.issuer_id WHERE o.created_at >= ? AND o.seq <= 0 ORDER BY o.created_at", (begun["at"],)):

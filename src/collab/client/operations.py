@@ -330,6 +330,24 @@ class Outbox:
                     changed.append(op_id)
         return changed
 
+    _OTHERS = ("CREATE TABLE IF NOT EXISTS former_host_others (id TEXT PRIMARY KEY, host TEXT NOT NULL, others TEXT NOT NULL,"
+               " at REAL NOT NULL, told INTEGER NOT NULL DEFAULT 0)")
+    #: Of one host in a day. One tells once as it ends; more is a machine put back again and again, or one that means harm.
+    OTHERS_A_DAY = 3
+
+    def others_of_a_former_host(self, signature: str, host: str, others: dict[str, Any], *, now: float | None = None) -> bool:
+        """How much else this participant had written to it, to be told once. NO ENTRY CHANGES. The same telling again is the same
+        one, and what was said stays for a day so that it is known then. `others`: numbers alone (`former_host.counted`)."""
+        import hashlib
+        now, which = time.time() if now is None else now, "others_" + hashlib.sha256(signature.encode()).hexdigest()[:32]
+        with self._db() as db:
+            db.execute(self._OTHERS)
+            db.execute("DELETE FROM former_host_others WHERE at<?", (now - KEEP_FINISHED,))
+            if db.execute("SELECT COUNT(*) FROM former_host_others WHERE host=?", (host,)).fetchone()[0] >= self.OTHERS_A_DAY:
+                return False
+            return db.execute("INSERT OR IGNORE INTO former_host_others (id, host, others, at) VALUES (?,?,?,?)",
+                              (which, host, json.dumps(others), now)).rowcount == 1
+
     def again(self, op_id: str, *, now: float | None = None) -> bool:
         """Its person asks for one that a former host had taken to be sent once more, AS IT WAS and under its own id: a session
         that has it all the same answers `replayed` and does nothing twice. False for any other entry."""
@@ -342,13 +360,16 @@ class Outbox:
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
-        a former host had taken, ten in one row. Not our loops' (R3.1): nobody asked for those. `told` takes a row's `op_id`."""
+        a former host had taken, ten in one row; then
+        what else it had taken, as counts. Not our loops' (R3.1): nobody asked for those. `told` takes a row's `op_id`."""
         if not self.path.exists():
             return []
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
                               " background=1 AND told=0 AND state IN ('refused','expired',?)"
                               " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
+            others = db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone() else []
         out, former = [], []
         for op_id, text, state, answer, at in rows:
             kind, said = "", {}
@@ -362,10 +383,14 @@ class Outbox:
         for i in range(0, len(former), IN_ONE_LINE):
             these = former[i:i + IN_ONE_LINE]
             out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
-        return out
+        return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": json.loads(text), "at": at}
+                      for which, text, at in others]
 
     def told(self, op_id: str) -> None:
         with self._db() as db:
+            if op_id.startswith("others_"):
+                db.execute("UPDATE former_host_others SET told=1 WHERE id=?", (op_id,))
+                return
             db.executemany("UPDATE ops SET told=1 WHERE op_id=?", [(one,) for one in op_id.split()])
 
     def unanswered(self, op_id: str, *, retry_after: float | None = None,
@@ -615,6 +640,15 @@ def describe_untold(row: dict[str, Any]) -> str:
     answer = row.get("answer") or {}
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
+    if others := row.get("others"):
+        from .former_host import KINDS
+        # OURS, WORD FOR WORD: what is put in are names from our own list, numbers and two times (`former_host.counted`).
+        many = [f"{n} {kind if n > 1 else kind[:-1]}" for kind in KINDS if (n := others["kinds"].get(kind))]
+        first, last = (time.strftime("%Y-%m-%d %H:%M", time.localtime(others[at])) for at in ("first", "last"))
+        return (f"Collab request: {' and '.join(filter(None, [', '.join(many[:-1]), many[-1]]))} that you wrote between {first} and {last} "
+                f"may not be in the session – the host that took them had lost the session to another one by then, and says so. It does not "
+                f"say which. Nothing was sent again. Look at the conversation and the board first and send only what is missing: what did "
+                f"arrive would be there twice")
     if row["state"] == FORMER_HOST:
         # «MAY NOT»: part of what such a host names went over with the session, and it cannot know which.
         of = row.get("of") or [(row["op_id"], row.get("kind"))]
