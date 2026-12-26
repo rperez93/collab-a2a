@@ -1,7 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-25 (2.5.0, continued: a dashboard that hears no key rests)
-* **Not yet in the bundle, later than the pin**: where every wait for a key ends at once, the dashboard, the settings editor and the demo wait their ordinary quarter of a second and do not ask again at a full core (`tui.KeyWait`). It is so in 2.4.4 too, by reading. The pin and verification stamps are unchanged.
+* **Not yet in the bundle, later than the pin**: where every wait for a key ends at once, the dashboard, the settings editor and the demo wait their ordinary quarter of a second and do not ask again at a full core (`tui.KeyWait`); and where their input was a terminal that has gone since, they end, by their own closing part. It is so in 2.4.4 too, by reading. The pin and verification stamps are unchanged.
 
 ## 2026-12-25 (2.5.0, continued: what a listener never uses it does not load)
 * **Not yet in the bundle, later than the pin**: a listener imports httpx without httpx's own command line (`httpx_alone.py`), asks which skill requests wait without loading every command (`skill_requests.py`), and only a host's looks for the hub's record (`resources.own_roots`). What it does is as it was. The pin and verification stamps are unchanged.

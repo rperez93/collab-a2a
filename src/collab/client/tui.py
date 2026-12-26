@@ -3834,6 +3834,7 @@ class KeyWait:
 
     def __init__(self, seconds: float, fd: int = 0) -> None:
         self.seconds, self.fd, self._early, self._asked = seconds, fd, 0, 0.0
+        self._was_a_terminal = self._is_a_terminal()
 
     def ask(self) -> None:
         """Before each wait for a key."""
@@ -3842,21 +3843,82 @@ class KeyWait:
     def came(self) -> None:
         self._early = 0
 
-    def none_came(self) -> None:
-        """After a wait that brought no key: the rest of it, where it ended early."""
+    def _is_a_terminal(self) -> bool:
+        try:
+            return os.isatty(self.fd)
+        except ValueError:                                  # closed, and has no number
+            return False
+
+    def _at_an_end(self) -> bool:
+        """THREE WITNESSES, AND ALL: the input was a terminal when this began, the system says that it is none now, and a read of it gives the
+        end or its error, not a letter. A terminal that somebody could still use fails the second, whatever its reads answer – suspended, in the
+        background, in a tmux that nobody is attached to – and is never read here. ONE THAT NEVER WAS A TERMINAL IS NO WITNESS: a
+        dashboard started with `</dev/null` is only looked at, and looking is using it. With any of them missing the screen stays."""
+        if not self._was_a_terminal or self._is_a_terminal():
+            return False
+        try:
+            letter = os.read(self.fd, 1)
+        except BlockingIOError:
+            return False
+        except OSError as exc:
+            import errno
+            return exc.errno in (errno.EIO, errno.EBADF, errno.ENXIO)
+        except ValueError:
+            return True
+        if letter:
+            curses.ungetch(letter[0])                       # somebody's after all: `getch` has it next
+        return not letter
+
+    def none_came(self) -> bool:
+        """After a wait that brought no key: the rest of it, where it ended early. TRUE WHERE THE TERMINAL HAS GONE and no key can ever
+        come again; never for early answers alone (`_at_an_end`)."""
         import select
         left = self.seconds - (time.monotonic() - self._asked)
         if left < self.seconds / 2:
             self._early = 0
-            return
+            return False
         try:
             ready = bool(select.select([self.fd], [], [], left)[0])
         except (OSError, ValueError):                       # it is closed
             ready = True
         self._early = self._early + 1 if ready else 0
         if self._early < self.TIMES:
-            return
+            return False
+        if self._at_an_end():
+            return True
         time.sleep(max(0.0, self.seconds - (time.monotonic() - self._asked)))
+        return False
+
+
+#: What a loop answers when it ends because its terminal has gone, and not by a key. It is the exit too.
+GONE = 1
+
+
+def on_screen(loop) -> int:
+    """`curses.wrapper`, for a loop that may answer GONE.
+
+    On a terminal that has gone the wrapper cannot put its modes back, and raises – which whoever opened the screen takes for «this terminal
+    cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed."""
+    said = []
+
+    def heard(win) -> int:
+        said.append(loop(win))
+        return said[-1]
+    try:
+        return curses.wrapper(heard)
+    except curses.error:
+        if said == [GONE]:
+            return GONE
+        raise
+
+
+def say_gone(what: str) -> int:
+    """For a log that its words may go to. STRAIGHT TO THE NUMBER: a word that Python holds and cannot write makes its exit 120."""
+    try:
+        os.write(2, f"{what} closed: its terminal has gone\n".encode())
+    except OSError:                                         # and they went there as well
+        pass
+    return GONE
 
 
 def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
@@ -3944,7 +4006,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             keys.ask()
             key = win.getch()
             if key == -1:
-                keys.none_came()
+                if keys.none_came():
+                    return GONE
                 continue
             keys.came()
             win.timeout(0)
@@ -3974,7 +4037,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
 
     _THEME_POLLING[0] = True
     try:
-        return curses.wrapper(loop)
+        ended = on_screen(loop)
+        return say_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
         _THEME_POLLING[0] = False
         if tui.composer is not None:

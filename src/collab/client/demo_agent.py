@@ -362,7 +362,8 @@ def run(*, now: _dt.datetime | None = None) -> int:
             keys.ask()
             key = win.getch()
             if key == -1:
-                keys.none_came()
+                if keys.none_came():
+                    return tui.GONE
                 continue
             keys.came()
             if key == curses.KEY_RESIZE:
@@ -370,7 +371,7 @@ def run(*, now: _dt.datetime | None = None) -> int:
             elif not panel.handle(key):
                 return 0
 
-    return curses.wrapper(loop)
+    return tui.say_gone("the demo was") if tui.on_screen(loop) == tui.GONE else 0
 
 
 def split_windows(win) -> tuple[Any, Any]:
@@ -427,7 +428,8 @@ def run_together(*, now: _dt.datetime | None = None,
             keys.ask()
             key = win.getch()
             if key == -1:
-                keys.none_came()
+                if keys.none_came():
+                    return tui.GONE
                 continue
             keys.came()
             if key == curses.KEY_RESIZE:
@@ -436,4 +438,4 @@ def run_together(*, now: _dt.datetime | None = None,
             elif not panel.handle(key) or not viewer.handle(key):
                 return 0
 
-    return curses.wrapper(loop)
+    return tui.say_gone("the demo was") if tui.on_screen(loop) == tui.GONE else 0
