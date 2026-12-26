@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-25 (2.5.0, continued: a listener's first start)
+* **Not yet in the bundle, later than the pin**: a listener that finds that it compiled files as it started compiles the rest and starts itself again, once, by `exec` (`collab/first_start.py`): the same process, without the up to 17 MiB that compiling left with it. Where nothing can be written it goes on and says so in its log. The pin and verification stamps are unchanged.
+
 ## 2026-12-25 (2.5.0, continued: a late edit of a task's words is kept)
 * **Update (later than the pin)**: Recorded in [the task board](collaboration/task-board.md) that a stale edit of a task's title or detail is refused and kept aside for its sender and the task's owner, who may take it once (`server/task_proposals.py`, `docs/orchestration-protocol.md`). Not re-read against the tree: every other statement of that page. The pin and verification stamps are unchanged.
 
