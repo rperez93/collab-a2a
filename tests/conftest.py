@@ -46,6 +46,18 @@ if not os.environ.get("COLLAB_CONFIG"):
     os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
     os.environ.setdefault("COLLAB_NO_WORKER", "1")
 
+# NO TEST OPENS A TUNNEL OF THIS MACHINE'S. A hub that nobody tells otherwise publishes itself, and a test that starts a real one
+# with the environment it was given ran the machine's own ngrok, with its owner's account: on 2026-12-25 `ngrok http 42344` was seen
+# under a test of a hub that is stopped (test_a_hub_stopped_on_purpose_stays_stopped.py), for hubs with invites in them. The
+# variable above only keeps a hub off a tunnel that is there already. So a stand-in that opens nothing and exits 1 is FIRST ON PATH
+# for everything here. A test that brings a fake ngrok puts it before this one and gets its own; `COLLAB_NO_TUNNEL=1` for all would
+# have ended what those test, without a word.
+_NGROK_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ngrok_floor")
+#: This machine's own, or None. Looked up before the stand-in is in front of it, and past that of a run that started this one.
+THE_MACHINES_NGROK = _shutil.which("ngrok", path=os.pathsep.join(
+    p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.basename(p) != "ngrok_floor"))
+os.environ["PATH"] = os.pathsep.join([_NGROK_FLOOR, os.environ.get("PATH", os.defpath)])
+
 # A PROCESS THAT DIES OF A SIGNAL SAYS WHERE, in a file that outlives its test: `crash_floor/sitecustomize.py`.
 # The variable's name does not begin with «COLLAB_»: tests, and our own code, leave those out of what they start.
 os.environ.setdefault("PYTHONFAULTHANDLER", "1")
@@ -64,6 +76,8 @@ _start = _subprocess.Popen.__init__
 
 def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
                         close_fds=True, shell=False, cwd=None, env=None, *rest, **more):
+    if env is not None and env.get("PATH") and THE_MACHINES_NGROK and _shutil.which("ngrok", path=env["PATH"]) == THE_MACHINES_NGROK:
+        env = {**env, "PATH": _NGROK_FLOOR + os.pathsep + env["PATH"]}      # a PATH written out by hand that leads to it all the same
     if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(os.pathsep):
         env = {**env, "PYTHONPATH": _CRASH_FLOOR + os.pathsep + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
                "TESTS_LEAVE_CRASHES_IN": _CRASHES}
@@ -237,6 +251,9 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     # No automatic conversation worker in test sessions: real providers cost
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    # Nor a tunnel of this machine's (`_NGROK_FLOOR`): said at import for all, and again here for a test after one that wrote PATH anew.
+    if _shutil.which("ngrok") == THE_MACHINES_NGROK is not None:
+        monkeypatch.setenv("PATH", _NGROK_FLOOR + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "collab" / "config.json"))
     # This agent's own settings (R21), isolated per test like the machine file.
     monkeypatch.setenv("COLLAB_AGENT_CONFIG", str(tmp_path / "collab" / "agent-settings.json"))

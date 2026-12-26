@@ -29,6 +29,8 @@ from collab.server.session import HubConfig, create_session, stop_session
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
     monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    # NOBODY OUTSIDE IS TO REACH THESE HUBS, and nothing here is about a tunnel. Not said, each of them had asked for one.
+    monkeypatch.setenv("COLLAB_NO_TUNNEL", "1")
     from collab.server.tunnel import free_port
     made = create_session("alice", free_port())
     made.save()
