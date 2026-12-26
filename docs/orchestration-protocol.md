@@ -192,7 +192,10 @@ join is refused before it is queued.
 
 **When the host that recorded it had lost the session.** A host started from a backup made before a handoff records requests until it
 hears of its successor. As it lets go it puts an event `former-host` on the open feeds, without an id: `{session, term, to, ids,
-signature}`, at most 200 ids of the reader's own requests, signed with that host's signing key. A reader that does not know the event
+signature}`, at most 200 ids of the reader's own requests, signed with that host's signing key. The first may have `others` too, for what is in
+no outbox: `{kinds: {messages, comments, tasks, files, projects}, first, last}`, how many of the reader's own there are and between which
+times, in seconds. collab's client shows that once, in words of its own, if the host had proved that term and key on the feed it came by; it
+drops every kind it does not know, a count under 1 or over 100,000, and all of it where a time is none. A reader that does not know the event
 passes over it. collab's client acts on it only for a request that its outbox has as recorded by a host that had proved that term and
 that key. Its entry is then `former_host` and no longer `recorded`, its person is told once, and `collab again ID` sends the same
 operation. If the session's host has it, it answers `replayed` until an hour past the operation's expiry, and `410 expired` after that; either way
