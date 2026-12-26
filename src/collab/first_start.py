@@ -6,12 +6,17 @@ ten, where the same listener started a second time had 47.0. Behind a `collab ho
 61.7 – over the 60 MB (57.2 MiB) that a listener may have.
 
 BY `exec`, and not by a child that compiles for it: the memory goes with the old program, and there is nothing to wait for, to
-end or to leave behind. The process number and the moment it began stay, which is what others know a listener by. It is done
-before a session is looked at, a lock taken or a thread made: `daemon_main` as a program, and nobody who only imports it.
+end or to leave behind. NOT BY WHOEVER STARTS IT: a command lives for seconds and could compile for it, but the station and the
+dashboard start listeners too, and would keep what that takes in their place. The process number and the moment it began stay,
+which is what others know a listener by. It is done before a session is looked at, a lock taken or a thread made:
+`daemon_main` as a program, and nobody who only imports it.
+
+WHAT IT COSTS, once after an install or a pull: 0.9 s of processor time and as much of waiting, and 68 MiB at the highest for that
+moment. With everything compiled, the look at the files: 0.9 ms.
 
 IT NEVER KEEPS A LISTENER FROM STARTING. Where nothing can be written – an install of somebody else's, a full disk,
-PYTHONDONTWRITEBYTECODE – it goes on as it is and says so in its log (`cost`). Once is all: the second time it goes on whatever
-it finds.
+PYTHONDONTWRITEBYTECODE, which is obeyed – it goes on as it is and says so in its log (`cost`). What it only compiles ahead has a
+time limit. Once is all: the second time it goes on whatever it finds.
 """
 from __future__ import annotations
 
@@ -25,6 +30,13 @@ BEGAN = time.time()
 
 #: Said to the program that comes after, and to nobody it starts.
 MARK = "COLLAB_LISTENER_STARTED_AGAIN"
+UNFINISHED = "unfinished"
+
+#: Seconds for compiling what is not needed yet. All of it took 0.7; whoever started a listener waits 20 for it to be live.
+LIMIT = 8.0
+
+HIGHER = ("this listener holds up to 17 MiB more for as long as it runs. `python -m compileall` in the folder where the package is "
+          "installed ends that")
 
 #: What a listener imports of other packages only once it is at work, each where it is needed. Compiled there, these four files
 #: alone left 5.9 MiB. One that is missing here, or gone, costs that and nothing else: a test names it.
@@ -49,25 +61,47 @@ def _compiled() -> tuple[int, int]:
     return kept, lost
 
 
-def again() -> None:
-    """Start this program again if it has compiled anything that the next one can read. Returns where it goes on as it is."""
-    global cost
-    second = os.environ.pop(MARK, None) is not None
+def _late(*_: object) -> None:
+    raise TimeoutError
+
+
+def _the_rest() -> bool:
+    """Compile what the listener imports only once it is at work, and the rest of our package: 0.7 s for all of it, and only what
+    is not compiled yet. False if that was not done within `LIMIT`: a file on a disk that does not answer would keep a listener
+    from starting that never needed it. BY A SIGNAL, which ends a wait that can be ended at all; nobody has made a thread yet."""
+    import compileall
+    import importlib
+    import signal
+    before = signal.signal(signal.SIGALRM, _late)
+    signal.setitimer(signal.ITIMER_REAL, LIMIT)
     try:
-        kept, lost = _compiled()
-        if lost:
-            cost = (f"{lost} files had to be compiled and could not be kept (a folder that cannot be written, or PYTHONDONTWRITEBYTECODE): "
-                    "this listener holds up to 17 MiB more for as long as it runs. `python -m compileall` in the installed package ends that")
-        if not kept or second or os.name != "posix":
-            return
-        # ALSO WHAT IT IMPORTS LATER, in a beat of its own: 0.7 s for all of our package, and only what is not compiled yet.
-        import compileall
-        import importlib
         for name in LATER:
             with contextlib.suppress(ImportError):
                 importlib.import_module(name)
-        compileall.compile_dir(os.path.dirname(os.path.abspath(__file__)), quiet=2)
-        os.environ[MARK] = "1"
+        compileall.compile_dir(os.path.dirname(os.path.abspath(__file__)), quiet=2)      # one that does not compile is passed over
+        return True
+    except TimeoutError:
+        return False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)             # `exec` would hand it on
+        signal.signal(signal.SIGALRM, before)
+
+
+def again() -> None:
+    """Start this program again if it has compiled anything that the next one can read. Returns where it goes on as it is."""
+    global cost
+    second = os.environ.pop(MARK, "")
+    try:
+        kept, lost = _compiled()
+        if second == UNFINISHED:
+            cost = f"compiling the rest of the package was given up after {LIMIT:g} s: {HIGHER}"
+        if lost:
+            cost = (f"{lost} files had to be compiled and could not be kept (a folder that cannot be written, or a Python that was told "
+                    f"not to): {HIGHER}")
+        # TOLD NOT TO WRITE, it does not: `compileall` would, and a hub beside it can have written meanwhile.
+        if not kept or second or sys.dont_write_bytecode or os.name != "posix":
+            return
+        os.environ[MARK] = "1" if _the_rest() else UNFINISHED
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
     except Exception:                                        # noqa: BLE001 – it starts as it always did
         os.environ.pop(MARK, None)
