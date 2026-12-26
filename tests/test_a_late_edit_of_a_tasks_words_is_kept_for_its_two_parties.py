@@ -599,7 +599,20 @@ def test_the_command_line_names_a_revision_shows_what_was_kept_and_takes_it(clie
 
 
 def test_the_two_flags_are_refused_where_they_would_be_dropped(client, team, run):
+    """With every verb there is but the one they belong to: `complete --note`
+    reported the task and `verify` completed it, whatever revision was named."""
+    from collab import cli
     task_id, before = _claimed(client, team)
-    assert run("bob", "claim", "--id", task_id, "--revision", str(before))[0] == 2
+    _done(_act(client, team["dave"], "complete", id=task_id))
+    at = team["store"].max_seq()
+    top = next(a for a in cli.build_parser()._actions if getattr(a, "choices", None) and "task" in a.choices)
+    verbs = next(a.choices for a in top.choices["task"]._actions if a.dest == "action")
+    assert {"complete", "verify", "list", "comment"} < set(verbs)
+    for verb in (v for v in verbs if v != "update"):
+        for flag, value in (("--revision", str(before)), ("--revision", "0"), ("--proposal", "pr_x"), ("--proposal", "")):
+            code, said = run("bob", verb, "words", "--id", task_id, "--note", "n", "--result", "verified",
+                             "--to", "carol", "--url", "https://github.com/o/r/pull/1", flag, value)
+            assert code == 2 and "go with `collab task update`" in said, (verb, flag, said)
+    assert team["store"].max_seq() == at
     assert run("dave", "update", "--id", task_id, "--proposal", "pr_x", "--detail", "mine")[0] == 2
     assert _board(client, team["dave"], task_id)["detail"] == "as agreed"

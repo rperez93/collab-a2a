@@ -2902,6 +2902,13 @@ def cmd_task(args: argparse.Namespace) -> int:
             ("reviewed_sha", "tested_sha", "head_sha", "check_head")):
         fail("commit evidence flags belong to task pr")
         return 1
+    # BEFORE ANY VERB HAS ITS OWN BRANCH. Asked after them, `complete --note`
+    # and `verify` had gone by: both flags were dropped in silence, and a task
+    # was reported, or completed, against a revision its caller had not meant.
+    revision, taking = getattr(args, "revision", None), getattr(args, "proposal", None)
+    if args.action != "update" and (revision is not None or taking is not None):
+        fail("--revision and --proposal go with `collab task update`")
+        return 2
     # `list` and `show` only read; everything else is a claim, a proposal or a
     # completion under this agent's name.
     profile = (_require_profile(args) if args.action in ("list", "show")
@@ -3028,22 +3035,18 @@ def cmd_task(args: argparse.Namespace) -> int:
                     return 2
                 if getattr(args, "depends_on", None):
                     extra["depends_on"] = list(args.depends_on)
-                revision, kept = getattr(args, "revision", None), getattr(args, "proposal", None)
-                if (revision is not None or kept) and args.action != "update":
-                    fail("--revision and --proposal go with `collab task update`")
-                    return 2
-                if kept and (args.title or args.detail is not None or project is not None):
+                if taking is not None and (args.title or args.detail is not None or project is not None):
                     # What is taken is what was kept: other words under its
                     # name would be an edit nobody had been shown.
                     fail("--proposal takes the kept-aside words as they are; leave the title,"
                          " --detail and --project out")
                     return 2
-                if revision is not None or kept:
+                if revision is not None or taking is not None:
                     task = client.task_request({
                         "action": "update", "id": args.id, **({"title": args.title} if args.title else {}),
                         **({"detail": args.detail} if args.detail is not None else {}),
                         **({"revision": revision} if revision is not None else {}),
-                        **({"proposal": kept} if kept else {}), **extra})["task"]
+                        **({"proposal": taking} if taking is not None else {}), **extra})["task"]
                 else:
                     task = client.task_action(
                         args.action, task_id=args.id, title=args.title or "",
