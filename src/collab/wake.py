@@ -1012,6 +1012,13 @@ def recipe_of(command: Sequence[str]) -> str:
     return ""
 
 
+def reaches_an_open_session(command: Sequence[str]) -> bool:
+    """Does this wake type into the session that is open? No for a recipe that runs a NEW agent each time, and no for a command of
+    somebody's own, of which nobody here knows what it starts."""
+    known = recipe(recipe_of(command))
+    return known is not None and known.delivers == OPEN_SESSION
+
+
 def _shaped_like(template: str, actual: str) -> bool:
     """One argv entry against one recipe entry, placeholders matching anything."""
     pattern = re.sub(r"\\\{[a-z]+\\\}", ".*", re.escape(template))

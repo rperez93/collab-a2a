@@ -648,6 +648,10 @@ class Daemon:
         if not box.path.exists():
             return False
         untold = await asyncio.to_thread(box.untold)
+        if not wake.reaches_an_open_session(cfg.command):
+            # A HOST'S COUNT STARTS NO AGENT (`former_host`). Where each wake is a new run, its line was a turn of this member's spent on
+            # a host's word. It waits for `collab listen`, and `collab status` says so. A request's line goes as it always did.
+            untold = [row for row in untold if not row.get("others")]
         if not untold:
             return False
         row = untold[0]

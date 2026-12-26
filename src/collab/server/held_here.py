@@ -180,9 +180,9 @@ def unsure_from(directory: Path | str, seq: int, *, asked: float | None = None) 
 # --- the list ------------------------------------------------------------------------------
 
 class Row(dict):
-    """One write in the list. `comment`: it is a comment, which the list has under what it is about."""
+    """One write in the list. `verb`: what its event says was done («shared», «comment», «claim»), which is not in the list."""
 
-    comment = False
+    verb = ""
 
 
 def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
@@ -208,7 +208,7 @@ def taken(database: Path | str, begun: dict[str, Any]) -> list[dict[str, Any]]:
                     about = body.get("id") or ""
             rows.append(Row({"author": sender, "author_id": sender_id, "kind": op_kind or kind, "id": str(about or seq),
                              "seq": seq, "room": room or "", "at": ts}))
-            rows[-1].comment = isinstance(body, dict) and body.get("action") == "comment"
+            rows[-1].verb = str(body.get("action") or "") if isinstance(body, dict) else ""
         for op_id, kind, issuer, name, at in db.execute(
                 "SELECT o.op_id, o.kind, o.issuer_id, p.name, o.created_at FROM operations o LEFT JOIN participants p"
                 " ON p.id = o.issuer_id WHERE o.created_at >= ? AND o.seq <= 0 ORDER BY o.created_at", (begun["at"],)):

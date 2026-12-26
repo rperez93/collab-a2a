@@ -31,9 +31,26 @@ AT_A_TIME, PIECES = 200, 10
 #: The whole of it: putting it into the feeds, and waiting for the feeds to have taken it.
 WITHIN = 2.0
 
-#: What is counted, by the kind it has in the list. MESSAGES AND COMMENTS ONE BY ONE; of the rest how many different ones, since one
-#: claim of a task is up to three events, and a file's sharing and its arrival are two.
+#: What is counted, by the kind of its event. MESSAGES AND COMMENTS ONE BY ONE; of the rest how many different ones, since one claim
+#: of a task is up to three events. EACH KIND BY WHAT WAS DONE, for the name on an event is not always its author's:
+#: - a FILE only as it is shared. The hub writes «received» under the name of whoever FETCHED it, and they were told of a file
+#:   that they had written.
+#: - a COMMENT is an event of the task or the project it is on, and is none of those.
+#: - a TASK and a PROJECT by every other act: proposing, claiming, reporting, checking one, a pull request on it. Each is what this member
+#:   did, on a task of anybody's, and a claim that did not come over is worth a look at the board. So these are said as «changed», and
+#:   not as «wrote» (`operations.describe_untold`).
+#: - a MESSAGE always. One is not typed by whoever it names: the session's standing goal, that goes to each who joins, in the host's name.
+#:   It has no mark of its own, and only the host's own person can read one too many for it.
 COUNTED = {"chat": "messages", "task": "tasks", "file": "files", "project": "projects"}
+
+
+def counted_as(kind: str, verb: str) -> str:
+    """The kind it is counted under, or ""."""
+    if kind in ("task", "project") and verb == "comment":
+        return "comments"
+    return "" if kind == "file" and verb != "shared" else COUNTED.get(kind, "")
+
+
 #: The highest count that is said (`client/former_host.COUNT`), which nobody comes near: a host takes a few hundred a minute.
 COUNT = 100_000
 
@@ -45,7 +62,7 @@ def others(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     from ..protocol import local_datetime
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
-        kind, at = "comments" if getattr(row, "comment", False) else COUNTED.get(row.get("kind") or ""), row.get("at")
+        kind, at = counted_as(row.get("kind") or "", getattr(row, "verb", "")), row.get("at")
         when = local_datetime(at) if isinstance(at, str) else None      # an event keeps its time as text
         at = when.timestamp() if when is not None else at
         if not kind or not row.get("author_id") or not isinstance(at, (int, float)):
