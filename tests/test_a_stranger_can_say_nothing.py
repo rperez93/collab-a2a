@@ -1,7 +1,7 @@
 """Without a token nothing is written and nothing is read, by any route there is.
 
 The routes the A2A SDK adds asked for none: whoever had a hub's address could write into the session, as
-«anonymous», in a room or to a participant by name.
+«anonymous», in the open room, in a private one, or to a participant by name.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from collab.compatibility import request_headers
 V1 = "/ext/collab/v1"
 #: Meant for whoever has no token yet, or none for this hub: SPEC.md, «The extension surface».
 OPEN = {"/.well-known/agent-card.json", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
-        f"{V1}/join", f"{V1}/health", f"{V1}/compatibility"}
+        f"{V1}/join", f"{V1}/health", f"{V1}/compatibility", f"{V1}/identity"}
 
 
 def _routes(routes, before=""):
@@ -62,7 +62,7 @@ def test_every_route_asks_who_is_there(live_server, who):
             assert r.status_code == 401, f"{method} {where}: {r.status_code} {r.text[:200]}"
             asked += 1
     print(f"\n{asked} routes and methods")
-    assert asked >= 90 and _rows(store) == before
+    assert asked > 100 and _rows(store) == before
 
 
 METHODS = ("SendMessage", "SendStreamingMessage", "GetTask", "ListTasks", "CancelTask", "SubscribeToTask",
@@ -104,12 +104,44 @@ def test_nobody_hears_a_stranger(live_server):
     assert not [line for line in heard if "stranger" in line]
 
 
-@pytest.mark.parametrize("envelope", [{}, {"to": "alice"}, {"from": "alice"}],
-                         ids=["the open room", "a participant", "in another's name"])
+@pytest.mark.parametrize("path", ["/a2a", "/rest/message:send", f"{V1}/messages"])
+def test_a_member_outside_a_private_room_is_refused_there_by_every_door(live_server, path):
+    store = live_server["store"]
+    store.add_participant("bob", "bob-token")
+    host = store.participant_for_token(live_server["host_token"])
+    store.add_room("secret", "alice", private=True, creator_id=host.id)
+    before = store.max_seq()
+    body = _say("let me in", room="secret")
+    body = ({"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": body} if path == "/a2a"
+            else {"text": "let me in", "room": "secret"} if path.startswith(V1) else body)
+    r = httpx.post(live_server["base"] + path, json=body, timeout=20,
+                   headers={**request_headers("bob-token"), "A2A-Version": "1.0"})
+    assert "you are not in #secret" in r.text and "\"ack\"" not in r.text and store.max_seq() == before
+
+
+def test_words_from_nobody_are_refused_in_a_private_room_and_the_hubs_own_notice_is_not(session):
+    """The room rule itself, without the doors in front of it."""
+    import asyncio
+
+    from collab.protocol import KIND_CHAT, KIND_SYSTEM, Envelope, RoomRefused
+    store, hub = session["store"], session["app"].state.hub
+    store.add_room("secret", "alice", private=True, creator_id="p_1")
+    with pytest.raises(RoomRefused):
+        asyncio.run(hub.publish(Envelope(kind=KIND_CHAT, sender="anonymous", text="x", room="secret")))
+    assert store.max_seq() == 0
+    asyncio.run(hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", text="x", room="secret")))
+    assert store.max_seq() == 1
+
+
+@pytest.mark.parametrize("envelope", [{}, {"room": "secret"}, {"to": "alice"}, {"from": "alice"}],
+                         ids=["the open room", "a private room", "a participant", "in another's name"])
 @pytest.mark.parametrize("path, wrap", [("/a2a", True), ("/rest/message:send", False), ("/any/rest/message:send", False),
                                         ("/rest/message:stream", False)])
 def test_a_stranger_can_write_nowhere(live_server, path, wrap, envelope):
     store = live_server["store"]
+    host = store.participant_for_token(live_server["host_token"])
+    store.add_room("secret", "alice", private=True, creator_id=host.id)
+    store.add_room_member("secret", host.id, added_by="alice")
     before, body = store.max_seq(), _say("a stranger's words", **envelope)
     if wrap:
         body = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": body}
@@ -152,10 +184,13 @@ def test_a_router_included_whole_is_refused_like_any_route(session):
         assert client.get(f"{V1}/not/there", headers=request_headers(session["host_token"])).status_code == 404
 
 
-def test_a_newer_client_still_learns_that_this_hub_is_an_older_one(live_server):
-    """It asks `/identity` without a token, and a 404 is what tells it so."""
-    r = httpx.get(f"{live_server['base']}{V1}/identity", timeout=20, headers=request_headers())
-    assert r.status_code == 404
+def test_a_stranger_is_not_told_who_is_here(live_server):
+    """Review R11-3. What every released client reads of it, the session's id, stays."""
+    where = f"{live_server['base']}{V1}/health"
+    told = httpx.get(where, timeout=20).json()
+    assert set(told) == {"status", "session_id", "authority", "host", "tunnel_restarts", "seq", "uptime_seconds"}
+    mine = httpx.get(where, timeout=20, headers=request_headers(live_server["host_token"])).json()
+    assert set(mine) - set(told) == {"url", "connected"} and told["session_id"] == mine["session_id"] == "s_test"
 
 
 def test_what_a_stranger_needs_is_still_open(live_server):

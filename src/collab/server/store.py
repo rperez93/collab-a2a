@@ -27,13 +27,97 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import Envelope, public_stats
+from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
+
+
+#: How long after an operation expires its record still answers a retry. The
+#: longest an operation may live (`orchestration_schema.TTL_MAX`, one hour):
+#: a client retries while it still holds the operation in its dispatch journal,
+#: and that journal keeps an acknowledged entry exactly this long for the same
+#: reason. Past it, the row becomes a tombstone and a retry is refused expired.
+OPERATION_RETRY_WINDOW = 3600
+
+#: Live operation rows (unexpired, or inside the retry window). Set against a
+#: bare `collab`'s busiest moment — 8 launches with up to five operations
+#: each, about 40 — so 20,000 is five hundred full starts inside the two hours
+#: a row can live. Measured through the route (M5.1, 2,400 goal and intake
+#: operations): 457 bytes a row plus 72 of index, so 20,000 is about 10.6 MB.
+#: Reaching it is a runaway, and what it costs is a 429, «send it again
+#: later», never a forgotten record.
+MAX_OPERATIONS = 20_000
+
+#: Tombstones, kept a week and capped. A tombstone exists to refuse a very late
+#: retry; a client cannot hold an operation longer than its journal does, and
+#: the week is generous slack for a laptop that slept through the weekend. The
+#: cap bounds a runaway: measured (M5.1, 12,000 pruned rows, after VACUUM) at
+#: 76 bytes a row plus 60 of its two indexes, so 200,000 rows are about 27 MB.
+TOMBSTONE_SECONDS = 7 * 24 * 3600
+MAX_TOMBSTONES = 200_000
+
+
+#: Answers that CHANGED NOTHING (review H5): a report past its budget, and
+#: every idempotent repeat — a second claim by the handler, a question
+#: answered again, a cancel of a cancelled goal, a pause of a paused session,
+#: a ready brief readied again, a completion reported again. Each is answered
+#: and kept in the ledger for retries, and writes NO event: an event says that
+#: something happened, and a loop of repeats would otherwise fill the log
+#: with nothing.
+UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
+                       "already_cancelled", "already_paused", "already_running",
+                       "already_ready", "already_reported", "replay", "coalesced",
+                       "already_promised", "already_assigned", "already_resolved",
+                       "already_reserved", "already_settled", "already_released",
+                       "already_open"})
+
+
+class OperationExpired(Exception):
+    """An op_id whose record has been pruned: too old to be answered, and
+    never to be recorded again as though it were new."""
+
+    def __init__(self, op_id: str) -> None:
+        super().__init__(op_id)
+        self.op_id = op_id
+
+
+class OperationLedgerFull(Exception):
+    """`MAX_OPERATIONS` live rows and none old enough to prune."""
+
+
+class OperationConflict(Exception):
+    """An `op_id` already recorded with other content, or by another issuer.
+
+    Carries the id and nothing about the recorded operation: a participant who
+    read an id off the feed and replays it must learn only that it is taken.
+    """
+
+    def __init__(self, op_id: str) -> None:
+        super().__init__(op_id)
+        self.op_id = op_id
+
+class PolicyChanged(Exception):
+    """The session's policy moved between a route's permission check and its
+    write. Raised INSIDE the write's lock, so a mode change can never land
+    between the two and leave an action applied under rules that no longer
+    hold (4.3 «Mode changes»)."""
+
+    def __init__(self, current: int) -> None:
+        super().__init__(current)
+        self.current = current
+
+
+class UnknownDependency(ValueError):
+    """A task named as a dependency does not exist."""
+
+
+class ProposalGone(ValueError):
+    """The edit kept aside was taken, withdrawn or overtaken before this."""
+
 
 class TaskClaimConflict(ValueError):
     """A competing claim or completion won before this write acquired the lock."""
@@ -95,6 +179,101 @@ CREATE TABLE IF NOT EXISTS participant_names (
     claimed_at     REAL NOT NULL
 );
 
+-- Orchestration operations (docs/orchestration-protocol.md). One row per
+-- deliberate request, committed in the SAME transaction as the event that
+-- announces it (`seq`), so a row without its event or an event without its row
+-- cannot exist. `op_id` is unique in the session, not merely per issuer: a
+-- status names the request it reports on by bare `op_id` (`body.of`), and two
+-- issuers holding one id would make that reference ambiguous. `machine_id` is
+-- the machine that owns the request, fixed at commit — a status is checked
+-- against what was agreed then, not re-derived from a roster that may have
+-- moved since. `payload` is left empty: the operation itself is in its event
+-- (`seq`), which is never pruned, and a row here exists to answer retries and
+-- place statuses — at about 300 bytes rather than up to 16 KiB.
+CREATE TABLE IF NOT EXISTS operations (
+    op_id      TEXT PRIMARY KEY,
+    issuer_id  TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    digest     TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    machine_id TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    outcome    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_at);
+
+-- A task's owner said it is done; nobody independent has checked yet (S2.2,
+-- 4.3 «Verify and close»). Its own table rather than a column on `tasks`, so a
+-- legacy session — which never reports, only completes — reads exactly the
+-- rows it always read. `on_revision` is the task's `updated_at` written by the
+-- report: a verification is of THAT revision, and any later change to the task
+-- deletes this row (`upsert_task`), because what was reported is no longer
+-- what is there.
+CREATE TABLE IF NOT EXISTS task_reviews (
+    task_id          TEXT PRIMARY KEY,
+    state            TEXT NOT NULL,
+    reported_by      TEXT NOT NULL,
+    reported_by_name TEXT NOT NULL DEFAULT '',
+    on_revision      REAL NOT NULL,
+    evidence         TEXT NOT NULL DEFAULT '[]',
+    note             TEXT NOT NULL DEFAULT '',
+    reported_at      REAL NOT NULL
+);
+
+-- What a task waits for (S2.3 / dashboard). Its own table, so a task with no
+-- dependencies — every task before this build — reads exactly as it did.
+-- Written once, at propose, inside the insert's lock: a dependency can only
+-- name a task that already exists, so no cycle can be formed.
+CREATE TABLE IF NOT EXISTS task_deps (
+    task_id    TEXT NOT NULL,
+    depends_on TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on)
+);
+
+-- The session's policy, one row per REVISION, never updated in place: the
+-- current policy is the highest revision, and a queued action records the
+-- revision it was checked under so it can be revalidated if a newer one lands
+-- (4.3 «Mode changes»). NO ROW AT ALL is a legacy session — one created before
+-- this build — which keeps its old behaviour until upgraded on purpose.
+-- `body` is the rest of the policy record (S2.9), JSON.
+CREATE TABLE IF NOT EXISTS session_policy (
+    revision        INTEGER PRIMARY KEY,
+    mode            TEXT NOT NULL,
+    orchestrator_id TEXT NOT NULL DEFAULT '',
+    set_by          TEXT NOT NULL DEFAULT '',
+    set_at          REAL NOT NULL,
+    body            TEXT NOT NULL DEFAULT '{}'
+);
+
+-- What each participant said about itself at connection time (plan 4.6), and
+-- the session's ROSTER REVISION: `rev` is a session-wide counter, taken as
+-- MAX(rev)+1 inside the writing transaction, bumped whenever a participant's
+-- capabilities, its published skill list or its membership changes. A reader
+-- that remembers the highest `rev` it has seen asks only for what moved since;
+-- a late arrival reads everything once from 0. `doc` is NULL for a row that
+-- exists only because a skill list (posted by a client that predates
+-- capabilities) changed.
+CREATE TABLE IF NOT EXISTS capabilities (
+    participant_id TEXT PRIMARY KEY,
+    doc            TEXT,
+    rev            INTEGER NOT NULL,
+    updated_at     REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS capabilities_rev ON capabilities(rev);
+
+-- The op_ids of operations pruned from the table above: enough to refuse a
+-- retry that arrives after its record is gone as EXPIRED, instead of reading
+-- it as a new request and recording — and executing — it a second time.
+CREATE TABLE IF NOT EXISTS operation_ids (
+    op_id      TEXT PRIMARY KEY,
+    issuer_id  TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    retired_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS operation_ids_retired ON operation_ids(retired_at);
+
 CREATE TABLE IF NOT EXISTS invites (
     code_hash  TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
@@ -106,7 +285,25 @@ CREATE TABLE IF NOT EXISTS invites (
 CREATE TABLE IF NOT EXISTS rooms (
     name       TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
-    created_by TEXT NOT NULL DEFAULT ''
+    created_by TEXT NOT NULL DEFAULT '',
+    private    INTEGER NOT NULL DEFAULT 0,
+    -- WHO MADE IT, by participant id: the name above is a label its owner can
+    -- change and somebody else can then take (review R2).
+    creator_id TEXT NOT NULL DEFAULT ''
+);
+
+-- WHO IS IN A PRIVATE ROOM (S2.8). A room with no rows here and `private` 0 —
+-- every room before this build, and every room created without asking for
+-- privacy — is everyone's, which is today's behaviour. `since_seq` is the
+-- log position at which the member was added: a member sees the room from
+-- there on, never what was said in it before they were let in.
+CREATE TABLE IF NOT EXISTS room_members (
+    room           TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    since_seq      INTEGER NOT NULL,
+    added_by       TEXT NOT NULL DEFAULT '',
+    added_at       REAL NOT NULL,
+    PRIMARY KEY (room, participant_id)
 );
 
 CREATE TABLE IF NOT EXISTS files (
@@ -306,6 +503,12 @@ class Participant:
 
 
 class Store:
+    #: For a store built with `__new__` by a test that sets only what its case
+    #: needs: every file is term 1 until a handoff moves it.
+    term = 1
+    #: Set where the session is another host's and this file could not be marked so (`host_role.let_go`).
+    gave_up = False
+
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
@@ -325,7 +528,54 @@ class Store:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock:
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA)
+            # Goals (S2.3) keep their schema beside the code that writes them;
+            # imported here, at first use, because that module imports this one.
+            from .goal_parts import SCHEMA as PARTS_SCHEMA
+            from .goals import SCHEMA as GOALS_SCHEMA
+            from .intake import SCHEMA as INTAKE_SCHEMA
+            from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
+            from .memory import SCHEMA as MEMORY_SCHEMA
+            from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
+            from .launch_invites import SCHEMA as LAUNCH_INVITES_SCHEMA
+            from .remote_launch_grants import SCHEMA as LAUNCH_GRANTS_SCHEMA
+            from .review import SCHEMA as REVIEW_SCHEMA
+            from .budget import SCHEMA as BUDGET_SCHEMA
+            from .decisions import SCHEMA as DECISIONS_SCHEMA
+            from .thread_disputes import SCHEMA as THREADS_SCHEMA
+            # A goal_revisions table from a development build before digests
+            # were stored gets the column first, or the index below fails.
+            if "goal_revisions" in {r[0] for r in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")} and \
+                    "digest" not in self._columns("goal_revisions"):
+                self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
+            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
+                                   + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
+                                   + DECISIONS_SCHEMA + BUDGET_SCHEMA
+                                   + THREADS_SCHEMA)
+            # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
+            # from before it gets the column, empty, which admits nobody new.
+            if "executor_id" not in self._columns("operations"):
+                self._db.execute("ALTER TABLE operations ADD COLUMN executor_id TEXT NOT NULL"
+                                 " DEFAULT ''")
+            # The event each revision and each arrival of evidence came with
+            # (R3.3), on tables from before it was kept.
+            for table in ("goal_revisions", "goal_evidence_arrivals"):
+                if "seq" not in self._columns(table):
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+            # What a dispute is about, and who opened it (R3.5), on disputes
+            # from before each was kept.
+            for column, kind in (("proposed", "TEXT NOT NULL DEFAULT '{}'"),
+                                 ("thread", "TEXT NOT NULL DEFAULT ''"),
+                                 ("opened_by", "TEXT NOT NULL DEFAULT ''"),
+                                 ("opened_at", "REAL NOT NULL DEFAULT 0")):
+                if column not in self._columns("disputes"):
+                    self._db.execute(f"ALTER TABLE disputes ADD COLUMN {column} {kind}")
+            # How a reviewer came to be one (R3.2), on assignments from before
+            # it was kept: empty, so the next confirmation writes it.
+            if "coverage" not in self._columns("review_assignments"):
+                self._db.execute("ALTER TABLE review_assignments ADD COLUMN coverage TEXT NOT NULL"
+                                 " DEFAULT ''")
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does
@@ -336,12 +586,52 @@ class Store:
             # argv and cwd, cleared at consume, decline and expiry, should not
             # linger readable in freed pages of hub.db.
             self._db.execute("PRAGMA secure_delete=FAST")
-            self._migrate()
-            # Identity columns may not exist until migration of an old DB.
-            # Bound skill-policy history scans by their actual routing pair.
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
+            # A FILE THAT DOES NOT HOLD AUTHORITY IS OPENED, NOT UPGRADED
+            # (H6.1). Frozen for a handoff, relinquished, or a copy: its fence
+            # refuses the back-fills below, as it must. A restart on the same
+            # build has nothing to back-fill and never gets here; a newer
+            # build meeting such a file leaves its rows as they are and says
+            # nothing changed, instead of failing to open a session that can
+            # still be read.
+            try:
+                self._migrate_and_backfill()
+            except sqlite3.IntegrityError as exc:
+                from . import authority
+                if not authority.refused(exc):
+                    raise
+                self._db.rollback()
+            # The row that says which term this file is and whether it may be
+            # written, and the triggers that hold every table to it. LAST, so
+            # every table made above is covered; `fence()` covers the ones
+            # other modules make after the store is open.
+            from . import authority
+            authority.install(self._db)
             self._db.commit()
+            #: The file's term, kept for readers that must not wait on the
+            #: lock (`GET /identity`). Set here and in `move_authority`, the
+            #: only place it moves.
+            self.term = authority.read(self._db)["term"]
+
+    def _migrate_and_backfill(self) -> None:
+        self._migrate()
+        from .thread_disputes import catch_up
+        catch_up(self._db)
+        # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
+        # from before capabilities has participants and no rows, and a
+        # late arrival paging from 0 would see nobody — so the missing
+        # rows are made here, once, in join order. Idempotent: a
+        # participant that has a row keeps it.
+        for row in self._db.execute(
+                "SELECT id FROM participants WHERE id NOT IN"
+                " (SELECT participant_id FROM capabilities) ORDER BY joined_at").fetchall():
+            self._db.execute(
+                "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
+                " VALUES (?, NULL, ?, ?)", (row["id"], self._next_roster_rev(), time.time()))
+        # Identity columns may not exist until migration of an old DB.
+        # Bound skill-policy history scans by their actual routing pair.
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
+        self._db.commit()
 
     def _columns(self, table: str) -> set[str]:
         return {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -356,6 +646,8 @@ class Store:
         missing pieces are added and backfilled rather than the session being
         written off.
         """
+        if "asked_at" not in self._columns("review_issues"):
+            self._db.execute("ALTER TABLE review_issues ADD COLUMN asked_at REAL")
         columns = self._columns("task_prs")
         for field in ("reviewed_sha", "tested_sha", "head_sha", "reviewed_by", "tested_by", "head_observed_by"):
             if field not in columns:
@@ -428,6 +720,11 @@ class Store:
         # shared event, never from today's mutable name map. Missing/conflicting
         # evidence stays NULL and private authorization fails closed. Do not
         # retry this migration at each open after names have changed again.
+        if self._columns("rooms") and "private" not in self._columns("rooms"):
+            # Every room an older hub made is everyone's: the default, kept.
+            self._db.execute("ALTER TABLE rooms ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+        if self._columns("rooms") and "creator_id" not in self._columns("rooms"):
+            self._db.execute("ALTER TABLE rooms ADD COLUMN creator_id TEXT NOT NULL DEFAULT ''")
         if "handoff_to" not in self._columns("tasks"):
             # A task offered to a participant, who accepts it with `claim`.
             self._db.execute("ALTER TABLE tasks ADD COLUMN handoff_to TEXT")
@@ -670,24 +967,63 @@ class Store:
         key = (env.body or {}).get("collab_worker_delivery")
         # Chat replies and file announcements (key "file:<id>") are delivered once.
         dedup = env.kind in ("chat", "file") and env.sender_id and isinstance(key, str) and 0 < len(key) <= 128
+        if not dedup:
+            return self._append_keyed(env)
+
+        def recorded(db: sqlite3.Connection) -> Envelope | None:
+            row = db.execute(
+                "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
+                "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
+            ).fetchone()
+            if not row:
+                return None
+            # The ORIGINAL as stored — perhaps by a hub before this
+            # release, with the sender's machine in its stats. The
+            # acknowledgements send only seq and ts, but whatever a
+            # caller does with this object, it is the clean copy
+            # (review of #178, friday).
+            stored = Envelope.from_dict(json.loads(row[0]))
+            stored.stats = public_stats(stored.stats)
+            return stored
+
+        def remember(db: sqlite3.Connection, seq: int) -> Envelope:
+            db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
+                       (env.sender_id, key, seq))
+            return env
+
+        return self._append_keyed(env, recorded=recorded, remember=remember)
+
+    def _append_keyed(self, env: Envelope, *,
+                      recorded: Callable[[sqlite3.Connection], Any] | None = None,
+                      check: Callable[[sqlite3.Connection], None] | None = None,
+                      remember: Callable[[sqlite3.Connection, int], Any] | None = None,
+                      ) -> tuple[Any, bool]:
+        """Append one event under an idempotency key, in ONE transaction.
+
+        THE ONE PLACE AN EVENT IS WRITTEN UNDER A KEY, shared by worker
+        replies (`append_once`) and operations (`append_operation`) rather than
+        forked between them: the subtle parts — the write lock taken before the
+        lookup, the event's payload written with its own seq, the approval
+        policy's check and record, the rollback on any failure — are the same
+        for both, and a second copy is a second place for one of them to rot.
+
+        `recorded(db)` returns what was stored for this key before, or None;
+        when it returns something, that is the answer and nothing is written.
+        `check(db)` runs next, inside the same transaction, and refuses by
+        raising — so what it read cannot change before the write it permits.
+        `remember(db, seq)` records the key against the new event, and its
+        return value is the answer for a first write (default: the event).
+        """
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                if dedup:
-                    row = self._db.execute(
-                        "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
-                        "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
-                    ).fetchone()
-                    if row:
+                if recorded is not None:
+                    found = recorded(self._db)
+                    if found is not None:
                         self._db.commit()
-                        # The ORIGINAL as stored — perhaps by a hub before this
-                        # release, with the sender's machine in its stats. The
-                        # acknowledgements send only seq and ts, but whatever a
-                        # caller does with this object, it is the clean copy
-                        # (review of #178, friday).
-                        stored = Envelope.from_dict(json.loads(row[0]))
-                        stored.stats = public_stats(stored.stats)
-                        return stored, False
+                        return found, False
+                if check is not None:
+                    check(self._db)
                 skill_approval_policy.check(self._db, env)
                 cur = self._db.execute(
                     "INSERT INTO events (kind, room, sender, recipient, sender_id,"
@@ -699,14 +1035,343 @@ class Store:
                 self._db.execute("UPDATE events SET payload=? WHERE seq=?",
                                  (json.dumps(env.to_dict()), env.seq))
                 skill_approval_policy.record(self._db, env)
-                if dedup:
-                    self._db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
-                                     (env.sender_id, key, env.seq))
+                if env.kind == KIND_CHAT and env.thread and not (env.to or env.to_id):
+                    from .thread_disputes import wrote
+                    wrote(self._db, env.room, env.thread, env.sender_id)
+                answer: Any = env
+                if remember is not None:
+                    answer = remember(self._db, env.seq)
                 self._db.commit()
             except BaseException:
                 self._db.rollback()
                 raise
-        return env, True
+        return answer, True
+
+    # --- operations ------------------------------------------------------------
+
+    def recorded_operation(self, op_id: str, issuer_id: str,
+                           digest: str) -> dict[str, Any] | None:
+        """The outcome recorded for this exact operation, or None if it was
+        never recorded. Raises as `append_operation` would for the same id:
+        `OperationExpired` past the retry window, `OperationConflict` for the
+        same id with other content or from somebody else.
+
+        ASKED FIRST, before any check the operation would meet if it were new
+        (review H9): a retry is the question «did my request land», and the
+        world having changed since — a pause, a spent launch budget that the
+        retried op itself is counted in, a mode change — must not turn the
+        answer into a refusal of something the hub already holds."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT issuer_id, digest, outcome, expires_at FROM operations WHERE op_id=?",
+                (op_id,)).fetchone()
+            if row is None:
+                if self._db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                                    (op_id,)).fetchone():
+                    raise OperationExpired(op_id)
+                return None
+        if float(row["expires_at"]) < time.time() - OPERATION_RETRY_WINDOW:
+            raise OperationExpired(op_id)
+        if row["issuer_id"] != issuer_id or row["digest"] != digest:
+            raise OperationConflict(op_id)
+        return json.loads(row["outcome"])
+
+    def append_operation(self, env: Envelope, *, op: dict[str, Any], issuer_id: str,
+                         digest: str, expires_at: float,
+                         check: Callable[[sqlite3.Connection], str],
+                         apply: Callable[[sqlite3.Connection], dict[str, Any]] | None = None,
+                         ) -> tuple[dict[str, Any], bool]:
+        """Record one operation and the event that announces it, together.
+
+        Returns `(outcome, created)`. A retry — the same `op_id` from the same
+        issuer with the same digest — returns the outcome recorded the first
+        time and writes nothing, whatever has changed since: the answer to
+        «did my request land» must not depend on when it is asked. The same
+        `op_id` with different content, or from anybody else, raises
+        `OperationConflict` without saying what the recorded one was.
+
+        `check(db)` runs inside the transaction, after the retry lookup and
+        before anything is written: it refuses by raising, and otherwise
+        returns the machine that owns the request, which is stored with it.
+        `apply(db)`, when given, makes the state change the operation stands
+        for (a goal revision, say) in the same transaction, and what it
+        returns is added to the outcome; it refuses by raising, which rolls the
+        operation back with it.
+        """
+        op_id = op["op_id"]
+        owner: dict[str, str] = {}
+
+        def checked(db: sqlite3.Connection) -> None:
+            _prune_operations(db, time.time())
+            owner["machine"] = check(db)
+            if db.execute("SELECT COUNT(*) FROM operations").fetchone()[0] >= MAX_OPERATIONS:
+                raise OperationLedgerFull()
+
+        def recorded(db: sqlite3.Connection) -> dict[str, Any] | None:
+            row = db.execute(
+                "SELECT issuer_id, digest, outcome, expires_at FROM operations WHERE op_id=?",
+                (op_id,)).fetchone()
+            if row is None:
+                if db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                              (op_id,)).fetchone():
+                    raise OperationExpired(op_id)
+                return None
+            # Decided by the clock, not by whether a prune has run yet: a row
+            # past its window is answered the same whether or not some other
+            # submission has swept it away since.
+            if float(row["expires_at"]) < time.time() - OPERATION_RETRY_WINDOW:
+                raise OperationExpired(op_id)
+            if row["issuer_id"] != issuer_id or row["digest"] != digest:
+                raise OperationConflict(op_id)
+            return json.loads(row["outcome"])
+
+        def remember(db: sqlite3.Connection, seq: int) -> dict[str, Any]:
+            now = time.time()
+            outcome = {"op_id": op_id, "kind": op["kind"], "issuer": issuer_id,
+                       "seq": seq, "state": "recorded", "created_at": now,
+                       "expires_at": expires_at,
+                       **(apply(db) if apply is not None else {})}
+            if outcome.get("result") in ("conflict", "dispute") and outcome.get("proposal_id"):
+                # A KEPT-ASIDE EDIT IS FOR ITS TWO PARTIES (review G3, plan:
+                # «shown only to the two participants each one concerns»):
+                # the issuer, who sends it, and the author of the revision it
+                # collided with. Addressed to that author here, in the same
+                # transaction, so history, replay, the snapshot and live
+                # delivery all treat it as the direct event it now is — the
+                # losing text never reaches the room.
+                other = db.execute(
+                    "SELECT p.against_id, pa.name FROM proposals p LEFT JOIN participants pa"
+                    " ON pa.id = p.against_id WHERE p.id=?", (outcome["proposal_id"],)).fetchone()
+                if other is not None:
+                    env.to_id, env.to = other["against_id"], other["name"] or other["against_id"]
+                    db.execute("UPDATE events SET recipient_id=?, recipient=? WHERE seq=?",
+                               (env.to_id, env.to, seq))
+            if outcome.get("result") in UNCHANGED:
+                # PAST THE REPORT BUDGET (`report_budget`), or a repeat that
+                # changed nothing (`UNCHANGED`): answered, kept in the ledger
+                # for retries — and NO EVENT. The row this
+                # transaction wrote goes, and the ledger points at none, so a
+                # seq SQLite reuses for the next event is never taken for it.
+                db.execute("DELETE FROM events WHERE seq=?", (seq,))
+                outcome["seq"] = 0
+                env.seq = 0
+            elif apply is not None:
+                # WHAT HAPPENED, IN THE EVENT. The event was written before
+                # `apply` ran, so it carried only the request — and a reader of
+                # the feed could not tell a committed revision from a conflict
+                # kept aside, nor learn the goal id the hub minted. Rewritten
+                # here, in the same transaction, so the stored event, the
+                # delivered one and the ledger's outcome all say the same.
+                env.body = {**(env.body or {}), "outcome": {
+                    k: outcome[k] for k in ("result", "same_machine", "goal_id", "revision", "proposal_id",
+                                            "by", "stage", "policy_revision", "notice",
+                                            "intake_id", "self_refined", "executor", "state",
+                                            "taken_over_from", "generation", "handler", "coverage",
+                                            "dispute", "parties",
+                                            # What a goal waits for, whom its cancel leaves waiting,
+                                            # and the policy's numbers (R3.12): ids and counts.
+                                            "waits_for", "left_waiting", "sent_back", "reassigned",
+                                            # Whom a daemon chose, and whose choice a person overruled (R3.12 E).
+                                            # `chosen` holds two NAMES, as their owners wrote them: words, which
+                                            # every line made of them puts in quotation marks (`names`).
+                                            "chosen", "overruled",
+                                            # The parts a goal was split into (R3.12 D): ids and closed words.
+                                            "parts", "holder",
+                                            # Whose words a goal had until somebody changed them (4.3): ids.
+                                            "changed_for",
+                                            # And what a new request left out that the goal had: closed words.
+                                            "dropped",
+                                            # That it was reported when it was changed; that its checks changed, and by its
+                                            # holder's side; and whose the checks are that somebody verified by.
+                                            "was", "checks_changed", "by_holder", "checks_by",
+                                            # What is settled otherwise now; and whose report a goal's giving on took back.
+                                            "altered", "taken_from")
+                    if k in outcome}}
+                db.execute("UPDATE events SET payload=? WHERE seq=?",
+                           (json.dumps(env.to_dict()), seq))
+            db.execute(
+                "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
+                " machine_id, created_at, expires_at, outcome, executor_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (op_id, issuer_id, op["kind"], digest, "", outcome["seq"],
+                 owner.get("machine", ""), now, expires_at, json.dumps(outcome),
+                 str(outcome.get("executor") or "")))
+            return outcome
+
+        return self._append_keyed(env, recorded=recorded, check=checked, remember=remember)
+
+    def operation(self, op_id: str) -> dict[str, Any] | None:
+        """One recorded operation's row, with the operation itself from its
+        event as `op`; or None once it has been pruned or was never recorded."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT o.*, e.payload AS event FROM operations o"
+                " LEFT JOIN events e ON e.seq = o.seq WHERE o.op_id=?",
+                (op_id,)).fetchone()
+        if row is None:
+            return None
+        found = dict(row)
+        event = found.pop("event", None)
+        found["op"] = (json.loads(event).get("body") or {}).get("op") if event else None
+        return found
+
+    # --- session policy ---------------------------------------------------------
+
+    def _require_policy(self, expected: int | None) -> None:
+        """Inside a held lock: refuse unless the policy is still at `expected`.
+        None means the caller checked nothing and asks nothing."""
+        if expected is None:
+            return
+        current = int(self._db.execute(
+            "SELECT COALESCE(MAX(revision), 0) FROM session_policy").fetchone()[0])
+        if current != expected:
+            raise PolicyChanged(current)
+
+    def policy(self):
+        """The session's current policy; `Policy()` (legacy) when it has none."""
+        from .permissions import Policy
+        with self._lock:
+            row = self._db.execute("SELECT * FROM session_policy ORDER BY revision DESC"
+                                   " LIMIT 1").fetchone()
+        if row is None:
+            return Policy()
+        return Policy(mode=row["mode"], revision=int(row["revision"]),
+                      orchestrator_id=row["orchestrator_id"], set_by=row["set_by"],
+                      set_at=float(row["set_at"]), extra=json.loads(row["body"] or "{}"))
+
+    def set_policy(self, mode: str, *, orchestrator_id: str = "", set_by: str = "",
+                   body: dict[str, Any] | None = None, expected_revision: int | None = None):
+        """Write a NEW policy revision and return it.
+
+        `expected_revision`, when given, is the revision the caller decided
+        against: a policy changed in between refuses the write (`ValueError`)
+        rather than landing on top of a change its author never saw.
+        Authorisation is the caller's — a mode change is a human act, and this
+        method cannot tell a human from a token.
+        """
+        from .permissions import MODES
+        if mode not in MODES or mode == "legacy":
+            raise ValueError(f"a policy sets mode shared or single, not {mode!r}")
+        if mode == "single" and not orchestrator_id:
+            raise ValueError("single-orchestrator mode names its orchestrator")
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                current = int(self._db.execute(
+                    "SELECT COALESCE(MAX(revision), 0) FROM session_policy").fetchone()[0])
+                if expected_revision is not None and expected_revision != current:
+                    raise ValueError(f"the policy is at revision {current}, not {expected_revision}")
+                if body is None and current:
+                    # NO ENVELOPE GIVEN IS THE PREVIOUS ENVELOPE, not the
+                    # default: a mode change written without one used to drop
+                    # the session's policy — a pause included — back to the
+                    # unpaused default (review, the open pause case).
+                    prior = self._db.execute("SELECT body FROM session_policy WHERE revision=?",
+                                             (current,)).fetchone()
+                    try:
+                        kept = json.loads(prior["body"] or "{}") if prior else {}
+                    except ValueError:
+                        kept = {}
+                    body = {k: kept[k] for k in ("policy", "pause") if isinstance(kept, dict) and k in kept}
+                self._db.execute(
+                    "INSERT INTO session_policy (revision, mode, orchestrator_id, set_by,"
+                    " set_at, body) VALUES (?,?,?,?,?,?)",
+                    (current + 1, mode, orchestrator_id if mode == "single" else "",
+                     set_by, time.time(), json.dumps(body or {})))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return self.policy()
+
+    # --- capabilities and the roster revision --------------------------------
+
+    def put_capabilities(self, participant_id: str, doc: dict[str, Any]) -> tuple[int, bool]:
+        """Store what a participant says it can do. Returns `(rev, changed)`.
+
+        An unchanged document does NOT bump the revision — every reconnect
+        re-sends it, and a bump on each would make every reader re-fetch
+        everyone for nothing — but it does renew `updated_at`, which is what
+        freshness is judged by.
+        """
+        encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+        now = time.time()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute("SELECT doc, rev FROM capabilities WHERE participant_id=?",
+                                       (participant_id,)).fetchone()
+                if row is not None and row["doc"] == encoded:
+                    self._db.execute("UPDATE capabilities SET updated_at=? WHERE participant_id=?",
+                                     (now, participant_id))
+                    self._db.commit()
+                    return int(row["rev"]), False
+                rev = self._next_roster_rev()
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,?,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET doc=excluded.doc,"
+                    " rev=excluded.rev, updated_at=excluded.updated_at",
+                    (participant_id, encoded, rev, now))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return rev, True
+
+    def bump_roster(self, participant_id: str) -> int:
+        """Move this participant to the head of the roster revision without
+        changing what it declared: its skill list or membership changed."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rev = self._next_roster_rev()
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,NULL,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET rev=excluded.rev",
+                    (participant_id, rev, time.time()))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return rev
+
+    def _next_roster_rev(self) -> int:
+        return int(self._db.execute("SELECT COALESCE(MAX(rev), 0) + 1 FROM capabilities")
+                   .fetchone()[0])
+
+    def roster_rev(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COALESCE(MAX(rev), 0) FROM capabilities")
+                       .fetchone()[0])
+
+    def capabilities_since(self, since: int, limit: int) -> list[dict[str, Any]]:
+        """Rows that moved after `since`, oldest change first, at most `limit`."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT participant_id, doc, rev, updated_at FROM capabilities WHERE rev > ?"
+                " ORDER BY rev LIMIT ?", (since, limit)).fetchall()
+        return [{"participant_id": r["participant_id"], "rev": int(r["rev"]),
+                 "doc": json.loads(r["doc"]) if r["doc"] else None,
+                 "updated_at": float(r["updated_at"])} for r in rows]
+
+    def capability_rows(self) -> dict[str, dict[str, Any]]:
+        """Every participant's row, keyed by id, for the whole-roster readers."""
+        return {r["participant_id"]: r for r in self.capabilities_since(0, 1 << 30)}
+
+    def count_operations(self, kind: str, issuer_id: str, since: float) -> int:
+        """How many `kind` operations `issuer_id` recorded after `since` — what
+        a per-hour policy limit is measured against. Rows live at least an
+        hour past their expiry, so an hour's window is always complete."""
+        with self._lock:
+            return int(self._db.execute(
+                "SELECT COUNT(*) FROM operations WHERE kind=? AND issuer_id=? AND created_at>?",
+                (kind, issuer_id, since)).fetchone()[0])
+
+    def operation_retired(self, op_id: str) -> bool:
+        """Whether `op_id` was recorded once and has since been pruned."""
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                                    (op_id,)).fetchone() is not None
 
     def since(self, seq: int, *, viewer: str | None = None, limit: int = 500) -> list[Envelope]:
         """Events after ``seq`` that ``viewer`` (a participant id) may see."""
@@ -723,36 +1388,151 @@ class Store:
         """
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq, payload, recipient_id, sender_id FROM events WHERE seq > ?"
+                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
                 " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
                 (seq, through, through, limit),
             ).fetchall()
-        out = []
-        for r in rows:
-            if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
-                continue
-            out.append(Envelope.from_dict(json.loads(r["payload"])))
+        visible = self._reader(viewer)
+        out = [Envelope.from_dict(json.loads(r["payload"])) for r in rows if visible(r)]
         return out, int(rows[-1]["seq"]) if rows else seq
+
+    def _reader(self, viewer: str | None) -> Callable[[Any], bool]:
+        """THE ONE PREDICATE for «may this viewer read this event row», used by
+        every paged reader (`since_page`, `ops_page`), so a feed cannot grow a
+        second, subtly different idea of who sees what.
+
+        A row needs `seq`, `kind`, `room`, `recipient_id` and `sender_id`. It
+        is visible when: a direct (or two-party) event names the viewer at one
+        end; an operation event goes only to a reader that negotiated
+        orchestration; a private room's event only to a member, from the
+        position at which they were added. No viewer is the hub itself.
+
+        IN PYTHON, NOT SQL, on purpose: a paged reader's cursor is the last row
+        READ, and filtering in the query would make a page of nothing but other
+        people's rows look like the end of the log.
+        """
+        if viewer is None:
+            return lambda row: True
+        # LAZY, because it runs on every live delivery to every subscriber: a
+        # chat line in an open room needs neither the viewer's operations
+        # marker (a query) nor the private-room map, and building both for
+        # each one took a 10,000-event flood from 0.03 s to 2.6 s.
+        state: dict[str, Any] = {}
+
+        def ops() -> bool:
+            if "ops" not in state:
+                state["ops"] = self._sees_operations(viewer)
+            return state["ops"]
+
+        def private() -> dict[str, dict[str, int]]:
+            if "rooms" not in state:
+                state["rooms"] = self._private_rooms_cached()
+            return state["rooms"]
+
+        def visible(r) -> bool:
+            if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
+                return False
+            if r["kind"] == KIND_OP and not ops():
+                return False
+            if r["room"]:
+                members = private().get(r["room"])
+                if members is not None and not (viewer in members
+                                                and int(r["seq"]) > members[viewer]):
+                    return False
+            return True
+        return visible
+
+    def ops_page(self, after: int, *, viewer: str, limit: int,
+                 max_bytes: int) -> tuple[list[dict[str, Any]], int, int]:
+        """One page of the scoped operation feed (S2.10): `(items, cursor,
+        committed_seq)`.
+
+        `committed_seq` is read FIRST and the page never looks past it, so a
+        reader that is told «nothing more up to N» can resume from N without
+        skipping an operation committed while it was being answered. `cursor`
+        is the last row READ — past hidden rows — and N itself when the page
+        reached the end. Each item is the operation's event with the ledger's
+        outcome for it. At most `limit` rows are read and at most `max_bytes`
+        of events returned; a page cut by bytes resumes at the first row it did
+        not include.
+        """
+        top = self.max_seq()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events"
+                " WHERE kind = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?",
+                (KIND_OP, after, top, limit)).fetchall()
+        visible = self._reader(viewer)
+        items: list[dict[str, Any]] = []
+        size, cursor, cut = 0, after, False
+        for r in rows:
+            if visible(r):
+                if items and size + len(r["payload"]) > max_bytes:
+                    cut = True
+                    break
+                size += len(r["payload"])
+                items.append(json.loads(r["payload"]))
+            cursor = int(r["seq"])
+        if not cut and len(rows) < limit:
+            cursor = top                    # read to the committed end
+        if items:
+            seqs = [int(item.get("seq") or 0) for item in items]
+            with self._lock:
+                outcomes = {int(r["seq"]): json.loads(r["outcome"]) for r in self._db.execute(
+                    f"SELECT seq, outcome FROM operations WHERE seq IN ({','.join('?' * len(seqs))})",
+                    seqs)}
+            items = [{"event": item, "outcome": outcomes.get(int(item.get("seq") or 0))}
+                     for item in items]
+        return items, cursor, top
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
-        sql = "SELECT payload, recipient_id, sender_id FROM events"
+        sql = "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events e"
         args: list[Any] = []
+        clauses = []
         if room:
-            sql += " WHERE room = ?"
+            clauses.append("room = ?")
             args.append(room)
+        if viewer is not None:
+            # A private room's lines, only to its members and only from the
+            # moment each joined. In the query, so the over-fetch below is not
+            # eaten by rows nobody here may read.
+            clauses.append("(e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE"
+                           " private = 1) OR EXISTS (SELECT 1 FROM room_members m WHERE"
+                           " m.room = e.room AND m.participant_id = ? AND m.since_seq < e.seq))")
+            args.append(viewer)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY seq DESC LIMIT ?"
         args.append(limit * 3)  # over-fetch, then filter for visibility
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
+        # THE ONE PREDICATE decides (review V2); the SQL clause above only
+        # keeps the over-fetch from being eaten by rows nobody here may read.
+        visible = self._reader(viewer)
         out = []
         for r in rows:
-            if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
+            if not visible(r):
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
             if len(out) >= limit:
                 break
         return list(reversed(out))
+
+    def _sees_operations(self, viewer: str | None) -> bool:
+        """Whether `viewer` may be handed operation events at all.
+
+        HERE, IN THE STORE, so replay and history apply the same rule as live
+        delivery without every route having to remember it: a participant
+        whose hello did not advertise `orchestration` is an older client, and
+        an operation it cannot read must not reach it as an unknown kind it
+        might render, forward or act on. No viewer is the hub reading for
+        itself, which sees everything, as it always has.
+        """
+        if viewer is None:
+            return True
+        person = self.participant_by_id(viewer)
+        return person is not None and supports_orchestration(person.meta)
 
     def max_seq(self) -> int:
         with self._lock:
@@ -803,8 +1583,12 @@ class Store:
 
 
     def add_participant(self, name: str, token: str, *, is_host: bool = False,
-                        meta: dict[str, Any] | None = None) -> Participant:
-        """Insert a participant, suffixing the name if it is already taken."""
+                        meta: dict[str, Any] | None = None, spend: Any = None) -> Participant:
+        """Insert a participant, suffixing the name if it is already taken.
+
+        `spend(db, participant_id)` runs in the same transaction, before it is
+        committed: what admitted this member is used up with it, or neither
+        happens (`launch_invites.Entry`). With one, a taken name is a refusal."""
         validate_participant_name(name)
         now = time.time()
         pid = new_participant_id()
@@ -829,6 +1613,8 @@ class Store:
                      json.dumps(meta or {})),
                 )
             except sqlite3.IntegrityError:
+                from .authority import refusal_passes
+                refusal_passes()
                 # Whatever we did not foresee, a join must not end as a 500.
                 # A suffixed name is a small surprise; a stack trace is not.
                 final = f"{name}-{pid[2:8]}"
@@ -843,6 +1629,19 @@ class Store:
                 " claimed_at) VALUES (?,?,?)",
                 (final, pid, now),
             )
+            if spend is not None:
+                try:
+                    spend(self._db, pid)
+                    if final != name:
+                        raise ValueError(f"the name {name!r} was taken meanwhile")
+                except BaseException:
+                    self._db.rollback()
+                    raise
+            # An arrival is a roster change: a reader paging by revision learns
+            # of it, and of any skills its hello already carried.
+            self._db.execute(
+                "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
+                " VALUES (?, NULL, ?, ?)", (pid, self._next_roster_rev(), now))
             self._db.commit()
         return Participant(id=pid, name=final, is_host=is_host, joined_at=now,
                            last_seen=now, revoked=False, meta=dict(meta or {}))
@@ -879,6 +1678,22 @@ class Store:
                     merged.update({k: v for k, v in meta.items() if v not in ("", None)})
             person = self.participant_by_id(participant_id)
         return person
+
+    def name_looks_like(self, name: str, *, except_id: str = "") -> str:
+        """The current participant whose name READS the same as `name` without
+        being the same string, or "". See `names.key`: «राम» with an invisible
+        joiner inside it is somebody else's «राम» to everybody reading the
+        room. An exact match is not this method's business – that is
+        `name_taken`, and at join it means a rejoin. Bounded by the roster."""
+        from ..names import key
+        wanted = key(name)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, name FROM participants WHERE revoked=0").fetchall()
+        for row in rows:
+            if row["id"] != except_id and row["name"] != name and key(row["name"]) == wanted:
+                return str(row["name"])
+        return ""
 
     def name_taken(self, name: str, *, except_id: str = "") -> bool:
         """Is this name currently held by somebody still in the session?
@@ -920,6 +1735,20 @@ class Store:
             ).fetchone()
         return _to_participant(row) if row else None
 
+    def who_knows(self) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+        """((id, token hash) of everybody who may use this session, and the
+        grants that led to its host), read WITHOUT the store's lock,
+        on a connection of its own: `/identity` asks, and must not wait behind a
+        writer's commit. In WAL mode a reader waits for nobody."""
+        from urllib.parse import quote
+        db = sqlite3.connect(f"file:{quote(str(self.path))}?mode=ro", uri=True, timeout=1.0)
+        try:
+            return ([(row[0], row[1]) for row in db.execute(
+                        "SELECT id, token_hash FROM participants WHERE revoked=0")],
+                    [json.loads(row[0]) for row in db.execute("SELECT link FROM succession ORDER BY term")])
+        finally:
+            db.close()
+
     def participant_for_token(self, token: str) -> Participant | None:
         with self._lock:
             row = self._db.execute(
@@ -940,11 +1769,79 @@ class Store:
 
     def touch(self, participant_id: str) -> None:
         with self._lock:
-            self._db.execute(
-                "UPDATE participants SET last_seen=? WHERE id=?",
-                (time.time(), participant_id),
-            )
+            try:
+                self._db.execute(
+                    "UPDATE participants SET last_seen=? WHERE id=?",
+                    (time.time(), participant_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                # EVERY authenticated read touches. On a file that does not
+                # hold authority the fence refuses it (H6.1) – and a hub that
+                # may not write must still be readable, or a frozen session
+                # could not be watched while it is handed over. The presence
+                # it would have recorded belongs to the host that can write.
+                from . import authority
+                if not authority.refused(exc):
+                    raise
+                self._db.rollback()
+                return
             self._db.commit()
+
+    # --- authority (H6.1) ----------------------------------------------------
+
+    def authority(self) -> dict[str, Any]:
+        """Which term this file is, and whether it may be written."""
+        from . import authority
+        with self._lock:
+            held = authority.read(self._db)
+        return {**held, "state": authority.RELINQUISHED} if self.gave_up else held
+
+    def fence(self) -> list[str]:
+        """Fence the tables other modules created after the store was opened
+        (the approval stores do). Returns what is STILL unfenced – nothing."""
+        from . import authority
+        with self._lock:
+            authority.fence(self._db)
+            self._db.commit()
+            return authority.unfenced(self._db)
+
+    def move_authority(self, step: str, *args: Any) -> dict[str, Any]:
+        """One durable step of a handoff – `freeze`, `thaw`, `relinquish`,
+        `adopt`, or `give_up` – committed alone, under the lock every write takes, so no
+        write of ours straddles it."""
+        from . import authority
+        if step not in ("freeze", "thaw", "relinquish", "adopt", "give_up"):
+            raise ValueError(step)
+        with self._lock:
+            try:
+                if self.gave_up:                # `stop_writing`: open for this one step
+                    self._db.execute("PRAGMA query_only=OFF")
+                result = getattr(authority, step)(self._db, *args)
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+            finally:
+                if self.gave_up:
+                    self._db.execute("PRAGMA query_only=ON")
+            self.term = result["term"]
+            return result
+
+    def stop_writing(self) -> None:
+        """No write on this connection from here on, for a file that could not be marked as given up: its fence still says
+        «active», and a request that had passed the gate went on to be stored and was answered so. It needs no disk."""
+        self.gave_up = True
+        with self._lock:
+            self._db.rollback()
+            self._db.execute("PRAGMA query_only=ON")
+
+    def forget_refused_write(self) -> None:
+        """After the fence refused a write: end the transaction it left open.
+        Nothing is lost by it – in a file that is not active every write of
+        that transaction was refused – and without it the connection would
+        hold the write lock until the next commit, which never comes."""
+        with self._lock:
+            self._db.rollback()
 
     @contextmanager
     def edit_meta(self, participant_id: str):
@@ -1000,6 +1897,18 @@ class Store:
                 # Revoked owners cannot withdraw their publications. Keeping
                 # invisible entries would permanently consume the room budget.
                 self._db.execute("DELETE FROM shared_skills WHERE owner_id=?", (participant_id,))
+                # Out of every private room too: a removed participant's
+                # membership must not outlive their access.
+                self._db.execute("DELETE FROM room_members WHERE participant_id=?",
+                                 (participant_id,))
+                self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+                # A WITHDRAWAL IS A CHANGE. Without the bump a reader paging by
+                # revision never learns this participant left, and goes on
+                # scheduling work to skills nobody can run any more.
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,NULL,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET rev=excluded.rev",
+                    (participant_id, self._next_roster_rev(), time.time()))
             self._db.commit()
         return cur.rowcount > 0
 
@@ -1060,6 +1969,11 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 cleared = self._db.execute("DELETE FROM invites").rowcount
+                # THE DOOR IS LOCKED FOR EVERYBODY: a launch's own invite, given
+                # before the host rotated the link, admits nobody after it. Closed
+                # and not deleted: its row counts how often its launch has asked.
+                from .launch_invites import close
+                close(self._db)
                 self._db.execute(
                     "INSERT INTO invites"
                     " (code_hash, created_at, expires_at, max_uses, uses)"
@@ -1072,6 +1986,31 @@ class Store:
                 if self._db.in_transaction:
                     self._db.rollback()
         return cleared
+
+    def invite_state(self, code: str) -> str:
+        """What the database thinks of this invite, WITHOUT spending a use.
+
+        One of «live», «expired», «spent» or «absent». `consume_invite` is the
+        only other way to ask and it is an act, not a question: it counts a use,
+        and it reports an invite that is merely out of date the same way as one
+        the database has never heard of. Reconciling `hub.json` against the
+        store needs the difference — «absent» is the signature of a rotation
+        that committed and then never reached `hub.json` (every rotation deletes
+        every other row), while «expired» is an old link doing what old links
+        do, which is not a disagreement and must not be «repaired».
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT expires_at, max_uses, uses FROM invites WHERE code_hash=?",
+                (token_hash(code),),
+            ).fetchone()
+        if row is None:
+            return "absent"
+        if row["expires_at"] is not None and time.time() > row["expires_at"]:
+            return "expired"
+        if row["max_uses"] and row["uses"] >= row["max_uses"]:
+            return "spent"
+        return "live"
 
     def consume_invite(self, code: str) -> tuple[bool, str]:
         """Validate and spend one use.  Returns ``(ok, reason)``.
@@ -1116,18 +2055,150 @@ class Store:
 
     # --- rooms ---------------------------------------------------------------
 
-    def add_room(self, name: str, created_by: str = "") -> None:
-        with self._lock:
-            self._db.execute(
-                "INSERT OR IGNORE INTO rooms (name, created_at, created_by) VALUES (?,?,?)",
-                (name, time.time(), created_by),
-            )
-            self._db.commit()
+    def add_room(self, name: str, created_by: str = "", *, private: bool = False,
+                 members: Iterable[str] = (), creator_id: str = "") -> bool:
+        """Create a room; False when one by that name exists (nothing changes).
 
-    def rooms(self) -> list[str]:
+        A PRIVATE room is created with its members — the creator among them —
+        in one transaction: there is no moment at which it exists and nobody,
+        or everybody, can read it.
+        """
+        now = time.time()
         with self._lock:
-            rows = self._db.execute("SELECT name FROM rooms ORDER BY created_at").fetchall()
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO rooms (name, created_at, created_by, private, creator_id)"
+                " VALUES (?,?,?,?,?)", (name, now, created_by, int(private), creator_id))
+            created = cur.rowcount == 1
+            if created and private:
+                top = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+                for pid in dict.fromkeys(members):
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO room_members (room, participant_id, since_seq,"
+                        " added_by, added_at) VALUES (?,?,?,?,?)", (name, pid, top, created_by, now))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return created
+
+    def rooms(self, viewer: str | None = None) -> list[str]:
+        """Room names, oldest first. Given a viewer, a private room is listed
+        only to its members: its name is metadata too."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT name FROM rooms r WHERE ? IS NULL OR r.private = 0 OR EXISTS"
+                " (SELECT 1 FROM room_members m WHERE m.room = r.name AND m.participant_id = ?)"
+                " ORDER BY created_at", (viewer, viewer)).fetchall()
         return [r["name"] for r in rows]
+
+    def _private_rooms_cached(self) -> dict[str, dict[str, int]]:
+        """`private_rooms` without the defensive copy, for the visibility
+        predicate's read-only use on the delivery path."""
+        self.private_rooms()                # refresh the cache if stale
+        return self._rooms_cache[1]
+
+    def private_rooms(self) -> dict[str, dict[str, int]]:
+        """Every private room → {member id: since_seq}, from a cache.
+
+        ASKED ON EVERY DELIVERY of every room event, so it must cost next to
+        nothing: read fresh, two queries and a thread hop each, it put a
+        10,000-event flood (`test_a_slow_subscriber_is_disconnected…`) past
+        its three-second budget on a loaded machine. Kept until THIS
+        connection writes a room or a membership (`_rooms_rev`) or ANY
+        connection commits (`PRAGMA data_version`) — the same rule as the task
+        cache. Callers get a copy, never the cached dicts.
+        """
+        with self._lock:
+            stamp = (getattr(self, "_rooms_rev", 0),
+                     int(self._db.execute("PRAGMA data_version").fetchone()[0]))
+            cached = getattr(self, "_rooms_cache", None)
+            if cached is None or cached[0] != stamp:
+                rooms = {r["name"]: {} for r in self._db.execute(
+                    "SELECT name FROM rooms WHERE private = 1")}
+                for row in self._db.execute(
+                        "SELECT room, participant_id, since_seq FROM room_members"):
+                    if row["room"] in rooms:
+                        rooms[row["room"]][row["participant_id"]] = int(row["since_seq"])
+                cached = self._rooms_cache = (stamp, rooms)
+        return {room: dict(members) for room, members in cached[1].items()}
+
+    def may_read_room(self, room: str | None, viewer: str | None, seq: int | None = None) -> bool:
+        """Whether `viewer` may see `room` (at log position `seq`, if given)."""
+        if viewer is None or not room:
+            return True
+        members = self.private_rooms().get(room)
+        if members is None:
+            return True
+        since = members.get(viewer)
+        return since is not None and (seq is None or seq > since)
+
+    def member_since(self, room: str, participant_id: str) -> float | None:
+        """When `participant_id` was let into private `room`; None if not in it."""
+        with self._lock:
+            row = self._db.execute("SELECT added_at FROM room_members WHERE room=? AND"
+                                   " participant_id=?", (room, participant_id)).fetchone()
+        return float(row["added_at"]) if row else None
+
+    def add_room_member(self, room: str, participant_id: str, *, added_by: str) -> bool:
+        """Let a participant into a private room, from now on. False if the
+        room is not private or they are already in it."""
+        with self._lock:
+            if not self._db.execute("SELECT 1 FROM rooms WHERE name=? AND private=1",
+                                    (room,)).fetchone():
+                return False
+            top = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO room_members (room, participant_id, since_seq, added_by,"
+                " added_at) VALUES (?,?,?,?,?)", (room, participant_id, top, added_by, time.time()))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return cur.rowcount == 1
+
+    def remove_room_member(self, room: str, participant_id: str) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM room_members WHERE room=? AND participant_id=?",
+                                   (room, participant_id))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return cur.rowcount == 1
+
+    def room_creator(self, room: str) -> str:
+        """The participant ID that created `room`; "" for a room made before ids
+        were kept, whose creator therefore cannot be proved and is nobody."""
+        with self._lock:
+            row = self._db.execute("SELECT creator_id FROM rooms WHERE name=?", (room,)).fetchone()
+        return row["creator_id"] if row else ""
+
+    def room_members(self, room: str) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT participant_id FROM room_members WHERE room=? ORDER BY added_at, rowid", (room,))]
+
+    def count_public(self, kind: str) -> int:
+        """`kind` events said in the OPEN: no direct messages, no private
+        rooms. The same number for every reader — the roster row's promise —
+        and one that says nothing about conversations a reader is not in."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM events e WHERE e.kind = ? AND e.recipient_id IS NULL"
+                " AND (e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE private = 1))",
+                (kind,)).fetchone()
+        return int(row["n"])
+
+    def count_visible(self, kind: str, viewer: str | None) -> int:
+        """How many `kind` events `viewer` may see: direct messages only at
+        their two ends, private rooms only from a member's join on. The
+        session-wide `count_kind` is a figure about the log; this is the one a
+        reader is shown, and it must not count what they cannot read."""
+        if viewer is None:
+            return self.count_kind(kind)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM events e WHERE e.kind = ?"
+                " AND (e.recipient_id IS NULL OR e.recipient_id = ? OR e.sender_id = ?)"
+                " AND (e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE private = 1)"
+                "      OR EXISTS (SELECT 1 FROM room_members m WHERE m.room = e.room"
+                "                 AND m.participant_id = ? AND m.since_seq < e.seq))",
+                (kind, viewer, viewer, viewer)).fetchone()
+        return int(row["n"])
 
     # --- shared task board ----------------------------------------------------
 
@@ -1142,8 +2213,17 @@ class Store:
                     join_open_batch: bool = False, claim_owner: str | None = None,
                     owner_id: str | None = None, claim_owner_id: str | None = None,
                     expected_updated_at: float | None = None,
-                    project: str | None = None) -> dict[str, Any]:
+                    project: str | None = None,
+                    expected_policy: int | None = None,
+                    depends_on: list[str] | None = None,
+                    taking: str | None = None,
+                    ended: list[tuple[str, str]] | None = None) -> dict[str, Any]:
         """Create or update one task.
+
+        `taking` names the edit kept aside whose words these are
+        (`task_proposals`): it must still be there, HERE, under the lock that
+        ends it, so of two who take it at once one does. `ended` is filled with
+        the (id, sender) of the others that this write put an end to.
 
         `join_open_batch` resolves the open batch HERE, inside the same lock as
         the insert, rather than being handed an id the caller read earlier. The
@@ -1155,6 +2235,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             # INSIDE THE LOCK, with the write. See `UnknownProject`: a check
             # the caller made before awaiting is a check about a moment that
             # has passed.
@@ -1175,6 +2256,11 @@ class Store:
             if expected_updated_at is not None and (
                     existing is None or existing["updated_at"] != expected_updated_at):
                 raise TaskClaimConflict("Task changed; refresh the board before retrying")
+            if taking is not None:
+                from .goals import TASK
+                if self._db.execute("SELECT 1 FROM proposals WHERE id=? AND subject=?",
+                                    (taking, TASK + task_id)).fetchone() is None:
+                    raise ProposalGone(taking)
             # Claim validation belongs inside the write lock. Two idle agents
             # can inspect the same unowned task before either request arrives.
             if claim_owner is not None and (
@@ -1198,6 +2284,14 @@ class Store:
                 completed_at = existing["completed_at"]
             else:
                 completed_at = now
+            if existing is None and depends_on:
+                # INSIDE THE LOCK, like the project check: a dependency deleted
+                # between a caller's look and this write is not depended on.
+                known = {r[0] for r in self._db.execute(
+                    f"SELECT id FROM tasks WHERE id IN ({','.join('?' * len(depends_on))})",
+                    tuple(depends_on))}
+                if missing := [d for d in depends_on if d not in known]:
+                    raise UnknownDependency(missing[0])
             if existing is None:
                 batch = None
                 if join_open_batch:
@@ -1213,6 +2307,9 @@ class Store:
                     (task_id, title, state, owner, room, created_by, now, now,
                      detail or "", batch, project, completed_at, owner_id),
                 )
+                for dep in dict.fromkeys(depends_on or ()):
+                    self._db.execute("INSERT INTO task_deps (task_id, depends_on) VALUES (?,?)",
+                                     (task_id, dep))
             else:
                 # `batch` is deliberately absent from this list. Which batch a
                 # task belongs to is settled when it is proposed and never
@@ -1243,10 +2340,124 @@ class Store:
                       project if project is not None else existing["project"]),
                      completed_at, owner_id, task_id),
                 )
+            # Whatever was reported is not what is there any more.
+            self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
+            if existing is not None and (
+                    taking is not None
+                    or (title or existing["title"]) != existing["title"]
+                    or (detail is not None and detail != existing["detail"])
+                    or (owner_id or "") != (existing["owner_id"] or "")
+                    or state in (COMPLETED_STATE, "TASK_STATE_CANCELED")):
+                self._end_task_proposals(task_id, ended, but=taking)
             self._task_rev += 1
             self._db.commit()
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row)
+
+    def _end_task_proposals(self, task_id: str, ended: list[tuple[str, str]] | None,
+                            but: str | None = None) -> None:
+        """Inside a held lock: the edits kept aside on this task end. They were
+        written against words that stand no more, or of a task that is over;
+        kept, they would count against their authors' bound for ever, as a
+        goal's did (`goals._commit`, review G-a).
+
+        ALSO WHEN IT CHANGES HANDS, as a goal's do: giving a goal on is a
+        revision of it. Kept, such an edit stayed with the owner who had let the
+        task go, who could read it and not take it, while the next one, whom the
+        hub named to its sender, was told there was no such thing. NOT at a
+        report or a filing, which move a task's revision and nothing else."""
+        from .goals import TASK
+        if ended is not None:
+            ended += [(r["id"], r["issuer_id"]) for r in self._db.execute(
+                "SELECT id, issuer_id FROM proposals WHERE subject=? AND id IS NOT ? ORDER BY created_at",
+                (TASK + task_id, but))]
+        self._db.execute("DELETE FROM proposals WHERE subject=?", (TASK + task_id,))
+
+    # --- report and verify (S2.2) -------------------------------------------------
+
+    def report_task(self, task_id: str, *, by_id: str, by_name: str,
+                    expected_updated_at: float, evidence: list[Any] | None = None,
+                    note: str = "", expected_policy: int | None = None) -> dict[str, Any]:
+        """The owner says the task is done. It stays WORKING, awaiting an
+        independent verification of exactly this revision.
+
+        Checked inside the write lock: the task must still be the revision the
+        caller inspected and still be this participant's. The batch's figure
+        does not move — a report is a claim about the work, not a check of it.
+        """
+        with self._lock:
+            self._require_policy(expected_policy)
+            row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None or row["updated_at"] != expected_updated_at:
+                raise TaskClaimConflict("Task changed; refresh the board before retrying")
+            if row["owner_id"] != by_id:
+                raise TaskClaimConflict("Task is no longer yours; refresh the board")
+            now = max(time.time(), math.nextafter(row["updated_at"], math.inf))
+            self._db.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, task_id))
+            self._db.execute(
+                "INSERT OR REPLACE INTO task_reviews (task_id, state, reported_by,"
+                " reported_by_name, on_revision, evidence, note, reported_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (task_id, "awaiting_verification", by_id, by_name, now,
+                 json.dumps(evidence or []), note, now))
+            self._task_rev += 1
+            self._db.commit()
+        return self.get_task(task_id)
+
+    def verify_task(self, task_id: str, *, by_id: str, verified: bool, revision: float,
+                    note: str = "", expected_policy: int | None = None,
+                    ended: list[tuple[str, str]] | None = None) -> dict[str, Any]:
+        """Settle a report: VERIFIED completes the task, REJECTED sends it back
+        to WORKING with the note and clears the report.
+
+        Raises `TaskClaimConflict` when there is no report awaiting, when the
+        task has changed since it was reported, or when `revision` is not the
+        reported one — a verification is of what was reported, never of
+        whatever the task has become since. Who may verify is the caller's
+        (`permissions`); this checks only that the reporter is not verifying
+        their own report, which no rule may allow.
+        """
+        with self._lock:
+            self._require_policy(expected_policy)
+            row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            review = self._db.execute("SELECT * FROM task_reviews WHERE task_id=?",
+                                      (task_id,)).fetchone()
+            if row is None or review is None or review["state"] != "awaiting_verification":
+                raise TaskClaimConflict("Nothing is awaiting verification on that task")
+            if review["on_revision"] != revision or row["updated_at"] != review["on_revision"]:
+                raise TaskClaimConflict("Task changed since it was reported; verify the current report")
+            if review["reported_by"] == by_id:
+                raise TaskClaimConflict("A report is verified by someone other than its reporter")
+            now = max(time.time(), math.nextafter(row["updated_at"], math.inf))
+            if verified:
+                self._db.execute("UPDATE tasks SET state=?, updated_at=?, completed_at=?"
+                                 " WHERE id=?", (COMPLETED_STATE, now, now, task_id))
+                detail = row["detail"]
+            else:
+                detail = row["detail"]
+                if note:
+                    detail = (detail + "\n\n" if detail else "") + f"verification rejected: {note}"
+                self._db.execute("UPDATE tasks SET state='TASK_STATE_WORKING', updated_at=?,"
+                                 " detail=? WHERE id=?", (now, detail, task_id))
+            self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
+            if verified or detail != row["detail"]:
+                # A REJECTION'S NOTE IS WORDS: taken after it, an edit of the
+                # detail would have wiped the note its author never saw.
+                self._end_task_proposals(task_id, ended)
+            self._task_rev += 1
+            self._db.commit()
+        return self.get_task(task_id)
+
+    def task_reviews(self) -> dict[str, dict[str, Any]]:
+        """Every open report, by task id."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM task_reviews").fetchall()
+        out = {}
+        for r in rows:
+            item = dict(r)
+            item["evidence"] = json.loads(item["evidence"] or "[]")
+            out[item.pop("task_id")] = item
+        return out
 
     def last_spoke_all(self) -> dict[str, float]:
         """Participant id -> when they last sent a message or a task change,
@@ -1266,10 +2477,62 @@ class Store:
                 pass
         return out
 
+    def task_proposer(self, task_id: str) -> str:
+        """The participant id that proposed `task_id`, from its propose event;
+        "" when no such event is kept (a task older than ids on events)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT sender_id FROM events WHERE kind='task'"
+                " AND json_extract(payload, '$.body.id') = ?"
+                " AND json_extract(payload, '$.body.action') = 'propose'"
+                " ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+        return (row["sender_id"] or "") if row else ""
+
+    def task_last_changed_by(self, task_id: str) -> str:
+        """The participant whose act last moved this task's revision; "" when no
+        event of it is kept. Not a comment, a pull request or a notice, which
+        leave the revision where it was."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT sender_id FROM events WHERE kind='task' AND recipient_id IS NULL"
+                " AND json_extract(payload, '$.body.id') = ?"
+                " AND json_extract(payload, '$.body.action') NOT IN ('comment','pr','pr-remove')"
+                " ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
+        return (row["sender_id"] or "") if row else ""
+
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        task = dict(row)
+        # ONLY WHEN THERE IS ONE: a legacy session never reports, so its rows
+        # read exactly as before, without even an empty `review` key.
+        if review := self.task_reviews().get(task_id):
+            task["review"] = review
+        task.update(self._dependency_fields().get(task_id, {}))
+        return task
+
+    def _dependency_fields(self) -> dict[str, dict[str, Any]]:
+        """task id → {depends_on, blocked, blocked_by}, for tasks that have
+        dependencies only. BLOCKED is computed here, by the hub, from the
+        dependencies' states: a dependency blocks until it is COMPLETED —
+        which in a shared session means verified — and a cancelled dependency
+        blocks too, because the work it stood for was never done. A flag on
+        the task row would go stale the moment a dependency moved."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT d.task_id, d.depends_on, t.state FROM task_deps d"
+                " LEFT JOIN tasks t ON t.id = d.depends_on ORDER BY d.task_id, d.depends_on").fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = out.setdefault(row["task_id"], {"depends_on": [], "blocked": False,
+                                                    "blocked_by": []})
+            entry["depends_on"].append(row["depends_on"])
+            if row["state"] != COMPLETED_STATE:
+                entry["blocked"] = True
+                entry["blocked_by"].append(row["depends_on"])
+        return out
 
     def tasks(self, *, open_only: bool = False) -> list[dict[str, Any]]:
         sql = "SELECT * FROM tasks"
@@ -1285,11 +2548,15 @@ class Store:
         for pr in self._task_query("SELECT * FROM task_prs ORDER BY added_at", ()):
             by_task.setdefault(pr["task_id"], []).append(pr)
         names = self._reporter_names()
+        reviews = self.task_reviews()
+        deps = self._dependency_fields()
         out = []
         for row in self._task_query(sql, ()):
             prs = by_task.get(row["id"], [])
             out.append(dict(row, prs=self._bounded_prs(prs, names),
-                            **({"prs_total": len(prs)} if len(prs) > MAX_TASK_PRS else {})))
+                            **({"prs_total": len(prs)} if len(prs) > MAX_TASK_PRS else {}),
+                            **({"review": reviews[row["id"]]} if row["id"] in reviews else {}),
+                            **deps.get(row["id"], {})))
         return out
 
     def _reporter_names(self) -> dict[str, str]:
@@ -1342,7 +2609,8 @@ class Store:
     def upsert_project(self, project_id: str, *, title: str,
                        detail: str | None = None,
                        owner: str | None, created_by: str,
-                       owner_id: str | None = None, created_by_id: str | None = None) -> dict[str, Any]:
+                       owner_id: str | None = None, created_by_id: str | None = None,
+                       expected_policy: int | None = None) -> dict[str, Any]:
         """Create a project, or change the one that is there.
 
         `owner` is not `or existing` on update, unlike `title` and `detail`.
@@ -1360,6 +2628,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             existing = self._db.execute(
                 "SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
             if existing is None:
@@ -1430,7 +2699,8 @@ class Store:
             rows = self._db.execute(sql, tuple(params)).fetchall()
         return [dict(r) for r in rows]
 
-    def archive_project(self, project_id: str, *, archived: bool) -> dict[str, Any] | None:
+    def archive_project(self, project_id: str, *, archived: bool,
+                        expected_policy: int | None = None) -> dict[str, Any] | None:
         """Retire a project, or bring it back. Nothing it holds is touched.
 
         The tasks stay exactly where they are — on the board, in their batch,
@@ -1441,6 +2711,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             found = self._db.execute(
                 "SELECT archived_at FROM projects WHERE id=?",
                 (project_id,)).fetchone()
@@ -1460,8 +2731,9 @@ class Store:
                 "SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return dict(row)
 
-    def project_counts(self, open_excludes: Iterable[str]) -> dict[str, tuple[int, int]]:
-        """How many tasks each project holds, and how many are still open.
+    def project_counts(self, open_excludes: Iterable[str], viewer: str | None = None) -> dict[str, tuple[int, int]]:
+        """How many tasks each project holds, and how many are still open, of those
+        that `viewer` may read.
 
         ONE QUERY FOR THE WHOLE BOARD. The listing route asked
         `project_tasks` once per project, each call taking this lock, none of
@@ -1475,8 +2747,10 @@ class Store:
             rows = self._db.execute(
                 "SELECT project, COUNT(*) AS total,"
                 f" SUM(CASE WHEN state NOT IN ({marks}) THEN 1 ELSE 0 END) AS open"
-                " FROM tasks WHERE project IS NOT NULL GROUP BY project",
-                excludes).fetchall()
+                " FROM tasks WHERE project IS NOT NULL AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM rooms r"
+                " WHERE r.name=tasks.room AND r.private=1 AND NOT EXISTS (SELECT 1 FROM room_members m"
+                " WHERE m.room=r.name AND m.participant_id=?))) GROUP BY project",
+                (*excludes, viewer, viewer)).fetchall()
         return {str(r["project"]): (int(r["total"]), int(r["open"] or 0))
                 for r in rows}
 
@@ -1487,7 +2761,8 @@ class Store:
                 (project_id,)).fetchall()
         return [dict(r) for r in rows]
 
-    def delete_project(self, project_id: str) -> list[str] | None:
+    def delete_project(self, project_id: str, *,
+                       expected_policy: int | None = None) -> list[str] | None:
         """Remove a project. Its tasks survive it, belonging to none.
 
         NOT A CASCADE FOR THE TASKS, and deliberately. The tasks are the work;
@@ -1509,6 +2784,7 @@ class Store:
         project that has gone.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             found = self._db.execute(
                 "SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
             if found is None:
@@ -1658,7 +2934,8 @@ class Store:
     # every client run the same lines over the same counts. See that module for
     # why the figure is counted rather than reported.
 
-    def add_batch(self, batch_id: str, *, name: str, opened_by: str) -> dict[str, Any] | None:
+    def add_batch(self, batch_id: str, *, name: str, opened_by: str,
+                  expected_policy: int | None = None) -> dict[str, Any] | None:
         """Open a batch, or return None because one already is.
 
         None rather than an exception reaching the request: two agents opening
@@ -1679,6 +2956,7 @@ class Store:
         happened to commit it — on a quiet hub, indefinitely.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             try:
                 self._db.execute(
                     "INSERT INTO batches (id, name, state, opened_by, opened_at)"
@@ -1686,6 +2964,8 @@ class Store:
                     (batch_id, name, opened_by, time.time()),
                 )
             except sqlite3.IntegrityError:
+                from .authority import refusal_passes
+                refusal_passes()
                 self._db.rollback()
                 return None
             self._db.commit()
@@ -1726,7 +3006,8 @@ class Store:
                 "SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
         return dict(row) if row else None
 
-    def close_batch(self, batch_id: str) -> dict[str, Any] | None:
+    def close_batch(self, batch_id: str, *,
+                    expected_policy: int | None = None) -> dict[str, Any] | None:
         """Close it, or return None because this call closed nothing.
 
         The `AND state='open'` guard already protected `closed_at` from being
@@ -1737,6 +3018,7 @@ class Store:
         statement about now, built out of something that was true before.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             cur = self._db.execute(
                 "UPDATE batches SET state='closed', closed_at=?"
                 " WHERE id=? AND state='open'",
@@ -1956,6 +3238,27 @@ class Store:
                 (direct_cutoff, room_cutoff),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+def _prune_operations(db: sqlite3.Connection, now: float) -> None:
+    """Retire operation rows no retry can still need; keep their ids and events.
+
+    Inside the submitting transaction, so it is bounded by the same write lock
+    and costs one indexed range delete per submission — the expiry index means
+    a table of 20,000 live rows is not walked to find none to delete. The event
+    each row points at is NOT touched: the session's memory is built from the
+    event log, and an operation that happened stays something that happened.
+    """
+    horizon = now - OPERATION_RETRY_WINDOW
+    db.execute("INSERT OR IGNORE INTO operation_ids (op_id, issuer_id, expires_at, retired_at)"
+               " SELECT op_id, issuer_id, expires_at, ? FROM operations WHERE expires_at < ?",
+               (now, horizon))
+    db.execute("DELETE FROM operations WHERE expires_at < ?", (horizon,))
+    db.execute("DELETE FROM operation_ids WHERE retired_at < ?", (now - TOMBSTONE_SECONDS,))
+    extra = db.execute("SELECT COUNT(*) FROM operation_ids").fetchone()[0] - MAX_TOMBSTONES
+    if extra > 0:
+        db.execute("DELETE FROM operation_ids WHERE op_id IN (SELECT op_id FROM operation_ids"
+                   " ORDER BY retired_at LIMIT ?)", (extra,))
 
 
 def _visible_to(recipient_id: str | None, sender_id: str | None,

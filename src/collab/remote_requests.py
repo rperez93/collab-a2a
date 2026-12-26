@@ -33,7 +33,7 @@ REPLY_MAX_BYTES = 16384
 REPLY_WINDOW = 6 * 3600
 #: Longer than any adapter timeout (300 s): a launch still open this long died.
 STALE_LAUNCH = 900
-OUTCOME_STATES = ('approved', 'delivered', 'failed', 'uncertain', 'answered')
+OUTCOME_STATES = ('approved', 'delivered', 'failed', 'uncertain', 'answered', 'declined')
 
 
 def reply_footer(offer):
@@ -80,6 +80,18 @@ class RemoteQueueFull(ValueError):
 FIELDS = frozenset({'id', 'session_id', 'sender_id', 'recipient_id', 'target',
                     'kind', 'text', 'created_at', 'expires_at'})
 TERMINAL = ('declined', 'expired', 'delivered', 'failed', 'uncertain')
+
+
+#: Names in one answer to «which targets may I name» (`server/remote_targets.py`). A participant has one bound target today.
+MAX_TARGET_NAMES = 8
+
+
+def target_names(value):
+    """`value`, if it is a list of names that a request can be aimed at, and None for anything else."""
+    try:
+        return [_identifier(one, 'target') for one in value] if isinstance(value, list) and len(value) <= MAX_TARGET_NAMES else None
+    except ValueError:
+        return None
 
 
 def _identifier(value, name):
@@ -232,6 +244,8 @@ class Inbox:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN refused TEXT')
             db.execute('CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY, recipient_id TEXT NOT NULL, '
                        'digest TEXT NOT NULL, created REAL NOT NULL)')
+            if 'expires' not in {r[1] for r in db.execute('PRAGMA table_info(sent)')}:
+                db.execute('ALTER TABLE sent ADD COLUMN expires REAL')
             db.execute('CREATE UNIQUE INDEX IF NOT EXISTS offers_consumption ON offers(consumption_id) WHERE consumption_id IS NOT NULL')
             # Earlier local terminal grants are not strong hub approval.
             self._revoke(db, db.execute("SELECT * FROM offers WHERE state='accepted' AND approval_version<3"),
@@ -275,8 +289,14 @@ class Inbox:
                 db.execute('DELETE FROM outcomes WHERE id=?', (row['id'],))
                 db.execute('DELETE FROM replies WHERE id=?', (row['id'],))
 
-    def receive(self, value, *, session_id, sender_id, recipient_id, now=None, source_seq=None):
-        """IDs must come from authenticated transport, never the offer body."""
+    def receive(self, value, *, session_id, sender_id, recipient_id, now=None, source_seq=None,
+                arrived=None):
+        """IDs must come from authenticated transport, never the offer body.
+
+        `arrived` is when the HUB took the message. Whether an offer is from
+        the future is judged by that clock where it is known: judged by this
+        machine's alone, an offer was dropped for good because the two people's
+        clocks disagreed by half a minute (S2.7, A8)."""
         offer = validate(value)
         if (offer['session_id'], offer['sender_id'], offer['recipient_id']) != (session_id, sender_id, recipient_id):
             raise ValueError('offer does not match authenticated routing')
@@ -285,8 +305,11 @@ class Inbox:
         fingerprint = digest(offer)
         with self._db() as db:
             now = time.time() if now is None else now
-            if offer['created_at'] > now + 30 or offer['expires_at'] <= now:
-                raise ValueError('offer is expired or from the future')
+            if offer['created_at'] > max(now, arrived or 0) + 30:
+                self._audit('offer_refused', offer, details={'reason': 'from_the_future'})
+                raise ValueError("offer is from the future: the sender's clock is ahead of the hub's")
+            if offer['expires_at'] <= now:
+                raise ValueError('offer is expired')
             self._expire(db, now)
             old = db.execute('SELECT digest,source_seq FROM offers WHERE id=?', (offer['id'],)).fetchone()
             if old:
@@ -448,6 +471,10 @@ class Inbox:
             if not row:
                 raise ValueError('request cannot be declined in its current state')
             self._revoke(db, [row], now=now, reason='local_decline', state='declined')
+            # OWED TO THE REQUESTER (S2.7, A5), like a delivery report. One that
+            # was already approved or being approved owes `failed` instead,
+            # which `_revoke` has just recorded and which stands.
+            self._outcome(db, request_id, 'declined', now)
 
     def claim(self, *, session_id, recipient_id, target, command, now=None, cwd=None):
         """Reserve at most one delivery; never reissue a dispatching request."""
@@ -549,11 +576,21 @@ class Inbox:
                        (request_id, key, answer, fingerprint, moment))
             return key
 
-    def remember_sent(self, offer):
+    def waiting(self, *, now=None):
+        """The requests waiting for this person, for a panel or a notice: ids
+        and times. None of the sender's words, which are for `show`."""
+        return [{'id': row['id'], 'sender_id': row['sender_id'], 'kind': row['kind'],
+                 'expires_at': row['expires_at']} for row in self.list(now=now) if row['state'] == 'pending']
+
+    def remember_sent(self, offer, *, now=None):
+        """`expires` is kept in THIS machine's time: the offer's own times are
+        the hub's (`remote_cli`), and only ours says when to stop waiting."""
+        now = time.time() if now is None else now
         with self._db() as db:
             db.execute('DELETE FROM sent WHERE created<?', (time.time() - MAX_TTL - REPLY_WINDOW,))
-            db.execute('INSERT OR REPLACE INTO sent VALUES (?,?,?,?)',
-                       (offer['id'], offer['recipient_id'], digest(offer), offer['created_at']))
+            db.execute('INSERT OR IGNORE INTO sent(id,recipient_id,digest,created,expires) VALUES (?,?,?,?,?)',
+                       (offer['id'], offer['recipient_id'], digest(offer), now,
+                        now + offer['expires_at'] - offer['created_at']))
 
     def sent_offers(self):
         with self._db() as db:
@@ -563,7 +600,8 @@ class Inbox:
         """Reports and replies the hub does not have yet, oldest first."""
         with self._db() as db:
             reports = [dict(r) for r in db.execute(
-                'SELECT id,state,key FROM outcomes WHERE sent=0 ORDER BY updated,id')]
+                'SELECT o.id,o.state,o.key,f.source_seq FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
+                'WHERE o.sent=0 ORDER BY o.updated,o.id')]
             replies = [dict(r) for r in db.execute(
                 'SELECT id,key,answer FROM replies WHERE sent=0 ORDER BY updated,id')]
         return reports, replies
@@ -609,6 +647,36 @@ def wire_text(offer):
     return text
 
 
+def _arrived(envelope):
+    """When the hub stamped this message, in seconds, or None."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(envelope.ts).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _remember_connection_goal(profile, envelope, *, now=None):
+    """The HOST's own connection goal, as the hub offered it to somebody who
+    joined (S2.7, A2).
+
+    The hub writes that offer in the host's name; the host's machine never made
+    it, so nothing had recorded it as sent, and the outcome the host was told to
+    read with `collab remote result` was «not sent from here». Only this kind,
+    and only from our own authenticated message: a prompt is recorded by the
+    command that offers it, before it leaves."""
+    try:
+        offer = validate(json.loads(envelope.text[len(OFFER_PREFIX):]))
+    except (ValueError, RecursionError):
+        return
+    if (offer['kind'] == 'goal' and offer['target'] == RECEIVER_TARGET
+            and offer['session_id'] == profile.session_id and offer['sender_id'] == profile.participant_id
+            and offer['recipient_id'] == envelope.to_id):
+        age = max(0.0, (time.time() if now is None else now) - (_arrived(envelope) or 0))
+        if age < MAX_TTL + REPLY_WINDOW:        # older, no outcome can still come
+            Inbox(profile.dir).remember_sent(offer, now=(time.time() if now is None else now) - age)
+
+
 def receive_envelope(profile, envelope, *, now=None):
     """Only hub-stamped direct messages can introduce a pending local offer.
 
@@ -618,6 +686,9 @@ def receive_envelope(profile, envelope, *, now=None):
     """
     if envelope.kind != 'chat' or not envelope.text.startswith(OFFER_PREFIX):
         return False
+    if envelope.sender_id and envelope.sender_id == profile.participant_id:
+        _remember_connection_goal(profile, envelope, now=now)
+        return False                            # our own offer, echoed off the feed
     if (type(envelope.seq) is not int or envelope.seq <= 0 or not envelope.sender_id
             or not profile.participant_id or envelope.to_id != profile.participant_id):
         raise ValueError('remote offers require an authenticated direct-message identity')
@@ -629,7 +700,8 @@ def receive_envelope(profile, envelope, *, now=None):
         raise ValueError('invalid remote offer encoding') from exc
     return Inbox(profile.dir).receive(value, session_id=profile.session_id,
                                       sender_id=envelope.sender_id,
-                                      recipient_id=profile.participant_id, now=now, source_seq=envelope.seq)
+                                      recipient_id=profile.participant_id, now=now, source_seq=envelope.seq,
+                                      arrived=_arrived(envelope))
 
 
 def outcomes(profile, events):
@@ -666,7 +738,14 @@ def outcomes(profile, events):
         row['state'] = ('answered' if 'answered' in states else
                         next((s for s in ('failed', 'uncertain') if s in states), None)
                         or ('delivered' if 'delivered' in states else
-                            'approved' if 'approved' in states else 'offered'))
+                            'approved' if 'approved' in states else
+                            'declined' if 'declined' in states else 'offered'))
+        # NOBODY HAS TO REPORT AN EXPIRY (S2.7, A5): past it the hub refuses to
+        # review the offer at all. A minute's grace for an approval made at the
+        # last moment to arrive; if one still does, it is what is shown.
+        expires = mine[row['request_id']].get('expires')
+        if row['state'] == 'offered' and expires is not None and now > expires + 60:
+            row['state'] = 'expired'
         if (row['state'] in ('approved', 'delivered', 'uncertain') and row.get('reply_deadline')
                 and now > row['reply_deadline']):
             row['state'] = 'reply-timeout'

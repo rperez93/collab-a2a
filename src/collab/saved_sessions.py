@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import SessionProfile, collab_home, repo_for_home
+from .server import held_here
 from .server.session import HubConfig, hosted_sessions, session_summary
 
 
@@ -36,12 +37,17 @@ def saved_sessions(home: Path | None = None) -> list[dict[str, Any]]:
         assert record is not None
         path = record.working_path or str(repo_for_home(base))
         row = {"session_id": directory.name, "title": cfg.title if cfg else "",
-               "role": "host" if cfg or (profile and profile.is_host) else "guest",
+               # A MACHINE THAT HOSTED IT AND DOES NO MORE keeps `hub.json` beside a member's profile (`host_role.retire`).
+               "role": "guest" if profile and not profile.is_host else "host",
                "name": profile.name if profile else cfg.host_name,
                "working_path": path, "home": str(base),
                "path_exists": Path(path).is_absolute() and Path(path).is_dir()}
         if cfg:
             row.update(session_summary(cfg))
+            if row["role"] == "guest":
+                row["hosted_at"] = profile.url
+                if line := held_here.said(directory):
+                    row["held_here"] = {**held_here.found(directory), "says": line}
         stamps = [p.stat().st_mtime for p in (directory / "hub.json", directory / "profile.json")
                   if p.is_file()]
         found.append((max(stamps, default=0), row))

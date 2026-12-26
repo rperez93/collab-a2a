@@ -321,6 +321,22 @@ def test_antigravity_statusline_never_leaks_another_conversation_into_sibling(tm
     assert parsed_b["active"] is False and parsed_b["why"] == slr.NO_PROFILE
 
 
+@pytest.mark.parametrize("boot, found", [("btime:1788794193", True), ("btime:1788790592", False), ("", False)])
+def test_a_conversation_finds_its_session_after_the_clock_was_corrected(tmp_path, monkeypatch, boot, found):
+    """The recorded owner was compared by `==`, the text of the boot included: one second, and it was somebody else."""
+    from collab import owner
+    from collab.client.exclusive import Stamp
+    monkeypatch.delenv("COLLAB_HOME", raising=False)
+    monkeypatch.delenv("COLLAB_AGENT_ID", raising=False)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-A")
+    home = config.ensure_home(tmp_path)
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
+    recorded = Stamp(1234, "stamp", "btime:1788794192")
+    lockfile.acquire(lockfile.Lock(name="alice", session_id="s1", hub_pid=os.getpid(), owner=recorded.encode()), home)
+    monkeypatch.setattr(owner, "current", lambda: Stamp(1234, "stamp", boot))
+    assert slr._conversation_owned_home("conv-A", tmp_path) == (home if found else None)
+
+
 # --- telemetry & stats normalisation -----------------------------------------
 
 def test_antigravity_statusline_payload_normalises_without_polluting_quota():

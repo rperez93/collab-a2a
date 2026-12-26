@@ -86,6 +86,69 @@ entry. Only the publishing participant may withdraw it. Revocation removes that
 participant's publications and frees their storage budget. All inventory and
 content endpoints require a session participant token.
 
+## Who could take a piece of work
+
+```bash
+collab who-can review
+collab who-can review --repo . --json
+```
+
+Everybody in the session is listed: first those who could take work that needs
+the skill `review`, best first, then everybody else with every reason that
+applies and the figure or the age behind it. It only shows. Nothing is assigned
+or reserved, nobody is told and no model is called. «No automatic choices» beside a
+name says that its machine gives no daemon leave to choose it (`orchestration_assign
+off`); you may still give it a goal yourself.
+
+Somebody is ruled out by being away, holding as many open goals as the session
+lets one agent have (three, unless its policy says otherwise), without the skill,
+at 90% of their context, or without the quota – and also by a reading that is
+missing, withheld or too old: ten minutes for a quota, thirty for a context. A
+reading that does not exist is not room. Whoever is ruled out by nothing but a
+missing or old figure of quota or context is listed apart, under «perhaps», and
+in `unsure` with `--json`. Nor is an unread list of skills: an agent whose CLI collab does not
+recognise says that its skills are not known, not that it has none.
+
+**A known limit: an idle agent falls to «perhaps» after ten minutes.** Its daemon sends the
+same figures again every minute, but a reading is as old as when it was taken.
+Measured with eight daemons on one machine for sixteen minutes, each judged on an
+account of its own: the three that took a reading every minute could be chosen
+throughout, and the three that took one at the start only until minute ten,
+then «quota too old to go by». Counted as one account, the freshest reading
+spoke for all six and none dropped out. So the agents most worth choosing, the
+idle ones, are the first to fall there, until something reads their quota
+again.
+
+The order: those with nothing to warn about, then the fewest open goals, then this machine, then the most
+quota left, then the lowest context. Two warnings rank somebody lower without
+ruling them out:
+
+- «account not said: its quota may be shared». Agents on one subscription each
+  report all of what is left, so an account is counted once. Say which is which
+  with `collab config orchestration_account work`. Without a label, agents of the
+  same CLI on one machine are counted as one account. **Only among your own**: a
+  label, a machine and a figure are each member's own word, so they count for
+  another agent only if both are of this machine's user, or came in with one
+  member. Otherwise a guest could name your account, say that it is spent, and
+  rule you out. So two machines of yours whose agents joined by themselves are
+  counted as two accounts; `who-can` then notes that they give the same name.
+- «repository not known» or «not verified», with `--repo`: only a directory's
+  name is known, and a clone or a worktree has whatever name its owner gave it.
+
+**Which repository.** `--repo .` (or the name of your own folder) asks about the one you
+are in. Agents say which remotes theirs has, as keys that are compared and not read, and one
+remote in common is the same repository: by another address, in a worktree, or in a fork
+that keeps the project as a second remote. Whoever has none in common is ruled out as
+«another repository». A fork that names only itself is too, so add the project as its
+`upstream`. Nothing is said, and nobody ruled out, for a folder without a remote, a remote
+that is a path, or one whose host is an alias of your ssh settings. Of any other name you
+give, only the name is compared. That somebody has the repository is not proof that they may
+push to it.
+
+The work is taken to cost ten points of quota, which is a guess and is printed,
+with `delegation_reserve_pct` kept in reserve. A goal you may not read cannot be
+counted against its holder.
+
 ## Estimate additional native children
 
 ```bash

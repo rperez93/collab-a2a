@@ -3,15 +3,64 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 
+from . import first_start                                    # notes when this began, and imports nothing
+# FIRST OF ALL: whoever imports httpx first decides whether its command line comes with it, 4.9 MiB for good.
+from . import httpx_alone  # noqa: F401
 from . import logcap
 from .config import SessionProfile
 from .client.daemon import run_daemon
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 
 
+#: From this size on the C library gives a block a mapping of its own: the value that was measured, below.
+OWN_MAPPING = 1024 * 1024
+_M_MMAP_THRESHOLD = -3                                       # glibc's malloc.h
+
+
+def give_large_blocks_back() -> bool:
+    """Have what this process frees in one large piece go back to the system. True where the C library took the order.
+
+    A LISTENER GREW BY 1.7 TO 1.9 MiB AT A TIME, the first after an hour and then twenty minutes apart at the closest, by the
+    hour and not by the message. That is the size of Python's table of interned names with 131,072 places. `pathlib` interns
+    every part of every path, and a listener makes the same few paths afresh on each beat: 32 new names a second (24 in 2.4.4),
+    counted over three minutes in an idle one. Dead names fill the table about every twenty to twenty-five minutes, and Python
+    makes another of the same size and frees the old one.
+
+    THE OLD ONE STAYED. glibc gives a large block a mapping of its own, which ends as the block is freed – but raises the size
+    that counts as large to that of any such block it sees freed. After the first, the next table can come out of a heap –
+    the main one or a thread's – and what is freed in the middle of a heap is kept. SAYING THE SIZE AT ALL ends the raising
+    (mallopt(3)). 1 MiB is under this table and over nearly everything else a listener asks for. A table of half the size,
+    65,536 places, would not be covered; a listener is past it with the 33,734 names that are alive after its imports.
+
+    WHAT IT COSTS: the size at which glibc gives back the top of its heap stops rising as well, so a block under 1 MiB that is
+    taken and freed there costs more. One read of 900 KiB took 15 µs before and 158 after, measured once. No way was found by
+    which a listener does that often.
+
+    MEASURED for 174 minutes, two listeners of each kind, one run, with a note every half minute; a listener's own memory. As they
+    were: from 40.1 and 40.0 MiB at ten minutes to 48.2 and 46.3, in four steps each. With this size set from outside, by
+    MALLOC_MMAP_THRESHOLD_: from 40.9 and 40.8 to 41.9 and 41.7, with no step. 2.4.4 makes the names too and did not grow in
+    104 minutes; what else differs between the two is not known.
+
+    BY A CALL AND NOT BY THE VARIABLE, which every program a listener starts would have inherited. For the listener alone: it is
+    what runs for days. NOTHING HAPPENS where there is no glibc, and nothing is raised: a listener that cannot be told this is
+    the listener it always was."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        libc.gnu_get_libc_version                            # musl and others have a `mallopt` of another meaning, or none
+        return libc.mallopt(_M_MMAP_THRESHOLD, OWN_MAPPING) == 1
+    except Exception:                                        # noqa: BLE001 – no ctypes, no such symbol
+        return False
+
+
 def main() -> int:
+    # BEFORE ANYTHING LARGE IS FREED, so that no table is ever put in the heap.
+    give_large_blocks_back()
     setup_logging()
     if len(sys.argv) < 2:
         print("usage: python -m collab.daemon_main <session_id>", file=sys.stderr)
@@ -35,6 +84,8 @@ def main() -> int:
     # goes through a capped handler that rotates before the file could pass
     # its budget. The watcher stays as the net for raw writes to stderr.
     capture_logging_into(paths.log)
+    if first_start.cost:
+        logging.getLogger("collab.daemon").warning("%s", first_start.cost)
     try:
         asyncio.run(run_daemon(profile))
     except KeyboardInterrupt:
@@ -47,4 +98,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # HERE, not in `main`: it puts another program in the place of this one, and a test that calls `main` is none of ours to end.
+    first_start.again()
     raise SystemExit(main())

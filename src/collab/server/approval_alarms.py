@@ -89,6 +89,15 @@ def _persist_next(core):
     """Transfer one outbox row to events atomically, never a second event."""
     with core.store._lock:
         db = core.store._db
+        # NOTHING IS MOVED OUT OF A FILE THAT MAY NOT BE WRITTEN (H6.1). The
+        # insert below would be refused, the caller treats any failure as «a
+        # commit may have happened» and closes every feed, and the loop tries
+        # again each second: four closures in 3.5 s on a frozen file with one
+        # alarm queued (review R7H-7, run). The alarm stays in its outbox,
+        # durable, for a host that can deliver it.
+        from . import authority
+        if authority.read(db)["state"] != authority.ACTIVE:
+            return None
         db.execute("BEGIN IMMEDIATE")
         try:
             row = db.execute("SELECT id,payload FROM approval_alarm_outbox WHERE session_id=? ORDER BY rowid LIMIT 1",

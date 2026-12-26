@@ -605,15 +605,26 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
-    def before(self, seq: int, limit: int = 200, *,
-               exclude: tuple[str, ...] = ()) -> list[Envelope]:
-        """The ``limit`` events immediately before ``seq``, oldest first.
+    def missed(self, seq: int) -> bool:
+        """Did the live feed pass over this event? Its cursor is beyond it and
+        it is not here. One that is still to come is not missed."""
+        with self._lock:
+            last = self._db.execute("SELECT value FROM meta WHERE key='last_seq'").fetchone()
+            return last is not None and int(last["value"]) > seq and self._db.execute(
+                "SELECT 1 FROM inbox WHERE seq=?", (seq,)).fetchone() is None
+
+    def before(self, seq: int, limit: int = 200, *, exclude: tuple[str, ...] = (),
+               only: str = "") -> list[Envelope]:
+        """The ``limit`` events immediately before ``seq``, oldest first; of the
+        one kind ``only``, if given (see `after`).
 
         What the viewer reaches for when somebody scrolls off the top of what
         it opened with: the log is complete on disk, so running out of screen
         is not the same as running out of conversation.
         """
         clause, extra = _without(exclude)
+        if only:
+            clause, extra = clause + " AND kind = ?", [*extra, only]
         with self._lock:
             rows = self._db.execute(
                 f"SELECT payload FROM inbox WHERE seq < ?{clause} "
@@ -622,10 +633,14 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
-    def after(self, seq: int, limit: int = 200, *,
-              exclude: tuple[str, ...] = ()) -> list[Envelope]:
-        """The ``limit`` events immediately after ``seq``, oldest first."""
+    def after(self, seq: int, limit: int = 200, *, exclude: tuple[str, ...] = (),
+              only: str = "") -> list[Envelope]:
+        """The ``limit`` events immediately after ``seq``, oldest first; of the
+        one kind ``only``, if given – in the query, for the reason `_without`
+        gives, and so a long chat is not decoded to find one operation."""
         clause, extra = _without(exclude)
+        if only:
+            clause, extra = clause + " AND kind = ?", [*extra, only]
         with self._lock:
             rows = self._db.execute(
                 f"SELECT payload FROM inbox WHERE seq > ?{clause} "

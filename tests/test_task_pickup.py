@@ -60,6 +60,7 @@ def test_uncertain_or_unavailable_work_does_not_wake_anybody(tmp_path, fault):
 
 def test_notice_lease_retry_repeat_and_competing_consumers(tmp_path):
     """Monitor and wake delivery share one durable doorbell, with crash recovery."""
+    set_value('task_pickup_repeat', 300)
     seed(tmp_path)
     with ThreadPoolExecutor(2) as pool:
         notices = list(pool.map(lambda _: pickup.claim(tmp_path, now=1000, lease=2), range(2)))
@@ -74,6 +75,62 @@ def test_notice_lease_retry_repeat_and_competing_consumers(tmp_path):
     assert pickup.claim(tmp_path, now=1010) is None
     seed(tmp_path, now=1304)
     assert pickup.claim(tmp_path, now=1304)
+
+
+@pytest.fixture
+def unset(monkeypatch):
+    """`task_pickup_repeat` as nobody has set it."""
+    from collab import runtime_settings
+    real = runtime_settings.get
+    monkeypatch.setattr(runtime_settings, 'get', lambda name: None if name == 'task_pickup_repeat' else real(name))
+
+
+def _offered(root, now, **kw):
+    """Is it offered now? If so it is delivered, as the wake does it."""
+    seed(root, now=now, **kw)
+    notice = pickup.claim(root, now=now)
+    return bool(notice) and pickup.commit(root, notice['token'], now=now)
+
+
+def test_an_unchanged_list_is_offered_once_in_a_stretch_of_idleness(tmp_path, unset):
+    """One task nobody took was a turn of an idle agent's every five minutes, for as long as it lay there."""
+    assert _offered(tmp_path, 1000)
+    assert not any(_offered(tmp_path, 1000 + minutes * 60) for minutes in range(1, 180))
+    # Idle anew, after work or whatever else it said it did: once more, and after the idle delay.
+    assert not _offered(tmp_path, 12000, state='working')
+    assert not _offered(tmp_path, 12200, since=12100)
+    assert _offered(tmp_path, 12500, since=12100)
+    assert not _offered(tmp_path, 20000, since=12100)
+
+
+def test_another_task_on_the_board_is_offered_in_the_same_stretch(tmp_path, unset):
+    assert _offered(tmp_path, 1000)
+    snapshot, _ = seed(tmp_path, now=1100)
+    snapshot['tasks'].append({'id': 't2', 'batch': 'b', 'state': 'TASK_STATE_SUBMITTED', 'owner': None})
+    (tmp_path/'snapshot.json').write_text(json.dumps(snapshot))
+    assert pickup.claim(tmp_path, now=1100)
+
+
+def test_an_offer_that_never_arrived_is_not_the_one(tmp_path, unset):
+    seed(tmp_path)
+    notice = pickup.claim(tmp_path, now=1000)
+    pickup.release(tmp_path, notice['token'])
+    assert _offered(tmp_path, 1010)
+
+
+def test_what_was_offered_before_the_update_is_not_offered_again_for_it(tmp_path, unset):
+    """The ledger of an older collab names no stretch: every idle agent would have been woken by the update."""
+    assert _offered(tmp_path, 1000)
+    with pickup._db(tmp_path) as db:
+        state = pickup._load(db)
+        state.pop('since')
+        pickup._save(db, state)
+    assert not _offered(tmp_path, 5000)
+
+
+def test_whoever_has_set_how_often_is_offered_it_as_often(tmp_path):
+    set_value('task_pickup_repeat', 300)
+    assert _offered(tmp_path, 1000) and not _offered(tmp_path, 1200) and _offered(tmp_path, 1301)
 
 
 def test_peer_text_is_not_injected_and_claim_does_not_reserve_work(tmp_path):
@@ -204,6 +261,7 @@ def test_deep_json_cannot_terminate_the_monitor(tmp_path):
 def test_a_successful_delivery_commit_retries_without_releasing_its_lease(tmp_path):
     """The production commit/finally-release sequence must not bypass repeat300."""
     import sqlite3
+    set_value('task_pickup_repeat', 300)
     seed(tmp_path)
     notice = pickup.claim(tmp_path, now=1000)
     db = sqlite3.connect(tmp_path/'task-pickup-notices.db')

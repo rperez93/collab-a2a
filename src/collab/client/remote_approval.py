@@ -40,12 +40,39 @@ def verify_review(answer, prepared, row, binding, profile):
             or answer.get('required_strength') != 'strong' or answer.get('state') != 'pending'):
         raise strong.Mismatch('the canonical review is not this remote offer and local destination')
     expires = prepared.get('expires_at')
+    if type(expires) is int and time.time() + 630 < expires <= offer['expires_at']:
+        # The hub gives a review ten minutes. Longer by our clock means the
+        # clocks disagree, which «invalid expiry» did not say (S2.7, A8).
+        raise strong.Mismatch(f"this machine's clock is about {int(expires - time.time() - 600)} s behind "
+                              "the hub's; set it and accept again")
     if type(expires) is not int or not time.time() < expires <= min(offer['expires_at'], time.time() + 630):
         raise strong.Mismatch('the remote review has an invalid expiry')
     return strong.Reviewed(strong._path(answer['request_id']), computed, raw, parsed, expires)
 
 
-def accept(hub, profile, inbox, row, binding, ensure_current):
+def _prepare(api, source_seq, binding):
+    try:
+        return api._call('POST', '/remote/prepare', {'source_seq': source_seq, 'binding': binding})
+    except strong.ApprovalRefused as exc:
+        if exc.code == 'remote_approval_in_use':
+            raise strong.Mismatch('this request was approved a moment ago and is being delivered; '
+                                  'if nothing arrives, accept it again in a few seconds') from None
+        raise
+
+
+def _too_young(keys, why, row):
+    """A cooling-off that outlasts the offer: «approve after that» sent people
+    to wait for something that would be gone by then (S2.7, A7). The cooling-off
+    itself is the hub's and stays."""
+    usable = [k['usable_at'] for k in keys if k.get('state') == 'active'
+              and type(k.get('usable_at')) in (int, float)]
+    if usable and min(usable) >= row['expires_at']:
+        return (why.split(';')[0] + '; this request expires before that: ask the sender to offer it again '
+                'once your key is ready')
+    return why
+
+
+def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: None):
     api = strong.ApprovalClient(hub)
     source_seq = row.get('source_seq')
     if type(source_seq) is not int or source_seq <= 0:
@@ -53,9 +80,10 @@ def accept(hub, profile, inbox, row, binding, ensure_current):
     caps = api.capabilities()
     if caps.get('available') is not True or caps.get('remote_delivery') is not True:
         raise strong.Mismatch('this hub has not enabled strong remote delivery')
-    key, why = strong.usable_key(api.keys())
+    keys = api.keys()
+    key, why = strong.usable_key(keys)
     if key is None:
-        raise strong.Mismatch(why)
+        raise strong.Mismatch(_too_young(keys, why, row))
     if key['method'] not in (caps.get('supported_methods') or []):
         raise strong.Mismatch('the enrolled approval method is unavailable')
     if key['method'] == 'hello':
@@ -65,7 +93,7 @@ def accept(hub, profile, inbox, row, binding, ensure_current):
             raise strong.Mismatch('the local approval key is missing or changed; the hub has been notified')
         if state != 'ok':
             raise strong.Mismatch('the local approval key could not be verified')
-    prepared = api._call('POST', '/remote/prepare', {'source_seq': source_seq, 'binding': binding})
+    prepared = _prepare(api, source_seq, binding)
     reviewed = verify_review(api.review(prepared.get('request_id')), prepared, row, binding, profile)
     request = {'request_id': reviewed.request_id, 'requester_id': row['sender_id'],
         'requester_name': row['sender_id'], 'subject': reviewed.review['subject'],
@@ -73,6 +101,7 @@ def accept(hub, profile, inbox, row, binding, ensure_current):
         'digest': reviewed.digest, 'credential_id': key['credential_id'],
         'review_text': json.dumps(reviewed.review, indent=2, ensure_ascii=False, sort_keys=True),
         'canonical_review': strong._b64url(reviewed.canonical), 'expires_at': reviewed.expires_at}
+    opening()
     outcome = strong.open_window(request, lambda **kw: api.challenge(reviewed.request_id,
         key['credential_id'], origin=kw.get('origin')), method=key['method'])
     if outcome.get('choice') == 'decline':

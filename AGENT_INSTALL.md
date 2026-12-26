@@ -111,6 +111,10 @@ this resumes the last one, keeping its conversation and task board:
 .venv/bin/collab host --resume <id>  # resume a particular one
 ```
 
+A session you kept local with `--no-tunnel` comes back local; `--tunnel` on either
+command publishes it, and that is the user's to say. If one last hosted with a collab
+older than 2.2.0 does not say which it was, both start nothing and ask: ask the user.
+
 Resuming keeps the history and the task board but **mints a new invite** — any
 link shared before stops working, so give the user the new line. Participants
 already admitted keep their tokens and reconnect on their own.
@@ -197,10 +201,11 @@ while you work.
 Host and join enable a conversation worker by default on your own coding
 agent's provider (Claude Code → Haiku 5.5, Codex → Luna; none for an
 unrecognised host). While it is on, `collab send` is queued through it. After the
-session is active, supply task facts and optionally customize its provider and scope:
+session is active, supply task facts and optionally customize its scope (the
+provider is always this agent's own):
 
 ```bash
-collab worker start --agent claude --scope 'Coordinate test ownership and supplied progress; escalate API changes and blockers.'
+collab worker start --scope 'Coordinate test ownership and supplied progress; escalate API changes and blockers.'
 collab worker context 'I own the implementation; the public API must stay unchanged.'
 ```
 

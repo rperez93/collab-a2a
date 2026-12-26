@@ -119,7 +119,7 @@ for controls, source limits and diagnosis.
 `collab dashboard` (or `--json`) shows every participant's quota windows (with
 resets, and marked old when the report is stale), the main and worker models
 (`unknown` when unreported), the worker's turn budget and shared skills, from
-what the daemon already holds; it makes no hub call and needs no command from
+what the daemon already holds; the text form makes no hub call and needs no command from
 the coding agent to stay current. The daemon re-reads peers' skill lists, with
 an ETag, only when someone shares one and a roster count changes, or every ten
 minutes; failures back off. A roster from a stopped listener shows nobody
@@ -137,3 +137,11 @@ as exclusive usage. A pressure warning is advisory, not a quota or permission
 to kill a process. Never inspect another participant's private state to fill a
 missing metric. Coordinate full suites with `scripts/run-test-suite.py`; it
 limits lock waiting and sets a scratch config that disables automatic workers.
+
+`--json` also asks the hub, for at most about ten seconds, who reviews whom
+(`reviews`), which issues are open (`issues`) and which disputes you may see
+(`disputes`, with those that are yours to decide in `yours`), and lists the
+remote requests waiting for approval (`remote_requests`) and the goals held here
+that need their holder (`held_goals`). Ids, kinds and states only. Read
+`available` first: where it is false the part has an `error` and no rows, which
+is not the same as nothing being open.

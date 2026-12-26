@@ -20,8 +20,10 @@ and is swept off the disk by the next command that looks.
 
 from __future__ import annotations
 
+import subprocess
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -518,3 +520,98 @@ def test_a_later_save_does_not_relabel_which_boot_the_pid_was_written_in(
     said = reboot.swept(tmp_path)
     data = json.loads((session / "hub.json").read_text())
     assert data["pid"] == 0 and any("hub" in line for line in said)
+
+
+# --- macOS, by the form of the samples above; nobody here could run it ---------
+
+#: As `sysctl -n kern.boottime` prints a `struct timeval`: the form of the samples above, which this file has had since
+#: the stamp was made. NOT TAKEN FROM A MAC by whoever wrote this.
+MACOS = "{ sec = 1788794192, usec = 123456 } Sun Sep  7 05:16:32 2026"
+
+
+def _mac(seconds, words="Sun Sep  7 05:16:33 2026"):
+    return f"{{ sec = {seconds}, usec = 654321 }} {words}"
+
+
+@pytest.mark.parametrize("recorded, another", [
+    (MACOS, False), (_mac(1788794193), False), (_mac(1788794192 - 60), False),
+    (_mac(1788794192 + 3600, "Sun Sep  7 06:16:32 2026"), True), (_mac(1788794192 - 3600, "Sun Sep  7 04:16:32 2026"), True),
+    ("{ sec = soon } some day", True), ("2 days ago", True), ("", False)])
+def test_a_mac_whose_clock_was_corrected_is_still_in_the_same_boot(monkeypatch, recorded, another):
+    """Compared letter by letter, one second made a listener that still ran somebody of another boot: a join did not end
+    it, and the member heard nothing (review R30c-5). What cannot be read is compared as it is written."""
+    monkeypatch.setattr(exclusive, "_boot", MACOS)
+    assert exclusive.from_another_boot(recorded) is another
+
+
+def test_text_that_cannot_be_read_is_the_same_boot_only_word_for_word(monkeypatch):
+    monkeypatch.setattr(exclusive, "_boot", "{ sec = soon } some day")
+    assert not exclusive.from_another_boot("{ sec = soon } some day") and exclusive.from_another_boot("{ sec = soon } another day")
+    assert exclusive.from_another_boot(MACOS)
+
+
+@pytest.mark.parametrize("here, then, runs", [
+    ("btime:1788794192", "btime:1788794193", True), ("btime:1788794192", "btime:1788794102", True), (MACOS, _mac(1788794193), True),
+    ("btime:1788794192", "btime:1788790592", False), ("uuid-1", "uuid-2", False), ("uuid-1", "uuid-1", True)])
+def test_a_clock_that_was_corrected_makes_nobody_dead(tmp_path, monkeypatch, here, then, runs):
+    """`Stamp.alive` compared the boot letter by letter where `from_another_boot` allows for a corrected clock: one second,
+    and a hub that ran was dead, and so was the agent a listener follows, which then stopped after its grace."""
+    from collab import owner
+    from collab.server.session import HubConfig
+    mine = exclusive.Stamp(os.getpid(), exclusive.started_at(os.getpid()), then)
+    monkeypatch.setattr(exclusive, "_boot", here)
+    assert mine.alive() is runs
+    hub = HubConfig.__new__(HubConfig)
+    hub.pid, hub.pid_stamp = mine.pid, mine.encode()
+    assert hub.hub_stamp().alive() is runs
+    now = [0.0]
+    follower = owner.Follower(mine, grace=120, now=lambda: now[0])
+    follower.look()
+    now[0] = 121.0
+    assert follower.look() == ("following" if runs else "gone")
+
+
+@pytest.mark.skipif(not exclusive._HAVE_PROC, reason="without /proc nothing is read between the two looks")
+@pytest.mark.parametrize("reaped", ["before the zombie is looked for", "before its start is read"])
+def test_a_process_reaped_while_it_is_asked_about_is_not_alive(monkeypatch, reaped):
+    """It was there at the first question and gone at the next, which says «cannot tell», read as yes. A station asked in
+    that instant and kept an agent that had ended as one still running: once in sixty stops."""
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        stamp = exclusive.stamp_for(child.pid)
+        assert stamp.alive() and stamp.started
+        name = "is_zombie" if reaped.startswith("before the zombie") else "same_process"
+        real = getattr(exclusive, name)
+
+        def meanwhile(*args):
+            child.kill()
+            child.wait()
+            return real(*args)
+        monkeypatch.setattr(exclusive, name, meanwhile)
+        assert stamp.alive() is False
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize("gone_after", ["the first question", "the zombie's", "the start time's"])
+def test_a_listener_reaped_while_it_is_asked_about_is_not_alive(tmp_path, monkeypatch, gone_after):
+    """Reaped between two questions it had no /proc entry: no zombie, no start time to compare, and so alive. Asked in
+    a tight loop beside 1,500 ends, «alive» followed «not alive» in 786 of them."""
+    from collab import lockfile
+    from collab.client import daemon_files
+    there = [True]
+
+    def ask(answer, last):
+        def asked(*_args):
+            said = answer()
+            there[0] = there[0] and not last
+            return said
+        return asked
+    monkeypatch.setattr(lockfile, "process_alive", ask(lambda: there[0], gone_after == "the first question"))
+    monkeypatch.setattr(exclusive, "is_zombie", ask(lambda: False, gone_after == "the zombie's"))
+    monkeypatch.setattr(exclusive, "same_process", ask(lambda: True, gone_after == "the start time's"))
+    monkeypatch.setattr(exclusive, "taken", lambda _where: None)
+    profile = SimpleNamespace(dir=tmp_path)
+    daemon_files.DaemonPaths(tmp_path).pid.write_text("4242\nstamp\nboot\n")
+    assert daemon_files.is_running(profile) is None

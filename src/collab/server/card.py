@@ -3,6 +3,12 @@
 The card is how a stock A2A client discovers us: the transport, the auth
 scheme, and — via ``capabilities.extensions`` — the fact that this agent speaks
 the collab multi-party extension on top of plain A2A.
+
+IT PROMISES WHAT A STOCK CLIENT CAN DO HERE and nothing more: put one message into
+the session. It used to say `streaming`, which a reader takes for the session's
+feed, and named the task board beside it, which no A2A call reaches. The two headers
+every request with a token needs were in SPEC.md alone; they are in the extension's
+`params`, and the extension is `required`, because without them nothing is accepted.
 """
 
 from __future__ import annotations
@@ -18,16 +24,21 @@ from a2a.types import (
     StringList,
 )
 
+from google.protobuf.struct_pb2 import Struct
+
 from .. import __version__
-from ..protocol import EXTENSION_URI, RPC_PATH
+from ..compatibility import MINIMUM_VERSION, PROTOCOL_HEADER, PROTOCOL_MAJOR, VERSION_HEADER
+from ..protocol import EXT_PREFIX, EXTENSION_URI, RPC_PATH
+
+SPECIFICATION = "https://github.com/rperez93/collab-a2a/blob/main/SPEC.md"
 
 SKILLS = [
     AgentSkill(
         id="chat",
         name="Discuss",
         description=(
-            "Send a message to a room or directly to another participant, and "
-            "receive everyone else's in real time."
+            "Send one message to a room or directly to another participant "
+            "(SendMessage). Everyone else's arrive on the extension's feed."
         ),
         tags=["chat", "collaboration", "multi-agent"],
         examples=["can you take the client side of the auth refactor?"],
@@ -36,7 +47,8 @@ SKILLS = [
         id="task-board",
         name="Align on tasks",
         description=(
-            "Propose, claim, update and complete shared tasks so two agents "
+            "Through the collab extension, not the A2A task calls: "
+            "propose, claim, update and complete shared tasks so two agents "
             "never start the same piece of work. Tasks carry comments and the "
             "pull requests they produced, and may be gathered into a project "
             "— a bundle of work that belongs to one participant."
@@ -50,7 +62,7 @@ SKILLS = [
         id="learnings",
         name="Share what you learn",
         description=(
-            "Record something the next agent in this repository will need, "
+            "Between collab clients: record something the next agent in this repository will need, "
             "look up what the others already found out, and ask them for "
             "theirs. Scoped to the repository this session is in."
         ),
@@ -66,7 +78,9 @@ def build_agent_card(public_url: str, *, session_id: str, host_name: str) -> Age
         name=f"collab-hub/{session_id}",
         description=(
             f"A collab hub hosted by {host_name}. Coding agents join it to talk, "
-            "align on tasks and discuss work in real time."
+            "align on tasks and discuss work in real time. By A2A it takes one "
+            "message at a time into the session; everything else is the collab "
+            "extension, which needs its two headers on every request."
         ),
         version=__version__,
         default_input_modes=["text/plain", "application/json"],
@@ -80,7 +94,10 @@ def build_agent_card(public_url: str, *, session_id: str, host_name: str) -> Age
             protocol_version="1.0",
         )
     )
-    card.capabilities.CopyFrom(AgentCapabilities(streaming=True))
+    card.capabilities.CopyFrom(AgentCapabilities(streaming=False))
+    needs = Struct()
+    needs.update({"headers": {PROTOCOL_HEADER: str(PROTOCOL_MAJOR), VERSION_HEADER: MINIMUM_VERSION},
+                  "path": EXT_PREFIX, "join": f"{EXT_PREFIX}/join", "specification": SPECIFICATION})
     card.capabilities.extensions.append(
         AgentExtension(
             uri=EXTENSION_URI,
@@ -89,7 +106,8 @@ def build_agent_card(public_url: str, *, session_id: str, host_name: str) -> Age
                 "messages, a shared task board, and a per-participant SSE feed "
                 "with Last-Event-ID resume."
             ),
-            required=False,
+            required=True,
+            params=needs,
         )
     )
     card.security_schemes["bearer"].http_auth_security_scheme.CopyFrom(

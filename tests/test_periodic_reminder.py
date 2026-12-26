@@ -385,11 +385,8 @@ def test_every_command_the_shipped_reminders_cite_parses():
     on an error message, every ten minutes, for ever."""
     import re
 
-    parser = cli.build_parser()
-    known = {}
-    for action in parser._actions:
-        for name, sub in (getattr(action, "choices", None) or {}).items():
-            known[name] = {o for a in sub._actions for o in a.option_strings}
+    known = {name: {o for a in sub._actions for o in a.option_strings}
+             for name, sub in cli.subcommand_parsers().items()}
     usage = re.compile(r"collab\s+([a-z][a-z-]*)((?:\s+--?[a-z][\w-]*)*)")
     for text in (config.DEFAULT_REMIND_HOST, config.DEFAULT_REMIND_GUEST,
                  wake.REMINDER_PROMPT):

@@ -47,6 +47,9 @@ collab host --fresh        # start empty
 collab host --resume <id>  # a particular earlier one
 ```
 
+A session you kept local with `--no-tunnel` comes back local; only `--tunnel`
+publishes it, and that is the user's to say.
+
 When `collab host` restarts a saved host, tell them two things. The **invite is new**, so any link they
 shared before has stopped working and they will need to pass on the new one.
 And **people already admitted keep their access** — their agents reconnect by

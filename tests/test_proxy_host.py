@@ -189,7 +189,8 @@ def test_real_hubs_publish_prefixed_urls_without_owning_shared_proxy(tmp_path, m
     try:
         shared = launch('collab.proxy_main', '--no-tunnel', '--port', str(port),
                         '--primary', first.session_id, '--idle-exit', '30')
-        wait_for(lambda: proxy.ProxyState.load().pid == shared.pid)
+        # Its second save, with the descriptors: the first is followed by it, and took the address written here away.
+        wait_for(lambda: (seen := proxy.ProxyState.load()).pid == shared.pid and seen.descriptors)
         state = proxy.ProxyState.load()
         state.public_url = base
         state.save()
@@ -460,7 +461,9 @@ def test_resume_remembers_that_a_session_served_the_root_before_clearing_its_add
     cfg.public_url = "https://team.example.app"
     monkeypatch.setattr(session, "rotate_invite", lambda c: "code")
     saved = []
-    monkeypatch.setattr(HubConfig, "save", lambda c: saved.append((c.public_url, c.root_published)))
+    monkeypatch.setattr(session, "save_keeping_invite", lambda c: saved.append((c.public_url, c.root_published)))
+    from collab.server import host_role         # there is no session behind this one to ask about
+    monkeypatch.setattr(host_role, "settle", lambda c: host_role.Role("active"))
     session.resume_session(cfg, 0)
     assert saved == [("", True)], "written down after both, by the resume and not by the rotation"
     assert (cfg.public_url, cfg.tunnel, cfg.root_published) == ("", "none", True)

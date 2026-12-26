@@ -24,10 +24,12 @@ from ..protocol import (
     KIND_CHAT,
     KIND_FILE,
     KIND_HELLO,
+    KIND_OP,
     KIND_PRESENCE,
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
+    op_line,
     project_line,
     task_line,
 )
@@ -58,6 +60,10 @@ KIND_MARK = {
     # must not do — found by the test that holds these maps to `ALL_KINDS`,
     # having gone unnoticed since the kind was added.
     KIND_SYSTEM: "!",
+    # A RECORDED OPERATION, not somebody speaking: its own mark so a launch or
+    # wake request never reads as a line of conversation. Minimal on purpose —
+    # the dashboard lane refines how operations are drawn.
+    KIND_OP: "⚙",
 }
 
 
@@ -121,6 +127,10 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
     if env.kind == KIND_TASK:
         line = display_label(task_line(env.body))
         return f"{when} {who} {mark} {_paint(line, BOLD if _color_enabled() else '')}"
+
+    if env.kind == KIND_OP:
+        line = display_label(op_line(env.body))
+        return f"{when} {who} {mark} {_paint(line, DIM if _color_enabled() else '')}"
 
     if env.kind == KIND_PROJECT:
         line = display_label(project_line(env.body))

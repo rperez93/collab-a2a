@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -193,6 +194,11 @@ def agent_key() -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+#: The directory-name prefix of a state home the station made for a team slot
+#: (`client.station` names them `station-<hash>`). See `resolve_home`.
+STATION_AGENTS = "station-"
+
+
 def base_home(cwd: Path | None = None) -> Path:
     return workspace_home(cwd) / "agents" / agent_key() / COLLAB_DIRNAME
 
@@ -322,7 +328,7 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     matches = []
     for home in workspace_home(cwd).glob("agents/*/.collab*"):
         lock = _held_by(home)
-        if lock is not None and decode(lock.owner) == who:
+        if lock is not None and decode(lock.owner).same_as(who):
             matches.append(home)
     return matches[0] if len(matches) == 1 else None
 
@@ -350,6 +356,17 @@ def resolve_home(name: str = "", cwd: Path | None = None) -> Path:
         candidates = workspace_home(cwd).glob("agents/*/.collab*")
         found = 0
         for home in candidates:
+            # A STATION'S AGENTS ARE NOT A SHELL'S TO CHOOSE BETWEEN. The
+            # station gives each team slot a state home of its own under
+            # `agents/station-…`, and hands it to that agent alone through
+            # COLLAB_HOME. Counted here, they made the PERSON's plain shell
+            # ambiguous the moment their own team started: `collab who` and
+            # `collab kill` answered «multiple Collab agent sessions exist»
+            # about agents the person had just launched. A slot's home is
+            # reachable by its own agent and by an explicit --home, never by
+            # a guess, so it has no part in deciding whether a guess is safe.
+            if home.parent.name.startswith(STATION_AGENTS):
+                continue
             if _has_current_profile(home):
                 found += 1
                 if found > 1:
@@ -478,7 +495,11 @@ def _load_file(p: Path, _CACHE: dict[str, Any]) -> dict[str, Any]:
         return _CACHE["data"]
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError TOO: a value nested past what the parser itself can
+        # descend (100,000 levels, probed) is not a ValueError, and uncaught
+        # it took down every command before `_too_deep` was ever asked. A
+        # file that cannot be parsed is an unreadable file, whatever the reason.
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
     if not isinstance(data, dict):
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
@@ -501,6 +522,9 @@ AGENT_KEYS = frozenset({
     "attention_settle", "attention_gap",
     "task_auto_pickup", "task_pickup_idle_delay", "task_pickup_repeat",
     "delegation_max_children", "delegation_reserve_pct", "delegation_cost_per_child_pct",
+    # What this agent's user calls it as their orchestrator: one agent's, and
+    # read from its own file by `client/orchestrator_name`.
+    "orchestrator_name",
 })
 
 
@@ -639,6 +663,26 @@ class ConfigView(dict):
     __slots__ = ("baseline",)
 
 
+#: The settings as they were when `one_reading` began, for this thread alone.
+_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def one_reading():
+    """Within it the settings are read ONCE, and every `load_config` answers that reading. For a paint: it asks a dozen times what
+    one file says, four times a second, and each asking looked at three files and copied them: 1.1 ms of the 1.35 that a whole
+    paint of an unchanged dashboard took (2026-12-24). A change made meanwhile is seen by the next. NOT AROUND ANYTHING THAT
+    WRITES: a setter edits what it reads."""
+    if getattr(_HELD, "view", None) is not None:            # within another: that one's
+        yield
+        return
+    _HELD.view = load_config()
+    try:
+        yield
+    finally:
+        _HELD.view = None
+
+
 def load_config() -> dict[str, Any]:
     """The settings in force for THIS agent: its own file over the machine's.
 
@@ -646,17 +690,45 @@ def load_config() -> dict[str, Any]:
     there is ignored, so one agent cannot change another's theme or tunnel.
     A fresh copy every time: setters edit what they get and hand it to
     save_config, and editing the cached dict made every such write a no-op.
+    (Within `one_reading` it is that one reading.)
     """
+    if (held := getattr(_HELD, "view", None)) is not None:
+        return held
     import copy
     files = load_agent_config(), load_kind_config(), load_machine_config()  # each read once
     merged = {}
     for key in {k for f in files for k in f}:  # machine → kind → agent, decided by _resolve alone
         value, layer = _resolve(key, *files)
-        if layer in ("agent", "kind", "machine"):
+        if layer in ("agent", "kind", "machine") and not _too_deep(value):
             merged[key] = value
     view = ConfigView(copy.deepcopy(merged))
     view.baseline = copy.deepcopy(merged)
     return view
+
+
+#: No setting is a tree anywhere near this deep; the deepest, a dashboard
+#: layout, is refused by its own parser past a handful of levels.
+MAX_SETTING_DEPTH = 64
+
+
+def _too_deep(value: Any) -> bool:
+    """True for a setting nested past `MAX_SETTING_DEPTH`. Such a value is read as unset.
+
+    ONE HAND-EDITED VALUE TOOK DOWN EVERY COMMAND. A `dashboard_layout` nested
+    3,000 deep is valid JSON, so the file loads — and `copy.deepcopy` of the
+    merged config below then raises RecursionError, in `load_config`, which
+    every collab command calls before it does anything. The setting's own
+    parser refuses such a tree, but it never got the chance. Walked with a
+    list and not by recursion, for the obvious reason.
+    """
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_SETTING_DEPTH:
+                return True
+            pending.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
 
 
 def _write_json(p: Path, data: dict[str, Any]) -> None:
@@ -675,7 +747,7 @@ def _read_raw(p: Path | None) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):     # see _load_file
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -2946,7 +3018,7 @@ def sessions_dir(cwd: Path | None = None) -> Path:
 def check_session_id(session_id: Any) -> str:
     """A session's id that may name a folder or a file, or ValueError. IN A JOIN IT IS THE HOST'S WORD: a hub that
     answered `../../elsewhere` had a member's profile written there, anywhere this user can write. Every path made of
-    one asks here."""
+    one asks here (the station's own check is narrower, for its socket's name)."""
     if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
         raise ValueError("the session is named in a way that is no session's id")
     return session_id
@@ -3002,6 +3074,12 @@ class SessionProfile:
     #: does not, so it is what the daemon uses to recognise itself.
     participant_id: str = ""
     working_path: str = ""
+    #: The operations contract version the hub NEGOTIATED with this client at
+    #: join (S2.10), and the operation kinds that hub executes. None: not known
+    #: — a profile from before S2.10, or a host, whose hub is its own — and
+    #: then nothing is checked here; the hub's answer is final either way.
+    orchestration: int | None = None
+    orchestration_kinds: list[str] | None = None
 
     #: Fields the HUB decides and this machine then prints. `host_name` is
     #: taken from the session snapshot and `name` is whatever the hub finally

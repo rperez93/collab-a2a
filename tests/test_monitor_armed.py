@@ -157,5 +157,14 @@ def test_both_ways_in_print_it(command):
 
     from collab import cli
 
-    source = inspect.getsource(getattr(cli, f"cmd_{command}"))
+    # WHERE THE COMMAND'S BODY LIVES. `cmd_host` became a thin wrapper that
+    # holds the resume lock around `_cmd_host`, and this check – which reads
+    # the SOURCE for the call – then looked at twelve lines that contain none
+    # of the command. It follows the body, and says so, rather than being
+    # satisfied by whichever function happens to carry the public name.
+    body = {"host": "_cmd_host", "join": "cmd_join"}[command]
+    source = inspect.getsource(getattr(cli, body))
     assert "_monitor_hint(" in source
+    if body != f"cmd_{command}":
+        # and the public name must still reach that body
+        assert f"{body}(" in inspect.getsource(getattr(cli, f"cmd_{command}"))

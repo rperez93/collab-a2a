@@ -326,7 +326,10 @@ list.
   recorded primary may set it; `kill --purge` releases it), `host --resume <id>
   --tunnel proxy` stops the session's listener, hub and own tunnel before the
   proxy takes its domain, and a `--no-tunnel` session is never routed. (Later
-  than the pin, R11d-2.)
+  than the pin, R11d-2.) From 2.5.0, later than the pin: `collab host`, bare or with
+  `--resume`, keeps a session local that was kept local; `--tunnel`, whose word is
+  optional now and which `collab resume` has too, or `--primary` publishes it; and
+  a record from before 2.2.0, which does not say, is asked about.
 ## Remote consent (later than the pin)
 
 `collab remote` provides offer, pending, show, bind, accept, decline and goal

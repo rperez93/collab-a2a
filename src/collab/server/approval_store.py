@@ -12,11 +12,13 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 from . import approval_challenge as challenges
 from . import approval_crypto as crypto
 from . import approval_alarms as alarms
+from . import remote_launch_grants
 from .store import token_hash
 
 KEY_COOLDOWN = 600
@@ -96,13 +98,27 @@ class ApprovalStore:
                     store._db.execute("ALTER TABLE approval_requests ADD COLUMN credential_generation INTEGER")
                 if "kind" not in columns:
                     store._db.execute("ALTER TABLE approval_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'operation'")
-                store._db.execute("INSERT OR IGNORE INTO approval_session VALUES(1,?)", (session_id,))
-                if store._db.execute("SELECT id FROM approval_session WHERE singleton=1").fetchone()[0] != session_id:
+                # Written only when it is missing: an INSERT OR IGNORE still
+                # runs the table's triggers, and on a file that does not hold
+                # the session's authority (H6.1) the fence then refused a row
+                # that was already there – the hub could not be opened at all.
+                named = store._db.execute("SELECT id FROM approval_session WHERE singleton=1").fetchone()
+                if named is None:
+                    store._db.execute("INSERT INTO approval_session VALUES(1,?)", (session_id,))
+                elif named[0] != session_id:
                     raise Rejected("wrong_session", 403)
                 # AT HUB START, nothing expired survives: a review holds the
                 # receiver's private argv and cwd (R7), and a hub restarted
                 # long after its last approval must not keep them.
-                self._prune(store._db, self._now())
+                try:
+                    self._prune(store._db, self._now())
+                except sqlite3.IntegrityError as exc:
+                    # A file that may not be written is opened as it is. What
+                    # it still holds of an expired review is the handoff's to
+                    # clear BEFORE it freezes (H6.3) – said here, not hidden.
+                    from . import authority
+                    if not authority.refused(exc):
+                        raise
 
     def _now(self):
         value = self.clock()
@@ -514,6 +530,7 @@ class ApprovalStore:
             db.execute("UPDATE approval_keys SET state='frozen' WHERE session_id=? AND owner_id=? AND credential_id=?",
                        (self.session_id, owner, credential_id))
             db.execute("UPDATE approval_generation SET generation=generation+1 WHERE session_id=? AND owner_id=?", (self.session_id, owner))
+            remote_launch_grants.end(db, owner)
             self._audit(db, owner, "key_reported_missing" if observed is None else "key_reported_changed", now,
                         fingerprint=key["fingerprint"], observed_fingerprint=observed, verified_human=False)
             return self._key_metadata(db, owner, credential_id)
@@ -525,10 +542,12 @@ class ApprovalStore:
         """The hub MACHINE's own reset of the host participant's approval keys.
 
         Deliberately takes NO bearer token and is exposed on NO HTTP route: it
-        is called only by code that already holds this session's database on
-        the hub machine (`collab consent reset-host-key`, run there). Without
-        it, an agent that enrolled a software key for the host first — TOFU
-        over HTTP with the host's bearer — could never be undone: recovery
+        can be called only by code that already holds this session's database
+        on the hub machine. THERE IS NO COMMAND FOR IT, and nothing in collab
+        calls it: whoever needs it runs it there from Python
+        (docs/strong-approval-api-v1.md). Without it, an agent that enrolled a
+        software key for the host first — TOFU over HTTP with the host's
+        bearer — could never be undone: recovery
         needs a different unique active host, and the host has none
         (adversarial review of #161, must-fix 3). Every host key is retired,
         pending approvals for the host are declined, its challenges are
@@ -552,6 +571,7 @@ class ApprovalStore:
                 fingerprint = keys[0]["fingerprint"] if keys else "0" * 64
                 db.execute("UPDATE approval_keys SET state='retired' WHERE session_id=? AND owner_id=?",
                            (self.session_id, host))
+                remote_launch_grants.end(db, host)
                 db.execute("INSERT INTO approval_generation(session_id,owner_id,generation,bootstrapped) "
                            "VALUES(?,?,1,0) ON CONFLICT(session_id,owner_id) "
                            "DO UPDATE SET generation=generation+1, bootstrapped=0",

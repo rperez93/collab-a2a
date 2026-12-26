@@ -117,10 +117,26 @@ def test_a_start_time_that_does_not_match_is_not(profile):
 def _stands_in_for_a_daemon(session_id, home):
     """A process presenting what `spawn_daemon` presents: the module and the
     session id in its argv, COLLAB_HOME pinned in its environment."""
-    return subprocess.Popen(
+    child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)",
          "collab.daemon_main", session_id],
         env={**os.environ, "COLLAB_HOME": str(home)})
+    # UNTIL IT PRESENTS THEM. `Popen` returns once the child has been started,
+    # which is not the same moment its command line and environment can be
+    # read back from /proc: while an image is being replaced both read as
+    # empty. Asked in that window, `provably_ours` answers None — correctly,
+    # it withholds permission whenever it cannot read — and this test failed
+    # one run in six on a loaded machine, and once in a full run. What is
+    # under test is a SETTLED orphan, so wait for one; five seconds is the
+    # bound, not the expectation.
+    import time
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if ("collab.daemon_main" in exclusive.argv(child.pid)
+                and exclusive.environ(child.pid).get("COLLAB_HOME") == str(home)):
+            break
+        time.sleep(0.01)
+    return child
 
 
 @pytest.mark.skipif(not HAVE_PROC, reason="needs /proc/<pid>/cmdline")
@@ -216,3 +232,30 @@ def test_stopping_by_name_still_works_on_a_pre_lock_daemon(profile, tmp_path):
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.parametrize("what, locked, stopped", [
+    ("bare", True, False), ("another start", True, False), ("another boot", True, False), ("its own stamp", True, True),
+    ("bare", False, True)])
+def test_a_person_who_asks_for_a_stop_ends_no_process_that_the_file_shows_to_be_another(profile, monkeypatch, capsys, what, locked, stopped):
+    """`collab daemon stop` went by the held lock alone, and ended whatever had the number in the file. A bare number with
+    no lock is still a listener from before the lock, and a person who asks is obeyed."""
+    from collab import cli
+    here = exclusive.stamp_for()
+    (profile.dir / "daemon.pid").write_text({
+        "bare": f"{os.getpid()}\n", "another start": f"{os.getpid()}\n1\n{here.boot}\n", "its own stamp": here.text(),
+        "another boot": exclusive.Stamp(here.pid, here.started, "00000000-0000-0000-0000-000000000000").text()}[what])
+    lock = exclusive.DaemonLock(profile.dir) if locked else None
+    if lock:
+        assert lock.acquire()
+    sent = _signals(monkeypatch)
+    monkeypatch.setattr(d.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    try:
+        code = cli.main(["daemon", "stop"])
+        said = capsys.readouterr()
+        assert ((os.getpid(), 15) in sent) is stopped and bool(sent) is stopped
+        assert (code == 0) is stopped and ("nothing was stopped" in said.out + said.err) is not stopped
+    finally:
+        if lock:
+            lock.release()

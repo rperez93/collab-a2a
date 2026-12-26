@@ -4,6 +4,9 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 
 ## Commands
 
+- [help](#help)
+- [start](#start)
+- [bring](#bring)
 - [host](#host)
 - [kill](#kill)
 - [sessions](#sessions)
@@ -23,6 +26,22 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [wake](#wake)
 - [remind](#remind)
 - [logs](#logs)
+- [mode](#mode)
+- [goal](#goal)
+- [pause](#pause)
+- [unpause](#unpause)
+- [again](#again)
+- [ask](#ask)
+- [who-can](#who-can)
+- [inquire](#inquire)
+- [reasoning](#reasoning)
+- [dispute](#dispute)
+- [decide](#decide)
+- [standby](#standby)
+- [handoff](#handoff)
+- [remote-launch](#remote-launch)
+- [intake](#intake)
+- [feedback](#feedback)
 - [issue](#issue)
 - [compact](#compact)
 - [new](#new)
@@ -31,6 +50,9 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [idle](#idle)
 - [activity](#activity)
 - [dashboard](#dashboard)
+- [panel](#panel)
+- [layout](#layout)
+- [scene](#scene)
 - [stats](#stats)
 - [rules](#rules)
 - [discover](#discover)
@@ -55,14 +77,72 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [skills](#skills)
 - [statusline](#statusline)
 
+## help
+
+```text
+usage: collab help [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## start
+
+```text
+usage: collab start [-h] [--bring BRIEF] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--no-tunnel]
+                    [--terminal {auto,tmux,ghostty,none}]
+
+options:
+  -h, --help            show this help message and exit
+  --bring BRIEF         also bring in one more agent, with this brief
+  --slot SLOT           which team slot --bring fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent --bring starts when no slot is
+                        named
+  --request OP_ID       repeat an earlier --bring: the same id starts nothing
+                        twice
+  --no-tunnel           keep a new session on this machine
+  --terminal {auto,tmux,ghostty,none}
+                        terminal to open agent windows in: auto detects a
+                        verified tmux pane; tmux/ghostty insist on that
+                        terminal and stop with the reason if it cannot be
+                        proven; none keeps everything in this terminal
+```
+
+## bring
+
+```text
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--session SESSION]
+                    [text ...]
+
+positional arguments:
+  text                  the brief: what to do and what to report
+
+options:
+  -h, --help            show this help message and exit
+  --wake NAME           wake a participant who is already in the session
+  --to NAME             give the brief to a participant already here
+  --slot SLOT           which team slot the new agent fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent to start when no slot is named
+  --request OP_ID       repeat an earlier request: the same id starts nothing
+                        twice
+  --session SESSION     act on this session id instead of the current one
+```
+
 ## host
 
 ```text
 usage: collab host [-h] [--name NAME] [--port PORT] [--bind BIND]
                    [--focus FOCUS] [--home FOLDER] [--title TITLE]
-                   [--domain DOMAIN] [--no-tunnel] [--tunnel {own,proxy,auto}]
-                   [--primary] [--no-daemon] [--keep] [--no-update-check]
-                   [--update] [--fresh] [--resume [SESSION_ID]]
+                   [--domain DOMAIN] [--no-tunnel]
+                   [--tunnel [{own,proxy,auto}]] [--primary] [--no-daemon]
+                   [--keep] [--no-update-check] [--update] [--fresh]
+                   [--resume [SESSION_ID]]
 
 options:
   -h, --help            show this help message and exit
@@ -75,10 +155,12 @@ options:
   --title TITLE         a name for the session, shown to everyone
   --domain DOMAIN       a reserved ngrok domain, so the URL survives a tunnel
                         restart
-  --no-tunnel           skip ngrok even if installed
-  --tunnel {own,proxy,auto}
-                        use a per-session tunnel, shared proxy, or the proxy
-                        setting
+  --no-tunnel           keep it local: no public address, now and whenever it
+                        is resumed, until --tunnel
+  --tunnel [{own,proxy,auto}]
+                        publish a session that was kept local; with a word:
+                        use a per-session tunnel, the shared proxy, or the
+                        proxy setting
   --primary             through the shared proxy, make this the session bare-
                         domain links reach (implies --tunnel proxy; refused if
                         another session already is)
@@ -122,11 +204,14 @@ options:
 ## resume
 
 ```text
-usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon] [--no-tunnel]
-                     session_id
+usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon]
+                     [--no-tunnel | --tunnel]
+                     [session_id]
 
 positional arguments:
-  session_id     saved session id from `collab sessions`
+  session_id     saved session id from `collab sessions`, or a few words –
+                 project, goal, a day («yesterday's billing work»); with none,
+                 the saved sessions are listed
 
 options:
   -h, --help     show this help message and exit
@@ -134,6 +219,7 @@ options:
   --keep         keep this session after the coding agent exits
   --no-daemon    do not start listening
   --no-tunnel    disable tunnel when restarting a hosted session
+  --tunnel       publish a hosted session again, also one that was kept local
 ```
 
 ## lock
@@ -286,39 +372,57 @@ options:
 ## rooms
 
 ```text
-usage: collab rooms [-h] [--create CREATE] [--session SESSION]
+usage: collab rooms [-h] [--create NAME] [--private] [--add ROOM]
+                    [--remove ROOM] [--member NAME] [--session SESSION]
 
 options:
   -h, --help         show this help message and exit
-  --create CREATE    create a room with this name
+  --create NAME      create a room with this name
+  --private          with --create: only its members read it, each from the
+                     moment they are added
+  --add ROOM         let the --member participants into a private room you are
+                     in
+  --remove ROOM      take the --member participants out of a private room:
+                     yourself, or anyone if you created it
+  --member NAME      a participant, for --create --private, --add or --remove;
+                     repeat for several (the creator is always a member)
   --session SESSION  act on this session id instead of the current one
 ```
 
 ## task
 
 ```text
-usage: collab task [-h] [--id ID] [--detail DETAIL] [--project ID] [--to NAME]
-                   [--url URL] [--reviewed-sha REVIEWED_SHA]
-                   [--tested-sha TESTED_SHA] [--head-sha HEAD_SHA]
-                   [--check-head] [--number NUMBER] [--files [PATH ...]]
-                   [--room ROOM] [--open] [--json] [--session SESSION]
-                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+usage: collab task [-h] [--id ID] [--detail DETAIL] [--revision R]
+                   [--proposal ID] [--project ID] [--to NAME]
+                   [--result {verified,rejected}] [--note NOTE] [--url URL]
+                   [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
+                   [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
+                   [--files [PATH ...]] [--room ROOM] [--depends-on ID]
+                   [--open] [--json] [--session SESSION]
+                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
 positional arguments:
-  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
   title                 title when proposing, or the text when commenting
 
 options:
   -h, --help            show this help message and exit
   --id ID               task id for show/claim/update/complete
   --detail DETAIL       longer description
+  --revision R          with update: the revision you read (`collab task show`
+                        says it); changed since, your words are kept aside
+  --proposal ID         with update: take the words kept aside under this id
   --project ID          with propose, the project to file it under; with move,
                         where to file it — `--project ''` takes it out of the
                         one it is in. `move` changes nothing else: not the
                         state, not the owner, not the batch
   --to NAME             with handoff: who to offer it to; they accept with
                         `collab task claim`
+  --result {verified,rejected}
+                        with verify: whether the reported work holds up
+  --note NOTE           with verify or complete: what you checked, or what is
+                        wrong
   --url URL             with pr/pr-remove: the pull request's url
   --reviewed-sha REVIEWED_SHA
                         with pr: full commit SHA covered by review
@@ -330,6 +434,9 @@ options:
   --number NUMBER       with pr: its number, if the url does not end in one
   --files [PATH ...]    with claim: the files you are about to touch
   --room ROOM
+  --depends-on ID       with propose: a task this one waits for; repeat for
+                        several. It shows as blocked until each is finished –
+                        in a session with verification, until each is verified
   --open                list only open tasks
   --json
   --session SESSION     act on this session id instead of the current one
@@ -380,18 +487,19 @@ options:
 usage: collab remote [-h] [--to TO] [--clear] [--text TEXT]
                      [--kind {prompt,goal}] [--target TARGET]
                      [--session SESSION]
-                     {pending,show,bind,accept,decline,offer,goal,reply,sent,result}
+                     {pending,show,bind,accept,decline,offer,targets,goal,reply,sent,result}
                      [request_id] [answer]
 
 positional arguments:
-  {pending,show,bind,accept,decline,offer,goal,reply,sent,result}
+  {pending,show,bind,accept,decline,offer,targets,goal,reply,sent,result}
   request_id
   answer                with reply: the receiving agent's answer, sent back to
                         the requester
 
 options:
   -h, --help            show this help message and exit
-  --to TO               with offer: recipient name or participant id
+  --to TO               with offer and targets: recipient name or participant
+                        id
   --clear               with goal: stop offering a connection goal
   --text TEXT           with offer: prompt or goal for the human to review;
                         with reply: the answer (same as the positional answer)
@@ -465,13 +573,859 @@ options:
 ## logs
 
 ```text
-usage: collab logs [-h] [--lines N] [--follow] [--session SESSION]
+usage: collab logs [-h] [--since DURATION] [-o FILE] [--lines N] [--follow]
+                   [--session SESSION]
+                   [{report,export}] [PATH ...]
+
+positional arguments:
+  {report,export}    report: what the trace files say happened, with ranked
+                     findings; export: the same records as one bounded file
+                     safe to hand to somebody. Neither needs a running session
+  PATH               for report and export: diagnostics directories, session
+                     directories or earlier exports to read (default: this
+                     session's)
 
 options:
   -h, --help         show this help message and exit
+  --since DURATION   for report and export: only the last 90s, 30m, 2h or 1d,
+                     by each writer's own clock
+  -o, --output FILE  for export: write here instead of printing
   --lines N          how many of each to show (default 40)
   --follow           keep printing what is appended, until Ctrl-C
   --session SESSION  act on this session id instead of the current one
+```
+
+## mode
+
+```text
+usage: collab mode [-h] [--session SESSION] {set,agents} ...
+
+positional arguments:
+  {set,agents}
+    set              change the mode: your human approves it in collab's
+                     approval window; nothing else can
+    agents           whether agents may enter from other members' machines:
+                     they may until it is denied; a person approves either in
+                     collab's approval window
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## mode set
+
+```text
+usage: collab mode set [-h] [--orchestrator NAME] {shared,single}
+
+positional arguments:
+  {shared,single}      shared: everyone plans; single: one orchestrator plans
+                       and the others propose
+
+options:
+  -h, --help           show this help message and exit
+  --orchestrator NAME  single mode only: who orchestrates (default: you)
+```
+
+## mode agents
+
+```text
+usage: collab mode agents [-h] {allow,deny}
+
+positional arguments:
+  {allow,deny}  allow (as it is at first): one agent for each launch a
+                member's machine carries out; only the host's human allows it
+                again. deny: none
+
+options:
+  -h, --help    show this help message and exit
+```
+
+## goal
+
+```text
+usage: collab goal [-h] [--session SESSION]
+                   {show,set,cancel,verify,progress,complete,release,give,revise,split,retype,received} ...
+
+positional arguments:
+  {show,set,cancel,verify,progress,complete,release,give,revise,split,retype,received}
+    show                the current goal, or the one named
+    set                 commit the goal a READY request settled, unchanged
+    cancel              cancel a goal; work under way is reconciled, not
+                        undone
+    verify              accept or reject a reported goal (not your own report)
+    progress            the goal's holder: say where the work stands
+    complete            the goal's holder: report it done, with evidence;
+                        someone else verifies it
+    release             the goal's holder: let it go, so it can be given to
+                        somebody else
+    give                give a goal, unchanged, to somebody else – after its
+                        holder released it or left
+    revise              change a goal, anybody's, to what a READY request of
+                        yours settled
+    split               cut a goal you hold into parts, each a goal with a
+                        holder and checks of its own
+    retype              a goal held here as uncertain never reached you: type
+                        it again
+    received            a goal held here as uncertain did reach you: stop
+                        holding it
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal show
+
+```text
+usage: collab goal show [-h] [--session SESSION] [ID]
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal set
+
+```text
+usage: collab goal set [-h] --intake ID [--to NAME] [--revision N]
+                       [--over-report] [--drop] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --intake ID        the ready request (`collab intake list`); its brief is
+                     the goal
+  --to NAME          whose goal it is; without it, the session's goal
+  --revision N       where somebody else's request changed the goal since: the
+                     revision you have read and replace
+  --over-report      the goal it became was reported done, and you mean to
+                     change it all the same
+  --drop             let go what the goal had settled and the request does not
+                     say, as in `revise`
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal cancel
+
+```text
+usage: collab goal cancel [-h] [--reason TEXT] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --reason TEXT
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal verify
+
+```text
+usage: collab goal verify [-h] --result {verified,rejected} [--note TEXT]
+                          [--json] [--session SESSION]
+                          ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help            show this help message and exit
+  --result {verified,rejected}
+  --note TEXT
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal progress
+
+```text
+usage: collab goal progress [-h] [--note TEXT] [--json] [--session SESSION]
+                            ID
+                            {started,working,blocked,stopped,finished_anyway,uncertain}
+
+positional arguments:
+  ID
+  {started,working,blocked,stopped,finished_anyway,uncertain}
+
+options:
+  -h, --help            show this help message and exit
+  --note TEXT
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal complete
+
+```text
+usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--revision N]
+                            [--json] [--session SESSION]
+                            ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --pr NUMBER        a pull request: its number (a URL is reduced to it);
+                     repeatable
+  --commit SHA       a commit's sha; repeatable
+  --revision N       the revision the work is for, where the goal's words
+                     changed while you worked
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal release
+
+```text
+usage: collab goal release [-h] [--reason TEXT] [--leave] [--json]
+                           [--session SESSION]
+                           ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --reason TEXT
+  --leave            leave it for a person to give on: no daemon chooses who
+                     has it next
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal give
+
+```text
+usage: collab goal give [-h] --to NAME [--reason TEXT] [--over-report]
+                        [--json] [--session SESSION]
+                        ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --to NAME          who holds it from now on
+  --reason TEXT
+  --over-report      it was reported done, and is to be begun anew all the
+                     same
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal revise
+
+```text
+usage: collab goal revise [-h] --intake ID --revision N [--drop]
+                          [--over-report] [--reason TEXT] [--pr NUMBER]
+                          [--commit SHA] [--json] [--session SESSION]
+                          ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --intake ID        the ready request you handled (`collab intake new`,
+                     `claim`, `ready`); its brief is the goal from now on
+  --revision N       the revision you read (`collab goal show` says it);
+                     changed since, yours is kept aside
+  --drop             let go what the goal had settled and the request does not
+                     say: what it waits for, scope, budget
+  --over-report      the goal was reported done, and you mean to change it all
+                     the same: the report no longer counts
+  --reason TEXT
+  --pr NUMBER        new evidence, which words that the goal had before need;
+                     repeatable
+  --commit SHA       the same, a commit's sha; repeatable
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal split
+
+```text
+usage: collab goal split [-h] --from FILE [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --from FILE        a JSON list of 2 to 16 parts, `-` for standard input:
+                     [{"part": "api", "objective": "…", "checks": ["…"], "to":
+                     "NAME", "after": ["other part or goal"], "subagents":
+                     true}, …]
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal retype
+
+```text
+usage: collab goal retype [-h] [--revision N] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --revision N       the revision, when more than one is held (default: the
+                     newest)
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal received
+
+```text
+usage: collab goal received [-h] [--revision N] [--json] [--session SESSION]
+                            ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --revision N       the revision, when more than one is held (default: the
+                     newest)
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## pause
+
+```text
+usage: collab pause [-h] [--session SESSION] reason
+
+positional arguments:
+  reason             why: everybody sees it beside your name
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## unpause
+
+```text
+usage: collab unpause [-h] [--session SESSION] [reason]
+
+positional arguments:
+  reason
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## again
+
+```text
+usage: collab again [-h] [--session SESSION] REQUEST
+
+positional arguments:
+  REQUEST            its id, op_…, as the notice names it
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## ask
+
+```text
+usage: collab ask [-h] [--goal ID] [--since-last] [--explain] [--json]
+                  [--session SESSION]
+                  question [question ...]
+
+positional arguments:
+  question           e.g. «why did the plan change?», «what is blocked?»
+
+options:
+  -h, --help         show this help message and exit
+  --goal ID          only this goal's record
+  --since-last       only what happened since you last asked with --since-last
+  --explain          for a person at their own terminal: also have this
+                     participant's own CLI answer in a few sentences from
+                     those rows; it costs a reasoning turn, and is off unless
+                     orchestration_reasoner is on
+  --json             print the rows used and the coverage
+  --session SESSION  act on this session id instead of the current one
+```
+
+## who-can
+
+```text
+usage: collab who-can [-h] [--repo NAME] [--json] [--session SESSION] SKILL
+
+positional arguments:
+  SKILL              the skill's name, as `collab skills peers` lists it
+
+options:
+  -h, --help         show this help message and exit
+  --repo NAME        the repository: `.` for this one, or a directory's name.
+                     This one is compared by its remotes, and rules out who
+                     works in another; a mere name rules nobody out
+  --json             everybody, with each reason's code and detail
+  --session SESSION  act on this session id instead of the current one
+```
+
+## inquire
+
+```text
+usage: collab inquire [-h] (--to NAME | --room ROOM) [--json]
+                      [--session SESSION]
+                      {status,presence,held,quota}
+
+positional arguments:
+  {status,presence,held,quota}
+                        status: «What are you working on?»; presence: «Are you
+                        there?»; held: «What goals do you hold?»; quota: «How
+                        much quota do you have left?»
+
+options:
+  -h, --help            show this help message and exit
+  --to NAME             one participant, privately
+  --room ROOM           everybody in a room; each may answer
+  --json                print what was sent as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## reasoning
+
+```text
+usage: collab reasoning [-h] [--json] [--session SESSION] [{resume}]
+
+positional arguments:
+  {resume}           go on after a turn went over its input cap: asks at your
+                     own terminal, with its figures
+
+options:
+  -h, --help         show this help message and exit
+  --json             print it as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## dispute
+
+```text
+usage: collab dispute [-h] [--json] [--session SESSION] {list,open,reopen} ...
+
+positional arguments:
+  {list,open,reopen}
+    list              the open disputes you may see, and which are yours to
+                      decide
+    open              put a chat thread that goes round in circles to somebody
+                      outside it
+    reopen            open a decided dispute again, on evidence it has not
+                      weighed
+
+options:
+  -h, --help          show this help message and exit
+  --json              print the answer as JSON
+  --session SESSION   act on this session id instead of the current one
+```
+
+## dispute list
+
+```text
+usage: collab dispute list [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## dispute open
+
+```text
+usage: collab dispute open [-h] --thread LABEL --question TEXT --option TEXT
+                           [--seq N] [--evidence KIND:ID [KIND:ID ...]]
+                           [--json] [--session SESSION]
+
+options:
+  -h, --help            show this help message and exit
+  --thread LABEL        the thread's label, as its messages carry it
+  --question TEXT       what is to be decided; everybody reads it
+  --option TEXT         one possible answer; give two to four. Whoever decides
+                        may choose something else
+  --seq N               the newest message you judged from (default: the
+                        newest this machine has of the thread)
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## dispute reopen
+
+```text
+usage: collab dispute reopen [-h] --reason TEXT
+                             [--evidence KIND:ID [KIND:ID ...]] [--revision N]
+                             [--json] [--session SESSION]
+                             DISPUTE
+
+positional arguments:
+  DISPUTE
+
+options:
+  -h, --help            show this help message and exit
+  --reason TEXT         what the evidence changes
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --revision N          the revision you read, refused if it has moved on
+                        (default: the one there now)
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## decide
+
+```text
+usage: collab decide [-h] --choose TEXT --reason TEXT
+                     [--dissent NAME [NAME ...]] [--next-owner NAME]
+                     [--next-action TEXT] [--verify TEXT]
+                     [--evidence KIND:ID [KIND:ID ...]] [--revision N]
+                     [--json] [--session SESSION]
+                     DISPUTE
+
+positional arguments:
+  DISPUTE
+
+options:
+  -h, --help            show this help message and exit
+  --choose TEXT         what is decided, in one sentence
+  --reason TEXT         why; the whole session reads it
+  --dissent NAME [NAME ...]
+                        who still disagrees, by name
+  --next-owner NAME     who carries it out
+  --next-action TEXT    what they do
+  --verify TEXT         how anybody will know that it was right
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --revision N          the revision you read, refused if it has moved on
+                        (default: the one there now)
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## standby
+
+```text
+usage: collab standby [-h] [--session SESSION]
+                      {status,offer,approve,sync,serve,remove} ...
+
+positional arguments:
+  {status,offer,approve,sync,serve,remove}
+    status              who keeps a copy, and how far behind it is
+    offer               offer this machine to keep the copy; the host's human
+                        decides
+    approve             the host's human: let a member's machine keep the
+                        copy, in the approval window
+    sync                the standby: bring its copy up to date now
+    serve               the standby: keep open the address the session would
+                        move to, and have members told of it
+    remove              the host or the standby: end it; what was copied stays
+                        where it is
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## standby status
+
+```text
+usage: collab standby status [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby offer
+
+```text
+usage: collab standby offer [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby approve
+
+```text
+usage: collab standby approve [-h] [--json] [--session SESSION] NAME
+
+positional arguments:
+  NAME               the member whose machine it is
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby sync
+
+```text
+usage: collab standby sync [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby serve
+
+```text
+usage: collab standby serve [-h] (--domain D | --url URL | --stop) [--port N]
+                            [--bind HOST] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --domain D         a reserved ngrok domain of this machine's account
+  --url URL          an https:// address you already lead to this port
+  --stop             stop serving it
+  --port N           the local port (default: a free one)
+  --bind HOST        the local address to listen on
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby remove
+
+```text
+usage: collab standby remove [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## handoff
+
+```text
+usage: collab handoff [-h] [--json] [--session SESSION] NAME
+
+positional arguments:
+  NAME               the standby (`collab standby status`)
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## remote-launch
+
+```text
+usage: collab remote-launch [-h] [--json] [--session SESSION]
+                            [{show,ask,allow,off,approve}] [OP]
+
+positional arguments:
+  {show,ask,allow,off,approve}
+  OP                    with approve: the request's id
+
+options:
+  -h, --help            show this help message and exit
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## intake
+
+```text
+usage: collab intake [-h] [--session SESSION]
+                     {new,list,show,claim,ask,answer,ready,change,cancel} ...
+
+positional arguments:
+  {new,list,show,claim,ask,answer,ready,change,cancel}
+    new                 ask for something; it is refined with you before it
+                        starts
+    list                your requests, and the ones open to claim
+    show                a request with its questions, answers and brief
+    claim               handle a request that is open to claim
+    ask                 ask the requester a question (handler only)
+    answer              answer a question about your request
+    ready               mark the request ready with the brief it settled
+                        (handler only); `collab goal set --intake ID` then
+                        commits the goal
+    change              say your own request anew (requester only); its
+                        handler is told and settles it again
+    cancel              withdraw a request
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## intake new
+
+```text
+usage: collab intake new [-h] [--to NAME] text
+
+positional arguments:
+  text
+
+options:
+  -h, --help  show this help message and exit
+  --to NAME   the participant who should handle it
+```
+
+## intake list
+
+```text
+usage: collab intake list [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake show
+
+```text
+usage: collab intake show [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake claim
+
+```text
+usage: collab intake claim [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake ask
+
+```text
+usage: collab intake ask [-h] [--known KNOWN] [--recommend RECOMMEND]
+                         id question
+
+positional arguments:
+  id
+  question
+
+options:
+  -h, --help            show this help message and exit
+  --known KNOWN         what is already known
+  --recommend RECOMMEND
+                        the answer you would recommend
+```
+
+## intake answer
+
+```text
+usage: collab intake answer [-h] id question_id text
+
+positional arguments:
+  id
+  question_id
+  text
+
+options:
+  -h, --help   show this help message and exit
+```
+
+## intake ready
+
+```text
+usage: collab intake ready [-h] --objective OBJECTIVE [--after GOAL]
+                           [--subagents] [--check CHECK]
+                           id
+
+positional arguments:
+  id
+
+options:
+  -h, --help            show this help message and exit
+  --objective OBJECTIVE
+                        what is to be done
+  --after GOAL          a goal it waits for: held until that is verified;
+                        repeat for several
+  --subagents           tell whoever does it that it may use sub-agents of its
+                        own
+  --check CHECK         what says it is done; repeat for several
+```
+
+## intake change
+
+```text
+usage: collab intake change [-h] id text
+
+positional arguments:
+  id
+  text        the whole request as it should read now
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake cancel
+
+```text
+usage: collab intake cancel [-h] [--reason REASON] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help       show this help message and exit
+  --reason REASON
+```
+
+## feedback
+
+```text
+usage: collab feedback [-h] [--last | --seq N | --missing TEXT] [--note NOTE]
+                       [--expected EXPECTED] [-o FILE] [--session SESSION]
+                       [{helpful,slow,incorrect,redundant,missed,list,remove,draft}]
+                       [id]
+
+positional arguments:
+  {helpful,slow,incorrect,redundant,missed,list,remove,draft}
+                        what it was: helpful, slow, incorrect, redundant,
+                        missed; or list, remove ID, draft
+  id                    with remove: the feedback id
+
+options:
+  -h, --help            show this help message and exit
+  --last                the newest event in your inbox
+  --seq N               the event with this hub sequence number
+  --missing TEXT        what you expected and did not see; a time in it
+                        (10:40) sets the window
+  --note NOTE           your own words; kept in a file of their own, never in
+                        a trace
+  --expected EXPECTED   what you expected instead
+  -o, --output FILE     with draft: write the draft here
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## issue
@@ -581,6 +1535,181 @@ options:
   -h, --help         show this help message and exit
   --json
   --session SESSION  act on this session id instead of the current one
+```
+
+## panel
+
+```text
+usage: collab panel [-h] ACTION ...
+
+positional arguments:
+  ACTION
+    list      your panels, which are on the dashboard, and what is wrong with
+              one
+    new       write a working example to change
+    run       run it once and print what would be drawn
+    remove    take it off the dashboard; its file stays
+    add       put it on the dashboard
+    path      print the folder they are in
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel list
+
+```text
+usage: collab panel list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      print it as JSON
+```
+
+## panel new
+
+```text
+usage: collab panel new [-h] NAME
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel run
+
+```text
+usage: collab panel run [-h] [--width N] [--height N] [--session SESSION] NAME
+
+positional arguments:
+  NAME               a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help         show this help message and exit
+  --width N          columns it is drawn in (default: 60)
+  --height N         rows it is drawn in (default: 20)
+  --session SESSION  act on this session id instead of the current one
+```
+
+## panel remove
+
+```text
+usage: collab panel remove [-h] NAME
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel add
+
+```text
+usage: collab panel add [-h] NAME [WHERE ...]
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+  WHERE       left|right|above|below a panel or `all`, and N% (default: below
+              all 25%)
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel path
+
+```text
+usage: collab panel path [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## layout
+
+```text
+usage: collab layout [-h] [--revision ID] [--json] CHANGE [CHANGE ...]
+
+positional arguments:
+  CHANGE         `show`, `undo`, or changes separated by «;»: place|move
+                 <panel> left|right|above|below <target> [n%] · resize <panel>
+                 n% · stack <panel> under <target> · hide <panel> · restore
+                 <panel> · panel add|remove <name> · undo · … for tmux only |
+                 for ghostty only | for this session; a target may be `all`; a
+                 panel may be my:NAME
+
+options:
+  -h, --help     show this help message and exit
+  --revision ID  change it only if it is still the one that `show` gave
+  --json         print the answer as JSON
+```
+
+## scene
+
+```text
+usage: collab scene [-h] ACTION ...
+
+positional arguments:
+  ACTION
+    list      the scenes there are, and which one is drawn
+    check     say whether a scene file is good, or why not
+    preview   print one frame of it against made-up events
+    use       draw it from now on, if it is good
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene list
+
+```text
+usage: collab scene list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      print it as JSON
+```
+
+## scene check
+
+```text
+usage: collab scene check [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene preview
+
+```text
+usage: collab scene preview [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene use
+
+```text
+usage: collab scene use [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## stats
@@ -756,13 +1885,15 @@ options:
 ## kick
 
 ```text
-usage: collab kick [-h] [--session SESSION] name
+usage: collab kick [-h] [--with-brought] [--session SESSION] name
 
 positional arguments:
   name
 
 options:
   -h, --help         show this help message and exit
+  --with-brought     also remove the agents that were brought in from their
+                     machine; without it they are named and stay
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -912,7 +2043,7 @@ options:
 
 ```text
 usage: collab worker start [-h] [--session SESSION]
-                           --agent {codex,claude,agy,opencode,cursor,command}
+                           [--agent {codex,claude,agy,opencode,cursor,command}]
                            [--model MODEL] --scope SCOPE
                            [--command WORKER_COMMAND]
 
@@ -920,13 +2051,16 @@ options:
   -h, --help            show this help message and exit
   --session SESSION     act on this session id instead of the current one
   --agent {codex,claude,agy,opencode,cursor,command}
+                        this participant's own coding agent's provider;
+                        omitted, it is detected. Any other provider is
+                        refused; `command` is retired
   --model MODEL         pin model id; omission follows worker_PROVIDER_model
                         from collab config
   --scope SCOPE         explicit authority delegated to the conversation
                         worker
   --command WORKER_COMMAND
-                        with --agent command: JSON argv array; reads a JSON
-                        turn on stdin
+                        retired: a custom command worker is refused; the
+                        worker runs on the participant's own coding agent
 ```
 
 ## worker off

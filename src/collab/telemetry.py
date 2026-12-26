@@ -3,7 +3,9 @@ from __future__ import annotations
 import math
 import time
 
-NUMBERS = {'quota_observed_at', 'observed_at', 'tokens_cached', 'tokens_cache_write', 'context_tokens', 'context_limit', 'model_observed_at', 'context_observed_at', 'cost_observed_at', 'tokens_observed_at'}
+NUMBERS = {'quota_observed_at', 'observed_at', 'tokens_cached', 'tokens_cache_write', 'context_tokens', 'context_limit', 'model_observed_at', 'context_observed_at', 'cost_observed_at', 'tokens_observed_at',
+           # when this participant's review loop last looked at everything, by the hub's clock
+           'reviewed_at'}
 TEXT = {'last_model', 'source', 'cost_kind', 'cost_scope'}
 NESTED = {
  'resources': set(),

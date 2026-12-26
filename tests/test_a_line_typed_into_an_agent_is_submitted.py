@@ -9,10 +9,12 @@ that CLI does – between two rules, the line wrapped, the cursor at its end –
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -71,7 +73,8 @@ while True:
 @pytest.fixture
 def pane(tmp_path, monkeypatch):
     """`pane(*how, wide=…)` starts the program; `pane.submitted()` is what it was given, and `pane.held()` what waits."""
-    socket, log = f"collab-enter-{tmp_path.name[-8:]}", tmp_path / "log"
+    # With this run's own number: the end of a folder's name is the same in two runs at once, and one ended the other's tmux.
+    socket, log = f"collab-enter-{os.getpid()}-{tmp_path.name[-8:]}", tmp_path / "log"
     (tmp_path / "prompt.py").write_text(PROMPT)
 
     def tmux(args, runner=None):
@@ -345,7 +348,7 @@ def test_claude_code_is_known_by_its_program_whatever_it_was_started_as(tmp_path
         (tmp_path / started).write_text(f"{program} 60\ntrue\n")
     elif started != path:
         (tmp_path / started).symlink_to(program)
-    socket = f"collab-name-{tmp_path.name[-8:]}"
+    socket = f"collab-name-{os.getpid()}-{tmp_path.name[-8:]}"
 
     def tmux(args, runner=None):
         done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
@@ -368,10 +371,8 @@ def test_claude_code_is_known_by_its_program_whatever_it_was_started_as(tmp_path
 
 def test_only_a_wakes_line_as_it_was_typed_is_sent_by_the_next_one(tmp_path):
     """One that a person had changed was sent without them, for its first and last words."""
-    import inspect
     from collab import cli
-    for about in ("your standing reminder", "a conversation worker needs input", "messages arrived"):
-        assert wake._bare(about) in wake._ABOUT and f'"{about}"' in inspect.getsource(cli)
+    assert wake._ABOUT >= {wake._bare(about) for about in cli.WAKE_ABOUT.values()} | {"messagesarrived"}
     for name in ("prompt-7.txt", "prompt-8.txt", "goal-notice-ab.txt"):
         (tmp_path / name).write_text("x")
 
@@ -414,5 +415,190 @@ def test_a_line_still_in_the_prompt_after_its_enter_is_no_delivery(monkeypatch):
 def test_nothing_is_typed_into_a_pane_that_cannot_be_seen(monkeypatch):
     calls = []
     monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: calls.append(args) or (1, "no such pane"))
-    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 1
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == wake.NOT_SENT, "a goal is held for good where something may have been typed"
     assert not [args for args in calls if args[0] == "send-keys"]
+
+
+@needs_tmux
+def test_nothing_is_typed_while_a_persons_words_go_in_from_the_dashboard(pane):
+    """Both in the same moment stood in one prompt, and were sent as one."""
+    from collab.client import pane_lock
+    pane()
+    where = wake._where("a")[:2]
+    assert where[1].startswith("%"), "the pane's own id, and not the name it was called by"
+    with pane_lock.typing(*where) as ours:
+        assert ours is True
+        assert wake.send_keys("a", WAKE_LINE, program="claude") == (wake.TRY_AGAIN, wake.SOMEBODY_TYPES)
+        assert wake.send_keys("a", "/compact", program="codex")[0] == wake.TRY_AGAIN, "nor into another agent's"
+        assert pane.held(0.3) == [] and pane.submitted(0) == []
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+
+
+@needs_tmux
+def test_the_pane_is_the_listeners_from_its_first_look_to_its_last(pane, monkeypatch):
+    """Let go of between the look and the line, a prompt that was seen empty has a person's words in it by then."""
+    from collab.client import pane_lock
+    pane()
+    where, real, free = wake._where("a")[:2], wake._tmux, []
+
+    def asked(args, runner=None):
+        if "capture-pane" in args or "send-keys" in args:
+            with pane_lock.typing(*where) as ours:
+                free.append((args[0], ours))
+        return real(args, runner)
+    monkeypatch.setattr(wake, "_tmux", asked)
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+    assert [how for how, _ in free].count("send-keys") == 2 and free[0][0] == free[-1][0] == "display-message"
+    assert {ours for _, ours in free} == {False}, free
+    with pane_lock.typing(*where) as ours:
+        assert ours is True, "and free again once it is through"
+
+
+@needs_tmux
+def test_where_no_lock_can_be_had_the_line_is_typed_as_before(pane, monkeypatch):
+    pane()
+    monkeypatch.setattr(wake, "_where", lambda target, runner=None: ("", "", ""))
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+
+
+@needs_tmux
+@pytest.mark.parametrize("program", ["claude", "codex"])
+def test_a_line_is_not_typed_into_an_editor_that_an_agent_opened(pane, monkeypatch, program):
+    """tmux named the agent, whose group the editor is in, and only Claude Code's prompt was looked at: into another agent
+    the line went, and was commands to the editor."""
+    from collab.client import pane_front
+    from collab.client.pane_front import Front, Program
+    pane(*(["other"] if program == "codex" else []))
+    monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),), Program(8, "vim")))
+    code, said = wake.send_keys("a", WAKE_LINE, program=program)
+    assert code == wake.TRY_AGAIN and said.startswith(wake.PROGRAM_OVER) and "vim" in said and wake.what_waits(said) == "over"
+    assert pane.held(0.3) == [] and pane.submitted(0) == []
+    monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),)))
+    assert wake.send_keys("a", "/compact", program=program)[0] == 0 and pane.submitted() == ["/compact"]
+
+
+@needs_tmux
+@pytest.mark.parametrize("name, line_mode, goes_in", [
+    ("codex", True, False), ("codex", False, True), ("codex", None, True), ("goose", True, True), ("goose", None, True)],
+    ids=["a run that reads no keys", "at its prompt", "the terminal does not say", "goose while it works", "goose, and it does not say"])
+def test_a_line_waits_only_where_it_is_known_that_no_keys_are_read(pane, monkeypatch, name, line_mode, goes_in):
+    """goose takes whole lines between two of its prompts and reads them at the next: held back there, it was not woken for as
+    long as it was busy. And a terminal that does not say is no reason to keep an agent from hearing anything."""
+    from collab.client import pane_front
+    pane("other")
+    monkeypatch.setattr(pane_front, "look", lambda tty: pane_front.Front((pane_front.Program(7, name),), line_mode=line_mode))
+    code, said = wake.send_keys("a", "a line", program=name)
+    assert (code == 0) is goes_in and pane.submitted(3 if goes_in else 0.3) == (["a line"] if goes_in else [])
+    assert goes_in or (code == wake.TRY_AGAIN and wake.what_waits(said) == "lines")
+
+
+@needs_tmux
+def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_path, monkeypatch):
+    """A wake armed for codex, codex ended, and `codex exec …` in the same shell: to tmux it was that agent still. The line and
+    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it."""
+    programs, ran = tmp_path / "bin", tmp_path / "ran"
+    programs.mkdir()
+    (programs / "codex").write_text(f"#!{sys.executable}\nimport sys, time\nprint('at it', flush=True)\n"
+                                    "import pathlib\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n")
+    (programs / "codex").chmod(0o755)
+    socket = f"collab-lines-{os.getpid()}-{tmp_path.name[-8:]}"
+
+    def tmux(args, runner=None):
+        done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
+        return done.returncode, (done.stdout + done.stderr).strip()
+
+    def shows(text):
+        until = time.monotonic() + 10
+        while text not in tmux(["capture-pane", "-p", "-t", "a"])[1]:
+            assert time.monotonic() < until, tmux(["capture-pane", "-p", "-t", "a"])[1]
+            time.sleep(0.05)
+    monkeypatch.setattr(wake, "_tmux", tmux)
+    line = f"touch {ran}"                                     # what a shell would do with it
+    try:
+        assert tmux(["new-session", "-d", "-s", "a", "-x", "160", "-y", "30", "env", "PS1=ready$ ", "sh"])[0] == 0
+        shows("ready$")
+        for n, looked in enumerate((True, False)):
+            over = tmp_path / f"over{n}"
+            if not looked:
+                monkeypatch.setattr(wake, "_not_to_the_agent", lambda tty: "")
+            tmux(["send-keys", "-t", "a", f"clear; {programs / 'codex'} exec {over}", "Enter"])
+            shows("at it")
+            code, said = wake.send_keys("a", line, program="codex")
+            assert (code == wake.TRY_AGAIN and wake.what_waits(said) == "lines") is looked, said
+            over.touch()
+            shows("ready$")
+            tmux(["send-keys", "-t", "a", f"echo done{n}", "Enter"])
+            shows(f"done{n}")
+            until = time.monotonic() + (0.5 if looked else 10)
+            while not ran.exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            assert ran.exists() is not looked
+    finally:
+        tmux(["kill-server"])
+
+
+def test_what_waits_for_a_run_without_a_prompt_is_said_as_that(tmp_path):
+    wake.note_in_the_way(tmp_path, wake.what_waits(f"{wake.TAKES_NO_KEYS}: x"))
+    [row] = wake.in_the_way(tmp_path)
+    assert row["what"] == "lines" and "has taken no keys since" in wake.said_in_the_way(row)
+
+
+@needs_tmux
+@pytest.mark.parametrize("front", [None, "itself"])
+def test_a_program_that_is_not_known_as_an_agent_is_typed_into_as_before(pane, monkeypatch, front):
+    """A wake can be armed for any program in a terminal. Taken for something over an agent, it was never woken again."""
+    from collab.client import pane_front
+    from collab.client.pane_front import Front, Program
+    pane("other")
+    monkeypatch.setattr(pane_front, "look", lambda tty: front and Front((), Program(9, "my-agent")))
+    assert wake.send_keys("a", "a line", program="my-agent")[0] == 0 and pane.submitted() == ["a line"]
+
+
+@needs_tmux
+@pytest.mark.parametrize("record, typed", [("another time", False), ("its own", True), ("none", True), ("another pane", True), ("damaged", True)])
+def test_a_pane_whose_number_came_round_again_is_not_typed_into(pane, tmp_path, record, typed):
+    """After a restart the panes are counted from %0 again and so are the processes: the number alone was a stranger's. BUT
+    WHERE THE RECORD CANNOT SAY, the wake goes on as it did: an older one must not stop it."""
+    from collab.client import thread_binding
+    from collab.client.exclusive import stamp_for
+    pane("other")
+    pid = wake.pane_identity("a")[0]
+    own, older = stamp_for(int(pid)).encode(), replace(stamp_for(int(pid)), started="1").encode()
+    target = {"adapter": "tmux-pane", "pane": "b" if record == "another pane" else "a", "pid": int(pid), "command": "x",
+              **({} if record == "none" else {"stamp": own if record == "its own" else older})}
+    (tmp_path / "binding.json").write_text("{" if record == "damaged" else json.dumps({"handle": "th_1", "generation": 1, "target": target}))
+    stamp = thread_binding.stamp_of(tmp_path, "a", pid)
+    code, said = wake.deliver_to_tmux("a", "/x/prompt-1.txt", expect_pid=pid, expect_stamp=stamp)
+    assert (code == 0) is typed and bool(pane.held(3 if typed else 0.3)) is typed, said   # this stand-in holds so long a line
+    if not typed:
+        assert code == wake.NOT_SENT and "a different terminal" in said, "for good, and not «not now»"
+
+
+@needs_tmux
+@pytest.mark.parametrize("record, typed", [("another time", False), ("its own", True), ("no binding", True), ("another session's", True),
+                                           ("no session named", True)])
+def test_the_command_that_delivers_messages_compares_the_start_too(pane, tmp_path, monkeypatch, record, typed):
+    """`collab wake deliver`, as the listener runs it: the recipe has the pane and the number, and no start. The binding of the
+    session the listener names has it, and with nobody reading that, messages went into a stranger's prompt."""
+    import io
+    from collab import cli
+    from collab.client.exclusive import stamp_for
+    from collab.config import SessionProfile
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    mine, other = (SessionProfile(session_id=s, url="http://127.0.0.1:1", name="ann", host_name="h", token="t",
+                                  home=str(tmp_path / "home"), participant_id="p_ann") for s in ("s_mine", "s_other"))
+    mine.save(make_current=False), other.save(make_current=False)
+    pane("other")
+    pid = wake.pane_identity("a")[0]
+    stamp = stamp_for(int(pid)) if record == "its own" else replace(stamp_for(int(pid)), started="1")
+    if record != "no binding":
+        (other if record == "another session's" else mine).dir.joinpath("binding.json").write_text(json.dumps(
+            {"handle": "th_1", "generation": 1,
+             "target": {"adapter": "tmux-pane", "pane": "a", "pid": int(pid), "command": "x", "stamp": stamp.encode()}}))
+    monkeypatch.setenv("COLLAB_WAKE_PROMPT", "/x/prompt-1.txt")
+    monkeypatch.setenv("COLLAB_SESSION", "" if record == "no session named" else "s_mine")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("bob: a message"))
+    code = cli.main(["wake", "deliver", "--to", "tmux", "--target", "a", "--expect-pid", pid])
+    assert (code == 0) is typed and bool(pane.held(3 if typed else 0.3)) is typed
+    if not typed:
+        assert code == wake.NOT_SENT, "for good, and not «not now»"

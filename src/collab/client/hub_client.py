@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import quote
 
 from ..protocol import EXT_PREFIX, Envelope, RPC_PATH, new_id
 
@@ -33,14 +35,177 @@ class HubError(RuntimeError):
     pass
 
 
+class OpRefused(HubError):
+    """The hub answered an operation and refused it, with a stable `code`.
+
+    A DIFFERENT THING FROM a plain `HubError`, and the difference is the whole
+    retry rule. A refusal is an answer: the operation was not recorded, and
+    sending the same bytes again gets the same refusal. A `HubError` from
+    `submit_op` is the absence of an answer — the request may or may not have
+    been committed — and the only safe next step is to send the SAME operation,
+    same `op_id`, again: the hub returns the recorded outcome if it landed.
+    """
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(f"operation refused ({status}) {code}" + (f": {detail}" if detail else ""))
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+class AnswerTooLarge(HubError):
+    """The hub's answer passed the reader's bound. A FACT ABOUT THE RECORD,
+    not the network: read again, it is as large again (F7)."""
+
+
+class MalformedAnswer(HubError):
+    """The hub answered, and the answer is not what the route returns: the
+    same read gives the same answer (F7)."""
+
+
+class InvalidCursor(HubError):
+    """The hub would not page from this cursor (400 `invalid_cursor`)."""
+
+
+class OpDeferred(HubError):
+    """The hub said «not now» (429). NOT a refusal: nothing was recorded, and
+    the same operation — same op_id — is to be sent again after `retry_after`
+    seconds. A subclass of `HubError` rather than `OpRefused` on purpose, so a
+    caller that treats every `HubError` as «no answer, resend the same op» is
+    already right about it."""
+
+    def __init__(self, retry_after: int, detail: str = "") -> None:
+        super().__init__(f"the hub deferred the operation; send it again in {retry_after} s"
+                         + (f" ({detail})" if detail else ""))
+        self.retry_after = retry_after
+
+
+#: The largest answer `submit_op` reads. The outcome is a handful of fields; a
+#: refusal is a code and a sentence. Sixty-four KiB is a hundred times either,
+#: and a hub — or something pretending to be one — that sends more is refused
+#: rather than buffered.
+MAX_OP_RESPONSE = 64 * 1024
+
+#: The whole exchange, enforced between chunks even while none arrive: a peer
+#: that answers one byte at a time cannot hold a dispatching daemon open.
+OP_DEADLINE = 15.0
+
+#: How long a client trusts what the host said about its session. The approval
+#: of a strong request holds ONE client from its first read until a person has
+#: decided, which is minutes; a proof made at the start says nothing about who
+#: holds the port at the end (review R6-7). One exchange's deadline: a command
+#: that asks and sends pays the question once, and the four a minute a long-held
+#: client can add are far below the hub's 60.
+VERIFIED_SECONDS = 15.0
+
+
+#: Said when the saved address answers for another session (review L8). Never
+#: names that session: its id is not this person's to learn.
+WRONG_SESSION = ("the saved address now answers for another session – waiting for "
+                 "the listener to find the hub. Where none runs, `collab resume` with this session's id finds it")
+
+
 class WrongSession(HubError):
-    """ANOTHER SESSION'S HUB answers at the saved address: it says so. Nothing that carries the token was sent. The one
-    error after which an address may be taken for passed on (`join_session`)."""
+    """The host at the saved address answers for ANOTHER session (L8).
+
+    A session's hub restarts on a new port; until the listener rewrites
+    `profile.url`, commands read the old one – and if another session's hub
+    has taken that port, it passes `/compatibility` (which names no session)
+    and would be handed this session's bearer. Measured by the daemon lane:
+    an outbox op sent so came back 401 «invalid or revoked token» and was
+    SETTLED refused, «not run», though the right hub never saw it.
+
+    So this is «no answer», not a refusal: a `HubError`, which every outbox
+    sender already treats as «keep it queued, send the same op again» – and
+    it is raised before any request carrying `Authorization` is made."""
+
+    def __init__(self, said: str = WRONG_SESSION) -> None:
+        super().__init__(said)
 
 
-class SessionNotSaid(HubError):
-    """Whoever is at the saved address did not say which session it is: an outage, most often. Nothing that carries the
-    token was sent, and nothing follows from it but to try again."""
+class SessionUnproven(WrongSession):
+    """The host did not say which session it answers for (review R6-6).
+
+    Handled exactly as `WrongSession`, of which it is one: nothing carrying the
+    bearer was sent, so a queued operation keeps waiting and no attempt is
+    counted. Its own sentence, because «another session» is not known."""
+
+    def __init__(self, said: str = "") -> None:
+        from ..compatibility import SESSION_UNPROVEN
+        super().__init__(said or SESSION_UNPROVEN)
+
+
+class StaleHost(WrongSession):
+    """This session's id, under a lower term than the one remembered (H6.1): a
+    host the session has moved away from. Handled as `WrongSession` is – no
+    bearer goes to it, and a queued operation waits for the current host."""
+
+    def __init__(self, state_dir: Path | str | None = None) -> None:
+        from . import host_term
+        super().__init__(host_term.said(state_dir))
+
+
+class NotAuthority(HubError):
+    """503 `not_authority`: the right hub, which does not hold the session now
+    (H6.1). An answer, and it says the write was not recorded: the operation
+    waits for whichever host holds the session next. `retry_after` is set only
+    while a handoff is under way."""
+
+    def __init__(self, authority: Any) -> None:
+        frozen = authority == "frozen"
+        super().__init__("the session is being handed to another host, and nothing is accepted until "
+                         "that ends" if frozen else
+                         "the host at this address no longer holds the session – waiting for the "
+                         "listener to find the one that does")
+        self.retry_after = 5.0 if frozen else None
+
+
+def _refuse_without_authority(status: int, answer: Any) -> None:
+    """Raise `NotAuthority` for that one 503; the hub's own words are not quoted."""
+    if status == 503 and isinstance(answer, dict) and answer.get("error") == "not_authority":
+        raise NotAuthority(answer.get("authority"))
+
+
+def _loaded(data: Any) -> Any:
+    import json
+    try:
+        return json.loads(data)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+
+
+def _with_status(error: HubError, response: Any) -> HubError:
+    """The refusal's status beside its sentence, for a caller that must tell a
+    404 from a 503 (`host_session`). A 200 whose page could not be read keeps
+    0: it answered nothing."""
+    error.status = response.status_code if response.status_code >= 300 else 0
+    return error
+
+
+#: A read the hub refuses only for now (429 with `Retry-After`: answers to this
+#: member are still under way, `server/paced.py`) is asked again so many times,
+#: and only where the wait it names is this short, in seconds. The hub says 2.
+#: Without it four pages read side by side were a failure for a person to repeat
+#: (review R10P-4). A longer wait, or none named, is a limit on how often one may
+#: ask, and nobody is kept waiting for that.
+#: And only while the whole of it, from the first question, is within `ASKING`
+#: seconds: a hub that took 4 s to say «in 5 s» each time held a command for 22
+#: (review R10Q-5).
+ASKED_AGAIN, SHORT_WAIT, ASKING = 2, 5, 8.0
+
+
+def _ask_again_in(method: str, response: Any, tried: int) -> int:
+    """Seconds until a refused READ is worth asking again; 0 for «this is the answer».
+    Never a write: whether to send one twice is its caller's to say."""
+    named = response.headers.get("retry-after", "")
+    if method != "GET" or response.status_code != 429 or tried >= ASKED_AGAIN:
+        return 0
+    return int(named) if re.fullmatch(r"[0-9]", named) and int(named) <= SHORT_WAIT else 0
+
+
+#: The most a room list may weigh. A hub serves names; a session with ten
+#: thousand rooms of forty characters is under half of this.
+ROOMS_MAX_BYTES = 1024 * 1024
 
 
 def _passed_by(base: str) -> str:
@@ -58,25 +223,52 @@ def _passed_by(base: str) -> str:
 
 
 class HubClient:
-    #: The session this client means to talk to; "" asks nothing. For a client made without `__init__` too.
+    #: Class-level, for a client built with `__new__` that sets only what its
+    #: case needs: no expected session, nothing proved, nothing remembered.
     session = ""
+    state_dir: Path | str | None = None
+    _verified_url: str | None = None
+    _verified_at = 0.0
+    _term_offered: int | None = None
+    #: The term, with its key, that the host proved when it was last asked; None for one that proved none. NOT the one on
+    #: file, which another process may have moved on meanwhile.
+    served_by: Any = None
+    #: What asks on each connection as it is opened (`asks_first`); None where nothing can.
     _asks = None
 
     def __init__(self, base_url: str, token: str | None = None,
-                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "") -> None:
-        self.session = session
+                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "",
+                 state_dir: Path | str | None = None) -> None:
+        """`session` is the session this client expects to be talking to – the
+        profile's `session_id`. Given, no bearer is sent until the host has
+        said, without credentials, that it answers for that session (L8).
+        Left empty – discovery and the route probe, which send no token, and
+        join, which has none for this session yet – the client asks nothing.
+        JOIN MAY SEND ONE IN ITS BODY: `resume_token`, the proof that a
+        returning guest is who it was. The caller chooses it by what
+        `host_session` answers (onboard._resume_proof), never by address.
+
+        `state_dir` is the profile's directory, where the highest term the
+        session was served under is remembered (`host_term`). Without it the
+        host's session is still asked, and a former host is not recognised."""
         self.base_url = base_url.rstrip("/")
         self.token = token
-        self._verified_url: str | None = None
+        self.session = str(session or "")
+        self._verified_url = None
+        self._verified_at = 0.0
+        self.state_dir = state_dir
+        #: The term the host named, until it has accepted our token.
+        self._term_offered = None
         import httpx
 
+        from ..routes import shared_trust
         from ..peers import is_loopback
+        from .asks_first import install
         # AN ADDRESS OF THIS MACHINE IS GONE TO DIRECTLY, whatever proxy the environment
         # names: one elsewhere cannot reach it, and one here was handed the token, on
         # connections of its own that nobody could ask whose hub they lead to.
-        self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify, trust_env=not is_loopback(self.base_url))
-        from .asks_first import install
-        #: Whether every connection asks as it is opened; else `check_host` asks once, by a request.
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True,
+                                    verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
         self._asks = install(self._client, lambda: self.base_url, lambda: self.session)
 
     def close(self) -> None:
@@ -97,13 +289,16 @@ class HubClient:
         return request_headers(self.token if authenticated else None, extra)
 
     def check_host(self, *, force: bool = False) -> None:
-        if not force and self._verified_url == self.base_url:
+        import time
+        if not force and self._verified_url == self.base_url and (
+                not self.session or time.monotonic() - self._verified_at < VERIFIED_SECONDS):
             return
         from ..compatibility import incompatibility
+        from .asks_first import ask_apart, ended_without_a_word
+
         def compatibility() -> Any:
             return self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
-        from .asks_first import ask_apart, ended_without_a_word
         try:
             for again in (True, False):
                 try:
@@ -118,67 +313,134 @@ class HubClient:
                     if not again:
                         ask_apart(self._client, self._asks)
                         peer = compatibility()
-        except (WrongSession, SessionNotSaid):
+        except WrongSession:
             raise
         except HubError as exc:
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
-        if self.session and not self._asks:
-            self._ask_by_a_request()
-        self._verified_url = self.base_url
+        if self.session:
+            self._check_session()
+        self._verified_url, self._verified_at = self.base_url, time.monotonic()
 
-    def _ask_by_a_request(self) -> None:
-        """Where no connection can be asked (`asks_first.install`); once more after a bad answer, as there."""
-        import time
+    def recheck_session(self) -> None:
+        """After a refusal: is the host that gave it still this session's?
 
-        from .asks_first import PAUSE, SECONDS
-        until = time.monotonic() + SECONDS
+        A REFUSAL IS ONLY AN ANSWER FROM THE RIGHT HUB (review R6-7, R7C-4).
+        The port can change hands after the check. The hub of another session
+        refuses a token it never issued; any other program answers for itself –
+        every FastAPI app says 404 `{"detail": "Not Found"}` – and settled as
+        the final word, each operation of an outbox round was lost as «refused»
+        though its own hub never saw it. So EVERY verdict a caller acts on for
+        good is questioned, whatever its status, and not a 401 alone.
+        Raises `WrongSession` – queued, not settled – when the host is not, or
+        does not say; returns when it is, and then the refusal is real. The
+        old proof is dropped first and only a new one replaces it.
+
+        THE WHOLE CHECK AGAIN, `/compatibility` with it: a program that says 404
+        to everything says it to that and to the session's two routes as well."""
+        if not self.session:
+            return
+        self._verified_url = None
+        refused = SessionUnproven("the host refused this request and then did not say which session "
+                                  "it answers for")
         try:
-            return self._ask_once()
-        except SessionNotSaid:
-            if time.monotonic() + PAUSE >= until:
+            self.check_host()
+        except WrongSession as exc:
+            raise (refused if isinstance(exc, SessionUnproven) else exc) from None
+        except HubError:                    # not a Collab hub at all, or no answer
+            raise refused from None
+
+    def _check_session(self) -> None:
+        """Does the host answer for `self.session`? Asked WITHOUT credentials,
+        once per client object (cached with the compatibility check), and with
+        the same three bounds as every read here (bytes, 15 s for the whole
+        answer, 5 s between bytes).
+
+        The cases are `host_session`'s. A mismatch is never inferred from a
+        missing answer, and since R6-6 neither is a match: no answer, or none
+        that names a session, raises `SessionUnproven`.
+        """
+        from . import host_term
+        proof = self._ask_host(host_term.known(self.state_dir))
+        if proof.fault:
+            raise (WrongSession() if proof.fault == "wrong" else
+                   StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))
+        self._term_offered = self.served_by = proof.proved
+
+    def _accepted(self) -> None:
+        """An authenticated answer came back good: the term it proved is remembered now."""
+        if self._term_offered is not None:
+            from . import host_term
+            host_term.remember(self.state_dir, self._term_offered, self.base_url)
+            self._term_offered = None
+
+    def host_session(self, known: Callable[[str], int] | None = None) -> str:
+        """The session this host says it answers for; `""` from one that says
+        it names none, to which no caller sends a token. Raises
+        `SessionUnproven` when it did not answer.
+
+        `/identity` first (hubs since M5.5). Where that is a 404 (an older
+        hub), a 429 (its bound of 60 a minute per address) or no answer,
+        `/health`: unauthenticated on every hub and carrying `session_id`
+        since 1.x – what `cmd_resume` reads for the same question.
+
+        `known(session)` gives the term remembered for the session it named, for
+        a caller about to send that session's credential and no `session` of
+        its own to be checked against: a former host raises `StaleHost`."""
+        proof = self._ask_host()
+        if not proof.named and proof.silent:
+            raise SessionUnproven()
+        if proof.named and known is not None:
+            kept = known(proof.named)
+            proof.session, proof.known = proof.named, kept if getattr(kept, "key", "") else 0
+            if proof.fault:
+                raise StaleHost() if proof.fault == "stale" else SessionUnproven(proof.why)
+        return proof.named
+
+    def _ask_host(self, known: int = 0) -> Any:
+        from ..compatibility import SESSION_ROUTES, HostProof
+        proof = HostProof(self.session, known, self.token or "" if self.session else "")
+        for path, maximum in SESSION_ROUTES:
+            try:
+                status, answer = 200, self._bounded_request(
+                    "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
+                    label="session check", authenticated=False)
+            except WrongSession:                # said as the connection was opened
                 raise
-        time.sleep(PAUSE)
-        self._ask_once()
-
-    def _ask_once(self) -> None:
-        try:
-            said = self._bounded_request('GET', f'{EXT_PREFIX}/health', maximum=256 * 1024, label='health', authenticated=False)
-        except HubError as exc:
-            raise self._unsaid(str(exc)) from exc
-        named = said.get("session_id") if isinstance(said, dict) else None
-        if not isinstance(named, str) or not named:
-            raise self._unsaid("its answer names no session")
-        if named != self.session:
-            raise self._wrong()
-
-    def _unsaid(self, seen: str) -> SessionNotSaid:
-        return SessionNotSaid(f"the hub at {self.base_url} did not say which session it is ({seen}), and nothing was sent to it. If it is only "
-                              "away for a moment, try again; if it stays so, `collab status` and the session's host say more")
-
-    def _wrong(self) -> WrongSession:
-        return WrongSession(f"another session answers at the saved address {self.base_url}, and nothing was sent to it. This session's hub is "
-                            f"on another port now, or has ended: `collab resume {self.session}` finds it, and so does a listener "
-                            "(`collab daemon start`)")
+            except HubError as exc:
+                status, answer = getattr(exc, "status", 0), None
+            if proof.take(status, answer):
+                break
+        return proof
 
     def _failed(self, exc: Exception, said: str) -> HubError:
-        """An httpx failure as what it is here: a connection that did not say it is this session's hub's was not used."""
+        """An httpx failure as what it is here: on a connection that did not say it is this session's hub's nothing was
+        sent, and an operation waits for the next try (`WrongSession`)."""
         from .asks_first import NotSaid, WrongHub
         if isinstance(exc.__cause__, NotSaid):
-            return self._unsaid(str(exc.__cause__))
-        return self._wrong() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
+            return SessionUnproven(f"the hub at {self.base_url} did not say which session it is ({exc.__cause__}), and nothing was sent "
+                                   "to it. If it is only away for a moment, try again")
+        return WrongSession() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
 
-        try:
-            r = self._client.request(
-                method, f"{self.base_url}{path}", headers=self._headers(kw.pop("headers", None)), follow_redirects=False, **kw
-            )
-        except httpx.HTTPError as exc:
-            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        headers, tried, began = kw.pop("headers", None), 0, time.monotonic()
+        while True:
+            try:
+                r = self._client.request(
+                    method, f"{self.base_url}{path}", headers=self._headers(headers), follow_redirects=False, **kw
+                )
+            except httpx.HTTPError as exc:
+                raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+            wait = _ask_again_in(method, r, tried)
+            if not wait or time.monotonic() - began + wait > ASKING:
+                break
+            tried += 1
+            time.sleep(wait)
         if r.status_code == 401:
+            self.recheck_session()
             # The hub says *why* — a stale invite and a revoked token are very
             # different problems, and guessing sends people the wrong way.
             detail = ""
@@ -189,12 +451,14 @@ class HubClient:
             raise HubError(detail or "the hub rejected this token — you may have "
                                      "been removed from the session")
         if r.status_code >= 300:
+            _refuse_without_authority(r.status_code, _loaded(r.content))
             detail = ""
             try:
                 detail = r.json().get("detail") or r.text
             except ValueError:
                 detail = r.text
             raise HubError(f"{method} {path} failed ({r.status_code}): {detail}")
+        self._accepted()
         return r.json()
 
     # --- session --------------------------------------------------------------
@@ -214,6 +478,13 @@ class HubClient:
 
     def snapshot(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/snapshot")
+
+    def bounded_snapshot(self, maximum: int = 4 * 1024 * 1024) -> dict[str, Any]:
+        """The snapshot, read with the three bounds (`maximum` bytes, 15 s for
+        the whole page, 5 s between bytes): for a command a person waits on,
+        where a hub dribbling bytes must not hold it for ever."""
+        return self._bounded_get(f"{EXT_PREFIX}/snapshot", params={}, maximum=maximum,
+                                 label="snapshot")
 
     def participants(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/participants")
@@ -254,19 +525,49 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
                                  maximum=8 * 1024 * 1024, label="replay")
 
+    def intakes(self) -> list[dict[str, Any]]:
+        """Unclaimed requests this participant could claim: ids, revisions,
+        requesters — never their words."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/intakes", params={},
+                                   maximum=64 * 1024, label="intakes")
+        rows = answer.get("intakes") if isinstance(answer, dict) else None
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def ops_feed(self, after: int = 0, *, limit: int = 100) -> dict[str, Any]:
+        """One page of the scoped operation feed (S2.10).
+
+        `{"operations": [{"event", "outcome"}], "cursor", "committed_seq"}`.
+        The hub caps a page at 1 MiB of events; two MiB here leaves room for
+        the outcomes and the JSON around them, and a hub that sends more is
+        refused rather than buffered. A cursor the hub will not take is
+        `InvalidCursor`, so the caller can read from the start instead.
+        """
+        try:
+            page = self._bounded_get(f"{EXT_PREFIX}/ops/feed",
+                                     params={"after": int(after), "limit": int(limit)},
+                                     maximum=2 * 1024 * 1024, label="operation feed")
+        except HubError as exc:
+            if "(400)" in str(exc) and "invalid_cursor" in str(exc):
+                raise InvalidCursor(str(exc)) from exc
+            raise
+        if (not isinstance(page, dict) or not isinstance(page.get("operations"), list)
+                or type(page.get("cursor")) is not int):
+            raise HubError("the hub's operation feed page is malformed")
+        return page
+
     def _bounded_get(self, path: str, *, params: dict[str, Any],
                      maximum: int, label: str) -> Any:
         return self._bounded_request("GET", path, params=params, maximum=maximum, label=label)
 
     def _bounded_request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
                          body: dict[str, Any] | None = None, maximum: int, label: str,
-                         authenticated: bool = True) -> Any:
+                         authenticated: bool = True, deadline: float = 0.0, tried: int = 0) -> Any:
         # Inspect bytes as they arrive. A buffered request has already spent
         # the memory before it can reject a flooding or malformed peer.
         import httpx
-        import time
 
-        deadline = time.monotonic() + 15
+        # One deadline for the read AND for asking it again.
+        deadline, wait = deadline or time.monotonic() + 15, 0
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
@@ -288,13 +589,100 @@ class HubClient:
                 try:
                     parsed = json.loads(data)
                 except (ValueError, UnicodeError, RecursionError) as exc:
-                    raise HubError(f"hub returned an invalid {label} page ({response.status_code})") from exc
-                if response.status_code >= 300:
+                    raise _with_status(HubError(f"hub returned an invalid {label} page "
+                                                f"({response.status_code})"), response) from exc
+                if response.status_code == 401 and authenticated:
+                    self.recheck_session()
+                wait = _ask_again_in(method, response, tried)
+                if time.monotonic() + wait >= deadline:
+                    wait = 0
+                if response.status_code >= 300 and not wait:
+                    _refuse_without_authority(response.status_code, parsed)
                     detail = str(parsed.get('detail', 'request refused'))[:1000] if isinstance(parsed, dict) else 'request refused'
-                    raise HubError(f"{label} failed ({response.status_code}): {detail}")
-                return parsed
+                    raise _with_status(HubError(f"{label} failed ({response.status_code}): {detail}"),
+                                       response)
+                if not wait:
+                    if authenticated:
+                        self._accepted()
+                    return parsed
         except httpx.HTTPError as exc:
             raise self._failed(exc, f"cannot read {label} from the hub") from exc
+        time.sleep(wait)                    # with the connection given back
+        return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
+                                     authenticated=authenticated, deadline=deadline, tried=tried + 1)
+
+    def submit_op(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Record one operation at the hub. Returns `{"operation", "replayed"}`.
+
+        `op` is sent as given — `op_id` included, which the CALLER made once
+        and stored before calling (see `dispatch_journal`), so that a retry
+        after a lost answer is recognised as the same request. Raises
+        `OpRefused` for an answer that refuses, and `HubError` when there was
+        no answer to be had; the two call for different things (see
+        `OpRefused`).
+
+        Read with the same three bounds as every response this client streams:
+        one response capped at `MAX_OP_RESPONSE`, the whole exchange at
+        `OP_DEADLINE` checked between chunks, and httpx's own 5 s per read so
+        a silent hub cannot hold the loop between chunks either.
+        """
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise HubError("hub sent a compressed operation answer")
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"the operation answer took over {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
+                        raise HubError("the operation answer exceeded "
+                                       f"{MAX_OP_RESPONSE // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        _refuse_without_authority(status, _loaded(data) if status == 503 else None)
+        if status >= 500:
+            # NOT A REFUSAL. A 5xx can come after the commit — a fault while
+            # answering, or a proxy in front of a hub that did record — so it
+            # says nothing about whether the operation landed. Treated as a
+            # refusal, the caller would mint a new op_id for a request that may
+            # already exist: two launches. The same op_id, sent again, asks.
+            raise HubError(f"the hub failed while answering an operation ({status})")
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            # An answer nobody can read is no answer: same op_id, again.
+            raise HubError(f"the hub's operation answer is not JSON ({status})") from exc
+        if status == 429:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            wait = detail.get("retry_after") if isinstance(detail, dict) else None
+            if type(wait) is not int or not 0 < wait <= 3600:
+                wait = 60               # a hub that does not say: one window
+            raise OpDeferred(wait, str(detail.get("detail") if isinstance(detail, dict) else "")[:300])
+        if status >= 300:
+            # Every 3xx and 4xx is an answer the hub gave before committing
+            # anything: the token, the body, the checks – once
+            # `recheck_session` has shown it is this session's hub that said it.
+            self.recheck_session()
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            code = "unauthorized" if status == 401 else "refused"
+            raise OpRefused(status, code, str(detail or "")[:500])
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
+            raise HubError("the hub's operation answer has no outcome")
+        self._accepted()
+        return parsed
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
         from ..skill_sharing import validate_publication
@@ -302,9 +690,212 @@ class HubClient:
                                      body=validate_publication(publication), maximum=1024 * 1024,
                                      label='skill publication')
 
-    def participant_skills(self) -> dict[str, Any]:
-        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params={},
+    def participant_skills(self, *, since: int | None = None,
+                           limit: int = 50) -> dict[str, Any]:
+        """Every participant's skill list; or, given `since`, one page of the
+        participants whose list moved after that roster revision (S2.1),
+        with `next` naming the cursor for the page after it."""
+        params = {} if since is None else {"since": int(since), "limit": int(limit)}
+        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params=params,
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
+
+    def _coded(self, method: str, path: str, body: dict[str, Any] | None = None, *,
+               maximum: int = MAX_OP_RESPONSE) -> dict[str, Any]:
+        """A route that refuses with `{"detail": {"code", "detail"}}`, read with
+        `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
+        means no answer was had. Callers give up for good on a refusal, on an
+        answer too large and on one that is not JSON, so each of the three is
+        said only of this session's own hub (`recheck_session`)."""
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                method, f"{self.base_url}{path}", json=body,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > maximum:
+                        self.recheck_session()
+                        raise AnswerTooLarge(f"{path}: answer over {maximum // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        _refuse_without_authority(status, _loaded(data) if status == 503 else None)
+        if status >= 500:
+            raise HubError(f"{path}: the hub failed while answering ({status})")
+        if status >= 300:
+            self.recheck_session()
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            if status < 300:
+                self.recheck_session()
+            raise MalformedAnswer(f"{path}: the answer is not JSON ({status})") from exc
+        if status >= 300:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            raise OpRefused(status, "refused", str(detail or "")[:500])
+        if not isinstance(parsed, dict):
+            self.recheck_session()
+            raise MalformedAnswer(f"{path}: not an object")
+        self._accepted()
+        return parsed
+
+    #: One goal or one request, whole. A fully answered request is 32
+    #: questions of up to 1,000 characters with answers of up to 2,000 – about
+    #: 97 KB in ASCII, more in other scripts – so the 64 KiB that fits an
+    #: operation's answer does not fit it. 256 KiB does, with room.
+    MAX_RECORD = 256 * 1024
+
+    def remote_launch(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What this participant's enrolled key has opened on its machine (`server/remote_launch_grants`):
+        read it, `prepare` a change, `grant` it with the approval's receipt, or `off`."""
+        path = f"{EXT_PREFIX}/remote-launch"
+        if step == "off":
+            return self._coded("DELETE", path)
+        if step:
+            return self._coded("POST", path + ("/prepare" if step == "prepare" else ""), body or {})
+        return self._coded("GET", path)
+
+    def launch_invite(self, op_id: str, name: str, agent_kind: str, slot: str = "") -> str:
+        """The invite for the one agent that launch brings in, to the participant the hub chose to carry
+        it out (POST /launches/{id}/invite). `slot`: which one it fills, where the agent is not called
+        after it. Raises `OpRefused` with the hub's code."""
+        from urllib.parse import quote
+        answer = self._coded("POST", f"{EXT_PREFIX}/launches/{quote(op_id, safe='')}/invite",
+                             {"name": name, "agent_kind": agent_kind, **({"slot": slot} if slot and slot != name else {})})
+        if not isinstance(answer.get("invite"), str) or not answer["invite"]:
+            raise MalformedAnswer("the hub's answer holds no invite")
+        return answer["invite"]
+
+    def goal(self, goal_id: str) -> dict[str, Any]:
+        """One goal, whole (GET /goals/{id}), as far as this participant may
+        read it: objective, checks, revision, holder.
+
+        ONE DEFINITION, on purpose. There were two – one bounded at 256 KiB
+        for the daemon, which types the whole record, and one that kept the
+        hub's refusal code for the commands – added the same day by two
+        changes that merged without a textual conflict. Python kept the later
+        one, so the 256 KiB reader was dead code, the cap was 64 KiB, and a
+        fully answered request could be neither shown nor committed (found in
+        review, with a 97 KB record). This one has both properties: the
+        larger bound, and `OpRefused` with the hub's code (`unknown_goal` for
+        one that does not exist or is not theirs to read – the hub gives both
+        the same answer), which a caller needs to tell «never» from «not now».
+        `HubError` means no usable answer was had.
+        """
+        answer = self._coded("GET", f"{EXT_PREFIX}/goals/{quote(goal_id, safe='')}",
+                             maximum=self.MAX_RECORD)
+        if not isinstance(answer.get("goal"), dict):
+            raise MalformedAnswer("the hub's goal answer is malformed")
+        return answer["goal"]
+
+    def open_goals(self) -> dict[str, Any]:
+        """The goals this participant may read that have not ended (GET /goals):
+        `{"goals": [...], "more": bool}`, at most 200 and 1 MiB of them by the
+        hub's own caps; one goal over that is let through, hence the room."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/goals", maximum=2 * 1024 * 1024)
+        rows = answer.get("goals")
+        if not isinstance(rows, list):
+            raise MalformedAnswer("the hub's list of goals is malformed")
+        return {"goals": [row for row in rows if isinstance(row, dict)], "more": answer.get("more") is True}
+
+    def disputes(self) -> list[dict[str, Any]]:
+        """The open disputes this participant may read (GET /disputes), its own
+        to decide first."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/disputes", maximum=1024 * 1024)
+        rows = answer.get("disputes")
+        if not isinstance(rows, list):
+            raise MalformedAnswer("the hub's list of disputes is malformed")
+        return [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)]
+
+    def budget(self, account: str = "") -> dict[str, Any]:
+        """What this participant and an account used of the reasoning budget this
+        hour, and this participant's open reservations (GET /budget)."""
+        from urllib.parse import quote
+        answer = self._coded("GET", f"{EXT_PREFIX}/budget" + (f"?account={quote(account)}" if account else ""))
+        found = answer.get("budget")
+        if not isinstance(found, dict) or not isinstance(found.get("open"), list):
+            raise MalformedAnswer("the hub's budget is malformed")
+        return found
+
+    def intake(self, intake_id: str) -> dict[str, Any]:
+        """One request, whole (GET /intakes/{id}), to its requester or – once
+        it has claimed – its handler: the words, the questions with their
+        answers, the settled brief once ready. `OpRefused` for anybody else.
+        See `goal` for why there is one definition and what it is bounded at."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/intakes/{quote(intake_id, safe='')}",
+                             maximum=self.MAX_RECORD)
+        if not isinstance(answer.get("intake"), dict):
+            raise HubError("the hub's intake answer is malformed")
+        return answer["intake"]
+
+    def memory_timeline(self, after: int = 0, limit: int = 500) -> dict[str, Any]:
+        """One page of the session timeline this participant may read (M5.1):
+        `{rows, cursor, complete_to_seq, full, committed_seq, names}`. Read
+        with the bounded reader: at most 1 MiB, 15 s, 5 s between bytes."""
+        return self._bounded_get(f"{EXT_PREFIX}/memory/timeline",
+                                 params={"after": int(after), "limit": int(limit)},
+                                 maximum=1024 * 1024, label="timeline")
+
+    def memory_summary(self, scope: str = "session") -> dict[str, Any]:
+        """A summary (`session`, `goal:<id>`) or «since you left» counts
+        (`since:<seq>`) for this participant."""
+        return self._bounded_get(f"{EXT_PREFIX}/memory/summary", params={"scope": scope},
+                                 maximum=1024 * 1024, label="summary")
+
+    def policy(self) -> dict[str, Any]:
+        """The session's current policy: revision, mode, orchestrator, record."""
+        return self._coded("GET", f"{EXT_PREFIX}/policy")
+
+    def policy_prepare(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Open a strong-approval request for a mode.set / policy.set: returns
+        request_id, approval_digest, op_digest, result and changes."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy/prepare", {"op": op})
+
+    def policy_commit(self, op: dict[str, Any], request_id: str, receipt: str) -> dict[str, Any]:
+        """Write the change the human approved, with the approval's receipt."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy",
+                           {"op": op, "approval_request_id": request_id, "receipt": receipt})
+
+    def standby(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Who keeps a copy of this session, and how far behind (H6.2); with a
+        `step` – offer, prepare, enrol or remove – that step (`replica_routes`)."""
+        if step:
+            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {})
+        return self._coded("GET", f"{EXT_PREFIX}/replica")
+
+    def handoff(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Where a handoff of the session stands (H6.3); with a `step` – prepare
+        or start – that step (`server/handoff.py`)."""
+        if step:
+            return self._coded("POST", f"{EXT_PREFIX}/handoff/{step}", body or {})
+        return self._coded("GET", f"{EXT_PREFIX}/handoff")
+
+    def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
+        """Publish this participant's capabilities (plan 4.6). Returns
+        `{"rev", "changed", "roster_rev"}`. Validated here with the same
+        schema the hub applies, so a bad document fails before it is sent."""
+        from ..orchestration_schema import CAPABILITIES
+        CAPABILITIES(doc, "capabilities")
+        return self._bounded_request("PUT", f"{EXT_PREFIX}/capabilities", body=doc,
+                                     maximum=16 * 1024, label="capabilities")
+
+    def capabilities(self, *, since: int = 0, limit: int = 50) -> dict[str, Any]:
+        """One page of everyone's capabilities after roster revision `since`.
+        Read from 0 once; then keep the highest `rev` seen and ask from it."""
+        return self._bounded_get(f"{EXT_PREFIX}/capabilities",
+                                 params={"since": int(since), "limit": int(limit)},
+                                 maximum=1024 * 1024, label="capabilities")
 
     def shared_skills(self, *, after: str = '', limit: int = 100) -> dict[str, Any]:
         return self._bounded_get(f"{EXT_PREFIX}/shared-skills",
@@ -329,16 +920,49 @@ class HubClient:
                                      maximum=64 * 1024, label='skill withdrawal')
 
     def rooms(self) -> list[str]:
-        return self._request("GET", f"{EXT_PREFIX}/rooms")["rooms"]
+        """The rooms this participant may name. Read with a ceiling and held to
+        its shape: `collab send --room` asks this before every send to a room,
+        and through the plain `_request` a hub that answered a page of HTML or
+        `{}` ended the command in a traceback, and a flooding one had 1.6 GB of
+        its answer read into memory in 12 s first (review R10C-11)."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/rooms", params={}, maximum=ROOMS_MAX_BYTES,
+                                   label="room list")
+        found = answer.get("rooms") if isinstance(answer, dict) else None
+        if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+            raise HubError("the hub returned something that is not a room list")
+        return found
 
-    def create_room(self, name: str) -> list[str]:
-        return self._request("POST", f"{EXT_PREFIX}/rooms", json={"name": name})["rooms"]
+    def create_room(self, name: str, *, private: bool = False,
+                    members: list[str] | None = None) -> list[str]:
+        """Create a room. `private` and `members` are sent only when asked for,
+        so an open room is requested from an older hub exactly as it always was."""
+        payload: dict[str, Any] = {"name": name}
+        if private:
+            payload["private"] = True
+            payload["members"] = list(members or [])
+        return self._request("POST", f"{EXT_PREFIX}/rooms", json=payload)["rooms"]
+
+    def room_members(self, room: str, *, add: list[str] | None = None,
+                     remove: list[str] | None = None) -> dict[str, Any]:
+        """Let participants into a private room, or take them out. `{room, members}`."""
+        payload: dict[str, Any] = {"room": room}
+        if add:
+            payload["add"] = list(add)
+        if remove:
+            payload["remove"] = list(remove)
+        return self._request("POST", f"{EXT_PREFIX}/rooms/members", json=payload)
 
     def rename(self, name: str) -> str:
         return self._request("POST", f"{EXT_PREFIX}/rename", json={"name": name})["name"]
 
     def revoke(self, name: str) -> str:
         return self._request("POST", f"{EXT_PREFIX}/revoke", json={"name": name})["removed"]
+
+    def kick(self, name: str, *, with_brought: bool = False) -> dict[str, Any]:
+        """`revoke`, with the whole answer: `removed`, and of the agents that member brought in from its
+        machine (S2.6), `also_removed` and `brought_and_still_here`. A hub from before says only the first."""
+        return self._request("POST", f"{EXT_PREFIX}/revoke",
+                             json={"name": name, **({"with_brought": True} if with_brought else {})})
 
     # --- tasks ----------------------------------------------------------------
 
@@ -349,8 +973,10 @@ class HubClient:
 
     def task_action(self, action: str, *, task_id: str | None = None, title: str = "",
                     detail: str | None = None, room: str | None = None,
-                    project: str | None = None, to: str | None = None) -> dict[str, Any]:
-        """One action on one task (`to`: with handoff, who it is offered to).
+                    project: str | None = None, to: str | None = None,
+                    depends_on: list[str] | None = None) -> dict[str, Any]:
+        """One action on one task (`to`: with handoff, who it is offered to;
+        `depends_on`: with propose, the tasks this one waits for).
 
         `project` is three-valued and the middle value is the useful one:
         `None` leaves the task where it is, a project id moves it into that
@@ -373,7 +999,19 @@ class HubClient:
             payload["project"] = project
         if to:
             payload["to"] = to
+        if depends_on:
+            payload["depends_on"] = list(depends_on)
         return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)["task"]
+
+    def task_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One task action, with the hub's WHOLE answer.
+
+        `task_action` returns the task and drops the rest, which was all there
+        was. A report now also says `awaiting_verification` and how many
+        participants could verify it, and a caller that never sees those would
+        tell an agent its task is done when the hub has only been told so.
+        """
+        return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)
 
     # --- projects --------------------------------------------------------------
     #
@@ -561,7 +1199,10 @@ class HubClient:
                            "with a redirect, which is not followed")
         if r.status_code == 413:
             raise HubError(r.json().get("detail", "file too large"))
+        if r.status_code == 401:
+            self.recheck_session()
         if r.status_code >= 400:
+            _refuse_without_authority(r.status_code, _loaded(r.content))
             raise HubError(f"upload failed ({r.status_code}): {r.text}")
         return r.json()
 
@@ -588,6 +1229,8 @@ class HubClient:
                                    "not followed")
                 if r.status_code == 404:
                     raise HubError("no such file — it may already have been collected")
+                if r.status_code == 401:
+                    self.recheck_session()
                 if r.status_code >= 400:
                     r.read()
                     raise HubError(f"download failed ({r.status_code}): {r.text}")

@@ -60,6 +60,12 @@ def sleeper(profile):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env={**os.environ, "COLLAB_HOME": profile.home})
     try:
+        # STARTED IS NOT YET READABLE: for a moment after the exec the kernel
+        # shows no arguments and no environment of it, on a busy machine for
+        # long enough to be asked in it.
+        shown, deadline = Path(f"/proc/{proc.pid}/environ"), time.monotonic() + 5
+        while shown.exists() and b"COLLAB_HOME=" not in shown.read_bytes() and time.monotonic() < deadline:
+            time.sleep(0.01)
         yield proc
     finally:
         # Only this process, started here. Nothing in these tests goes looking

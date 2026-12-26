@@ -127,7 +127,7 @@ def test_the_limit_can_be_moved_and_turned_off(monkeypatch):
     assert watchdog._seconds() == watchdog.HANG_AFTER
 
 
-def test_a_healthy_bar_does_not_fill_the_disk_with_banners():
+def test_a_healthy_bar_does_not_fill_the_disk_with_banners(monkeypatch):
     """Ten thousand fine renders leave one line, and a hang is still kept.
 
     The banner has to be written before the timer and the timer usually does
@@ -136,6 +136,11 @@ def test_a_healthy_bar_does_not_fill_the_disk_with_banners():
     render five seconds after a hang erase the traceback it just captured.
     """
     import os
+    # THE STATUS LINE'S OWN ARGV, not pytest's. The banner records argv, and
+    # pytest's was this test's: run with 26 test files named on the command
+    # line, two banners came to 2728 bytes and the size check below failed
+    # with nothing wrong. A real render's argv is a few words.
+    monkeypatch.setattr("sys.argv", ["collab", "statusline", "render", "--plain"])
 
     for _ in range(20):
         watchdog._armed = False

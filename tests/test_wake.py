@@ -869,7 +869,9 @@ def test_a_recycled_pane_id_is_a_fault_not_a_retry():
     code, why = wake.deliver_to_tmux(
         "%0", "/tmp/p.txt", expect_pid="900",
         runner=_tmux_answering("codex", pid="4242"))
-    assert code == 1, "a stranger's terminal is not something to retry into"
+    # Not TRY_AGAIN, and not 1 either: nothing was typed, which goal delivery
+    # needs to know to retry it rather than hold it as uncertain.
+    assert code == wake.NOT_SENT, "a stranger's terminal is not something to retry into"
     assert "different terminal" in why
 
 

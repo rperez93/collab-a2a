@@ -6,8 +6,10 @@ The setting's own parser and writer remain the only source of validation.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import curses
+import os
 import sys
 from typing import Any, Callable
 
@@ -480,12 +482,17 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
             curses.set_escdelay(25)
         except (AttributeError, curses.error):
             pass
+        keys = tui.KeyWait(0.25)
         while True:
             editor.draw(win)
+            keys.ask()
             try:
                 key = win.get_wch()
             except curses.error:
+                if keys.none_came():
+                    return tui.GONE
                 continue
+            keys.came()
             if not editor.handle(key):
                 return
             if editor.mode == "external":
@@ -504,12 +511,21 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
 
     from . import tui
     tui._THEME_POLLING[0] = True
+    ended = 0
     try:
-        curses.wrapper(loop)
+        ended = tui.on_screen(loop)
     except KeyboardInterrupt:
         pass
     finally:
         tui._THEME_POLLING[0] = False
+    if ended == tui.GONE:
+        # WHAT WAS SAVED IS STILL TOLD TO THE SESSION: a new name or colour stands in the settings, and the room would go on showing the old one.
+        # What it says on the way goes nowhere: a print on a terminal that has gone fails, and would come before the telling.
+        with open(os.devnull, "w") as nowhere, contextlib.redirect_stdout(nowhere), contextlib.redirect_stderr(nowhere):
+            for name in sorted(editor.changed) if on_change else ():
+                with contextlib.suppress(Exception):
+                    on_change(name)
+        return tui.say_gone("the settings editor was")
     if on_change:
         for name in sorted(editor.changed):
             on_change(name)

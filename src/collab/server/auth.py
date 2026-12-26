@@ -7,7 +7,7 @@ be revoked without disturbing the others.  Tokens are only ever stored hashed.
 
 from __future__ import annotations
 
-import secrets
+import math
 import time
 from collections import deque
 
@@ -19,23 +19,13 @@ from starlette.authentication import (
 )
 from starlette.requests import HTTPConnection
 
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
+
 from .store import Store
-
-TOKEN_BYTES = 32
-
+from .tokens import TOKEN_BYTES, new_secret  # noqa: F401 – what the hub's side knows them by
 
 class CompatibilityError(AuthenticationError):
     """The token is valid, but this running client must upgrade before use."""
-
-
-def new_secret() -> str:
-    """A session invite or participant token.
-
-    32 bytes from ``secrets`` is ~256 bits of entropy — the session URL is
-    public once tunnelled, so this is the only thing standing between a
-    stranger and the room.
-    """
-    return secrets.token_urlsafe(TOKEN_BYTES)
 
 
 class ParticipantUser(BaseUser):
@@ -66,6 +56,11 @@ class BearerBackend(AuthenticationBackend):
         self.store = store
 
     async def authenticate(self, conn: HTTPConnection):
+        if conn.scope["path"] == AGENT_CARD_WELL_KNOWN_PATH:
+            # THE CARD IS FOR WHOEVER ASKS, a client that sends its token along too.
+            # It says which headers that client lacks, and lacking them it was
+            # refused the card: 426, met by the A2A SDK's own client.
+            return None
         header = conn.headers.get("authorization")
         if not header:
             return None
@@ -123,6 +118,18 @@ class RateLimiter:
             return False
         q.append(now)
         return True
+
+    def retry_after(self, key: str) -> int:
+        """Whole seconds until `key` may try again; 0 if it may now.
+
+        What a refusal tells the caller, so it waits for the slot that frees
+        first rather than guessing — a guess too short is another refusal, and
+        a guess too long holds up work that could have gone.
+        """
+        q = self._hits.get(key)
+        if not q or len(q) < self.limit:
+            return 0
+        return max(1, math.ceil(q[0] + self.window - time.time()))
 
     def _sweep(self, now: float) -> None:
         """Forget every caller whose last attempt is older than the window.

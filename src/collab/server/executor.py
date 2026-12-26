@@ -15,11 +15,11 @@ from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.events.event_queue_v2 import EventQueue
 from a2a.types import Message, Role
-from a2a.utils.errors import InvalidParamsError
+from a2a.utils.errors import InvalidParamsError, UnsupportedOperationError
 from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.struct_pb2 import Value
 
-from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
+from ..protocol import (DEFAULT_ROOM, EXT_PREFIX, Envelope, KIND_CHAT, KIND_HELLO,
                         client_kind_refusal, new_id, now_iso, MessageRefused)
 from .hub import Hub
 
@@ -129,6 +129,10 @@ _OPENED: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "collab_a2a_opened", default=None)
 
 
+NO_TASKS = (f"this hub keeps no A2A tasks; the session's shared task board is {EXT_PREFIX}/tasks, "
+            "a part of the collab extension")
+
+
 class OneShotRequestHandler(DefaultRequestHandler):
     """The SDK's handler, with every `SendMessage` closed once it is answered.
 
@@ -155,15 +159,44 @@ class OneShotRequestHandler(DefaultRequestHandler):
         active_task, request_context = await super()._setup_active_task(params, context)
         opened = _OPENED.get()
         if opened is not None:
-            opened.append(active_task)
+            opened.append((active_task, request_context.task_id, context))
         return active_task, request_context
 
+    # THE BOARD IS NOT HERE. The SDK answered these from a store of its own that the
+    # hub never fills: «no such task» for one that is on the board, and an empty list,
+    # which reads as «there are no tasks». No bridge instead: SPEC.md, section 7.
+    async def on_get_task(self, params, context):
+        raise UnsupportedOperationError(message=NO_TASKS)
+
+    async def on_list_tasks(self, params, context):
+        raise UnsupportedOperationError(message=NO_TASKS)
+
+    async def on_cancel_task(self, params, context):
+        raise UnsupportedOperationError(message=NO_TASKS)
+
+    async def on_subscribe_to_task(self, params, context):
+        raise UnsupportedOperationError(message=NO_TASKS)
+        yield                                           # noqa – a generator, as the SDK's is
+
     async def _close(self, opened: list) -> None:
-        for active_task in opened:
+        for active_task, task_id, context in opened:
             try:
                 await active_task.aclose()
             except Exception:                       # noqa: BLE001
                 logger.warning("could not close an answered A2A task", exc_info=True)
+            # AND ITS STORED TASK, answered or REFUSED (review R6). A send the
+            # executor refused — 8,001 characters, a kind a client may not
+            # send — ends as a failed Task that the SDK saves in the task
+            # store with the whole message, and nothing ever removed it:
+            # measured, 100 refused 8,001-character sends kept 10.5 MB and
+            # 20 refused 1 MB sends 81.5 MB, for the hub's whole life, from
+            # any participant. Nothing in Collab reads a task back — every
+            # exchange is one-shot — so each is dropped once answered.
+            if task_id:
+                try:
+                    await self.task_store.delete(task_id, context)
+                except Exception:                   # noqa: BLE001
+                    logger.warning("could not drop an answered A2A task", exc_info=True)
 
     async def on_message_send(self, params, context):
         opened: list = []

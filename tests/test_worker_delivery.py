@@ -2,6 +2,11 @@
 from collab.protocol import Envelope
 from collab.server.store import Store
 
+import pytest
+
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def test_delivery_key_survives_restart_and_is_scoped_to_authenticated_sender(tmp_path):
     path = tmp_path / "hub.db"

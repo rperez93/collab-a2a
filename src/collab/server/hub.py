@@ -12,15 +12,18 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .. import __version__
 from ..privacy import machine_label
 from ..batch import DONE_STATE, WITHDRAWN_STATE, pace, percent, tally
-from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
-                        MessageRefused, RecipientChanged, message_refusal,
-                        KIND_PRESENCE, bounded_meta, public_stats)
+from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
+                        KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
+                        message_refusal,
+                        KIND_PRESENCE, bounded_meta, orchestration_marker,
+                        public_stats, supports_orchestration)
 from .store import Store
+from .policy import pause_state as _pause_state
 from .auth import RateLimiter
 
 QUEUE_MAXSIZE = 1000
@@ -38,6 +41,22 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
                        "TASK_STATE_REJECTED")
 
 
+#: How long a participant whose feed closed is still here. A daemon reconnects
+#: within seconds of a drop, and without a grace a two-second one changed the
+#: tie-breaker. Set against the plan's bound for replacing a reviewer that
+#: stopped, two review intervals (120 s at the default): half a minute leaves
+#: the replacement a whole interval to notice in.
+FEED_GRACE_SECONDS = 30.0
+
+
+class Question(dict):
+    """Something put to one member's listener (`Hub.ask`), in the queue of its feed beside the events. NO EVENT: it has no
+    number, and is in no history."""
+
+    #: The name it goes under on the feed: a listener passes over one that it does not know.
+    event = "ask"
+
+
 class Hub:
     def __init__(self, store: Store, *, session_id: str, host_name: str,
                  title: str = "") -> None:
@@ -46,6 +65,9 @@ class Hub:
         self.title = title
         self._host_name = host_name
         self._subs: dict[str, list[Subscription]] = {}
+        #: When each participant's last feed closed (`presence`): one entry a
+        #: participant, gone while a feed of theirs is open.
+        self._left: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._publish_lock = asyncio.Lock()
         #: participant id -> when they last sent a message or a task change.
@@ -68,9 +90,29 @@ class Hub:
     # --- subscriptions --------------------------------------------------------
 
     async def subscribe(self, participant: str) -> Subscription:
+        """A feed for `participant` — or, if it has been removed, one that is
+        already closed.
+
+        CHECKED UNDER THE SAME LOCK `revoke` pops under (review V1). The
+        route authenticates, then hops to a thread, then subscribes; a kick
+        landing in that hop popped nothing (there was nothing yet), and the
+        subscription made a moment later was never closed — the removed
+        participant went on hearing the room for as long as the connection
+        stayed open. Read here, inside the lock: either the revoke committed
+        first and this refuses, or this registered first and the revoke's pop
+        (taken after its commit, under this lock) closes it.
+        """
         sub = Subscription(participant=participant)
         async with self._lock:
+            person = self.store.participant_by_id(participant)
+            # An id with no row at all never authenticated (the route needs
+            # one); only a REMOVED participant is turned away here.
+            if person is not None and person.revoked:
+                sub.close_reason = "revoked"
+                sub.queue.put_nowait(None)
+                return sub
             self._subs.setdefault(participant, []).append(sub)
+            self._left.pop(participant, None)
         return sub
 
     async def unsubscribe(self, sub: Subscription) -> None:
@@ -78,14 +120,28 @@ class Hub:
             subs = self._subs.get(sub.participant, [])
             if sub in subs:
                 subs.remove(sub)
-            if not subs:
-                self._subs.pop(sub.participant, None)
+            if not subs and self._subs.pop(sub.participant, None) is not None:
+                self._left[sub.participant] = time.time()
 
     def connected(self) -> set[str]:
         return {name for name, subs in self._subs.items() if subs}
 
     def is_connected(self, name: str) -> bool:
         return bool(self._subs.get(name))
+
+    def presence(self, participant: str) -> bool | None:
+        """Is this participant here, as far as its FEED says? True while one is
+        open and for `FEED_GRACE_SECONDS` after the last one closed; False past
+        that; None when this hub has seen none of its feeds close or open, so
+        that something else must say.
+
+        A feed seen to close and not come back is the one sure sign of leaving.
+        Fresh capabilities alone called such a participant present for up to a
+        quarter of an hour, holding its subjects and its disputes all the while."""
+        if self.is_connected(participant):
+            return True
+        left = self._left.get(participant)
+        return None if left is None else time.time() - left <= FEED_GRACE_SECONDS
 
     # --- publishing -----------------------------------------------------------
 
@@ -101,6 +157,13 @@ class Hub:
             raise RecipientChanged("recipient identity changed; review the destination before retrying")
         if env.kind == KIND_CHAT and (reason := message_refusal(env.text or "")):
             raise MessageRefused(reason)
+        # A PRIVATE ROOM TAKES WORDS ONLY FROM ITS MEMBERS (S2.8), whichever
+        # door they came through — REST and A2A both arrive here. The hub's own
+        # notices (no sender id) are the hub's to place: what they are is known by
+        # their KIND. Known by the missing id, words from nobody passed as one.
+        if env.room and (env.sender_id or env.kind in CLIENT_KINDS) and not await asyncio.to_thread(
+                self.store.may_read_room, env.room, env.sender_id or ""):
+            raise RoomRefused(f"you are not in #{env.room}")
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):
             recipient = self.store.participant_by_id(env.to_id) if env.to_id else None
@@ -148,11 +211,69 @@ class Hub:
                 await self._deliver(env)
         return env
 
+    async def publish_operation(self, env: Envelope, **record: Any) -> tuple[dict[str, Any], bool]:
+        """Commit an operation with its event, then deliver it — in that order.
+
+        Under the same `_publish_lock` as every other event, because the
+        operation's event takes a seq like any other: delivered outside it, a
+        later seq could reach a subscriber first and a reconnect resuming from
+        the higher one would skip this. Delivered only when it was created — a
+        retry is answered from the record and announces nothing a second time.
+        See `Store.append_operation` for what `record` carries.
+        """
+        async with self._publish_lock:
+            outcome, created = await asyncio.to_thread(
+                self.store.append_operation, env, **record)
+            if created and env.seq:      # a quiet report has no event to deliver
+                await self._deliver(env)
+        return outcome, created
+
+    async def publish_checked(self, env: Envelope, change: Callable[[Any], Any]) -> Envelope:
+        """An event of the hub's own and the change it reports, in ONE
+        transaction, then delivered. `change(db)` raises to call both off."""
+        async with self._publish_lock:
+            await asyncio.to_thread(self.store._append_keyed, env, check=change)
+            await self._deliver(env)
+        return env
+
+    async def ask(self, participant: str, question: dict[str, Any], *, event: str = "ask") -> bool:
+        """Put a question to the open feeds of one member, and keep nothing of it. False where none is open. A FEED THAT IS
+        FULL IS PASSED OVER and not closed, as it is for an event: nothing is lost by it that has to be sent again."""
+        put, said = False, Question(question)
+        said.event = event
+        async with self._lock:
+            for sub in self._subs.get(participant, []):
+                if not sub.close_reason:
+                    try:
+                        sub.queue.put_nowait(said)
+                        put = True
+                    except asyncio.QueueFull:
+                        continue
+        return put
+
+    def waiting(self, participants: Any) -> bool:
+        """Is there anything in the feeds of these that they have not taken yet?"""
+        return any(not sub.queue.empty() for one in participants for sub in self._subs.get(one, []) if not sub.close_reason)
+
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:
             targets = list(self._subs.items())
+        # THE ONE PREDICATE, live as on replay (review V2): `Store._reader`
+        # decides who may read this event — two-party delivery, operations
+        # only to readers that negotiated them, a private room only to its
+        # members from their arrival — read NOW, so a member removed a moment
+        # ago stops hearing it through a feed that is still open. The live
+        # path used to carry its own copy of each rule, and a rule added to
+        # one copy and not the others is how a leak happens.
+        row = {"seq": env.seq or 0, "kind": env.kind, "room": env.room,
+               "recipient_id": env.to_id or ("unresolved:private" if env.to else None),
+               "sender_id": env.sender_id}
+        # On the event loop, not a thread: for an ordinary line the predicate
+        # is a comparison and a cached lookup (see `Store._reader`); only an
+        # operation event asks the store for each reader's marker.
+        allowed = {pid for pid, _ in targets if self.store._reader(pid)(row)}
         for name, subs in targets:
-            if not self._entitled(env, name):
+            if name not in allowed:
                 continue
             for sub in subs:
                 if sub.close_reason:
@@ -218,6 +339,20 @@ class Hub:
             hello = bounded_meta(hello)
             from ..remote_requests import supports_remote_consent
             hello['remote_consent_version'] = 2 if supports_remote_consent(hello) else 0
+            # The operations marker here only RISES (review G-c). This door
+            # is an A2A hello from a participant already in, on a token it
+            # already holds — the host's announcement, a daemon's reconnect —
+            # and a hello built without `gather()` (no marker at all) used to
+            # write 0 over the marker the same client had sent a moment before,
+            # silently cutting it off from its own operations. A DOWNGRADE is
+            # a different act: an older client re-joins through /join, which
+            # writes the marker it sends, 0 included, so an older build is
+            # still never sent what it cannot read.
+            marker = orchestration_marker(hello)
+            if marker or 'orchestration' not in meta:
+                hello['orchestration'] = marker
+            else:
+                hello.pop('orchestration', None)
             meta.update({k: v for k, v in hello.items() if v not in ("", None)})
 
 
@@ -228,7 +363,7 @@ class Hub:
         another thread in between. Replacing a stale whole row here would undo
         the protection in merge_stats. An unchanged value emits no new event.
         """
-        changed = False
+        changed = skills_moved = False
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
                 return False
@@ -257,6 +392,12 @@ class Hub:
                     else:
                         meta.pop('skills', None)
                     changed = True
+                    skills_moved = True
+        # Outside the meta edit, which must not re-enter the store. A reader
+        # between the two sees the new list under the old revision and reads
+        # it again at the new one: at least once, never missed.
+        if skills_moved:
+            self.store.bump_roster(participant_id)
         return changed
 
     def set_activity(self, participant_id: str, reported: dict[str, Any]) -> dict[str, Any]:
@@ -270,6 +411,14 @@ class Hub:
         """
         from ..activity import sanitise
 
+        # A PRIVATE ROOM'S TASK ID STAYS OUT of an activity (review R5): the
+        # activity is published to #general and drawn on everybody's roster,
+        # as `follow_task` already knows.
+        named = reported.get("task") if isinstance(reported, dict) else None
+        if named:
+            task = self.store.get_task(str(named))
+            if task is not None and task.get("room") in self.store.private_rooms():
+                reported = {k: v for k, v in reported.items() if k != "task"}
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
                 return {}
@@ -288,7 +437,11 @@ class Hub:
         from ..activity import IDLE, WORKING
         task_id, owner = record.get("id", ""), record.get("owner_id") or ""
         if action in ("claim", "accept") and owner:
-            self.set_activity(owner, {"state": WORKING, "what": record.get("title", ""), "task": task_id})
+            # The roster is everyone's; a private room's task title is not.
+            private = record.get("room") in self.store.private_rooms()
+            self.set_activity(owner, {"state": WORKING,
+                                      "what": "private work" if private else record.get("title", ""),
+                                      **({} if private else {"task": task_id})})
         if action in ("complete", "fail", "cancel"):
             self._idle_if_on(owner, task_id)
         elif previous_id and previous_id != owner:  # released, handed off, or taken over
@@ -487,6 +640,13 @@ class Hub:
             "opened_at": batch["opened_at"],
             "closed_at": batch["closed_at"],
             **figures,
+            # «2 done · 1 awaiting verification», not a bar that looks stalled:
+            # in a shared or single session `done` counts VERIFIED work only,
+            # and a report waiting for a second pair of eyes is counted here.
+            # Absent in a legacy session, which never reports.
+            **({"reported": sum(1 for t in tasks if t["id"] in reviews)}
+               if (reviews := self.store.task_reviews()) or self.store.policy().mode != "legacy"
+               else {}),
             "percent": percent(figures["done"], figures["total"]),
             "complete": figures["total"] > 0 and figures["done"] >= figures["total"],
             "counted_at": counted_at,
@@ -518,20 +678,35 @@ class Hub:
         """
         from ..activity import as_seen
         from ..remote_requests import event_visible_to_receiver
+        from .capabilities import skills_state
+        from . import goals
+        from .review import is_present
         connected = self.connected()
-        open_list = self.store.tasks(open_only=True)
+        cap_rows = self.store.capability_rows()
+        now = time.time()
+        sees_ops = self.store._sees_operations(viewer) if viewer else False
+        # A task in a private room is not on an outsider's board at all (S2.8).
+        open_list = [t for t in self.store.tasks(open_only=True)
+                     if self.store.may_read_room(t.get("room"), viewer)]
         open_tasks = {t["id"]: t for t in open_list}
         if self._last_spoke is None:
             self._last_spoke = self.store.last_spoke_all()
         spoke = self._last_spoke
+        from .launch_invites import shown
+        launched = shown(self.store)
         people = []
         for p in self.store.participants():
             people.append({
                 "id": p.id,
                 "name": p.name,
                 "is_host": p.is_host,
+                # WHO BROUGHT IT IN, by the hub's own record and never by what it
+                # says: whoever decides about it is to know (S2.6).
+                **({"launched": launched[p.id]} if p.id in launched else {}),
                 "remote_consent_version": p.meta.get("remote_consent_version", 0),
                 "connected": p.id in connected,
+                "present": is_present(self.presence(p.id),
+                                      (cap_rows.get(p.id) or {}).get("updated_at"), now),
                 "focus": p.meta.get("focus", ""),
                 "repo": p.meta.get("repo", ""),
                 "branch": p.meta.get("branch", ""),
@@ -551,7 +726,16 @@ class Hub:
                 "stats": public_stats(p.meta.get("stats", {})),
                 # The count only; the list itself is fetched on demand from
                 # /participant-skills, so the roster stays small.
-                "skills_count": len(p.meta.get("skills") or []),
+                # NOT counted when the participant says its list is private:
+                # a count of something withheld still says something.
+                "skills_state": (state := skills_state(
+                    cap_rows.get(p.id), p.meta, revoked=False,
+                    connected=p.id in connected, now=now)),
+                "skills_count": (len(p.meta.get("skills") or [])
+                                 if state in ("shared", "stale") else 0),
+                # Where this participant sits in the roster revision: a reader
+                # that sees it move fetches that participant's page (S2.1).
+                "cap_rev": (cap_rows.get(p.id) or {}).get("rev", 0),
                 # What they are doing right now, so nobody has to ask. Flattened
                 # here like the rest: the roster is what every client reads.
                 # Checked against the board and their own traffic on the way
@@ -571,7 +755,9 @@ class Hub:
             "host": self.host_name,
             "you": viewer_person.name if viewer_person else None,
             "you_id": viewer,
-            "rooms": self.store.rooms() or [DEFAULT_ROOM],
+            # THE READER'S OWN, as GET /rooms has them: a private room's name is
+            # its members' too (review R14-9).
+            "rooms": self.store.rooms(viewer or "") or [DEFAULT_ROOM],
             "participants": people,
             "tasks": open_list,
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
@@ -601,10 +787,38 @@ class Hub:
             # transfers — and labelling it «messages» would repeat, one panel
             # lower, the confusion between activity and conversation that
             # `unread_messages` had to be split off from `unread` to fix.
-            "messages": self.store.count_kind(KIND_CHAT),
+            # SAID IN THE OPEN (S2.8): no direct messages and no private
+            # rooms. The session-wide count told every reader how much had
+            # been said where they could not see — a statement about other
+            # people's DMs — and a per-reader count would break the roster
+            # row's promise that every reader sees the same number. Counting
+            # only what is everybody's keeps both: identical, and silent about
+            # what is not theirs.
+            "messages": self.store.count_public(KIND_CHAT),
             "recent": [e.to_dict() for e in self.store.history(viewer=viewer, limit=history)
                        if event_visible_to_receiver(e, remote_consent)],
             "seq": self.store.max_seq(),
+            # The session's roster revision (S2.1): a reader holding a lower
+            # one pages /capabilities from it, and holds everything after.
+            "roster_rev": self.store.roster_rev(),
+            # THE GOAL (S2.3), in the shape the dashboard's goal panel draws —
+            # id, revision, objective, checks — or None when none is set.
+            # Only to a reader that said it reads orchestration (review N1):
+            # an older client is never handed a goal, as it is never handed
+            # an operation event.
+            "goal": goals.current_goal(self.store) if sees_ops else None,
+            # Edits kept aside as conflicts or disputes, shown only to the two
+            # participants each one concerns (4.2 «Expose conflicts to their
+            # audience»).
+            "proposals": goals.proposals_for(self.store, viewer) if sees_ops else [],
+            # The session policy a reader's queued work must be checked against
+            # (S2.9): revision 0 and mode "legacy" for a session from before
+            # modes. The whole record is GET /policy.
+            **(lambda pol: {"policy_revision": pol.revision, "mode": pol.mode,
+                            "orchestrator_id": pol.orchestrator_id})(self.store.policy()),
+            # WHO PAUSED NEW WORK, when and why (S2.11) — None while the
+            # session runs. Shown to everybody: a pause stops everyone.
+            "paused": _pause_state(self.store),
             "server_time": time.time(),
             "slow_subscriber_disconnects": self.slow_subscriber_disconnects,
             # WHICH COLLAB THIS HUB RUNS. The hub is its own process, and an

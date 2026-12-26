@@ -177,14 +177,19 @@ def flush(profile, client):
     # reply (each `return done` below).
     for table, rows, route in (('outcomes', reports, 'report'), ('replies', replies, 'reply')):
         for row in rows:
-            body = ({'state': row['state'], 'key': row['key']} if table == 'outcomes'
+            declined = table == 'outcomes' and row['state'] == 'declined'
+            body = ({'state': row['state'], 'key': row['key'],
+                     **({'source_seq': row['source_seq']} if declined and row['source_seq'] else {})}
+                    if table == 'outcomes'
                     else {'answer': row['answer'], 'key': row['key']})
             try:
                 api._call('POST', f"/remote/offers/{strong._path(row['id'])}/{route}", body)
             except strong.ApprovalRefused as exc:
                 # Only the hub's own final codes drop a row; an older hub's
                 # 404 for a route it lacks keeps it for after an upgrade.
-                if exc.code not in FINAL:
+                # A DECLINE is a courtesy: a hub from before it (400) or an
+                # offer it no longer knows must not hold up the reports behind.
+                if exc.code not in FINAL and not (declined and exc.status in (400, 404, 409, 410)):
                     return done
                 inbox.sent(table, row['id'], row['key'], refused=exc.code)
                 done += 1
@@ -203,7 +208,8 @@ def flush_owed(profile):
         return 0
     from .client.hub_client import HubClient
     from .routes import options
-    with HubClient(profile.url, profile.token, session=profile.session_id, **options(profile)) as client:
+    with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                   state_dir=getattr(profile, "dir", None), **options(profile)) as client:
         return flush(profile, client)
 
 

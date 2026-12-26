@@ -8,23 +8,36 @@ so a dead CLI cannot strand a provider-side conversation the daemon cannot resum
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import tempfile
+
+# Under their old names here: remote delivery and the telemetry source import
+# them from this module, and so do the tests.
+from .bounded_process import (EXIT_CLASSES, MAX_OUTPUT_BYTES, MAX_PROVIDER_WAIT, MAX_RESULT_BYTES,  # noqa: F401
+                              RETRY_AFTER, WorkerRuntimeError, _exchange, _reap, _signal_group, classify_exit)
 
 
 # These are explicit selections, not a promise of account availability. A CLI
 # which rejects one must produce a visible failure, never pick a premium model.
 CODEX_MODEL = "gpt-5.6-luna"
-CLAUDE_MODEL = "claude-haiku-4-5"
+# Was "claude-haiku-4-5" here while `worker.DEFAULT_MODELS` and the setting
+# `worker_claude_model` had moved to 5-5: two tables, and the benchmark that
+# reads this one measured a model no worker runs by default. A test holds
+# the two tables equal now.
+CLAUDE_MODEL = "claude-haiku-5-5"
 AGY_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_MODELS = {"codex": CODEX_MODEL, "claude": CLAUDE_MODEL, "agy": AGY_MODEL}
+# agy's other tool families, by name (from the 60 its 1.6.1 lists). A rule is a hope and no more: agy
+# takes ANY string as one, «nonsense(*)» included, and says nothing. `_agy_agent` is what was seen to hold.
+AGY_NAMED = tuple(f"{tool}(*)" for tool in (
+    "browser_subagent", "open_browser_url", "execute_browser_javascript", "invoke_subagent", "define_subagent",
+    "manage_subagents", "run_workflow", "schedule", "manage_task", "send_message", "search_web", "generate_image",
+    "notebook_execution", "notebook_edit", "delete_knowledge"))
 SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor")
 
 # Four short replies and four decisions fit comfortably here. The pipe ceiling
@@ -37,44 +50,10 @@ SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor")
 # the exchange bounded while fitting mandatory guidance and one queued input;
 # the service defers excess records rather than truncating their instructions.
 MAX_INPUT_BYTES = 192 * 1024
-MAX_OUTPUT_BYTES = 256 * 1024
-MAX_RESULT_BYTES = 64 * 1024
 MAX_ACTIONS = 4
 MAX_TEXT = 2000
 MAX_SUMMARY = 4000
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}\Z")
-
-
-class WorkerRuntimeError(RuntimeError):
-    """A turn failed without consuming inbox messages or sending proposals."""
-
-    def __init__(self, message: str, *, kind: str = "", retry_after: float = 0.0):
-        super().__init__(message)
-        self.kind, self.retry_after = kind, retry_after
-
-
-#: Provider stderr is read for its CLASS only: never stored, never shown.
-EXIT_CLASSES = (
-    ("rate_limit", re.compile(r"rate.?limit|\b429\b|too many requests|usage limit|quota exceeded|overloaded", re.I)),
-    ("auth", re.compile(r"\b(401|403)\b|unauthori[sz]ed|not logged in|please (run )?/?log ?in|authenticat|invalid api key|credential", re.I)),
-    ("model", re.compile(r"model\b[^\n]{0,40}\b(not found|not available|unknown|invalid|does not exist)|unknown model", re.I)),
-    ("network", re.compile(r"ECONN\w*|ETIMEDOUT|ENOTFOUND|getaddrinfo|connection (refused|reset)"
-                           r"|\b(HTTP|status)\s*5\d\d\b|\b5\d\d (internal|bad gateway|service unavailable)", re.I)),
-)
-RETRY_AFTER = re.compile(r"(?:retry|try again)[^\n]{0,20}?\b(\d{1,5})\s*(s|sec|secs|seconds|m|min|mins|minutes|h|hr|hrs|hours)\b", re.I)
-#: A provider's stated wait is peer-influenced text: never trust more than this.
-MAX_PROVIDER_WAIT = 3600.0
-
-
-def classify_exit(stderr_tail: bytes) -> tuple[str, float]:
-    """(class, seconds to wait if the provider said) from the last bytes of stderr."""
-    text = stderr_tail.decode("utf-8", "replace")
-    kind = next((name for name, pattern in EXIT_CLASSES if pattern.search(text)), "other")
-    wait = 0.0
-    if (m := RETRY_AFTER.search(text)) is not None:
-        unit = m.group(2).lower()
-        wait = float(m.group(1)) * (3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1)
-    return kind, min(wait, MAX_PROVIDER_WAIT)
 
 
 MAX_SUBJECT = 120
@@ -308,8 +287,34 @@ def _encode_payload(payload: dict) -> bytes:
     return encoded
 
 
-def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tuple[list[str], Path | None]:
+def _agy_agent(scratch: Path) -> None:
+    """The agent agy runs as, read from the folder it runs in: its one tool hands in the answer.
+
+    The deny rules name kinds of ACT (a file, a command, a URL, an MCP call), and starting a sub-agent is
+    none of them. With this the model said it had no such tool, nor any of the others, and called none
+    (agy 1.6.1, one paid turn, 2026-12-22; docs/conversation-worker.md has what is left).
+
+    `finish` MUST BE IN THE LIST. With an EMPTY one agy asked three times more and gave the answer four
+    times over, with no `structured_output`: `_decode` cannot read that, so no agy worker would have
+    answered again, and every test here passed. Try a change to this in a real turn.
+
+    A `PreToolUse` hook beside it is NOT here: agy loaded one from this folder and never ran it.
+    """
+    agents = scratch / ".agents" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "collab-worker.md").write_text(
+        "---\nname: collab-worker\ndescription: Answers a conversation in JSON. It has no tools.\n"
+        "mainAgent: true\nsubagent: false\ninheritCustomizations: false\ntools: [finish]\n---\n"
+        "You answer with JSON that matches the schema you are given. You have no tools.\n")
+
+
+def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str],
+             schema: dict = OUTPUT_SCHEMA) -> tuple[list[str], Path | None]:
     """Build native adapters without loading the repository's customizations.
+
+    ONE SET OF FLAGS for the worker and for the reasoner (`client/cli_reasoner.py`),
+    which asks for an answer of another `schema`: isolation kept in two places
+    is isolation fixed in one of them.
 
     Controls verified against installed Codex/Claude help and official references:
     https://developers.openai.com/codex/config-reference/
@@ -320,12 +325,12 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
     their absence or rejected flags is a visible runtime failure.
     """
     if agent == "codex":
-        schema = scratch / "response-schema.json"
-        schema.write_text(json.dumps(OUTPUT_SCHEMA))
+        schema_file = scratch / "response-schema.json"
+        schema_file.write_text(json.dumps(schema))
         output = scratch / "response.json"
         args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
                 "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
-                "--output-schema", str(schema), "--output-last-message", str(output),
+                "--output-schema", str(schema_file), "--output-last-message", str(output),
                 "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
                 "-c", "project_doc_max_bytes=0", "-c", "agents.enabled=false"]
         # shell_tool also gates unified exec. Explicitly disable both because
@@ -343,7 +348,7 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
         return ["claude", "--print", "--model", model, "--safe-mode", "--restricted",
                 "--tools", "", "--strict-mcp-config", "--no-session-persistence",
                 "--setting-sources", "", "--permission-mode", "dontAsk",
-                "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(OUTPUT_SCHEMA)], None
+                "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema)], None
     if agent == "agy":
         # Verified against agy 1.5.27 on 2026-12-09: `--settings` overrides user
         # tool settings for this process only (`agentMode: plan` +
@@ -363,8 +368,8 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
                     "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
                     "ANTIGRAVITY_PROJECT_ID"):
             env.pop(key, None)
-        schema = scratch / "response-schema.json"
-        schema.write_text(json.dumps(OUTPUT_SCHEMA))
+        schema_file = scratch / "response-schema.json"
+        schema_file.write_text(json.dumps(schema))
         settings = scratch / "agy-settings.json"
         settings.write_text(json.dumps({
             "agentMode": "plan",
@@ -377,14 +382,15 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
                 "ask": [],
                 "deny": ["read_file(*)", "write_file(*)", "command(*)",
                          "read_url(*)", "execute_url(*)", "download_url(*)",
-                         "mcp(*)"],
+                         "mcp(*)", "unsandboxed(*)", *AGY_NAMED],
             },
         }))
+        _agy_agent(scratch)
         return ["agy", "--model", model, "--mode", "plan",
-                "--settings", str(settings),
+                "--settings", str(settings), "--agent", "collab-worker",
                 "--disable-slash-commands", "--sandbox",
                 "--input-format", "stream-json", "--output-format", "stream-json",
-                "--json-schema", str(schema)], None
+                "--json-schema", str(schema_file)], None
     if agent == "opencode":
         if "/" not in model:
             raise WorkerRuntimeError("OpenCode requires an explicit provider/model")
@@ -425,114 +431,20 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
     raise WorkerRuntimeError(f"Unsupported worker provider: {agent}; configure a custom command")
 
 
-def _signal_group(proc: asyncio.subprocess.Process) -> None:
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-
-
-async def _reap(proc: asyncio.subprocess.Process) -> None:
-    async def discard(stream: asyncio.StreamReader) -> None:
-        # Killing the writer does not empty asyncio's paused read buffer.
-        # wait() alone deadlocks once a flooding child fills that buffer; drain
-        # the finite bytes left in its pipes without retaining them in memory.
-        while await stream.read(8192):
-            pass
-
-    await asyncio.gather(discard(proc.stdout), discard(proc.stderr), proc.wait())
-
-
-async def _exchange(args: list[str], data: bytes, scratch: Path, env: dict[str, str],
-                    timeout: float, result_path: Path | None, on_output=None,
-                    *, track_worker: bool = False) -> bytes:
-    spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-        *args, cwd=scratch, env=env, start_new_session=True,
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, limit=16384,
-    ))
-    try:
-        proc = await asyncio.shield(spawn)
-    except asyncio.CancelledError:
-        # Cancellation may arrive after fork but before asyncio returns the
-        # handle. Retrieve that exact child before cancelling the daemon task.
-        proc = await spawn
-        _signal_group(proc)
-        await _reap(proc)
-        raise
-    except OSError as exc:
-        raise WorkerRuntimeError("Worker executable could not start; check its installation") from exc
-
-    from .resources import register_worker, unregister_worker
-    resource_stamp = register_worker(proc.pid) if track_worker else None
-    consumed = 0
-
-    async def read(stream: asyncio.StreamReader, keep: bool) -> bytes:
-        nonlocal consumed
-        chunks = []
-        tail = b""
-        while True:
-            chunk = await stream.read(8192)
-            if not chunk:
-                return b"".join(chunks) if keep else tail
-            consumed += len(chunk)
-            if consumed > MAX_OUTPUT_BYTES:
-                raise WorkerRuntimeError("Worker exceeded the output byte limit")
-            if keep:
-                chunks.append(chunk)
-            else:
-                tail = (tail + chunk)[-4096:]  # classification only; never stored
-
-    async def write() -> None:
-        try:
-            proc.stdin.write(data)
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
-            proc.stdin.close()
-
-    async def watch() -> None:
-        while proc.returncode is None:
-            if result_path and result_path.exists() and result_path.stat().st_size > MAX_RESULT_BYTES:
-                raise WorkerRuntimeError("Worker exceeded the result byte limit")
-            await asyncio.sleep(0.025)
-        # A CLI can exit while its descendants retain the pipes. Ending only
-        # the direct child would leave the daemon waiting forever for EOF.
-        _signal_group(proc)
-
-    tasks = [asyncio.create_task(read(proc.stdout, True)),
-             asyncio.create_task(read(proc.stderr, False)),
-             asyncio.create_task(write()), asyncio.create_task(watch())]
-    try:
-        values = await asyncio.wait_for(asyncio.gather(*tasks), timeout)
-        await _reap(proc)
-        if on_output is not None:
-            on_output(values[0])
-        if proc.returncode:
-            # Never copy provider stderr into main-thread notices: it can
-            # contain the prompt, credential-bearing URLs, or hostile text.
-            # Only its class is kept.
-            kind, wait = classify_exit(values[1])
-            raise WorkerRuntimeError(
-                f"Worker provider exited with status {proc.returncode} ({kind.replace('_', ' ')})",
-                kind=kind, retry_after=wait)
-        return values[0]
-    except asyncio.TimeoutError as exc:
-        raise WorkerRuntimeError("Worker timed out") from exc
-    finally:
-        _signal_group(proc)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        try:
-            await _reap(proc)
-        finally:
-            if resource_stamp is not None:
-                unregister_worker(resource_stamp)
+def _stdin(agent: str, prompt: str) -> bytes:
+    """The prompt as this provider reads it from its input."""
+    if agent == "agy":
+        return (json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n").encode()
+    return prompt.encode()
 
 
 def _decode(agent: str, output: bytes, result_path: Path | None) -> dict:
+    return validate_result(_answer(agent, output, result_path))
+
+
+def _answer(agent: str, output: bytes, result_path: Path | None) -> object:
+    """What the model answered, out of its provider's envelope and NOT YET CHECKED:
+    the worker holds it to `validate_result`, the reasoner to its own contract."""
     if result_path is not None:
         try:
             with result_path.open("rb") as source:
@@ -613,7 +525,7 @@ def _decode(agent: str, output: bytes, result_path: Path | None) -> dict:
                 value = value["structured_output"]
             elif isinstance(value.get("result"), str):
                 value = _json(value["result"])
-    return validate_result(value)
+    return value
 
 
 async def run_turn(agent: str, model: str, payload: dict, directory: Path, *,
@@ -658,13 +570,10 @@ async def run_turn(agent: str, model: str, payload: dict, directory: Path, *,
             decoder = agent
             prompt = (INSTRUCTIONS + "\nResponse schema:\n" + json.dumps(OUTPUT_SCHEMA)
                       + "\nConversation input:\n" + encoded.decode())
+            data = _stdin(agent, prompt)
             if agent == "agy":
-                data = (json.dumps({"event": "user", "message": {"content": prompt}},
-                                   ensure_ascii=False) + "\n").encode()
                 if len(data) > MAX_INPUT_BYTES * 2 + 32768:
                     raise WorkerRuntimeError("Worker input exceeds the byte limit")
-            else:
-                data = prompt.encode()
         def observe(output):
             if on_usage is not None and decoder != "custom":
                 from .worker_usage import extract

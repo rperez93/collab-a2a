@@ -79,7 +79,8 @@ authenticated participant, so a message cannot be attributed to someone else.
 and over `SendMessage` alike. Every other kind is stamped by the hub on the
 route that performs it: `/join` writes `hello` and `presence`, the task routes
 write `task`, the file routes write `file`, the activity route writes
-`activity`, and `system` is the hub speaking for itself. A client that sends
+`activity`, the operations route writes `op`, and `system` is the hub
+speaking for itself. A client that sends
 any of them gets a `400` (or an `InvalidParams` error over JSON-RPC) naming the
 kind, and nothing lands. The one exception is the host's own `hello`
 announcement over `SendMessage`, which is how `collab host` puts its repo and
@@ -115,12 +116,13 @@ arrives. Names are unique among live participants, so this is never ambiguous.
 | kind | `body` |
 |---|---|
 | `chat` | *(usually empty; the message is in `text`)* — `{learning: true}` marks a fact worth keeping past the session, see below |
-| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields and the integer `remote_consent_version`, and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
+| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields, the integers `remote_consent_version` and `orchestration` (always stored, as 0 when absent) and a `machine_id` of the minted shape `m_` plus 16 hex digits, and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
 | `presence` | `{event, was?}` |
 | `task` | `{action, id, title, state, owner}` — `state` is a real A2A `TaskState` |
 | `file` | `{action: "shared"\|"received", id, name, size, sha256, url}` |
 | `system` | free-form |
 | `activity` | `{state, since, updated_at, what?, files?, task?}` — what the sender is doing right now, replaced rather than merged |
+| `op` | `{op, issuer}` — a recorded operation and the authenticated participant that issued it. Delivered, replayed and listed only to participants whose hello carried `orchestration: 1`; an older client never receives one |
 
 #### `chat` with `{learning: true}`
 
@@ -139,18 +141,32 @@ repository, and a client that ignores it loses nothing but that file.
 
 ## 3. Transport
 
-### 3.1 The A2A surface (unmodified)
+### 3.1 The A2A surface
 
 | Path | Purpose |
 |---|---|
 | `GET /.well-known/agent-card.json` | discovery; **no auth required** |
 | `POST /a2a` | JSON-RPC 2.0 |
-| `/rest/...` | HTTP+JSON binding |
+| `/rest/...` | HTTP+JSON binding of the same calls. **Deprecated**: it answers in 2.5 and is gone in the minor release after it. Not on the card, and no collab client uses it; a hub writes one line in its log for each participant that does, without the message |
 
-JSON-RPC method names in A2A 1.0 are gRPC-style: `SendMessage`,
-`SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`,
-`GetExtendedAgentCard`. **`A2A-Version: 1.0` must be sent**, or the request is
-interpreted as 0.3.
+JSON-RPC method names in A2A 1.0 are gRPC-style. **`A2A-Version: 1.0` must be
+sent**, or the request is interpreted as 0.3.
+
+| Call | Here |
+|---|---|
+| `SendMessage` | one `chat` message into the session; answered with its place in the log |
+| `SendStreamingMessage` | the same, answered as a stream of that one event, which then ends. The card does not offer it (`streaming` is false): the session's feed is `/ext/collab/v1/events` |
+| `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask` | refused as not supported (`UNSUPPORTED_OPERATION`), with the route of the shared board, `/ext/collab/v1/tasks` (section 7) |
+| `GetExtendedAgentCard`, push notifications | refused as not supported. A client that finds this in the card gives the public one without asking |
+
+**A client that is not collab's needs three headers beside its request**:
+`Authorization: Bearer <participant token>`, and `Collab-Protocol-Major: 2` with
+`Collab-Version: 2.0.0` or a later stable 2.x. Without the last two it is
+answered `426` (section 4 says why). The token comes from `/join`, which asks for
+the same two in its body. The card names the headers too, in the `params` of the
+collab extension, which it marks as `required`; it is given to anybody, whatever
+else a request for it carries. A message sent twice is two messages: a `messageId`
+is not looked at.
 
 The 0.3 spellings (`message/send`, `message/stream`, `tasks/get`,
 `tasks/resubscribe`, …) are also accepted, since most clients in the wild still
@@ -159,7 +175,7 @@ speak them.
 ### 3.2 The extension surface
 
 All of these require `Authorization: Bearer <participant token>` except
-`/join`, `/compatibility` and `/health`. So do the A2A bindings
+`/join`, `/compatibility`, `/health` and `/identity`. So do the A2A bindings
 above; only the agent card and the framework's description of the routes are
 public.
 
@@ -171,21 +187,59 @@ public.
 | `POST` | `/ext/collab/v1/messages` | post a `chat` envelope (convenience; `SendMessage` does the same). Any other `kind` is `400` |
 | `POST` | `/ext/collab/v1/messages/by-id` | send a `chat` reply to an explicit active participant ID; unknown ID or unsupported endpoint refuses without name fallback |
 | `POST` | `/ext/collab/v1/files/by-id` | upload to an explicit active participant ID; unsupported hubs refuse without a name-based retry |
+| `POST` | `/ext/collab/v1/remote-messages` | the same as `/messages`, for the offers of `docs/remote-requests.md`: a hub that does not know them answers `404` |
+| `PUT` | `/ext/collab/v1/remote-goal` | **host only**: the goal offered to whoever joins (`docs/remote-requests.md`) |
+| `GET` | `/ext/collab/v1/participant-skills` | the names of the skills each participant's agent has |
+| `GET`, `POST` | `/ext/collab/v1/approval/…` | strong approval: enrolling a key, asking, approving and using an approval. It has a page of its own, `docs/strong-approval-api-v1.md` |
 | `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=` |
 | `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; cursor advances across hidden DMs |
-| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms |
+| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private A private creation answers with `room: {name, private: true, members}` – the only answer that confirms privacy; asking for a private room under the name of an open one is refused `409 room_exists_open` and nothing is announced. A private room's files, like its messages, reach a member from the moment they were added |
+| `POST` | `/ext/collab/v1/rooms/members` | `{room, add: [...], remove: [...]}`: any member adds; a member removes themselves, the room's creator (by participant id) anyone |
 | `GET` | `/ext/collab/v1/participants` | roster; private ETag validation with `If-None-Match` may return 304 |
 | `GET` | `/ext/collab/v1/snapshot` | roster + tasks + recent messages; negotiated gzip for finite JSON |
 | `POST` | `/ext/collab/v1/rename` | change your display name. `409` if it is taken |
 | `POST` | `/ext/collab/v1/stats` | report your machine and usage |
-| `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board |
+| `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board. In a session created by this build (mode `shared`) only a task's current owner may `update`, `fail` or `complete` it — and `complete` is a REPORT that leaves the task working with a `review` until someone other than the reporter sends `verify` (`result`: `verified` or `rejected`, `revision`: the review's `on_revision`); the batch counts verified work as `done` and reports as `reported`. The host frees an offline owner's claim only once that owner has been removed; in `single` mode only the orchestrator may `cancel`, start or close a batch, or assign a project. A session created before it has no mode record and keeps its old rules (`server/permissions.py`) `propose` may carry `depends_on` (up to 32 existing task ids); a task with dependencies is read with `depends_on`, `blocked` and `blocked_by`, blocked until each dependency is completed – in a shared session, verified. Any verb on an existing task in a shared or single session may name the `revision` it was decided against, and a stale one is refused `stale_revision`; the words of a stale `update` that changes the title or the detail alone are kept aside for two participants (`proposal_id` in the answer, `proposals` on the task for those two), and `update` with `proposal` takes them (`docs/orchestration-protocol.md`). A dependency must be readable by everyone who reads the task – in the same private room, or open – and a private room's task is handed off only to a member |
 | `GET`/`POST` | `/ext/collab/v1/batch` | a batch of work, and the hub's count of it |
+| `GET`/`POST` | `/ext/collab/v1/projects` | list projects with their task counts (`?owner=&archived=`); `propose`, `update`, `assign`, `delete`, `archive` or `unarchive` one |
+| `GET` | `/ext/collab/v1/projects/{id}` | one project, its tasks and its comments |
+| `GET`/`POST` | `/ext/collab/v1/comments` | what was said about a task or a project (`subject` is `task` or `project`, with its `id`); a private room's task has none for anybody outside |
+| `POST` | `/ext/collab/v1/activity` | say what you are doing, replacing what you said before |
+| `PUT`/`GET` | `/ext/collab/v1/capabilities` | publish your capabilities (≤4 KiB, `orchestration_schema.CAPABILITIES`); read everyone's, paged by roster revision with `?since=&limit=` and a `next` cursor. The thread binding is shown only to yourself and to peers that read operations |
+| `GET` | `/ext/collab/v1/policy` | the session's current policy revision, mode, orchestrator and record (revision 0 is a session from before modes); `collab mode` shows it |
+| `POST` | `/ext/collab/v1/policy/prepare`, `/ext/collab/v1/policy` | change the mode or policy with a `mode.set` / `policy.set` operation – `collab mode set shared|single` does all of this, and `collab mode agents allow|deny` does it for `agents_from_other_machines`: absent is allowed, `false` denies, and only the host's human may allow again after that. `prepare` checks the change against the current revision and opens a strong-approval request addressed to you carrying that exact operation, the policy it produces (`result`) and each key that changes (`changes`: key, before, after), and returns those two for display; a `policy.set` changes only the keys it names, one level deep. After your human approves it in collab's approval window, `policy` consumes the receipt against that exact result and writes a new revision whose setter is the approving participant. Without an enrolled strong-approval key the change is refused with `no_approval_surface`; a session from before modes is upgraded only by its host |
+| `GET` | `/ext/collab/v1/ops/feed` | `?after=&limit=` (≤ 200; ≤ 1 MiB a page): this reader's operation events after `after`, each with its ledger `outcome`, read from the committed log – the same visibility as replay. `cursor` is the last row read (it moves past rows the reader may not see), `committed_seq` the end of the log at the time; a reader stores `cursor` and resumes from it after any failure |
+| `GET` | `/ext/collab/v1/intakes`, `/ext/collab/v1/intakes/{id}` | requests waiting for a handler – id, revision and requester only, to participants that read operations; and one intake whole (its words, questions, answers and settled brief) to its requester and its handler only. Intakes change through `POST /ext/collab/v1/ops` |
+| `GET` | `/ext/collab/v1/goals` | the goals this reader may read that have not ended, the newest set first, each as `/goals/{id}` serves it; at most 200 and 1 MiB, `more` when cut and `next` to go on from (`{at, id}`, given back as `?after_at=&after_id=`), and `served_at`, the hub's clock |
+| `GET` | `/ext/collab/v1/goals/{id}` | one goal: revision, state, stage, objective, acceptance, target, the request it came from, its current holder and assignment generation, how many late results a former holder left, and the reader's own kept-aside edits on it – to whoever may read the event that set it (a participant that reads operations); 404 `unknown_goal` otherwise. Goals change through `POST /ext/collab/v1/ops` |
+| `GET` | `/ext/collab/v1/memory/timeline`, `/ext/collab/v1/memory/summary` | the session's timeline (`after`, `limit` ≤ 1000; `rows`, `cursor` — the last row READ — `complete_to_seq`, `full`, `committed_seq`), each row shown only to a reader of its source event, checked when read; and a summary of the session or one goal (`scope=session|goal:<id>`), a per-reader cache that begins «record complete to seq N» and is rebuilt the same if deleted |
+| `POST` | `/ext/collab/v1/replica/offer` | a member's machine offers to keep a copy of the session, with two public keys: `public` (X25519), which its copies are sealed for, and `signing` (Ed25519), which it would sign as the session's host with. `400 bad_key` without both |
+| `POST` | `/ext/collab/v1/replica/prepare`, `/ext/collab/v1/replica/enrol` | the host's human makes that member's machine the session's one standby: the first opens a strong-approval request on exactly that machine and its two keys, the second takes its receipt. The session is told in a system event before anything is sent |
+| `POST` | `/ext/collab/v1/replica/route` | the standby publishes the address it would serve the session at: `{url, until, signature}`, signed with the key the host approved, at most a day ahead. The hub asks the address first (`409 route_not_reached`); then every snapshot's `routes` carries `standby_url` and `standby_until`, until it ends or the standby is removed. Reaching it grants nothing (`docs/state-storage.md`) |
+| `POST` | `/ext/collab/v1/replica/remove` | the host or the standby ends it, without a gesture; the session is told |
+| `GET` | `/ext/collab/v1/replica` | whether there is a standby, its state and how many events it is behind, to every member; offers to the host only, the host's key to the standby only |
+| `GET` | `/ext/collab/v1/replica/manifest`, `/blocks`, `/file`, `/held` | the copy itself, sealed for the standby and sent to it alone (`403 not_the_standby`); `429 busy` while two such answers are still under way, and one its peer does not take is cut off; `409 private_rooms_not_replicated` when the policy keeps private rooms on the host (`docs/state-storage.md`) |
+| `POST` | `/ext/collab/v1/handoff/prepare`, `/ext/collab/v1/handoff/start` | the host's human hands the session to its enrolled standby: the first checks that the standby could take it now and opens a strong-approval request that names the members who will need a fresh link; the second takes its receipt, ends unused approvals, tells the session and freezes it, in one transaction |
+| `GET` | `/ext/collab/v1/handoff` | where a handoff stands (`state`, `term`, `participant`), to every member |
+| `GET` | `/ext/collab/v1/handoff/finish` | the standby says, signed with its approved key, which snapshot it holds, how many shared files it lacks that this host has (`missing`, which must be 0), and a `claim` it made up; for a whole copy of the frozen session the answer is the one grant (`link`, `details`), and this host is `relinquished`. Asked again with the same claim, the same grant; with another, `409 granted_to_another`. A GET because a frozen host refuses everything else |
+| `GET` | `/ext/collab/v1/review` | who reviews whom now, and the open issues, at most 200 of each, to a participant that reads operations (`docs/orchestration-protocol.md`, «Findings and follow-ups»); an empty answer for anyone else |
+| `GET` | `/ext/collab/v1/budget` | `?account=`: what that account (by default the reader's own) and the reader have used of the reasoning budget this hour, the limits, and the reader's open reservations (`docs/orchestration-protocol.md`, «The reasoning budget») |
+| `GET` | `/ext/collab/v1/disputes` | the open disputes this reader is a party to, opened, or is the one to decide now, at most 50: id, revision, parties, opener, tie-breaker, and the change kept aside with its goal, or the thread's question and options (`docs/orchestration-protocol.md`, «Decisions»); an empty list for anyone else |
+| `DELETE` | `/ext/collab/v1/proposals/{id}` | withdraw an edit kept aside: a goal's, as a conflict or dispute, or one of a task's words; only its two parties may, and the one who did not send it only while they can read the task's room (anyone else: `404 unknown_proposal`) |
+| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; the kinds this build accepts are listed at the top of that page, and any other is refused. `429` with `retry_after` (`rate_limited`, `ledger_full`) means «send the same op again later»; `409 proposal_cap` means a hundred of your edits, of goals and of tasks' words together, are kept aside – withdraw some with `DELETE /ext/collab/v1/proposals/{id}` (either party of a kept-aside edit may); `410 expired` means its record is past the retry window; `403 orchestration_not_advertised` comes from a client whose hello did not say it reads operations, and `409 revision_cap` from a goal that already has 1,000 revisions |
 | `POST` | `/ext/collab/v1/files` | upload (multipart, ≤10 MB) |
+| `GET` | `/ext/collab/v1/files` | the shared files the caller sent or may receive, and `ended`, how many there were that are gone; `?all=true` lists those too, each with its `state` |
 | `GET` | `/ext/collab/v1/files/{id}/content` | download |
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |
 | `DELETE` | `/ext/collab/v1/files/{id}` | withdraw (sender or host) |
-| `POST` | `/ext/collab/v1/revoke` | remove a participant (**host only**) |
-| `GET` | `/ext/collab/v1/health` | liveness; no auth |
+| `POST` | `/ext/collab/v1/revoke` | remove a participant (**host only**). The answer names in `brought_and_still_here` the agents that were brought in from its machine and stay; `with_brought: true` removes them too (`also_removed`) |
+| `GET`, `DELETE` | `/ext/collab/v1/remote-launch` | what the caller's enrolled key has opened on its own machine: `{participant, machine, mode, approved}`; `DELETE` ends it, without a gesture. It ends too with the caller's key (reported missing or changed, or replaced) and with a change of host |
+| `POST` | `/ext/collab/v1/remote-launch/prepare`, `/ext/collab/v1/remote-launch` | let other machines start agents on the caller's (`{machine, mode}`, `ask` or `allow`), or, in `ask`, one launch (`{machine, op_id, digest}`, whose digest must be that of the recorded request; what it starts is said from that record): the first opens a strong-approval request for exactly that, the second takes it with `approval_request_id` and `receipt`. `collab remote-launch` does both. A machine belongs to the first participant whose key opened it: `409 machine_claimed` for another |
+| `GET` | `/ext/collab/v1/remote-targets?to=ID` | the names a remote request to that participant may be aimed at, `{to, targets}`, from that participant's own listener, which is asked through its feed (an `ask` event, without an id and kept nowhere). Only for a member, and only where the owner of that machine has it open to launches in mode `allow` and the session's policy lets the caller ask for one; every other case is the same `409 targets_not_told`. Six seconds for the listener, six questions a minute for each caller |
+| `POST` | `/ext/collab/v1/remote-targets/{question}` | the listener's answer, `{targets}`: at most eight names, or null for «not told». Taken once, from the participant that was asked, while the question is open |
+| `POST` | `/ext/collab/v1/launches/{op_id}/invite` | an invite for the one agent a recorded launch brings in, to the participant the hub chose to carry it out, if the session's policy lets agents enter from other machines (`docs/orchestration-protocol.md`, «What starts») |
+| `GET` | `/ext/collab/v1/health` | liveness, and `authority`: whether this host still holds the session (`docs/state-storage.md`). Public: `status`, `session_id`, `authority`, `host`, `tunnel_restarts`, `seq`, `uptime_seconds`. With a participant's token also `url`, the public address, and `connected`, the names of who is connected |
+| `GET` | `/ext/collab/v1/identity` | `{session_id, term}` and nothing else, no auth, 60 a minute per address. With `?nonce=` (32 hex digits) also `key`, `signature` and `links`, by which a member believes a new host, and with `&who=` also `first`, the proof of a first contact. Where the hub is published over https, also `at`, a list of that address, and `at_signature`, over the same fields and `at`: by them a returning member sends its `resume_token` to an address it did not have (`docs/state-storage.md`, «How a member knows the host»). Without them it is what the hub's route probe (`server/route_probe.py`) asks of its own public address, with no credentials and no redirects followed, to tell «verified» from «wrong session at address» |
 
 Finite `/participants` and `/snapshot` JSON responses negotiate gzip above
 1 KiB and up to 2 MiB; SSE and file streams remain unbuffered. Both responses
@@ -237,7 +291,19 @@ without a compatible advertisement receives `426`, including tokens restored
 from an older hub database. Invalid credentials still receive `401`.
 Clients preflight the public host advertisement before using a saved bearer;
 daemons repeat the check on reconnection before heartbeat or stream traffic.
-The public preflight sends no bearer and does not follow redirects.
+The public preflight sends no bearer and does not follow redirects. A client
+that knows its session also asks, without credentials, which session the host
+answers for (`GET /ext/collab/v1/identity`, else `/health`'s `session_id`); a
+host answering for another session – a hub that took the port this session's
+hub left – gets no bearer, and an operation stays queued for the listener to
+send once it has the hub's new address. A host that gives no answer – a timeout,
+an error – gets no bearer either, and nor does one that names no session, by a
+404 to both or an answer without the field: every host since 2.0.0 names it. A
+host that names its session and no term is older than terms and is used as term
+1, until the client has been served under a term above 1: from then
+on a host naming a lower term, or none, is a former one and gets nothing. A
+host that names a higher term must prove it, or it gets no bearer either. A
+client asks again before it takes any refusal of an operation as final.
 
 The host checks compatibility before spending an invite or creating/rebinding
 an identity. It returns HTTP `426` on refusal. The guest refuses an older or
@@ -288,7 +354,8 @@ data: {"collab":"v1","kind":"chat","from":"alice","text":"...","seq":412}
 ```
 
 Events: `ready` (on connect), `collab` (an envelope), `keepalive` (every 15 s),
-`closed` (you were removed).
+`ask` (a question for the listener itself, without an id and in no history; one that
+does not know it passes over it), `closed` (you were removed).
 
 **Resuming.** Send `Last-Event-ID: <seq>` (or `?since=`). The hub replays every
 event after that seq before resuming live delivery. Sending `0` backfills the
@@ -315,8 +382,14 @@ sent in a request line and stays out of proxy and server logs.
 
 ## 7. Shared tasks
 
-Task states are the real A2A `TaskState` enum, so `tasks/get` and `tasks/list`
-work unmodified.
+Task states are named as in the A2A `TaskState` enum. The board itself is read
+and changed through `/ext/collab/v1/tasks` only: the A2A calls about tasks
+(`GetTask`, `ListTasks`, `tasks/get`, …) are refused, naming that route.
+
+There is no bridge between the two, on purpose. A task on the board has a room, an
+owner, a revision, somebody who verifies it and a policy it was decided under; an
+A2A task has an id, a state and a history. A bridge would leave out what keeps the
+board safe, or be a second way to change it with checks of its own.
 
 ```
 propose  → TASK_STATE_SUBMITTED    (unclaimed)
@@ -326,6 +399,9 @@ complete → TASK_STATE_COMPLETED
 fail     → TASK_STATE_FAILED
 cancel   → TASK_STATE_CANCELED
 ```
+
+A proposal may name its id, except in a private room (`400`): there the hub names
+the task, because an id that can be guessed tells whoever tries it that it is taken.
 
 Claiming is the mechanism that stops two agents starting the same work: the
 second claim is refused with `409` naming the current owner.
@@ -638,6 +714,7 @@ accurate; silence alone does not mean idle.
 ## Task PR commit evidence
 
 Authenticated `GET /ext/collab/v1/task-pr-capabilities` returns `commit_evidence: 1`.
+`GET /ext/collab/v1/task-prs?id=` lists the pull requests of a task the caller may read, and none for any other.
 `POST /ext/collab/v1/task-prs` accepts optional `reviewed_sha`, `tested_sha`, and
 `head_sha` on add. Each is a full 40/64-digit hexadecimal hash; invalid values
 return 400 before writing. Omitted fields preserve existing values. The host

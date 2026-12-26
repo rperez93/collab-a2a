@@ -79,6 +79,15 @@ LOG_CAP = logcap.GENERATION_CAP
 #: WARNING keeps the failures, which is the half a log is kept for.
 NOISY = ("httpx", "httpcore")
 
+#: Loggers held at WARNING whatever the process's own level, because at DEBUG
+#: they write MESSAGE CONTENT. The A2A SDK's JSON-RPC dispatcher logs every
+#: request body at DEBUG — an accepted message's text, and a refused one's
+#: whole 8,001 characters (measured: one 8,178-character record). No collab
+#: process runs at DEBUG today, so none of it reaches hub.log; pinned here so
+#: that a future debug switch cannot put people's messages into a file that
+#: `collab logs` prints and a person may paste anywhere.
+CONTENT_LOGGERS = ("a2a",)
+
 #: How many log records may wait for the writing thread. A thousand lines of a
 #: few hundred bytes is well under a megabyte, and a daemon that has queued a
 #: thousand lines without the disk taking one has a larger problem than its log.
@@ -267,7 +276,7 @@ def setup_logging(level: int = logging.INFO) -> None:
     # callers own their whole process — they are `__main__` — so saying it
     # outright is the honest version of what the line above was assumed to do.
     logging.getLogger().setLevel(level)
-    for name in NOISY:
+    for name in NOISY + CONTENT_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
     # AND EVERY WARNING INTO THE STRUCTURED RECORD. The plain log holds what was
     # said; the record holds that it was said, which is the half that answers
@@ -424,7 +433,8 @@ def is_running(profile: SessionProfile) -> int | None:
     locked = exclusive.taken(profile.dir)
     if locked is not None:
         return pid if locked else None
-    return pid if _alive(pid) and exclusive.same_process(began, pid) else None
+    # AND THERE STILL: one reaped before its start time is read has none to compare, and passes as the same.
+    return pid if (_alive(pid) and exclusive.same_process(began, pid) and lockfile.process_alive(pid)) else None
 
 
 def _alive(pid: int) -> bool:
@@ -436,7 +446,11 @@ def _alive(pid: int) -> bool:
     # A zombie keeps its /proc entry and still answers `kill(pid, 0)`, so a
     # daemon that had already exited went on counting as a live one until
     # whoever started it got round to reaping it.
-    return not exclusive.is_zombie(pid)
+    if exclusive.is_zombie(pid):
+        return False
+    # ONCE MORE, LAST: reaped between the two questions it has no /proc entry, and «not a zombie» was then taken for
+    # alive. Existence stays first as well: it is the cheap question, and a machine without /proc asks the other of `ps`.
+    return lockfile.process_alive(pid)
 
 
 def watchers_dir(profile: SessionProfile) -> Path:

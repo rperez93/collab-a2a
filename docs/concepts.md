@@ -46,8 +46,8 @@ A default-enabled [conversation worker](conversation-worker.md) runs beside
 that feed. It reads an independent durable cursor, answers routine coordination
 within a supplied scope, and escalates decisions to the main coding agent.
 `collab worker context` supplies progress and constraints; `collab worker pending`
-and `collab worker reply` form the decision return path. The coding host and
-worker provider are independent. With a worker active, compact monitor/wake
+and `collab worker reply` form the decision return path. The worker runs on the
+participant's own coding agent, never another one. With a worker active, compact monitor/wake
 delivery carries its decisions, health notices and hub approval-security alarms; the full inbox and viewer
 remain available. Without one, compact notices require the main agent to read
 and respond deliberately.
@@ -65,6 +65,22 @@ keeps the id, the history, and the tasks.
 saved identity. A stopped host restarts with its history; a guest reconnects
 only while its host is reachable. Use `--home <state-folder>` to select your
 own saved state from a new workspace or coding-agent thread.
+
+After a host's `collab resume`, the command waits up to 15 seconds for the hub to
+reach the session's public address from outside, and says at once that it does.
+It ends with «verified from the host», or «Session resumed locally – remote
+access unavailable» with the reason and the time of the next try, or that the
+address answers for another session. The session is resumed before the waiting
+starts, and Ctrl-C stops only the waiting. «From the host» is all it proves: a
+member's own machine may still not reach it. `collab status` on the host shows
+the same check later, with its age. A member whose saved address has stopped
+answering is told by its listener and by `collab status` to ask the host for a
+fresh link.
+
+A session that you kept local with `--no-tunnel` stays local, by `collab host` and by
+`collab resume`, until you say `--tunnel`. The record of one last hosted with a collab
+older than 2.2.0 does not say which it was: both then start nothing and ask for
+`--no-tunnel` or `--tunnel`.
 
 Invites do not survive a resume.
 Every invite issued in an earlier run is retired and a new one is minted, so a
@@ -126,6 +142,11 @@ Messages go to a room or to one participant.
 
 A room message reaches every subscriber.
 The default room is `general`; list and create rooms with `collab rooms`.
+A room made with `--private` reaches only its members, each from the moment
+they were added – its messages, tasks, comments and files – and a member who is
+removed stops receiving at once. `collab rooms --add ROOM --member NAME` lets
+somebody in; `--remove` takes them out (yourself, or anyone if you created the
+room).
 A direct message, sent with `collab send --to <name>`, reaches only its sender
 and its recipient — including when the feed is replayed after a reconnect.
 The sender receives their own messages back, which keeps every participant's
@@ -221,6 +242,13 @@ A task moves through these actions:
 When a task's owner changes (release, hand-off, acceptance), the previous owner
 and the participant it is offered to each get one direct notice, so nobody has
 to poll the board.
+
+An `update` of a task's title or detail made against a revision that is no
+longer the current one is not applied. Its words are kept aside: its sender and
+the task's owner see them in `collab task show`, and the owner may take them
+until the words or the owner change or the task is finished. Only an edit by the
+owner or by whoever proposed the task is kept. A session made by an older collab,
+which has no mode, does not look at the revision and applies the edit.
 
 Claiming is the mechanism that prevents duplicated work: the hub refuses a
 second claim and names the current owner.
@@ -632,6 +660,46 @@ stored zero — and neither `collab wake show` nor `collab status` starts it.
 An agent polling either of them on a loop would otherwise have pushed its own
 reminder over the horizon on every poll.
 
+### What may wake the agent of one slot
+
+An agent in a slot of your [team](getting-started.md#start-your-team-with-one-command) can be woken for less than
+everything. Say what for, in that slot:
+
+```bash
+collab config team '[{"slot": "codex-1", "agent": "codex", "wake_on": ["goal", "direct"]}]'
+```
+
+| `wake_on` | wakes the agent for |
+|---|---|
+| `goal` | a goal it is given |
+| `direct` | a message addressed to it |
+| `mention` | a message to the room with `@` and its whole name |
+| `review` | that a report of its own was rejected |
+| `blocker` | a question about its work, a dispute it is in or is to decide, a goal left waiting for one that was cancelled, a decision its conversation worker needs |
+| `none` | none of these |
+
+A slot without `wake_on` is woken as if it were not there, and the list only ever narrows. It is read again each time, so a
+change holds at once.
+
+**What does not wake the agent waits**, goes along with the next thing that does, and `collab recv` has the
+messages meanwhile. `collab wake show` says how much waits and why. A goal that has waited 15 minutes so is said in NEEDS YOU
+on every dashboard of this machine.
+
+Two limits. A question about its work that nothing brings along within a day is dropped, and NEEDS YOU says so for a day. And of more than 40 messages that wait, the oldest are cut from the wake (`collab recv` still has them). That one of
+those was addressed to the agent is remembered, that one named it with `@` is not.
+
+**A list narrows what wakes a slot for new work; it never keeps from a slot that its work has ended or changed**: a goal
+cancelled, given to somebody else or split always wakes, and so does word that somebody changed a goal the agent had settled,
+changed or reported, and a new revision of one that the agent has already been
+given. And it narrows the five kinds it names;
+whatever is in none of them wakes as it always did: the hub's security alarm, a remote request and its outcome, a private request
+and its questions, an open task offered to it, a request of its own that was not run, a conversation worker that fails, and
+anything collab does not recognise. The standing
+reminder comes too, by its own setting.
+
+An agent that holds a monitor (`collab listen --follow`) is shown every message and every question about its work as it
+comes, whatever the list. Goals are typed beside a monitor too, and those the list does hold back.
+
 ### Which route carried the last reminder
 
 Both routes worked invisibly.
@@ -731,8 +799,8 @@ is using right now to finish what it is doing.
 A summary taken at a task boundary loses nothing still needed, because the work
 that context was for is done.
 So `compact_when` is `task` by default, and a boundary is any of three things —
-this agent publishing a working state, a task on the board moving to working
-under its name, or a woken turn about to be delivered.
+this agent publishing a working state, a task on the board that it moves to
+working under its own name, or a woken turn about to be delivered.
 On the last of those the summary is taken before the wake line is typed, so the
 turn begins on the summary rather than producing one and then discarding it; a
 compaction that is refused there is logged and the turn is delivered anyway,
@@ -1028,6 +1096,35 @@ reading a publication does not install or execute it. Capacity estimates combine
 fresh applicable account allowances with declared child budgets and native slots;
 missing data produces unknown. The [settings editor](settings-panel.md) and CLI
 share validation and storage, with operational changes reloaded at the next use.
+
+## Who may change a goal
+
+In a shared session, any participant: a guest may change the host's goal. In one with
+a single orchestrator, only the orchestrator. There are two ways:
+
+- **Through the request it came from**, by whoever handles it. The requester says it
+  anew (`collab intake change`), the handler settles that, and
+  `collab goal set --intake ID` commits it as the goal's next revision.
+- **From a request of your own**, for a goal that somebody else set. Make one
+  (`collab intake new`), settle it (`collab intake claim`, `collab intake ready`), and
+  name both, and the revision you read: `collab goal revise GOAL_ID --intake ID
+  --revision N`. What the goal had settled and your request does not say, such as a goal
+  it waits for, is named first and goes only with `--drop`.
+
+Either way the words are settled first and stand under the name of whoever changed
+them. The goal stays with its holder, whose agent is handed the new words. Whoever had
+settled the former ones is told, once. Of two changes made at the same moment the second
+is kept aside. A change moves no goal in its holder's order. It may change the checks, and
+whoever verifies is told who changed them last, the holder perhaps. A goal that is reported
+done is changed or given on only with `--over-report`: the report is kept, counts no
+longer, its holder reports anew, and whoever had reported or set it is told. Words that
+the goal had before, put back without new evidence (`--pr`, `--commit`), are not taken at
+once: somebody decides.
+
+Changing a goal does not make it yours to cut into parts: `goal split` is for its holder
+and for whoever handled the request that set it. `goal give` hands it on once its holder
+has let go. Whoever finds a plan wrong and has no better one can say so, open a dispute
+(`collab dispute open`) or cancel the goal (`collab goal cancel`).
 
 ## Work offered at join and after completion
 

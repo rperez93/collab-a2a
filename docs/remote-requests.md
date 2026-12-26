@@ -18,6 +18,38 @@ Guarded messages use a dedicated endpoint, so older hubs refuse them instead
 of silently ignoring the identity check. A failed send remains visible in the
 worker outbox; it never falls back to ordinary unguarded sending.
 
+### Which target to name
+
+The target is named by the sender, in advance, and is what the receiver has
+bound. Ask the receiver for it, or, where their machine is open to launches from
+yours without a question each time (`collab remote-launch allow`, with their
+enrolled key):
+
+```sh
+collab remote targets --to PARTICIPANT
+```
+
+Their listener answers, not their agent: nothing is typed into a pane, nothing
+is put in the inbox and no model turn is spent. The answer is the name that is
+bound there now, or none where nothing is, and nothing else: no path, no program
+and no word on whether it runs. A name can be the number of a tmux pane, the id
+of a Codex thread, or whatever was bound as the tmux target, such as `work:0.1`,
+which is the name of a tmux session and can be that of a client or a person.
+Bind the pane by its number if it is. **It permits nothing.** The request still names its target,
+and the receiver still reviews and approves it.
+
+Everybody else gets one refusal, in the same words whatever the reason: the
+machine is closed or set to `ask`, the session does not let you ask for launches
+(with one orchestrator, only that one may; a pause of the session does not
+count), nobody there is listening, the listener is of
+an older version, or there is no such participant. The question takes
+ten seconds at most and is not repeated; reading who is in the session comes
+before it and takes fifteen at most. Then ask the person. A request that names
+another target is refused when it is reviewed, and the receiver is told which
+name to give you. A participant asks six times a minute at most. The hub keeps
+neither the question nor the answer, but both pass through it, and so its host
+can see the name.
+
 The recipient must advertise `remote_consent_version: 2`. Version1 advertised terminal receipts and is refused. The sender checks
 before queueing and the hub checks again before persisting or forwarding, so
 an old or unknown receiver cannot receive an offer through this feature. An
@@ -64,11 +96,23 @@ never automatically retried. Only a matching consumption answer containing the
 exact reviewed canonical bytes can make it accepted. The hub never sends the
 receiver's private argv or cwd back to the requester.
 
-**The requester is told nothing about the outcome.** There is no delivery
-status yet: neither the hub nor the receiver reports back whether an offer was
-reviewed, approved, declined, delivered or left uncertain. A sender that needs
-to know must ask in an ordinary message, and the receiver's answer is only its
-own word.
+**The requester is told the outcome**: approved, delivered, failed, uncertain,
+answered or declined. See [The answer comes back
+automatically](#the-answer-comes-back-automatically). It is never told that the
+offer was seen or is being reviewed.
+
+**The receiver's agent is told that a request waits**, when its wake is armed,
+and asked to tell its person. The notice carries the request's id and nothing
+the sender wrote; the person reads the request with `collab remote show`.
+
+**If an accept is interrupted** after the approval but before the hand-over,
+accept the request again. It asks for a new gesture: the first approval is
+void. For ten seconds after an approval a second accept is refused, so that it
+cannot void one still in use.
+
+**A new approval key cools off for ten minutes**, and an offer lives fifteen. A
+key enrolled for an offer that is already several minutes old will not be ready
+in time; the refusal says so, and the sender has to offer it again.
 
 **Remote delivery is on by default; the hub's host can turn it off:**
 `collab config remote_delivery off`, on the machine that hosts the session.
@@ -207,6 +251,8 @@ requester:
 | `failed` | It was approved but never reached the agent, and nothing ran. |
 | `uncertain` | The hand-off may or may not have happened. |
 | `answered` | The receiving agent's answer arrived. |
+| `declined` | The receiver declined it, and nothing ran. It cannot be approved afterwards. |
+| `expired` | Nobody decided before the offer expired. This is computed locally; the hub no longer accepts a review of it. |
 | `reply-timeout` | No answer arrived within the window. This is computed locally and does not mean the task failed. |
 
 Nothing is ever executed again to resolve `failed` or `uncertain`.
@@ -220,7 +266,8 @@ it cannot impersonate the hub's own label.
 
 On the requester's side:
 
-- `collab remote sent` lists the offers sent from here and their states;
+- `collab remote sent` lists the offers sent from here and their states, the
+  host's connection goals among them;
 - `collab remote result <request id>` prints the answer as escaped JSON, and
   marks only that request's outcome events read. An outcome's wake names this
   command and never tells the agent to run `collab recv`, which returns every

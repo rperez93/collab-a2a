@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import curses
 import os
+import socket
 import threading
 import time
 
@@ -21,6 +22,100 @@ from collab.server.store import Store
 # Set at import, so every process a test starts inherits it; the tests of the
 # probe itself choose their ports explicitly.
 os.environ["COLLAB_NGROK_API_PORTS"] = ""
+
+# WHOEVER IMPORTS THIS FILE IS KEPT OUT OF THE OWNER'S CONFIG, FIXTURE OR NO FIXTURE.
+# The guard below (`_never_the_machines_own_config`) is an autouse fixture, and
+# a probe file outside this folder that borrowed the suite's fixtures with
+# `from conftest import *` did not get it: a star import skips every name that
+# begins with «_». Its tests then ran against `~/.config/collab/`, and on
+# 2026-12-22 one wrote `stations/s_test/remote-launch.json` there, on a machine
+# with live sessions. So the floor is laid at import, where no spelling of the
+# import can miss it: a config and a state folder of this process's own, in
+# the environment, inherited by every process it starts. The fixture still
+# gives each test its own on top of this; a value already set is left alone.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+if not os.environ.get("COLLAB_CONFIG"):
+    _FLOOR = _tempfile.mkdtemp(prefix="collab-suite-floor-")
+    _atexit.register(_shutil.rmtree, _FLOOR, ignore_errors=True)
+    os.environ["COLLAB_CONFIG"] = os.path.join(_FLOOR, "collab", "config.json")
+    os.environ.setdefault("COLLAB_AGENT_CONFIG", os.path.join(_FLOOR, "collab", "agent-settings.json"))
+    os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
+    os.environ.setdefault("COLLAB_NO_WORKER", "1")
+
+# NO TEST OPENS A TUNNEL OF THIS MACHINE'S. A hub that nobody tells otherwise publishes itself, and a test that starts a real one
+# with the environment it was given ran the machine's own ngrok, with its owner's account: on 2026-12-25 `ngrok http 42344` was seen
+# under a test of a hub that is stopped (test_a_hub_stopped_on_purpose_stays_stopped.py), for hubs with invites in them. The
+# variable above only keeps a hub off a tunnel that is there already. So a stand-in that opens nothing and exits 1 is FIRST ON PATH
+# for everything here. A test that brings a fake ngrok puts it before this one and gets its own; `COLLAB_NO_TUNNEL=1` for all would
+# have ended what those test, without a word.
+_NGROK_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ngrok_floor")
+#: This machine's own, or None. Looked up before the stand-in is in front of it, and past that of a run that started this one.
+THE_MACHINES_NGROK = _shutil.which("ngrok", path=os.pathsep.join(
+    p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.basename(p) != "ngrok_floor"))
+os.environ["PATH"] = os.pathsep.join([_NGROK_FLOOR, os.environ.get("PATH", os.defpath)])
+
+# A PROCESS THAT DIES OF A SIGNAL SAYS WHERE, in a file that outlives its test: `crash_floor/sitecustomize.py`.
+# The variable's name does not begin with «COLLAB_»: tests, and our own code, leave those out of what they start.
+os.environ.setdefault("PYTHONFAULTHANDLER", "1")
+_CRASHES_ARE_OURS = not os.environ.get("TESTS_LEAVE_CRASHES_IN")   # and not of a run that started this one
+if _CRASHES_ARE_OURS:
+    os.environ["TESTS_LEAVE_CRASHES_IN"] = _tempfile.mkdtemp(prefix="collab-crashes-")
+_CRASHES = os.environ["TESTS_LEAVE_CRASHES_IN"]
+_CRASH_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor")
+os.environ["PYTHONPATH"] = os.pathsep.join([_CRASH_FLOOR, *filter(None, [os.environ.get("PYTHONPATH")])])
+
+# AND ONE THAT IS GIVEN A PYTHONPATH OF ITS OWN, as some seventy places here do: the floor is put before it as it is
+# started. Not at each of those places: the next one would be written without it, and a death there seen by nobody.
+# Only where there is a PYTHONPATH: whoever gives none starts no collab of ours, or starts it bare on purpose.
+_start = _subprocess.Popen.__init__
+
+
+def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
+                        close_fds=True, shell=False, cwd=None, env=None, *rest, **more):
+    if env is not None and env.get("PATH") and THE_MACHINES_NGROK and _shutil.which("ngrok", path=env["PATH"]) == THE_MACHINES_NGROK:
+        env = {**env, "PATH": _NGROK_FLOOR + os.pathsep + env["PATH"]}      # a PATH written out by hand that leads to it all the same
+    if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(os.pathsep):
+        env = {**env, "PYTHONPATH": _CRASH_FLOOR + os.pathsep + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
+               "TESTS_LEAVE_CRASHES_IN": _CRASHES}
+    _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
+
+
+_subprocess.Popen.__init__ = _start_on_the_floor
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
+    died = []
+    for name in sorted(os.listdir(_CRASHES)) if os.path.isdir(_CRASHES) else ():
+        with open(os.path.join(_CRASHES, name), encoding="utf-8", errors="replace") as kept:
+            if "Fatal Python error" in (text := kept.read()):
+                died.append((name, text))
+    for name, text in died:
+        terminalreporter.section(f"A PYTHON DIED OF A SIGNAL: {os.path.join(_CRASHES, name)}")
+        terminalreporter.write(text[:6000] + "\n")
+    if not died and _CRASHES_ARE_OURS:
+        _shutil.rmtree(_CRASHES, ignore_errors=True)
+
+
+# «.invalid» IS NEVER LOOKED UP. A test that wants a hub which is not there names one so, and the name went to the
+# machine's own name server: with that one slow for a minute, a dashboard's poll was still waiting when its test ended,
+# and eighteen tests of two files failed that pass everywhere else (2026-12-22). The ending is kept for names that do
+# not exist (RFC 6761), so the answer is known. In this process only: one that a test starts asks as it always did.
+_look_up = socket.getaddrinfo
+
+
+def _no_such_host(host, *args, **kwargs):
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if name.rstrip(".").lower().endswith(".invalid"):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    return _look_up(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _no_such_host
 
 # One full run per machine at a time; the hooks live in suite_lock.
 from suite_lock import pytest_collection_finish, pytest_unconfigure  # noqa: E402,F401
@@ -96,6 +191,31 @@ def pytest_runtest_teardown(item, nextitem):
 _THREADS_BEFORE = pytest.StashKey[set]()
 
 
+# AND THE TEST FILES' OWN THREADS – stand-in servers, mostly – gone when their
+# FILE ends: a file may keep one for all its tests. The check above looks at
+# collab's threads alone, and a hundred of these, waiting for ever in the
+# `accept()` of a socket that had been closed (`stand_in.hang_up`), failed a
+# test of the station eight thousand tests later. The grace is one for the whole
+# file, and spent only where something is left.
+
+
+def _threads_of_tests():
+    return {t for t in threading.enumerate()
+            if (getattr(getattr(t, "_target", None), "__module__", "") or "").startswith("test_")}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_thread_outlives_its_file(request):
+    before = _threads_of_tests()
+    yield
+    deadline = time.monotonic() + LEFT_THREAD_DEADLINE
+    left = _threads_of_tests() - before
+    for thread in left:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    if left := sorted(f"{t.name} {t._target.__qualname__}" for t in left if t.is_alive()):
+        pytest.fail(f"{request.path.name} left thread(s) of its own running: {', '.join(left)}", pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _never_the_machines_own_config(tmp_path, monkeypatch):
     """Every test gets a global config of its own. None of them gets the user's.
@@ -131,6 +251,9 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     # No automatic conversation worker in test sessions: real providers cost
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    # Nor a tunnel of this machine's (`_NGROK_FLOOR`): said at import for all, and again here for a test after one that wrote PATH anew.
+    if _shutil.which("ngrok") == THE_MACHINES_NGROK is not None:
+        monkeypatch.setenv("PATH", _NGROK_FLOOR + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "collab" / "config.json"))
     # This agent's own settings (R21), isolated per test like the machine file.
     monkeypatch.setenv("COLLAB_AGENT_CONFIG", str(tmp_path / "collab" / "agent-settings.json"))
@@ -276,13 +399,19 @@ def live_server(session):
     import httpx
     import uvicorn
 
-    from collab.server.tunnel import free_port
-
-    port = free_port()
+    # LISTENING BEFORE IT IS HANDED OVER. A port found free and then let go of was
+    # taken by another run on the machine before the server bound it.
+    # TCP BY NAME: asyncio turns Nagle's delay off only on a socket that says so,
+    # and `create_server` leaves it unsaid. Every answer in two writes then took
+    # the 40 ms of a delayed acknowledgement.
+    listening = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    listening.bind(("127.0.0.1", 0))
+    listening.listen(128)
+    port = listening.getsockname()[1]
     config = uvicorn.Config(session["app"], host="127.0.0.1", port=port,
                             log_level="error", access_log=False)
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listening]}, daemon=True)
     thread.start()
 
     base = f"http://127.0.0.1:{port}"
@@ -300,3 +429,61 @@ def live_server(session):
 
     server.should_exit = True
     thread.join(timeout=10)
+    listening.close()
+
+
+# --- R3.8: a worker runs on its participant's own coding agent -------------------
+
+#: The provider executables a worker could start. A test that reaches one by
+#: mistake must never start the real CLI (real tokens, the user's account).
+_WORKER_EXECUTABLES = ("claude", "codex", "agy", "opencode", "cursor-agent", "agent")
+
+
+def _guard_provider_executables(bin_dir):
+    """Stubs that fail loudly, first on PATH, for every worker provider."""
+    import stat
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in _WORKER_EXECUTABLES:
+        path = bin_dir / name
+        if not path.exists():
+            path.write_text("#!/bin/sh\necho 'test guard: a real provider CLI was launched' >&2\nexit 97\n")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _bind_worker_participant(tmp_path, monkeypatch, cli):
+    from collab import worker
+
+    def bind(cli=cli):
+        monkeypatch.setattr(worker, "_detected_cli", lambda env=None: cli)
+
+    bind()
+    guard = tmp_path / "provider-guard-bin"
+    _guard_provider_executables(guard)
+    # `worker_harness.claude_running` writes its stub into the first of these.
+    fake = tmp_path / "fake-claude-bin"
+    monkeypatch.setenv("PATH", os.pathsep.join((str(fake), str(guard), os.environ.get("PATH", ""))))
+    return bind
+
+
+@pytest.fixture
+def claude_code_participant(tmp_path, monkeypatch):
+    """The participant these worker tests speak for runs Claude Code.
+
+    R3.8 binds a worker to its participant's own CLI, and conftest strips every
+    host marker (so onboarding never installs hooks or probes an account), so
+    without this every worker test would be a participant nobody identified —
+    which gets no worker at all. Only `collab.worker`'s detection is answered;
+    nothing else in the process is told it is running under Claude Code.
+
+    Returns `bind(cli)` for a test that needs another participant. The provider
+    executables on PATH are guards that fail loudly, so a test that forgets to
+    patch `run_turn` can never start the real CLI.
+    """
+    return _bind_worker_participant(tmp_path, monkeypatch, "claude-code")
+
+
+@pytest.fixture
+def codex_participant(tmp_path, monkeypatch):
+    """As `claude_code_participant`, for tests whose participant runs Codex."""
+    return _bind_worker_participant(tmp_path, monkeypatch, "codex")

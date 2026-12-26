@@ -94,6 +94,12 @@ already done.
 Re-claiming a task you already own succeeds. It is the same statement made
 twice, not a conflict.
 
+Later than the pin: a change that names an older `revision` is a 409 as well.
+Where it is an edit of the title or the detail and nothing else, its words are
+kept aside for its sender and the task's owner, as a goal's late edit is for its
+two parties, and the owner may take them once, until the words or the owner
+change or the task is finished. Only an edit by the owner or by whoever proposed the task is kept.
+
 # The board and the roster say the same thing
 
 Claiming a task is already the statement *I am doing this*, so it sets the

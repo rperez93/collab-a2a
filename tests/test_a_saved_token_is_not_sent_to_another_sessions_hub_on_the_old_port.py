@@ -140,7 +140,7 @@ def test_a_command_asks_whose_hub_it_is_before_it_sends_the_token(moved, who, wh
     assert moved["heard"](), "asked nobody at the old port: this tries nothing"
     assert not any(authorization for _, authorization in moved["heard"]()), "the token went to the other session"
     assert token not in json.dumps(moved["heard"]())
-    assert said.returncode != 0 and "another session answers" in words and f"collab resume {moved['session']}" in words, words
+    assert said.returncode != 0 and "answers for another session" in words and "`collab resume` with this session's id" in words, words
     # AND WHAT IT SAYS TO DO DOES IT.
     assert (back := person("resume", moved["session"], "--no-daemon")).returncode == 0, back.stdout + back.stderr
     again = person(*what)
@@ -224,7 +224,7 @@ def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):
 def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards(tmp_path, first):
     """One bad answer to the question was taken for «passed on»: the join dropped the saved token, went on as anybody, and
     was refused, since that name belongs to somebody who is offline: itself (review R29-1). One it comes through, as in
-    2.4.3; two, or one that takes all of the five seconds, end the join with everything as it was."""
+    2.4.3: there are two questions, `/identity` and `/health`. Two end the join with everything as it was."""
     import http.client
     import http.server
     import threading
@@ -239,7 +239,7 @@ def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards
 
         def _pass(self):
             body = self.rfile.read(int(self.headers.get("content-length") or 0))
-            if left[0] and self.path.endswith("/health"):
+            if left[0] and ("/identity" in self.path or self.path.endswith("/health")):
                 left[0] -= 1
                 self.close_connection = True
                 if first == "silence":
@@ -272,16 +272,15 @@ def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards
         done = cal(*again)
         assert done.returncode == 0, done.stdout + done.stderr
         member, folder = cal.record("profile.json"), next(cal.home.rglob("sessions/*/profile.json")).parent
-        if first != "silence":
-            left[0] = 1
-            done = cal(*again)
-            assert done.returncode == 0 and left[0] == 0, done.stdout + done.stderr
-            assert cal.record("profile.json")["participant_id"] == member["participant_id"]
-            member = cal.record("profile.json")
-        left[0] = 1 if first == "silence" else 2
+        left[0] = 1
+        done = cal(*again)
+        assert done.returncode == 0 and left[0] == 0, done.stdout + done.stderr
+        assert cal.record("profile.json")["participant_id"] == member["participant_id"]
+        member = cal.record("profile.json")
+        left[0] = 2
         done = cal(*again)
         said = " ".join((done.stdout + done.stderr).split())
-        assert done.returncode != 0 and "did not say which session it is" in said and "belongs to a participant" not in said, said[:900]
+        assert done.returncode != 0 and "did not say which session it answers for" in said and "belongs to a participant" not in said, said[:900]
         assert left[0] == 0 and cal.record("profile.json") == member and sorted(p.name for p in folder.parent.iterdir()) == [folder.name]
         done = cal(*again)
         assert done.returncode == 0 and cal.record("profile.json")["participant_id"] == member["participant_id"], done.stdout + done.stderr

@@ -358,3 +358,37 @@ def test_future_and_missing_report_stamps_keep_quota_age_honest(monkeypatch, obs
     assert row["quota_stale"] is stale
     if observed is None or (observed > 0 and reported is not None and reported > 0):
         assert row["reported"] == "age unknown"
+
+
+def test_the_dashboard_command_lists_private_requests_from_the_local_record_alone(
+        capsys, tmp_path, monkeypatch):
+    """`collab dashboard --json` names the private requests this machine is a
+    party to – ids, roles, states, revisions – from `intakes.json` alone. It
+    asks no hub, and whatever else that file may hold (a hostile or older
+    record carrying text) is not copied out: only the four fields are."""
+    import json, time
+    from types import SimpleNamespace
+    from collab import cli
+    from collab.client.daemon_files import DaemonPaths
+    paths = DaemonPaths(tmp_path)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    paths.snapshot.write_text(json.dumps({"you": "alice", "fetched_at": time.time(),
+                                          "participants": []}))
+    (tmp_path / "intakes.json").write_text(json.dumps({
+        "in_1": {"roles": ["requester"], "state": "refining", "revision": 2,
+                 "text": "the private WORDS", "questions": [{"text": "also private"}]},
+        "in_2": {"roles": ["handler"], "state": "ready\x1b[2J", "revision": 1}}))
+    monkeypatch.setattr(cli, "_require_profile", lambda a: SimpleNamespace(dir=tmp_path))
+    monkeypatch.setattr(cli, "read_status", lambda p: {})
+    monkeypatch.setattr(cli, "daemon_state", lambda status, running=None: "live")
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
+    assert cli.cmd_dashboard(SimpleNamespace(json=True)) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)["requests"] == [
+        {"id": "in_1", "roles": ["requester"], "state": "refining", "revision": 2},
+        {"id": "in_2", "roles": ["handler"], "state": "ready\x1b[2J", "revision": 1}]
+    assert "private" not in out and "WORDS" not in out
+    assert cli.cmd_dashboard(SimpleNamespace(json=False)) == 0
+    text = capsys.readouterr().out
+    assert "request in_1 · requester · refining" in text and "\x1b[2J" not in text
+    assert "private" not in text

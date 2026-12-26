@@ -49,11 +49,22 @@ KIND_ACTIVITY = "activity"
 #: kind carries comments and pull requests, which ARE about a task.
 KIND_PROJECT = "project"
 
+#: A recorded orchestration operation (`collab.orchestration_schema`): a launch
+#: or wake request, or the executing daemon's report on one. A KIND OF ITS OWN,
+#: and never a chat line: an operation is an agreement the hub recorded, not
+#: somebody speaking, and a reader — person or agent — must never take one for
+#: an instruction typed into the room. Stamped only by `POST /ext/collab/v1/ops`
+#: (a client still sends `chat` and nothing else), and delivered only to a
+#: participant whose hello advertised `orchestration` (`supports_orchestration`):
+#: an older client has no idea what one is, and is never sent one.
+KIND_OP = "op"
+
 #: Every kind on the wire. `activity` was defined above and left out of this
 #: set for a release, so the set that said "all of them" was one short — and
 #: `test_all_kinds_is_every_kind_constant` now holds it to the constants.
 ALL_KINDS = frozenset({KIND_CHAT, KIND_TASK, KIND_HELLO, KIND_PRESENCE,
-                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT})
+                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT,
+                       KIND_OP})
 
 #: The kinds a CLIENT may put on the wire itself. One. Every other kind is
 #: stamped by the hub on the route that performs it — join writes `hello` and
@@ -133,6 +144,10 @@ def task_line(body: dict[str, Any]) -> str:
         num = f"#{body['number']}" if body.get("number") else str(
             body.get("url", ""))
         return f"{verb} {num} on {ident}"
+    if action == "proposal":
+        return f"an edit of {ident} is kept aside as {body.get('proposal', '')}"
+    if action == "proposal-ended":
+        return f"the edit of {ident} kept aside as {body.get('proposal', '')} ended, not applied"
     state = short_state(body.get("state", ""))
     owner = f" · {body['owner']}" if body.get("owner") else ""
     of = f" · {body['project']}" if body.get("project") else ""
@@ -153,6 +168,72 @@ def project_line(body: dict[str, Any]) -> str:
         return f"commented on {ident}: {body.get('text', '')}"
     who = f" · {body['owner']}" if body.get("owner") else ""
     return f"{action} {ident} “{body.get('title', '')}”{who}"
+
+
+def op_line(body: dict[str, Any]) -> str:
+    """One line about a recorded operation, for every renderer.
+
+    Deliberately plain, and never the brief as though somebody had said it: an
+    operation is a record of a request, and the line says what was asked for,
+    of whom, and under which id — so a reader can find it again — and nothing
+    an agent might read as an instruction. The brief is the requester's own
+    words and is left out entirely; whoever executes it reads it from the
+    operation, through its own checks.
+    """
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    kind = str(op.get("kind") or "operation")
+    op_id = str(op.get("op_id") or "")
+    short = f" ({op_id[:11]})" if op_id else ""
+    inner = op.get("body") if isinstance(op.get("body"), dict) else {}
+    if kind.endswith(".status"):
+        state = str(inner.get("state") or "?")
+        of = str(inner.get("of") or "")[:11]
+        why = f" · {inner['class']}" if inner.get("class") else ""
+        return f"reported {kind.split('.')[0]} {of} {state}{why}{short}"
+    outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+    if kind.startswith("goal."):
+        goal = str(outcome.get("goal_id") or inner.get("goal_id") or "")
+        rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
+        result = str(outcome.get("result") or "")
+        said = f" · {result}" if result else ""
+        if kind == "goal.split" and isinstance(outcome.get("parts"), list):
+            left = [p for p in outcome["parts"] if isinstance(p, dict) and p.get("did") != "cancelled"]
+            said += f" into {len(left)} parts"
+        elif kind == "goal.cancel" and isinstance(outcome.get("parts"), list):
+            ids = [str(p.get("goal_id") or "") for p in outcome["parts"] if isinstance(p, dict)]
+            said += f", and with it its parts {', '.join(ids[:4])}" + (f" and {len(ids) - 4} more" if len(ids) > 4 else "")
+        if isinstance(chosen := outcome.get("chosen"), dict):
+            # A DAEMON'S CHOICE SAYS SO, and on what: whoever sent this did nothing, their daemon did.
+            said += f" · {_chose(chosen, inner.get('chosen'))}"
+        elif isinstance(outcome.get("overruled"), dict):
+            said += " · over the choice of a daemon"
+        if outcome.get("same_machine") is True:
+            from .parties import LABEL
+            said += f" ({LABEL})"
+        return f"{kind} {goal}{rev}{said}{short}"
+    target = op.get("target") if isinstance(op.get("target"), dict) else {}
+    who = str(target.get("participant") or inner.get("slot")
+              or inner.get("agent_kind") or "")
+    aim = f" → {who}" if who else ""
+    return f"requested {kind}{aim}{short}"
+
+
+def _chose(chosen: dict[str, Any], figures: Any) -> str:
+    """«given by a daemon to "cal", who has 1 open goal and 62% of quota left: "bob" released it». The names are the
+    hub's, the figures what the choice was made on."""
+    from .names import quoted
+    said = figures if isinstance(figures, dict) else {}
+
+    def number(name: str) -> int | None:
+        return said[name] if type(said.get(name)) is int else None
+    has = [f"{n} open goal{'' if n == 1 else 's'}" for n in (number("open_goals"),) if n is not None]
+    if (left := number("quota_left_pct")) is not None:
+        has.append(f"{left}% of quota left")
+    unknown = [u for u in said.get("not_known") or [] if u in ("quota", "context", "account")] \
+        if isinstance(said.get("not_known"), list) else []
+    return (f"given by a daemon to {quoted(chosen.get('to'))}" + (f", with {' and '.join(has)}" if has else "")
+            + (f" ({', '.join(unknown)} not known)" if unknown else "") + f": {quoted(chosen.get('from'))} "
+            + ("was removed" if said.get("why") == "holder_removed" else "released it"))
 
 
 def file_outcome(body: dict[str, Any]) -> str:
@@ -233,7 +314,20 @@ def scrub(text: str) -> str:
     quieter version of the same thing to a column. For a whole message that is
     ALLOWED to span lines, use `scrub_block`.
     """
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+    from .orchestration_schema import shown
+    # AND WHAT THE CONTRACT REFUSES ON THE WAY IN, by the contract's own rule
+    # (`shown`: bidi overrides and isolates, the Unicode line breaks, the
+    # invisible tag copy of ASCII, runs of variation selectors, blank fillers,
+    # stacks of combining marks): a name chosen before that check, or text
+    # from a path that never met it, must not reach a terminal able to make a
+    # line read as something other than it says – or carry, hidden, words a
+    # model reading the same line would see.
+    return shown("".join(ch for ch in text if unicodedata.category(ch) != "Cc"))
+
+
+#: The most of one message `scrub_block` will clean and return. 64 KiB is
+#: about a thousand terminal lines.
+SCRUB_BLOCK_MAX = 64 * 1024
 
 
 def scrub_block(text: str) -> str:
@@ -249,8 +343,16 @@ def scrub_block(text: str) -> str:
     included, because CR is the character that paints a forged line over a real
     one, and it is no part of a line break that ``\\n`` does not already carry.
     """
-    return "".join(ch for ch in text
-                   if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+    from .orchestration_schema import shown
+    # A CEILING BEFORE THE WORK. This is called on error bodies, which are
+    # whatever a dead tunnel or a hostile peer sent: cleaning a megabyte
+    # measured 0.34 s, and a megabyte of black flags 0.83 s, on a path that
+    # exists to print a few lines. Nobody reads past the first screens of an
+    # error; what is cut is said.
+    if len(text) > SCRUB_BLOCK_MAX:
+        text = text[:SCRUB_BLOCK_MAX] + "\n… (cut: the rest was not cleaned or shown)"
+    return shown("".join(ch for ch in text
+                         if ch in "\n\t" or unicodedata.category(ch) != "Cc"))
 
 
 #: Bounds on the free text a participant declares about itself. Every one of
@@ -285,6 +387,12 @@ MAX_DETAIL = 8_000
 
 class MessageRefused(ValueError):
     """A message the hub will not carry, and why — in the sender's terms."""
+
+
+class RoomRefused(MessageRefused):
+    """A post to a private room by somebody who is not in it."""
+
+    status_code = 403
 
 
 class RecipientChanged(MessageRefused):
@@ -333,9 +441,74 @@ FREE_TEXT_KEYS = frozenset({"focus"})
 #: holds remote offers for its human (R7). Left out, the allowlist stripped it
 #: before `supports_remote_consent` read it, so every receiver looked legacy
 #: and no connection goal was ever offered (found replaying #118 onto #178).
+#: `orchestration` is the same kind of thing for operations: the version of
+#: the operation contract this client understands (`ORCHESTRATION_VERSION`).
+#: Without it in the allowlist the marker would be stripped, and every peer
+#: would look like an older client that is never sent an operation.
+#: `machine_id` is the random, non-identifying id `peers.machine_id` mints
+#: («m_» and 16 hex digits) — the same value `/stats` has always carried and the
+#: roster already shows. In the hello so it is known from the first
+#: authenticated moment: a bare `collab` launches agents right after hosting,
+#: before any `/stats` post, and a launch from a participant with no machine is
+#: refused as remote. Only that exact shape is kept (`MACHINE_ID`); `/stats`
+#: remains the refresh.
 HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
                         "kind", "agent", "agent_kind",
-                        "remote_consent_version"})
+                        "remote_consent_version", "orchestration", "machine_id"})
+
+#: The one spelling of a machine id the hub stores from a hello. Anything else
+#: is dropped rather than clipped: a hostname here would be exactly the
+#: identifying fact `peers.machine_id` exists not to send (T_5b4dac18307e).
+MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
+
+#: The operation contract this build speaks, advertised in the join hello. It
+#: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
+#: that this module, which everything imports, does not pull the schema in.
+#: `test_an_operation_repeated_is_one_operation` holds the two equal.
+ORCHESTRATION_VERSION = 1
+
+#: Every operation-contract version this build reads, oldest first (S2.10).
+#: A client's hello offers the HIGHEST version it reads; the two sides then
+#: speak the highest version both have (`negotiate`). Kept as a tuple so a
+#: version 2 is added beside 1, never in place of it: a participant still on 1
+#: goes on being served in 1.
+ORCHESTRATION_VERSIONS: tuple[int, ...] = (ORCHESTRATION_VERSION,)
+
+
+def negotiate(offered: Any) -> int:
+    """The contract version two sides share, or 0 for none.
+
+    `offered` is the highest version the other side reads — an int, or a
+    float from A2A's Struct that is a whole number; never a bool (`True == 1`
+    in Python, and a client that sent `true` has not said which contract it
+    means). The answer is the highest version here that is not above it: a
+    newer client talking to this hub is served in this hub's newest; an older
+    one in what it knows; one that reads nothing, in nothing.
+    """
+    if type(offered) not in (int, float) or offered != int(offered) or offered < 1:
+        return 0
+    shared = [v for v in ORCHESTRATION_VERSIONS if v <= int(offered)]
+    return max(shared) if shared else 0
+
+
+def supports_orchestration(meta: Any) -> bool:
+    """Whether a participant's STORED marker is a negotiated version this
+    build speaks — that is, whether it is sent operation events at all."""
+    value = meta.get("orchestration") if isinstance(meta, dict) else None
+    return type(value) in (int, float) and value in ORCHESTRATION_VERSIONS
+
+
+def orchestration_marker(hello: dict[str, Any]) -> int:
+    """The value a hello's `orchestration` is STORED as: the NEGOTIATED
+    version, or 0.
+
+    Always written, never left out. `merge_hello` and `rebind_participant` skip
+    empty values when merging into meta, so a client that rejoined on an older
+    build — which sends no marker at all — would otherwise keep the 1 its newer
+    self left behind, and be sent operations it cannot read.
+    """
+    return negotiate(hello.get("orchestration") if isinstance(hello, dict) else None)
+
 
 _USERINFO = re.compile(r"://[^/\s@]*@")
 _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
@@ -434,6 +607,8 @@ def bounded_meta(raw: Any) -> dict[str, Any]:
         if len(out) >= MAX_META_KEYS:
             break
         if not isinstance(key, str) or key not in HELLO_KEYS:
+            continue
+        if key == "machine_id" and not (isinstance(value, str) and MACHINE_ID.match(value)):
             continue
         if isinstance(value, bool) or isinstance(value, (int, float)):
             out[key[:MAX_META_VALUE]] = value
@@ -666,33 +841,35 @@ class Envelope:
         return display_text(scrub(self._render_line()), peer=self.kind != KIND_SYSTEM)
 
     def _render_line(self) -> str:
+        from .names import label
+        who_said = label(self.sender)
         if self.kind == KIND_SYSTEM:
             return f"{HUB_LABEL} ! {self.text or self.body}"
         if self.kind == KIND_CHAT:
-            where = f"dm→{self.to}" if self.is_direct() else f"#{self.room}"
-            return f"[{where}] {self.sender}: {self.text}"
+            where = f"dm→{label(self.to)}" if self.is_direct() else f"#{self.room}"
+            return f"[{where}] {who_said}: {self.text}"
         if self.kind == KIND_HELLO:
             b = self.body
             bits = [x for x in (b.get("repo"), b.get("branch")) if x]
             ctx = f" ({', '.join(bits)})" if bits else ""
             focus = f" — {b['focus']}" if b.get("focus") else ""
-            return f"[joined] {self.sender}{ctx}{focus}"
+            return f"[joined] {who_said}{ctx}{focus}"
         if self.kind == KIND_FILE:
             b = self.body
             action = b.get("action", "shared")
             if action == "received":
-                return f"[file] {self.sender} collected {b.get('name')} — {file_outcome(b)}"
+                return f"[file] {who_said} collected {b.get('name')} — {file_outcome(b)}"
             size = _human_size(int(b.get("size") or 0))
-            to = f" → {self.to}" if self.to else ""
-            return (f"[file{to}] {self.sender} shared {b.get('name')} ({size}) — "
+            to = f" → {label(self.to)}" if self.to else ""
+            return (f"[file{to}] {who_said} shared {b.get('name')} ({size}) — "
                     f"fetch it with: collab file get {b.get('id')}")
         if self.kind == KIND_PRESENCE:
-            return f"[presence] {self.sender}: {self.body.get('event', '')}"
+            return f"[presence] {who_said}: {self.body.get('event', '')}"
         if self.kind == KIND_ACTIVITY:
             from .activity import describe
 
             said = describe(self.body) or "idle"
-            return f"[{self.body.get('state', 'activity')}] {self.sender}: {said}"
+            return f"[{self.body.get('state', 'activity')}] {who_said}: {said}"
         if self.kind == KIND_TASK:
             b = self.body
             action = b.get("action", "")
@@ -701,7 +878,7 @@ class Envelope:
             # about it had. What changed is what the line says.
             if action == "comment":
                 said = str(b.get("text") or self.text or "")
-                return f"[task {b.get('id', '?')}] {self.sender} commented: {said}"
+                return f"[task {b.get('id', '?')}] {who_said} commented: {said}"
             if action in ("pr", "pr-remove"):
                 verb = "linked" if action == "pr" else "unlinked"
                 num = f"#{b['number']}" if b.get("number") else str(b.get("url", ""))
@@ -709,23 +886,30 @@ class Envelope:
                 if b.get("evidence"):
                     from collab.pr_review import status
                     suffix = " — " + status(b["evidence"])
-                return f"[task {b.get('id', '?')}] {self.sender} {verb} {num}{suffix}"
+                return f"[task {b.get('id', '?')}] {who_said} {verb} {num}{suffix}"
+            if action in ("proposal", "proposal-ended"):
+                return f"[task {b.get('id', '?')}] from {who_said}: {self.text}"
             state = short_state(b.get("state", ""))
-            owner = f" ({b['owner']})" if b.get("owner") else ""
+            owner = f" ({label(b['owner'])})" if b.get("owner") else ""
             of = f" in {b['project']}" if b.get("project") else ""
+            if action == "verify" and b.get("same_machine") is True:
+                from .parties import LABEL
+                of += f" ({LABEL})"
             return (
-                f"[task {b.get('id', '?')}] {self.sender} {action}: "
+                f"[task {b.get('id', '?')}] {who_said} {action}: "
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
+        if self.kind == KIND_OP:
+            return f"[op] {who_said} {op_line(self.body)}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")
-            who = f" — {b['owner']}" if b.get("owner") else ""
+            who = f" — {label(b['owner'])}" if b.get("owner") else ""
             if action == "comment":
                 said = str(b.get("text") or self.text or "")
-                return (f"[project {b.get('id', '?')}] {self.sender}"
+                return (f"[project {b.get('id', '?')}] {who_said}"
                         f" commented: {said}")
-            return (f"[project {b.get('id', '?')}] {self.sender} {action}: "
+            return (f"[project {b.get('id', '?')}] {who_said} {action}: "
                     f"{b.get('title') or self.text}{who}")
         return f"[{self.kind}] {self.text or self.body}"
 

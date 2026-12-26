@@ -34,6 +34,24 @@ def _saved(tmp_path, url, *, is_host=False, **routes):
     return profile
 
 
+def _given(base, says=MINE, name="ann"):
+    """The token that would go to a host at `base` which says that it serves `says`. (2.4.2 asked the link; since 2.5 the
+    host itself is asked, and what it says can only keep the token here, too.)"""
+    class Client:
+        base_url = base
+
+        def check_host(self):
+            pass
+
+        def host_session(self, known):
+            known(says)
+            return says
+
+        def _ask_host(self):                    # and signs nothing: an older hub, or a stranger's
+            return type("Older", (), {"named": says, "term": None})
+    return onboard._resume_proof(Client(), name)
+
+
 @pytest.fixture
 def stranger():
     """Answers everything as a hub of MINE would before anybody is known to it, and keeps what it is sent."""
@@ -94,9 +112,9 @@ def test_a_member_comes_back_as_itself_by_its_own_link(live_server):
 def test_every_address_on_record_is_one_it_may_go_to(tmp_path, where):
     """The profile's own is the local route by now; the link the person has is the first one."""
     _saved(tmp_path, "https://127.0.0.1:7001", original_user_url="https://hub.example", public_url="https://hub.example")
-    assert onboard._resume_token(where, "", "ann") == onboard._resume_token(where, MINE, "ann") == SECRET
-    assert onboard._resume_token(where, "s_another", "ann") == "", "a link's word can keep it here"
-    assert onboard._resume_token(where, MINE, "bob") == ""
+    assert _given(where) == SECRET
+    assert _given(where, "s_another") == _given(where, "") == "", "a host's word can keep it here"
+    assert _given(where, name="bob") == ""
 
 
 @pytest.mark.parametrize("saved, link, goes", [
@@ -116,7 +134,7 @@ def test_every_address_on_record_is_one_it_may_go_to(tmp_path, where):
     ("https://h.test/a+b", "https://h.test/ab", False), ("https://h.test/a:b", "https://h.test/a:c", False), ("https://h.test", "http://h.test", False), ("https://h.test", "https://h.test.evil.test", False), ("", "", False)])
 def test_an_address_is_compared_whole_as_it_is_connected_to(tmp_path, saved, link, goes):
     _saved(tmp_path, saved or "https://x.test", original_user_url=saved or "https://x.test")
-    assert onboard._resume_token(link, MINE, "ann") == (SECRET if goes else "")
+    assert _given(link) == (SECRET if goes else "")
 
 
 @pytest.mark.parametrize("saved", ["at another address", "nowhere"])
@@ -138,6 +156,6 @@ def test_a_member_whose_name_is_not_given_back_is_told_what_to_do(tmp_path, live
 def test_a_moved_session_is_not_followed_and_a_hosts_token_never_goes(tmp_path):
     """After a move the member joins under another name, or the host removes the old one first."""
     _saved(tmp_path, "https://old.example")
-    assert onboard._resume_token("https://new.example", MINE, "ann") == ""
+    assert _given("https://new.example") == ""
     _saved(tmp_path, "https://old.example", is_host=True)
-    assert onboard._resume_token("https://old.example", MINE, "ann") == ""
+    assert _given("https://old.example") == ""

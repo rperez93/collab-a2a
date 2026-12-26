@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -18,9 +19,10 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from httpx_sse import aconnect_sse
@@ -32,7 +34,7 @@ from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_f
                       share_stats_enabled, stats_source)
 from ..compatibility import request_headers, check_host
 from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY,
-                        KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
+                        KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         now_iso, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
 from . import asks_first, exclusive
@@ -54,6 +56,12 @@ logger = logging.getLogger(__name__)
 
 BACKOFF_START = 0.5
 BACKOFF_CAP = 30.0
+#: The cap while the route check fails within `QUICK` seconds, for the first `QUICK_FOR` of an absence: a check that
+#: cost nothing needs no long rest, and half a minute of it was what a person waited for a hub that was well again.
+#: NOT FOR EVER: a hub that is off for the night would be asked every few seconds, through a tunnel that counts.
+QUICK_CAP = 4.0
+QUICK = 1.0
+QUICK_FOR = 300.0
 #: The hub sends a keepalive every 15s; if we see nothing for well over that,
 #: the connection is dead rather than quiet.
 READ_TIMEOUT = 45.0
@@ -282,6 +290,10 @@ def _names_itself_our_daemon(pid: int, profile: SessionProfile) -> bool:
     return bool(home) and Path(home) == Path(profile.home)
 
 
+class NotTheListener(RuntimeError):
+    """What the pid file names is shown to be another process: nothing was signalled."""
+
+
 def stop(profile: SessionProfile) -> bool:
     # Deliberately `is_running` and not `provably_ours`: this is a person
     # naming a session and asking for its listener to stop, and refusing that
@@ -290,7 +302,28 @@ def stop(profile: SessionProfile) -> bool:
     pid = is_running(profile)
     if pid is None:
         return False
+    if _is_somebody_else(profile):
+        raise NotTheListener(
+            f"nothing was stopped: a listener of this session runs, and {DaemonPaths(profile.dir).pid} names process {pid}, which is "
+            f"not it. `ps -eo pid,args | grep '{DAEMON_MODULE} {profile.session_id}'` shows the listener; end that one, and try again")
     return _terminate(pid)
+
+
+def _is_somebody_else(profile: SessionProfile) -> bool:
+    """Does the file itself say that its pid is not the listener's? NOT PROVED IS NOT THIS: a bare number with no lock to
+    ask is a listener from before the lock, and a person who asks for it to be stopped is obeyed. But where the lock is
+    held, whoever holds it writes when it began; so a bare number there, another start time or another boot is a process
+    that `collab daemon stop` ended for nothing (review of 2.4.4)."""
+    try:
+        said = exclusive.parse_stamp(DaemonPaths(profile.dir).pid.read_text())
+    except OSError:
+        return False
+    if exclusive.from_another_boot(said.boot):
+        return True
+    since = exclusive.started_at(said.pid)
+    if said.started and since:
+        return said.started != since
+    return bool(since) and exclusive.taken(profile.dir) is True and not _names_itself_our_daemon(said.pid, profile)
 
 
 def _terminate(pid: int) -> bool:
@@ -338,7 +371,1362 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
     return stopped
 
 
+#: How often the heartbeat retries handing over requests left behind the
+#: cursor. Fifteen seconds: a launch the CLI is waiting on has its station by
+#: then, and an idle pass is one SQLite query.
+OP_FORWARD_EVERY = 15.0
+
+#: How often the launches asked for from other machines are looked at: a person
+#: who approved one waits for it to start. Only while one is queued.
+REMOTE_LAUNCH_EVERY = 5.0
+
+#: sqlite's faults that say something about the values written, and would say
+#: it again: not a reason to try the same goal event later.
+_THE_EVENTS_OWN = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError,
+                   sqlite3.NotSupportedError)
+
+
+async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
+    """`asyncio.to_thread`, for work a stop must not wait for: a daemon thread,
+    cut off with the process. Only for what may be cut off anywhere."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(answer: Any, fault: BaseException | None) -> None:
+        if not done.done():
+            done.set_exception(fault) if fault is not None else done.set_result(answer)
+
+    def run() -> None:
+        answer, fault = None, None
+        try:
+            answer = work()
+        except Exception as exc:                              # noqa: BLE001
+            fault = exc
+        with contextlib.suppress(RuntimeError):               # the loop has closed
+            loop.call_soon_threadsafe(settle, answer, fault)
+
+    # Named by the work, so that one left running can be told from another.
+    named = getattr(getattr(work, "func", work), "__name__", "work")
+    threading.Thread(target=run, daemon=True, name=f"collab-own-{named}").start()
+    return await done
+
+
+class NoRoute(RuntimeError):
+    """No address of the session answered the route check as its hub does. `heard`: what did answer (`routes.HEARD`)."""
+
+    def __init__(self, said: str, heard: str = "") -> None:
+        super().__init__(said)
+        self.heard = heard
+
+
+class RouteMoved(RuntimeError):
+    """The feed was left by us: the hub that answered it has another certificate or another address now."""
+
+
+class _NotNow(Exception):
+    """A goal event the store could not take now."""
+
+#: How often the heartbeat looks for an operation in the outbox (S2.10) whose
+#: next attempt is due. One indexed SQLite read when the file exists — 0.3–0.7
+#: ms measured — and nothing at all when it does not; the outbox's own back-off
+#: (1 s doubling to 60 s) decides when an op is actually sent again.
+OUTBOX_EVERY = 3.0
+
+#: How often the heartbeat looks again at this participant's open intakes, as
+#: a net under the feed (an event lost to a reconnect is found by the pass
+#: that every `ready` runs; this catches anything between). One bounded GET per
+#: open intake, and nothing at all when there are none.
+INTAKE_EVERY = 60.0
+
+#: How often the heartbeat offers to re-send capabilities; `publish` itself
+#: sends only a changed document, or an unchanged one once a minute.
+CAPABILITIES_EVERY = 15.0
+
+#: How often `pending_for_you` is recomputed for status.json. The heartbeat
+#: writes every three seconds; the strip it feeds is read by a person.
+PENDING_EVERY = 15.0
+
+
 class Daemon:
+    #: The catch-up pass handing this participant's requests to the station,
+    #: and whether another was asked for while it ran. Class-level defaults,
+    #: so the many tests that build a Daemon with `__new__` and set only what
+    #: they use do not trip over them in the feed loop or the heartbeat.
+    _op_forwards: Any = None
+    _op_forward_again: bool = False
+    _op_forward_at: float = 0.0
+    #: When the last worker notice was delivered (W1): a poll after it is the
+    #: notified turn reading, not somebody attending the feed.
+    _notice_delivered_at: float = 0.0
+    #: S2.12: intake lines due for this agent, the pass that finds them, and
+    #: when one last ran. Class defaults for the `__new__` tests.
+    _intake_due: tuple | list = ()             # never a shared mutable default (review C12)
+    _intake_checking: Any = None
+    _intake_at: float = 0.0
+    #: What the last wake proved: arrived, not_now, not_sent or uncertain.
+    _wake_outcome: str = ""
+    #: The outbox sender (S2.10): its task, and when it last looked.
+    _outbox_sending: Any = None
+    _outbox_at: float = 0.0
+
+    def _check_intakes(self) -> None:
+        """Work out, from the hub's record, what of this participant's intakes
+        the agent has not been shown yet (`intake_notices`). Single flight,
+        off the loop; its result waits in `_intake_due` for the wake path."""
+        task = self._intake_checking if isinstance(self._intake_checking, asyncio.Task) else None
+        if task is not None and not task.done():
+            return
+        self._intake_at = time.monotonic()
+
+        def run() -> list:
+            from ..routes import options
+            from .hub_client import HubClient
+            from .intake_notices import pass_once
+            names = {str(p.get("id")): str(p.get("name") or "")
+                     for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
+                return pass_once(self.profile, hub, names)
+
+        async def go() -> None:
+            try:
+                self._intake_due = await asyncio.to_thread(run)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("checking requests failed (%s)", type(exc).__name__)
+
+        self._intake_checking = asyncio.create_task(go())
+
+    async def _maybe_intake_notice(self) -> bool:
+        """Put the first due intake line in front of the agent. True if begun.
+
+        One a turn, through the wake like a worker decision, and only once it
+        ARRIVED is it marked shown — a failed delivery leaves it due.
+        """
+        if not self._intake_due:
+            return False
+        self._intake_due = list(self._intake_due)  # this instance's own list
+        # A MONITOR IS ARMED: `collab listen` shows these lines itself, one a
+        # pass, so the wake path leaves them to it and none is shown twice.
+        if watchers(self.profile):
+            return False
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            self._wake_note = "a request needs this agent; no wake configured"
+            return False
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        # SHOWN ALREADY? (review C2) The list is a pass's snapshot: a pass that
+        # ran while a delivery was in flight put that line back before it was
+        # marked, and a `collab listen` monitor may have printed and marked it
+        # since. The record of what was shown decides, read now.
+        from .intake import known as known_intakes
+        refining, at = await self._the_refining(), 0
+        # FROM OUR OWN SIDE ONLY, to an agent that was started by itself: a request of somebody who has been removed since is
+        # still due here, and was the first thing typed to it. It stays due, for an agent that a person brings.
+        from . import wake_on
+        side = await asyncio.to_thread(wake_on.side, self.profile.dir, self.profile.session_id) if Daemon._a_stations(self) else None
+        while at < len(self._intake_due):
+            intake_id, key, line = self._intake_due[at]
+            shown = set((known_intakes(self.profile).get(intake_id) or {}).get("notified") or [])
+            if key in shown:
+                self._intake_due.pop(at)
+            elif side is not None and (known_intakes(self.profile).get(intake_id) or {}).get("requester_id") not in side:
+                at += 1
+            elif refining is not None and refining.holds(intake_id):
+                at += 1                     # the first pass has it (`refine`); the lines behind it wait for nothing
+            else:
+                break
+        if at == len(self._intake_due):
+            return False
+        intake_id, key, line = self._intake_due.pop(at)
+
+        async def deliver() -> None:
+            from .intake_notices import mark
+            before = self.waker.last_delivery
+            await self._wake(None, line)
+            if self.waker.last_delivery > before:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(mark, self.profile, intake_id, key)
+            else:
+                self._intake_due.insert(0, (intake_id, key, line))
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    #: R3.4: may a reviewer's question be waiting for this agent, and the pass that
+    #: looks for one.
+    _questions_wait: bool = False
+    _question_noting: Any = None
+
+    def _note_question(self, env: Envelope) -> None:
+        """A reviewer's question to this participant arrived: keep it, off the loop."""
+        from .followup_notices import for_us
+        if for_us(self.profile, env):
+            self._look_for_questions()
+
+    def _look_for_questions(self) -> None:
+        self._question_noting = asyncio.create_task(self._question_pass())
+
+    async def _question_pass(self) -> None:
+        """At start, for each one that comes, and once a minute as a net: one whose
+        goal was not known here yet is judged again then."""
+        from .followup_notices import note
+        try:
+            if await asyncio.to_thread(note, self.profile, self.inbox):
+                self._questions_wait = True
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.warning("keeping a reviewer's question failed (%s)", type(exc).__name__)
+
+    async def _maybe_question_notice(self) -> bool:
+        """Put the oldest question that still stands before the agent. True if begun.
+
+        MARKED AS SHOWN BEFORE IT IS TYPED (`followup_notices`), unlike a
+        request's line: that is somebody waiting for an answer, this a reminder,
+        and one typed twice is the nagging the ladder exists to prevent. Given
+        back only where the wake proved that nothing was typed."""
+        if not self._questions_wait or watchers(self.profile):
+            return False                    # with a monitor, `collab listen` shows it
+        if not self.waker.config().enabled:
+            return False
+        now = time.time()
+        if ((self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause)
+                or now - self.waker.last_attempt < 15):
+            return False
+        from . import wake_on
+        from .followup_notices import give_back, next_line
+        rule = await self._wake_rule()
+        found = await asyncio.to_thread(next_line, self.profile, self.inbox, None if rule is None else (
+            lambda row, since: rule.holds(wake_on.line(row)) and not self.waker.came_through(since)))
+        if found is None:
+            self._questions_wait = False    # until the next pass finds one
+            return False
+        key, line = found
+
+        async def deliver() -> None:
+            self._wake_outcome = ""
+            await self._wake(None, line)
+            if self._wake_outcome in ("not_now", "not_sent", "not_free"):
+                await asyncio.to_thread(give_back, self.profile, key)
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    async def _wake_rule(self) -> Any:
+        """What this agent's slot says may wake it (`wake_on`), None for nothing said. TO BE ASKED BEFORE a line is claimed,
+        marked as shown or moved: after that, holding it back would lose it."""
+        from . import wake_on
+        return await asyncio.to_thread(wake_on.rule, self.profile.dir, getattr(self.profile, "session_id", ""))
+
+    async def _maybe_request_notice(self) -> bool:
+        """Say one request the daemon settled as not run – or as unknown –
+        to the agent that asked, through the wake. True if begun.
+
+        F5: only `collab listen` said these (C5), so an agent woken by tmux
+        or codex, with no monitor, never heard that its launch was refused or
+        expired: the command had said «queued», and nothing said more. Now
+        the wake says it too, as its own kind of notice («Collab request: »).
+        With a monitor armed, listen says it and the wake leaves it, so no
+        notice is said twice; it is marked told only once it ARRIVED.
+        """
+        if watchers(self.profile):
+            return False
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            return False
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        from .operations import Outbox, describe_untold
+        box = Outbox(self.profile.dir)
+        if not box.path.exists():
+            return False
+        untold = await asyncio.to_thread(box.untold)
+        if not wake.reaches_an_open_session(cfg.command):
+            # A HOST'S COUNT STARTS NO AGENT (`former_host`). Where each wake is a new run, its line was a turn of this member's spent on
+            # a host's word. It waits for `collab listen`, and `collab status` says so. A request's line goes as it always did.
+            untold = [row for row in untold if not row.get("others")]
+        if not untold:
+            return False
+        row = untold[0]
+        line = describe_untold(row)
+
+        async def deliver() -> None:
+            before = self.waker.last_delivery
+            await self._wake(None, line)
+            if self.waker.last_delivery > before:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(box.told, row["op_id"])
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    def _feed_pass(self) -> dict[str, int]:
+        """One pass over the scoped operation feed, on a worker thread."""
+        from ..routes import options
+        from .hub_client import HubClient
+        from .station_forward import catch_up_from_feed
+        with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                       state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
+            return catch_up_from_feed(self.profile, hub)
+
+    def _send_outbox(self) -> None:
+        """Send again every operation in the outbox whose next attempt is due.
+
+        The command that queued an op made one attempt; this is every attempt
+        after it, the SAME op_id each time, until the hub answers for good.
+        What it records reaches the station the way every request of ours
+        does: its event on the feed, forwarded by `_forward_operations` — the
+        station's journal claims the op_id once, whoever hands it over first.
+        Single-flight, and off the loop: each send is a bounded request.
+        """
+        task = self._outbox_sending if isinstance(self._outbox_sending, asyncio.Task) else None
+        if task is not None and not task.done():
+            return
+        from .operations import Outbox
+        box = Outbox(self.profile.dir)
+        if not box.path.exists():
+            return
+
+        def run() -> int:
+            from ..routes import options
+            from .hub_client import HubClient
+            from .operations import send
+            from .goal_delivery import pay_owed
+            pay_owed(self.profile)          # what had no room, now that some may have gone
+            due = box.due()
+            if not due:
+                return 0
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
+                for op_id in due:
+                    outcome = send(box, op_id, hub, background=True)
+                    if outcome.get("reason") in ("no_answer", "deferred"):
+                        break           # the hub is not answering: the rest wait their turn
+            return len(due)
+
+        async def go() -> None:
+            try:
+                await asyncio.to_thread(run)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("sending the outbox failed (%s)", type(exc).__name__)
+
+        self._outbox_sending = asyncio.create_task(go())
+
+    #: The last goal note in flight: each waits for the one before, so goal
+    #: events are noted in the order the feed gave them (a revise is never
+    #: noted before the goal it revises). Class-level for `__new__` tests.
+    _goal_tail: Any = None
+    #: Notes and sends in flight, kept so a task is not collected half way.
+    _goal_notes: Any = None
+    #: THE GOAL CURSOR: every goal event up to this hub seq has been noted.
+    #: Kept in the outbox's store beside the feed cursor. The inbox's own
+    #: cursor moves when an event is RECORDED, and the note comes after, on a
+    #: thread: a daemon stopped between the two resumed past the event and the
+    #: goal was never stored, typed or refused (r4 C1). None until `run` has
+    #: read it; a daemon with none (`__new__` in tests) notes as events come.
+    _goal_seen: int | None = None
+    #: A goal event could not be noted – its store was locked, full or would
+    #: not open – and waits, with every goal event after it, for the beat to
+    #: note them from the inbox. Said and passed over, it was lost: nothing
+    #: tried it again, in this life or the next (r4 C2).
+    _goals_behind: bool = False
+    #: How long a stop waits for the notes and reports in flight. A note is
+    #: milliseconds, a report a queued line on disk and one attempt at the hub.
+    #: What takes longer is a store somebody has locked, and what is left is
+    #: noted by the next start: this only spares it the wait.
+    GOAL_DRAIN_SECONDS = 2.0
+
+    def _note_goal(self, env: Envelope, outcome: Any = None) -> None:
+        """A goal (or its cancel) on the feed: record it if it is for us.
+
+        OFF THE LOOP (F2): `from_event` is sqlite, with a 10 s busy timeout,
+        and it ran on the event loop – one store held by another writer froze
+        the feed, the heartbeat and every wake for up to that long, per event.
+        Each note runs on a worker thread after the one before it; whatever it
+        decides to tell the hub is sent as a task of its own, so a slow hub
+        holds no later note back. With no running loop (a direct caller) it
+        all happens here, now.
+        """
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        op = env.body.get("op")
+        if self._goal_waits is not None and isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
+            self._goal_waits.look_again()   # it may be what a held goal waited for
+        if isinstance(op, dict) and op.get("kind") in ("goal.cancel", "goal.revise"):
+            self._native_look = 0.0         # it may be the one its agent has as its own `/goal`
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            send = self._note_goal_once(env, outcome)
+            if send is not None:
+                send()
+            return
+        before = self._goal_tail
+        keep = self._keep_goal_task
+
+        async def tell(send) -> None:
+            try:
+                await asyncio.to_thread(send)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("telling the hub about a goal failed (%s)", type(exc).__name__)
+
+        async def note() -> None:
+            if before is not None:
+                await asyncio.wait([before])      # its fault is its own; ours still runs
+            send = await asyncio.to_thread(self._note_goal_once, env, outcome)
+            if send is not None:
+                keep(loop.create_task(tell(send)))
+
+        self._goal_tail = loop.create_task(note())
+        keep(self._goal_tail)
+
+    def _keep_goal_task(self, task: asyncio.Task) -> None:
+        if self._goal_notes is None:
+            self._goal_notes = set()
+        self._goal_notes.add(task)
+        task.add_done_callback(self._goal_notes.discard)
+
+    def _note_goal_once(self, env: Envelope, outcome: Any = None):
+        """`_note_goal_in_store` under the goal cursor: an event at or below it
+        was noted by the replay, and one that could not be noted holds the
+        cursor, and the events after it, where they are. A thread, one at a time."""
+        seq = int(getattr(env, "seq", 0) or 0)
+        if self._goal_seen is not None and seq and seq <= self._goal_seen:
+            return None
+        if self._goals_behind:
+            return None                     # IN TURN: a cancel must not pass its goal
+        try:
+            send = self._note_goal_in_store(env, outcome)
+        except _NotNow:
+            # With no cursor there is no inbox to note it from again.
+            self._goals_behind = self._goal_seen is not None
+            return None
+        op = env.body.get("op") if isinstance(env.body, dict) else None
+        if isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
+            self._goal_noted_up_to(seq)
+        return send
+
+    def _goal_noted_up_to(self, seq: int) -> None:
+        """Move the goal cursor, never back. A cursor that could not be written
+        costs a second look at the same events, which note nothing twice."""
+        if self._goal_seen is None or seq <= self._goal_seen:
+            return
+        self._goal_seen = seq
+        from .operations import Outbox
+        with contextlib.suppress(sqlite3.Error, OSError):
+            Outbox(self.profile.dir).set_meta(self.GOAL_CURSOR, str(seq))
+
+    #: The goal cursor's key in the outbox's store.
+    GOAL_CURSOR = "goal_cursor"
+
+    async def _resume_goal_notes(self) -> None:
+        """At start, before the feed opens: read the goal cursor, and note from
+        the inbox whatever the last daemon recorded and did not note.
+
+        A profile with no cursor yet begins at the end of its inbox: the goals
+        before it were noted by a daemon that kept none, or are long over, and
+        reading them all again could type one a person has since dealt with.
+        """
+        from .operations import Outbox
+
+        def read() -> int:
+            box = Outbox(self.profile.dir)
+            with contextlib.suppress(ValueError, TypeError):
+                # What the last daemon had still to account for (R7C-6).
+                kind, why, upto = json.loads(box.meta(self.ACCOUNT_KEY) or "null")
+                self._goals_to_account = (str(kind), str(why), int(upto))
+            kept = box.meta(self.GOAL_CURSOR)
+            if kept is not None and kept.isdigit():
+                return int(kept)
+            now = self.inbox.last_seq()
+            box.set_meta(self.GOAL_CURSOR, str(now))
+            return now
+
+        try:
+            self._goal_seen = await asyncio.to_thread(read)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("the goal cursor could not be read (%s)", type(exc).__name__)
+            return
+        self._replay_goals()
+
+    def _replay_goals(self) -> None:
+        """Note, in order, the goal events in the inbox past the goal cursor.
+
+        A link in the same chain as the live notes, so nothing is noted out of
+        turn; a live event it reaches first is passed over when its own note
+        comes (`_note_goal_once`).
+        """
+        before = self._goal_tail
+
+        async def replay() -> None:
+            if before is not None:
+                await asyncio.wait([before])
+            while True:
+                try:
+                    events = await asyncio.to_thread(self.inbox.after, self._goal_seen, 200,
+                                                     only=KIND_OP)
+                except (sqlite3.Error, OSError):
+                    # The inbox itself was busy. Left at that, the next live
+                    # goal would move the cursor over what was not read.
+                    self._goals_behind = True
+                    return
+                for env in events:
+                    if not isinstance(env.body, dict):
+                        continue
+                    send = await asyncio.to_thread(self._note_goal_once, env)
+                    if self._goals_behind:
+                        return              # still not: the next beat
+                    if send is not None:
+                        # In turn, not beside: there is no feed to hold up here.
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(send)
+                if events:
+                    await asyncio.to_thread(self._goal_noted_up_to, int(events[-1].seq or 0))
+                if len(events) < 200:
+                    return
+
+        self._goal_tail = asyncio.get_running_loop().create_task(replay())
+        self._keep_goal_task(self._goal_tail)
+
+    def _retry_goal_notes(self) -> None:
+        """On the beat: note again what could not be noted, once the last note
+        in the chain is over – a locked store takes each try ten seconds."""
+        if self._goals_behind and (self._goal_tail is None or self._goal_tail.done()):
+            self._goals_behind = False
+            self._replay_goals()
+
+    async def _finish_goal_notes(self) -> None:
+        """At stop: what is in flight is finished, within `GOAL_DRAIN_SECONDS`."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._goal_notes_drained(), self.GOAL_DRAIN_SECONDS)
+
+    async def _goal_notes_drained(self) -> None:
+        """Wait until every goal event handed to `_note_goal` is noted and told.
+
+        WHAT HAS ENDED IS TAKEN OUT HERE, and the loop gets its turn each time
+        round. A note leaves the set by its done-callback, which runs on the
+        loop's NEXT turn, and `gather` over tasks that have all ended returns
+        without giving it one: a stop in the same turn as a note's end went
+        round here for ever, one core at full, and the `wait_for` around it
+        could not end it, since a deadline is a turn of the loop too."""
+        while self._goal_notes:
+            over = list(self._goal_notes)
+            await asyncio.gather(*over, return_exceptions=True)
+            self._goal_notes.difference_update(over)
+            await asyncio.sleep(0)
+
+    def _note_goal_in_store(self, env: Envelope, outcome: Any = None):
+        """Note one goal event; answer what to tell the hub, or None. A thread."""
+        from .goal_delivery import from_event
+        try:
+            noted = from_event(self.profile, env, outcome)
+        except Exception as exc:                              # noqa: BLE001
+            if isinstance(exc, (sqlite3.Error, OSError)):
+                self._set_aside_goal_store(exc)
+            if isinstance(exc, OSError) or (isinstance(exc, sqlite3.DatabaseError)
+                                            and not isinstance(exc, _THE_EVENTS_OWN)):
+                # THE STORE'S FAULT, NOT THE EVENT'S: it will be noted once the
+                # store is let go, has room, or is a fresh one. Any other fault
+                # is this event's for good, and must not hold the rest. Said
+                # once for each spell of it, not at every try.
+                self._say_once("goal-notes", f"a goal waits to be noted ({type(exc).__name__}); "
+                                             "tried again every few seconds")
+                raise _NotNow from None
+            logger.warning("noting a goal failed (%s)", type(exc).__name__)
+            return None
+        self._said_once = self._said_once - {"goal-notes"}
+        from . import goal_trace
+        op = env.body.get("op") if isinstance(env.body.get("op"), dict) else {}
+        if noted == "replayed":
+            goal_trace.duplicate(str(op.get("op_id") or ""))
+            return None
+        if noted == "stored":
+            goal_trace.stored(str(op.get("op_id") or ""), seq=int(getattr(env, "seq", 0) or 0),
+                              issuer=str(env.body.get("issuer") or ""))
+        if noted in ("unsupported", "other_thread"):
+            goal_trace.refused(str(op.get("op_id") or ""), noted)
+        if noted not in ("unsupported", "stored", "other_thread"):
+            return None
+        # «unsupported» is reported as stopped, there being no thread to type
+        # it into; «stored» is acknowledged as queued here (`goal.ack
+        # stored`), a fact of its own before typing.
+        from .goal_delivery import ack_stored, report_other_thread, report_unsupported
+        body = env.body.get("outcome") if isinstance(env.body.get("outcome"), dict) else {}
+        if not body and isinstance(outcome, dict):
+            body = outcome
+        send = {"unsupported": report_unsupported, "other_thread": report_other_thread,
+                "stored": ack_stored}[noted]
+        return functools.partial(send, self.profile, str(body.get("goal_id") or ""),
+                                 int(body.get("revision") or 1))
+
+    #: Which of this agent's goals the hub HOLDS, and why (R3.12, `goal_delivery.Waits`). Made when first asked;
+    #: class-level for `__new__` tests.
+    _goal_waits: Any = None
+    #: A look at the hub slower than this is the last of its beat. This runs on the heartbeat, and each held goal
+    #: asks: against a hub that does not answer, eight of them would hold it for eight timeouts.
+    SLOW_LOOK = 2.0
+
+    async def _maybe_deliver_goal(self) -> bool:
+        """Type the oldest pending goal into the bound thread. True if begun.
+
+        Revalidated NOW (`thread_binding.revalidate`): a stale binding is
+        refused and reported, and nothing is typed. The row is `typing` before
+        the thread is touched; only an ARRIVED delivery makes it `delivered`
+        (and acknowledges it, stage `submitted`). A delivery answered «not
+        now» goes back to pending; any other failure is `uncertain` — held,
+        never retyped, since part of it may have reached the agent.
+        """
+        from .goal_delivery import Deliveries
+        box = Deliveries(self.profile.dir)
+        if not box.path.exists():
+            return False
+        # BEFORE THE WAKE IS ASKED FOR (6d): a goal that came before its agent
+        # bound a thread waits here, and the agent that never binds one is
+        # exactly the agent with no wake enabled – below that check its goal
+        # would wait for ever and nobody be told.
+        await self._settle_unbound_goals()
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            return False
+        await self._clear_native_goal()
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        rows = await asyncio.to_thread(box.pending)
+        from . import wake_on
+        rule = await self._wake_rule() if rows else None
+        row = None
+        fetched = 0
+        slow = behind = False
+        for candidate in rows:
+            if json.loads(candidate["brief"]).get("unbound"):
+                continue                    # noted since the settling above: next beat
+            if (rule is not None and rule.holds("goal") and wake_on.fresh(candidate)
+                    and not self.waker.came_through(candidate["updated_at"])
+                    and not await asyncio.to_thread(box.was_typed, candidate["goal_id"])):      # a change to what it works on
+                self._wake_note = "a goal waits for the next wake: this slot's wake_on has no «goal»"
+                continue
+            # HELD BY THE HUB (R3.12)? Then those behind it do not wait for it. Asked
+            # for EVERY goal: what keeps one back can come after its commit.
+            if slow:
+                continue
+            if self._goal_waits is None:
+                from .goal_delivery import Waits
+                self._goal_waits = Waits(self.profile)
+            began = time.monotonic()
+            why = await asyncio.to_thread(functools.partial(
+                self._goal_waits.why, candidate, there=getattr(self, "state", "") == "live"))
+            slow = time.monotonic() - began > self.SLOW_LOOK
+            if why:
+                self._wake_note = why
+                continue
+            # ONE THAT WAITS TO BE GIVEN AS `/goal` HOLDS UP NO LINE behind it, and
+            # is looked at every few seconds and not at every beat.
+            if self._waits_to_be_given(candidate):
+                behind = True
+                continue
+            # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the
+            # goal record now. Superseded or not held here meanwhile → it is
+            # cancelled there, and the next row is looked at.
+            if json.loads(candidate["brief"]).get("fetch"):
+                if fetched >= self.FETCHES_PER_BEAT:
+                    break
+                fetched += 1
+                from .goal_delivery import Unreadable, resolve_brief
+                try:
+                    candidate = await asyncio.to_thread(resolve_brief, self.profile, candidate)
+                except Unreadable as never:
+                    # PERMANENT (F7): `unknown_goal`, over the size bound,
+                    # malformed. It used to wait at the head of the queue for
+                    # ever, and every goal behind it waited too. Ended, said.
+                    await asyncio.to_thread(box.move, candidate["goal_id"], candidate["revision"],
+                                            frm="pending", to="refused",
+                                            reason=f"unreadable: {never.why}")
+                    from . import goal_trace
+                    goal_trace.refused(candidate.get("op_id") or "", f"unreadable_{never.code}")
+                    if never.code not in ("unknown_goal", "refused"):
+                        # Reported where the hub would take the report: it
+                        # refuses one about a goal it will not show us, and
+                        # that refusal would only come back as a «not run».
+                        await asyncio.to_thread(self._report_goal_refused, candidate,
+                                                f"unreadable_{never.code}", never.why)
+                    self._wake_note = f"a revised goal was not typed: {never.why}"
+                    continue
+                except Exception as exc:                      # noqa: BLE001
+                    # TRANSIENT: no answer, a 5xx. This one waits; the next
+                    # row – another goal – is not held behind it (F7).
+                    note = f"a revised goal waits for its record ({type(exc).__name__})"
+                    from .hub_client import HubError
+                    if not isinstance(exc, (HubError, OSError)) and note != getattr(self, "_wake_note", ""):
+                        # NO ANSWER OF THE HUB'S OR THE NETWORK'S: a fault of ours, which waiting does not end. One read as
+                        # «no answer yet» kept goals from their holders for ever, and only this note, which nobody reads, had it.
+                        logger.warning("%s: %s of ours, and not the hub's answer", note, type(exc).__name__)
+                    self._wake_note = note
+                    continue
+                if candidate is None:
+                    continue
+            if Daemon._a_stations(self):
+                # THE AGENT HERE MAY HAVE BEEN STARTED BY ITSELF, for a goal of our own side's: another's is not typed to it.
+                from . import auto_start
+                if await asyncio.to_thread(auto_start.not_for_it, self.profile, candidate):
+                    await asyncio.to_thread(box.put_off, candidate["goal_id"], candidate["revision"])
+                    self._wake_note = "a goal of another side waits for this machine's person"
+                    continue
+            row = candidate
+            break
+        if row is None:
+            return False
+        # THE SESSION'S POLICY, NOW (S2.9): session, consent and this
+        # machine's own layers, narrowest winning. A PAUSED session starts no
+        # new work — a goal is new work — so it stays pending and is typed when
+        # the pause lifts; an unreadable layer likewise waits. Any other «no»
+        # (consent withdrawn, a local refusal) refuses it, reported.
+        verdict = await asyncio.to_thread(self._goal_policy, row)
+        if not verdict:
+            if verdict.code in ("paused", "layer_unreadable"):
+                self._wake_note = f"a goal waits: {verdict.code}"
+                if verdict.code == "paused":
+                    from . import goal_trace
+                    goal_trace.paused(row.get("op_id") or "")
+                return False
+            await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
+                                    to="refused", reason=f"{verdict.code}: {verdict.reason}")
+            from . import goal_trace
+            goal_trace.refused(row.get("op_id") or "", verdict.code)
+            await asyncio.to_thread(self._report_goal_refused, row, verdict.code, verdict.reason)
+            return False
+        from . import thread_binding
+        state, why = await asyncio.to_thread(thread_binding.revalidate, self.profile,
+                                             row["handle"], int(row["generation"]))
+        if state != "ok":
+            await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
+                                    to="refused", reason=f"{state}: {why}")
+            from . import goal_trace
+            goal_trace.refused(row.get("op_id") or "", state)
+            await asyncio.to_thread(self._report_goal_refused, row, state, why)
+            return False
+        names = {str(p.get("id")): str(p.get("name") or "")
+                 for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
+        from .goal_delivery import spoken
+        voice, asked = await asyncio.to_thread(spoken, self.profile, row, names)
+        how, what = await asyncio.to_thread(self._goal_way, row, voice, asked, behind)
+        if how == "wait":
+            self._wake_note = f"a goal waits: {what}"
+            return False
+        # CANCELLED OR SUPERSEDED IS ASKED LAST (F10), with the move to
+        # `typing` in the same transaction: the policy and the binding take
+        # time, and a cancel noted meanwhile must still stop the typing.
+        why = await asyncio.to_thread(box.begin_typing, row["goal_id"], row["revision"])
+        if why:
+            from .goal_delivery import ALREADY_THERE, acknowledge
+            if why == ALREADY_THERE["delivered"]:
+                # It said «stored» as it came; it is in the thread, and that is
+                # what its issuer should read.
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(acknowledge, self.profile, row)
+            return False
+        from . import native_goal
+        from .goal_delivery import acknowledge, brief_line, first_passed
+        first = "" if voice else await asyncio.to_thread(first_passed, self.profile, row, names)
+        line = brief_line(row, names.get(row["issuer"], ""), voice, asked, first, names)
+        # BEFORE IT IS TYPED: a goal set by a process that died here is still ours.
+        await asyncio.to_thread(native_goal.note, self.profile, row["goal_id"], int(row["revision"]), how,
+                                "" if how == "native" else what, what if how == "native" else "")
+
+        async def deliver() -> None:
+            before = self.waker.last_delivery
+            self._wake_outcome = ""
+            try:
+                if how == "native":
+                    # AS THE CLI'S OWN GOAL (`native_goal`): it has arrived when the
+                    # session's record shows it, and not when tmux took the keys.
+                    said = "not_now" if await Daemon._alone_with_a_stranger(self) else await asyncio.to_thread(native_goal.give, self.profile, what)
+                    self._wake_outcome = "uncertain" if said == "unseen" else said
+                    # The waker's own counters, as for any delivery: they space the next one.
+                    {"arrived": self.waker.succeeded, "not_now": self.waker.try_again_later}.get(
+                        said, self.waker.failed)(None)
+                    self.waker.turn_finished(time.time())
+                    self._wake_note = {"arrived": "gave the agent a goal as its own /goal",
+                                       "not_now": "a goal could not be given just now; will retry"}.get(
+                        said, "a goal was typed as /goal and the session's record does not show it")
+                else:
+                    await self._wake(None, line)
+            finally:
+                outcome = self._wake_outcome
+                from . import goal_trace
+                if self.waker.last_delivery > before or outcome == "arrived":
+                    await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
+                                            frm="typing", to="delivered")
+                    goal_trace.submitted(row.get("op_id") or "")
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(acknowledge, self.profile, row)
+                elif outcome in ("not_now", "not_sent", "not_free"):
+                    # PROVABLY NOTHING TYPED: «not now» (copy mode, a pager), or
+                    # stopped before any keystroke (no pane, another process in
+                    # it, no thread, no codex). Pending again; the next attempt
+                    # revalidates the binding first, so a pane that is gone for
+                    # good is refused as stale. An agent back at its SHELL is
+                    # neither: the pane and process are the bound ones, so the
+                    # goal was offered every 15 s for ever (F13). Past the
+                    # bound it is held, and reported stopped once.
+                    # A failed wake backs off before the next try, and that
+                    # wait is ours, not a gap in the trying (R6-3).
+                    pause = (self.waker.failed_at + self.waker.retry_pause - time.time()
+                             if self.waker.failed_at else 0.0)
+                    if await asyncio.to_thread(box.not_typed, row["goal_id"], row["revision"],
+                                               outcome, pause=pause):
+                        goal_trace.held(row.get("op_id") or "", absent=True)
+                        from .goal_delivery import AGENT_ABSENT
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(
+                                self._report_goal_refused, row, AGENT_ABSENT,
+                                "the agent's pane has not held the agent for every try "
+                                "since; held here, typed when its holder says `collab goal "
+                                "retype`")
+                else:
+                    if await asyncio.to_thread(
+                            box.unconfirmed, row["goal_id"], row["revision"],
+                            "a send was attempted and not confirmed, or the turn was cut off; held "
+                            "— `collab goal retype` or `collab goal received` decides"):
+                        goal_trace.held(row.get("op_id") or "")
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    #: The goals that wait to be given natively: (goal, revision) → since when, and when it is looked at again.
+    _native_waits: Any = None
+    #: When a goal of ours that is over is next looked for in the agent's pane.
+    _native_look: float = 0.0
+    NATIVE_LOOK_EVERY = 15.0
+    #: And whether one stands still, with the one the last such look found.
+    _native_still_look: float = 0.0
+    _native_still: str = ""
+    NATIVE_STILL_EVERY = 60.0
+
+    def _waits_to_be_given(self, row: dict[str, Any]) -> bool:
+        return time.monotonic() < (self._native_waits or {}).get((row["goal_id"], int(row["revision"])), (0.0, 0.0))[1]
+
+    def _goal_way(self, row: dict[str, Any], voice: str, asked: str = "", behind: bool = False) -> tuple[str, str]:
+        """`native_goal.way`, and what is done about its answer: a goal of ours that
+        is over is cleared first; one BEHIND another of the user's waits its turn
+        for as long as that takes; and one that waited long enough for an agent at
+        work, or for a goal the person set there, goes as a line."""
+        from . import native_goal
+        key = (row["goal_id"], int(row["revision"]))
+        if self._native_waits is None:
+            self._native_waits = {}
+        try:
+            how, what = native_goal.way(self.profile, row, voice, asked)
+            if how == "clear":
+                native_goal.clear(self.profile, what)
+                how, what = "queue", ""
+            elif how == "native" and behind and not native_goal.changes(self.profile, row):
+                how, what = "queue", ""
+        except Exception as exc:                              # noqa: BLE001 – then it is typed, as it always was
+            logger.warning("a goal could not be given natively (%s)", type(exc).__name__)
+            how, what = "typed", "fault"
+        now = time.monotonic()
+        since = now if how == "queue" else self._native_waits.get(key, (now, 0.0))[0]
+        if how == "wait" and now - since >= native_goal.WAITS:
+            how = "typed"
+        if how not in ("wait", "queue"):
+            self._native_waits.pop(key, None)
+            return how, what
+        self._native_waits[key] = (since, now + native_goal.LOOKS_EVERY)
+        return "wait", {"busy": "the agent is at work", "asking": "the agent is showing a question",
+                        "draft": "something is written in its prompt", "own_goal": "the agent has a goal of its own"}.get(
+            what, "a goal given before it goes first")
+
+    async def _clear_native_goal(self) -> None:
+        """A goal of ours that was cancelled or replaced goes on being worked on in
+        the agent's own CLI until it is cleared there. And one that STANDS STILL –
+        paused by Claude Code, or interrupted – holds back those behind it, so its
+        person is told (NEEDS YOU), once two looks a minute apart found it so."""
+        if time.monotonic() < self._native_look:
+            return
+        self._native_look = time.monotonic() + self.NATIVE_LOOK_EVERY
+        if not (Path(self.profile.dir) / "native-goals.json").exists():
+            return
+        from . import native_goal
+        try:
+            if ended := await asyncio.to_thread(native_goal.over, self.profile):
+                await asyncio.to_thread(native_goal.clear, self.profile, ended)
+            if time.monotonic() >= self._native_still_look:
+                self._native_still_look = time.monotonic() + self.NATIVE_STILL_EVERY
+                was, self._native_still = self._native_still, await asyncio.to_thread(native_goal.stands_still, self.profile)
+                await asyncio.to_thread(native_goal.mark_still, self.profile, self._native_still if self._native_still == was else "")
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("a goal that is over could not be cleared (%s)", type(exc).__name__)
+
+    async def _settle_unbound_goals(self) -> None:
+        """Give waiting goals the thread bound since, and report – once, the
+        row having moved – each that will not be getting one."""
+        from . import goal_delivery, goal_trace
+        for row in await asyncio.to_thread(goal_delivery.settle_unbound, self.profile):
+            goal_trace.refused(row.get("op_id") or "", "unsupported")
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(goal_delivery.report_unsupported, self.profile,
+                                        row["goal_id"], int(row["revision"]))
+
+    #: Goal records read per beat, at most: each read may take the hub
+    #: client's whole 15 s deadline, and the beat is not the place to wait
+    #: for many of them. A queue of revises is worked through over beats.
+    FETCHES_PER_BEAT = 3
+
+    #: Faults already said, by subject: each is logged once, not every beat.
+    _said_once: frozenset = frozenset()
+
+    def _say_once(self, subject: str, text: str) -> None:
+        if subject in self._said_once:
+            return
+        self._said_once = self._said_once | {subject}
+        logger.warning("%s", text)
+        self._wake_note = text
+
+    #: One set-aside at a time: the note's thread and the beat's both come here
+    #: with the same damage, and the second moved the FRESH store the first had
+    #: made room for (r4 C5). Asked again under the lock, it finds that one sound.
+    _set_aside_lock = threading.Lock()
+
+    #: How long the goal store may stay shut before its goals are reported. Well
+    #: past what passes by itself – a lock is waited on for 10 s a try, a full
+    #: disk or a copy being made is minutes – and below the 15 minutes in which
+    #: a goal whose agent is absent is held (`HOLD_AFTER_SECONDS`): an issuer
+    #: should not wait longer to hear of a fault than of an absence.
+    STORE_SHUT_SECONDS = 10 * 60
+    #: Then said again this often, in the log and the wake's note, for as long as
+    #: it lasts: once a daemon was once a week, for a machine left running.
+    STORE_SHUT_SAID_EVERY = 3600.0
+    #: Between two tries at asking the hub, when it did not answer, at the most.
+    #: From a beat's length up, doubling: one read lost to a changing route was a
+    #: whole minute in which nobody was told, and a hub that is away is not
+    #: asked twenty times in it.
+    ACCOUNT_AGAIN = 60.0
+    _goals_account_tries: int = 0
+    #: How long one pass begins new reads for; the goals left are for the next
+    #: beat. Under the five seconds `collab kill` gives a daemon before SIGKILL.
+    ACCOUNT_SECONDS = 3.0
+
+    #: When the store was first found shut, in this process's clock, or None.
+    _goals_shut_since: float | None = None
+    _goals_shut_said: float = 0.0
+    #: Goals to be reported whose rows could not be read: (class, why, the hub
+    #: seq they had come by, or 0 for all), or None.
+    #:
+    #: FOR A DAMAGED STORE IT IS ON DISK FIRST (R7C-6), under `ACCOUNT_KEY` in the
+    #: outbox's store, and until the hub has answered. The store is moved aside
+    #: and the goal cursor is past its goals, so this is all that is left of
+    #: them: kept in memory, an ordinary stop while the hub was away forgot
+    #: them, and their issuers read «stored» for good. A store that is merely
+    #: shut needs none of it: it is still there, and the next daemon finds it so.
+    _goals_to_account: tuple[str, str, int] | None = None
+    ACCOUNT_KEY = "goals_to_account"
+    _goals_accounting: Any = None
+    #: Goals already looked at for what is being accounted for: (that, ids).
+    _goals_asked: tuple[Any, set[str]] = (None, set())
+    _goals_account_at: float = 0.0
+
+    def _goal_store_answered(self) -> None:
+        """The beat read the store, or there is none: the spell is over – unless
+        a goal still waits to be noted, which needs it written."""
+        noting = self._goal_tail is not None and not self._goal_tail.done()
+        if self._goals_shut_since is None or self._goals_behind or noting:
+            return
+        self._goals_shut_since = None
+        if self._goals_to_account and self._goals_to_account[0] == "store_unreadable":
+            self._goals_to_account = None       # they will be typed after all
+        self._said_once = self._said_once - {"goals"}
+
+    def _goal_store_shut(self, why: str) -> None:
+        """The store could not be used, and is not known to be damaged. Past
+        `STORE_SHUT_SECONDS` of it, its goals are reported, once a spell, and
+        it is said again: it was said once a daemon, and then goals were passed
+        over in silence for as long as it ran, their issuers reading «stored»
+        (r4 C3)."""
+        now = time.monotonic()
+        if self._goals_shut_since is None:
+            self._goals_shut_since, self._goals_shut_said = now, 0.0
+            return
+        if now - self._goals_shut_since < self.STORE_SHUT_SECONDS:
+            return
+        if not self._goals_shut_said:
+            from .goal_delivery import STORE_UNREADABLE
+            if self._goals_to_account is None:      # a damaged one's goals come first
+                self._goals_to_account = (STORE_UNREADABLE, (
+                    f"this machine's goal-delivery record could not be opened for "
+                    f"{int(now - self._goals_shut_since) // 60} min ({why}); the goal waits, and is "
+                    "typed if that is put right"), 0)
+        elif now - self._goals_shut_said < self.STORE_SHUT_SAID_EVERY:
+            return
+        self._goals_shut_said = now
+        text = (f"goals are not being delivered: goal-deliveries.db could not be used for "
+                f"{int(now - self._goals_shut_since) // 60} min ({why})")
+        logger.warning("%s", text)
+        self._wake_note = text
+
+    def _keep_to_account(self, due: tuple[str, str, int] | None) -> None:
+        """Set, or clear, what is to be accounted for, on disk and here. A thread."""
+        from .operations import Outbox
+        with contextlib.suppress(sqlite3.Error, OSError):
+            Outbox(self.profile.dir).set_meta(self.ACCOUNT_KEY, json.dumps(due) if due else "")
+        self._goals_to_account = due
+
+    def _account_later(self) -> None:
+        wait = min(self.ACCOUNT_AGAIN, STATUS_HEARTBEAT * 2 ** min(self._goals_account_tries, 10))
+        self._goals_account_tries += 1
+        self._goals_account_at = time.monotonic() + wait
+
+    def _report_taken(self, report_stopped: Callable[..., Any], row: dict, note: str) -> bool:
+        """Report a goal stopped; did the outbox TAKE it? Never raises."""
+        try:
+            return report_stopped(self.profile, row["goal_id"], row["revision"], note) is not False
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("a goal's report could not be queued (%s)", type(exc).__name__)
+            return False
+
+    def _account_for_goals(self) -> None:
+        """On the beat: report the goals whose rows could not be read. One pass
+        at a time, off the loop; a hub that does not answer is asked again.
+
+        ON A DAEMON THREAD, NOT THE LOOP'S OWN POOL (R7C-12). `asyncio.run` waits
+        for that pool, and a read under way can take 15 s: with six goals and a
+        slow hub a stopped daemon, its pid file gone, went on talking to the hub
+        for 30. This thread ends with the process, and loses nothing by it: what
+        is owed is on disk until the reports are.
+        """
+        if self._goals_to_account is None or time.monotonic() < self._goals_account_at \
+                or (self._goals_accounting is not None and not self._goals_accounting.done()):
+            return
+        due = self._goals_to_account
+        kind, why, upto = due
+        if self._goals_asked[0] is not due:
+            self._goals_asked = (due, set())
+        asked = self._goals_asked[1]
+        stop = getattr(self, "_stop", None)
+
+        def account() -> tuple[int, bool]:
+            from .goal_delivery import STORE_DAMAGED, Deliveries, report_stopped, unaccounted
+            events, after = [], 0
+            while page := self.inbox.after(after, 200, only=KIND_OP):
+                # Up to the damage: a goal come since may not be noted yet, and
+                # is not one that was lost.
+                events += [e for e in page if isinstance(e.body, dict) and str(
+                    (e.body.get("op") or {}).get("kind", "")).startswith("goal.")
+                    and (not upto or int(e.seq or 0) <= upto)]
+                after = int(page[-1].seq or 0)
+            box, known = Deliveries(self.profile.dir), set()
+            if kind == STORE_DAMAGED and box.path.exists():
+                # What is in the FRESH store was not lost. A store that stays
+                # shut may well list its rows; they are the ones to report.
+                known = box.keys()
+            until = time.monotonic() + self.ACCOUNT_SECONDS
+            rows, whole = unaccounted(
+                self.profile, events, known, asked,
+                lambda: time.monotonic() < until and not (stop is not None and stop.is_set()))
+            if self._goals_to_account is not due:
+                return 0, True              # the store opened meanwhile
+            told = 0
+            for row in rows:
+                if self._report_taken(report_stopped, row, f"{kind}: {why}"):
+                    told += 1
+                else:
+                    # A HUB AWAY FOR LONG IS WHAT FILLS AN OUTBOX, and what this
+                    # was waiting for (R8C-4). To be asked about again.
+                    asked.discard(row["goal_id"])
+                    whole = False
+            if told < len(rows):
+                self._account_later()
+            # Each is on disk in the outbox by now, and only then is this let go.
+            if kind == STORE_DAMAGED and whole:
+                self._keep_to_account(None)
+            return told, whole
+
+        async def go() -> None:
+            try:
+                told, whole = await _on_its_own_thread(account)
+            except Exception as exc:                          # noqa: BLE001
+                self._account_later()
+                logger.warning("goals that could not be read are not reported yet (%s)",
+                               type(exc).__name__)
+                return
+            if whole:
+                self._goals_account_tries = 0
+                if self._goals_to_account is due:
+                    self._goals_to_account = None
+            if told or whole:
+                logger.warning("%d goal(s) that could not be read reported stopped (%s)", told, kind)
+
+        self._goals_accounting = asyncio.get_running_loop().create_task(go())
+
+    #: Finished goal deliveries are pruned this often – and again after a
+    #: minute while a pass was full, so a store grown for a year is not worked
+    #: off under one long lock.
+    PRUNE_GOALS_EVERY = 3600.0
+    PRUNE_GOALS_AGAIN = 60.0
+
+    async def _prune_goals(self) -> None:
+        """Delete finished deliveries past their time. A store that is busy or
+        shut is left for the next pass: who must know of it is told elsewhere."""
+        from .goal_delivery import PRUNE_BATCH, Deliveries
+        box = Deliveries(self.profile.dir)
+        try:
+            gone = await asyncio.to_thread(box.prune) if box.path.exists() else 0
+        except (sqlite3.Error, OSError):
+            gone = PRUNE_BATCH
+        if gone >= PRUNE_BATCH:
+            self._refresh_due["goal-prune"] = time.monotonic() + self.PRUNE_GOALS_AGAIN
+
+    def _set_aside_goal_store(self, exc: BaseException) -> None:
+        with self._set_aside_lock:
+            self._classify_goal_store(exc)
+
+    def _classify_goal_store(self, exc: BaseException) -> None:
+        """A goal-delivery fault, classified OFF the loop (F2): it opens the
+        store read-only and may move files.
+
+        Provably corrupt (`goal_delivery.provably_corrupt`): moved aside with
+        its sidecars, every goal it still held reported `goal.progress
+        stopped` as `store_damaged`, and a fresh store starts next beat. Said
+        each time – a NEW damage is news. Anything else – busy, full,
+        unopenable, a fault of some other kind – leaves the store exactly as
+        it is: this beat is skipped, the fault said, and one that lasts goes to
+        `_goal_store_shut`.
+        """
+        from .goal_delivery import (STORE_DAMAGED, Deliveries, provably_corrupt, report_stopped,
+                                    set_aside)
+        path = Deliveries(self.profile.dir).path
+        aside = None
+        damaged = "this machine's goal-delivery record was damaged and set aside{}; the goal will not " \
+                  "be typed from it"
+        upto = int(self._goal_seen or 0)
+        # AN EARLIER DAMAGE NOT YET PAID FOR (R8C-5): its goals are in neither of
+        # the stores since. What this one leaves owing covers them, reaching
+        # further; if it leaves nothing, they are still owed.
+        before = self._goals_to_account
+        owed = before if before is not None and before[0] == STORE_DAMAGED else None
+        try:
+            if path.exists() and provably_corrupt(exc, path):
+                self._keep_to_account((STORE_DAMAGED, damaged.format(""), upto))
+                aside = set_aside(self.profile.dir)
+        except OSError as stuck:
+            self._keep_to_account(owed)     # the store is where it was
+            exc = stuck                     # damaged, and it would not move: shut
+        if aside is not None:
+            name, held, readable = aside
+            taken = [self._report_taken(
+                report_stopped, row,
+                f"{STORE_DAMAGED}: this machine's goal-delivery record was damaged and set aside as "
+                f"{name}; the goal was {row['state']} and will not be typed from it") for row in held]
+            # ONE BAD PAGE ENDS THE READ, and with it every goal the store held
+            # went unreported (r4 C4). The inbox and the hub say which.
+            # So they are asked about what the outbox did not take, too.
+            self._keep_to_account(owed if readable and all(taken) else
+                                  (STORE_DAMAGED, damaged.format(f" as {name}"), upto))
+            told = (f"{sum(taken)} of {len(held)} held goal(s) reported stopped" if readable else
+                    "the goals it held could not be read; the hub is asked which still wait")
+            text = f"goal deliveries were damaged ({type(exc).__name__}); set aside as {name}, {told}"
+            logger.warning("%s", text)
+            self._wake_note = text
+            self._said_once = self._said_once - {"goals"}
+            return
+        if isinstance(exc, sqlite3.Error):
+            self._say_once("goals", f"goal delivery skipped; the store was left as it is "
+                                    f"({type(exc).__name__}: {str(exc)[:120]})")
+        else:
+            self._say_once("goals", f"goal delivery skipped ({type(exc).__name__})")
+        self._goal_store_shut(type(exc).__name__)
+
+    def _goal_policy(self, row: dict):
+        """The three-layer verdict on starting this goal here, now. Never raises."""
+        from . import station_ipc
+        from .execution_policy import check_dispatch
+        from .station_forward import session_policy
+        brief = json.loads(row["brief"])
+        from .. import orchestration_schema as schema
+        op = {"op_id": schema.new_op_id(), "kind": "goal.set", "session": self.profile.session_id,
+              "body": {"objective": brief.get("objective") or "",
+                       "acceptance": brief.get("acceptance") or []},
+              "intake": json.loads(row["intake"])}
+        return check_dispatch(op, profile_dir=self.profile.dir,
+                              station_dir=station_ipc.station_dir(self.profile.session_id, create=False),
+                              session_policy=session_policy(self.profile))
+
+    def _report_goal_refused(self, row: dict, state: str, why: str = "") -> None:
+        """A goal refused at delivery: `goal.progress` stage `stopped`, with its
+        class and ITS OWN reason — a policy refusal used to be reported with
+        the stale-thread sentence (review C16)."""
+        from .goal_delivery import say_stopped
+        say_stopped(self.profile, row["goal_id"], int(row["revision"]),
+                    f"{state}: {why}" if why else state)
+
+    def _note_intake(self, env: Envelope) -> None:
+        """An intake op addressed to this participant: look at the hub's record."""
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        from . import goal_trace
+        from .intake_notices import note_event
+        goal_trace.intake_event(env.body.get("op"), env.body.get("outcome"))
+        try:
+            if note_event(self.profile, env.body.get("op"), str(env.body.get("issuer") or ""),
+                          str(getattr(env, "to_id", "") or "")):
+                self._check_intakes()
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("noting a request failed (%s)", type(exc).__name__)
+
+    def _note_operation(self, env: Envelope) -> None:
+        """An op event this participant ISSUED goes to the station, off the feed.
+
+        Only the issuer's daemon acts, so a status is reported once however
+        many local participants receive the event (L1.5). The work runs in a
+        thread: the station exchange and the status submission are bounded,
+        but neither belongs on the loop that reads the feed.
+        """
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        op, issuer = env.body.get("op"), env.body.get("issuer")
+        if not isinstance(op, dict) or not self.profile.participant_id:
+            return
+        from .remote_launch import for_us
+        if for_us(self.profile, env):
+            self._launches_wait = True                      # at the next beat
+            if hasattr(self, "_refresh_due"):
+                self._refresh_due["remote-launch"] = 0
+            return
+        # Ours to hand over; or how one of ours is going on another machine.
+        if (issuer == self.profile.participant_id if op.get("kind") in ("launch.request", "wake.request")
+                else op.get("kind") == "launch.status" and issuer != self.profile.participant_id):
+            self._forward_operations()
+
+    #: Is a launch from another machine queued here? Looked at every few seconds
+    #: while one is, and once a minute, as a net, while none is.
+    _launches_wait: bool = False
+
+    async def _remote_launch_pass(self) -> None:
+        """S2.6: the launches the hub gave this participant to carry out here."""
+        from . import remote_launch
+
+        def work() -> bool:
+            remote_launch.note(self.profile, self.inbox)
+            if remote_launch.waiting(self.profile):
+                remote_launch.pass_once(self.profile, offset=getattr(self._review, "offset", 0.0))
+            return bool(remote_launch.waiting(self.profile))
+        try:
+            # The station and the hub are asked: a stop does not wait.
+            self._launches_wait = await _on_its_own_thread(work)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.warning("a launch asked for from another machine waits (%s)", type(exc).__name__)
+
+    #: Questions being answered at once. A person asks one; a hub that sends more is not answered faster by it.
+    #: AND IN A MINUTE, as many as the hub lets through for one member: two at once is no limit over time, and each is a thread,
+    #: a connection and the owner's record asked for.
+    ANSWERS, ANSWERS_A_MINUTE = 2, 12
+    _answering: Any = None
+    _answered: Any = None
+
+    def _answer_the_hub(self, data: str) -> None:
+        """A question put to THIS LISTENER (`remote_targets`), and not to its agent: not kept, not shown, and nothing is woken."""
+        tasks = self._answering = {task for task in (self._answering or ()) if not task.done()}
+        now = time.monotonic()
+        last = self._answered = [at for at in (self._answered or ()) if now - at < 60]
+        if len(tasks) >= self.ANSWERS or len(last) >= self.ANSWERS_A_MINUTE or len(data) > 1024:
+            return
+        last.append(now)
+
+        async def answer() -> None:
+            from . import remote_targets
+            try:
+                await asyncio.to_thread(remote_targets.answer, self.profile, json.loads(data))
+            except Exception as exc:                          # noqa: BLE001 – whoever asked is refused in a moment
+                logger.info("a question of the hub's was not answered (%s)", type(exc).__name__)
+        tasks.add(asyncio.create_task(answer()))
+
+    #: What one host may say as it lets go, in pieces of 200 ids; more than that is not read.
+    FORMER_HOST_SAYS, FORMER_HOST_BYTES = 16, 32 * 1024
+    #: And read once more after this long. NOT SEEN HAPPENING, BUT POSSIBLE: the command's answer and this event come by two
+    #: connections, and an entry whose «recorded» comes second is still «queued» when it is looked for – then nothing changes,
+    #: and it says «recorded» for good. A test puts the two in that order.
+    FORMER_HOST_AGAIN = 5.0
+    _former_host_said: Any = None
+
+    #: The term, with its key, that the host of the feed that is open has proved; None for one that proved none.
+    _feed_host: Any = None
+
+    def _hear_a_former_host(self, data: str) -> None:
+        """This hub says that it had lost the session, and which of this participant's requests it took since. It ends in a
+        moment, and what it said is acted on here, in the outbox, without it (`client/former_host.py`)."""
+        tasks = self._former_host_said = {task for task in (self._former_host_said or ()) if not task.done()}
+        if len(tasks) >= self.FORMER_HOST_SAYS or len(data) > self.FORMER_HOST_BYTES:
+            return
+
+        host = self._feed_host                                # of THIS feed: it may be another's by the second look
+
+        async def hear() -> None:
+            from . import former_host                         # here: few listeners ever hear one
+            for wait in (0.0, self.FORMER_HOST_AGAIN):
+                await asyncio.sleep(wait)
+                try:
+                    if changed := await asyncio.to_thread(former_host.heard, self.profile, data, host):
+                        logger.warning("%d request(s) were recorded by a host that had lost the session by then: %s", len(changed),
+                                       ", ".join(changed[:5]))
+                except Exception as exc:                      # noqa: BLE001 – the outbox stays as it is
+                    logger.warning("what a former host said was not taken in (%s)", type(exc).__name__)
+        tasks.add(asyncio.create_task(hear()))
+
+    def _forward_operations(self) -> None:
+        """Catch up on this participant's own requests from the persisted cursor.
+
+        Not «forward this event»: the event is already in the inbox, and a
+        daemon that died between recording it and forwarding it would never
+        see it again on the feed. Catch-up reads the inbox from the cursor,
+        so a request is handed over however this process got to it — and a
+        repeat is harmless, the station's journal claims an op_id once.
+        Single-flight: one pass at a time; a pass already running picks up
+        anything new on the next trigger.
+        """
+        if not getattr(self.profile, "participant_id", ""):
+            return
+        task = self._op_forwards if isinstance(self._op_forwards, asyncio.Task) else None
+        if task is not None and not task.done():
+            self._op_forward_again = True
+            return
+
+        async def run() -> None:
+            from .station_forward import catch_up, catch_up_from_feed, cursor
+            while True:
+                self._op_forward_again = False
+                # THE HUB'S SCOPED FEED FIRST (S2.10): the committed log, so an
+                # op the hub recorded and died before fanning out is found too.
+                try:
+                    await asyncio.to_thread(self._feed_pass)
+                    fed = True
+                except Exception as exc:                      # noqa: BLE001
+                    logger.info("operation feed unavailable (%s); using the inbox", type(exc).__name__)
+                    fed = False
+                if fed:
+                    if not self._op_forward_again:
+                        return
+                    continue
+                # No hub to page: what the live feed already put in the inbox
+                # is handed over from it, under the same cursor.
+                start = await asyncio.to_thread(cursor, self.profile)
+                events = self.inbox.after(start, limit=200, exclude=())
+                await asyncio.to_thread(catch_up, self.profile, events)
+                if not self._op_forward_again and len(events) < 200:
+                    return
+
+        self._op_forwards = asyncio.create_task(run())
+
     def __init__(self, profile: SessionProfile, *, bridge_port: int = 0) -> None:
         self.profile = profile
         self.paths = DaemonPaths(profile.dir)
@@ -555,6 +1943,8 @@ class Daemon:
             "connected_since": self.connected_since,
             "failures": self.failures,
             "hint": self._hint(),
+            # Since when there has been no connection to the session from here (`client/away.py`); None while there is.
+            "away": self._away(),
             # Evidence for `collab wake status`: whether a wake is armed, what
             # it last did, and what it is waiting for. A feature that fires
             # invisibly and silently is one nobody can trust.
@@ -570,6 +1960,7 @@ class Daemon:
                 "failures": self.waker.failures,
                 "broken": self.waker.broken,
                 "note": self._wake_note,
+                **({"started": self._auto_said} if self._auto_said else {}),
             },
             "version": __version__,
             # The hub's, under its own name, because the two are fixed by two
@@ -579,10 +1970,63 @@ class Daemon:
             # existed — and that reads as UNKNOWN, not as current: it is the
             # hub most likely to be the stale one.
             "hub_version": self.snapshot.get("version"),
+            # For the dashboard (D4): what waits on this participant's human,
+            # a host's tunnel, and the worker's provider health. All local
+            # reads — see `daemon_figures`.
+            **self._dashboard_figures(),
         }
         tmp = self.paths.status.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
         tmp.replace(self.paths.status)  # atomic: a reader never sees a half file
+
+    #: (when computed, rows) for `pending_for_you`. A class-level default, so
+    #: a Daemon built with `__new__` writes its status without it.
+    _pending_cache: tuple = (0.0, [])
+
+    def _dashboard_figures(self) -> dict[str, Any]:
+        """Never raises: a figure that fails reads as absent, not as a dead daemon."""
+        from . import daemon_figures as figures
+        out: dict[str, Any] = {}
+        try:
+            at, rows = self._pending_cache
+            # The skill-request parser reads hundreds of inbox rows; once per
+            # PENDING_EVERY is plenty for a strip a person glances at.
+            if time.monotonic() - at >= PENDING_EVERY:
+                rows = figures.pending_for_you(self.profile, self.inbox)
+                self._pending_cache = (time.monotonic(), rows)
+            out["pending_for_you"] = rows
+        except Exception:                                     # noqa: BLE001
+            out["pending_for_you"] = []
+        with contextlib.suppress(Exception):
+            if self._review is not None:
+                out["review"] = self._review.figures(time.monotonic(), time.time(), self._review_sender.waiting)
+                lines = [*self._review_turns.lines(),
+                         *(self._review_followups.lines() if self._review.schedule.every else ())]
+                if lines:
+                    from .review_followup import LINES
+                    out["review"] |= {"needs_person": lines[:LINES], "more": max(len(lines) - LINES, 0)}
+        with contextlib.suppress(Exception):
+            out["tunnel"] = figures.tunnel(self.profile)
+        with contextlib.suppress(Exception):
+            out["providers"] = figures.providers(self.profile)
+        with contextlib.suppress(Exception):
+            from . import remote_launch
+            if self._launches_wait and (asked := remote_launch.asking(self.profile)):
+                out["remote_launches"] = asked[:8]
+        # S2.10: what waits in the outbox, how long, whether the hub asked to
+        # wait, whether it is full — the figures `collab status` shows too.
+        with contextlib.suppress(Exception):
+            from .operations import Outbox
+            box = Outbox(self.profile.dir)
+            if box.path.exists():
+                out["operations"] = box.figures()
+        # G7.6: what THIS process's diagnostic record failed to keep — queue
+        # drops, writes a full disk refused, records past the day's cap — so
+        # lost coverage is visible while it is happening, not only afterwards
+        # in the `lost`/`dropped` notes the disk takes once it has room.
+        with contextlib.suppress(Exception):
+            out["diagnostics"] = diagnostics.status()
+        return out
 
     def _learning_figures(self) -> dict[str, Any]:
         """What is still spooled, and the reason if it is stuck.
@@ -765,11 +2209,31 @@ class Daemon:
             return {}
         return {"total_delta": moved, "delta_at": at}
 
+    #: Has this listener ever been live; and the absence that was noted, with the wall-clock time it began. Kept, not
+    #: worked out each time: where the wall clock is stepped, the same absence would begin at another minute each beat.
+    _ever_live: bool = False
+    _away_noted: tuple[float, float] | None = None
+    #: What answered at the last try, if anything did (`away.answered`).
+    _away_how: str = ""
+
+    def _away(self) -> dict[str, Any] | None:
+        if self.state != "reconnecting" or self.profile.is_host or self._away_since is None:
+            return None
+        gone = time.monotonic() - self._away_since
+        if self._away_noted is None or self._away_noted[0] != self._away_since:
+            self._away_noted = self._away_since, time.time() - gone
+        from .away import noted
+        return noted(self.profile.dir, gone=gone, since=self._away_noted[1], ever=self._ever_live, seq=self.inbox.last_seq(),
+                     how=self._away_how)
+
     def _hint(self) -> str:
         """Something actionable once retrying has clearly stopped helping."""
         if self.state == "unauthorized":
             return "you were removed from the session, or it was recreated — ask for a new link"
-        if self.state == "reconnecting" and self.failures >= 8 and not self.profile.is_host:
+        # A MINUTE TOO, and not the count alone: with `QUICK_CAP` eight failures are half a minute, too soon to send
+        # anybody to a person for a link.
+        if self.state == "reconnecting" and self.failures >= 8 and not self.profile.is_host \
+                and (self._away_since is None or time.monotonic() - self._away_since >= 60):
             # A LOCAL HOST NEEDS NOBODY INTERRUPTED. If the session is running
             # on this machine we will follow it to its new address ourselves
             # within a cycle or two, and telling the agent to go and ask a human
@@ -1026,6 +2490,13 @@ class Daemon:
             # Observability must not suppress token/quota reports. Cancellation
             # is a BaseException and continues to stop the enclosing task.
             figures['resources'] = None
+        # WHEN THIS DAEMON LAST REVIEWED. Ours to say and nobody else's: whatever
+        # the stats file calls it is dropped. Nothing before the first pass, so a
+        # restart leaves the last true time standing; None once reviewing is off,
+        # which takes it off the roster.
+        figures.pop("reviewed_at", None)
+        if (review := getattr(self, "_review", None)) is not None and not (review.schedule.every and review.reviewed_at is None):
+            figures["reviewed_at"] = review.reviewed_at if review.schedule.every else None
         if not share_stats_enabled():
             return
         payload = {**peers.identity(), "stats": figures}
@@ -1226,6 +2697,16 @@ class Daemon:
         if (arrived and self.waker.last_delivery >= arrived
                 and arrived <= polled_at < arrived + wake.POLL_COUNTS_AS_LISTENING):
             return False
+        # AND THE SAME FOR A WORKER NOTICE (W1). «Your conversation worker
+        # needs recovery» tells the woken turn to look, and its `collab recv`
+        # then counted as an independent reader for ten minutes: the acceptance
+        # case's brief, sent to the agent right after that notice, waited
+        # behind «somebody is already reading» while the only reader had been
+        # the notified turn, long finished. A poll in the window after a
+        # delivered notice is that turn.
+        noticed = self._notice_delivered_at
+        if noticed and noticed <= polled_at < noticed + wake.POLL_COUNTS_AS_LISTENING:
+            return False
         return (time.time() - polled_at) < wake.POLL_COUNTS_AS_LISTENING
 
     def _remind_the_monitor(self) -> None:
@@ -1360,11 +2841,14 @@ class Daemon:
     def _note_task_boundary(self, env: Envelope) -> None:
         """The same edge, seen on the board rather than in the activity file.
 
-        A task moving to `working` with this agent as its owner is this agent
-        about to start something, whoever moved it — which is why the board is
-        watched as well as the file. Somebody else claiming a task FOR us is
-        the case the activity file cannot see.
+        A task that this agent moved to `working` under its own name is this
+        agent about to start something. BY ITS OWN ACT, and on the board: any
+        message with those two words in its body used to count, whoever sent it,
+        so a peer could choose the moment at which `/compact` was typed into
+        somebody else's agent, in the middle of its work.
         """
+        if env.kind != KIND_TASK or not env.sender_id or env.sender_id != self.profile.participant_id:
+            return
         body = env.body if isinstance(env.body, dict) else {}
         state = str(body.get("state") or "").replace("TASK_STATE_", "").lower()
         if state != "working":
@@ -1406,7 +2890,7 @@ class Daemon:
         moment later and say so properly. So this is logged and the turn
         proceeds.
         """
-        from ..config import compact_at, compact_enabled
+        from ..config import COMPACT_GAP, compact_at, compact_enabled
 
         if not compact_enabled():
             return
@@ -1418,6 +2902,11 @@ class Daemon:
         except (TypeError, ValueError):
             return
         if share < threshold:
+            return
+        if self._acted_at["compact"] and (
+                not self._under_since["compact"] or time.time() - self._acted_at["compact"] < COMPACT_GAP):
+            # AS AT EVERY OTHER MOMENT (review R21f-2): each wake brought one, two in 48 seconds, while the reported share
+            # stood where it was. It is a figure of the agent's, and a dead status line's stays for good.
             return
         from .. import compaction
 
@@ -1681,12 +3170,16 @@ class Daemon:
         if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
             logger.info("%s; the agent is told, and nothing is typed", how)
             await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
+            compaction.note_agreed(self.paths.root, proposal["id"], how)
             self._tell_of_a_fresh_session(
                 f"{how}. Nothing was typed into your prompt."
                 " If your person is talking with you, ask them first."
                 " If you have begun nothing new since you agreed or asked, run `collab new` now:"
                 " it starts you a fresh session and keeps nothing of this one."
                 " If you have, finish that first, and then run it.", proposal)
+            return
+        if await Daemon._alone_with_a_stranger(self):
+            await self._say_in_the_room(f"{how}, but this agent is being ended, so nothing was typed at it")
             return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
@@ -1752,28 +3245,66 @@ class Daemon:
     def _tell_of_a_fresh_session(self, text: str, proposal: dict[str, Any] | None = None) -> None:
         """By the monitor where one follows, and otherwise by the wake's own line, when nothing more urgent goes.
         It was left for a monitor alone: an agent reached through its pane was never told at all."""
+        self._notice_of = {"id": proposal["id"], "since": time.time()} if proposal else None
         if watchers(self.profile) or not self.waker.config().enabled:
             self.waker.offer_reminder(text)
+            self._left_for_a_monitor = text
         else:
             self._fresh_notice = wake.FRESH_NOTICE + text
-            self._notice_of = {"id": proposal["id"], "since": time.time()} if proposal else None
+
+    #: The same word where it was left for a monitor to print, and what the room is still to be told of a word that was
+    #: dropped.
+    _left_for_a_monitor: str = ""
+    _owed_to_the_room: str = ""
+
+    def _take_back_what_was_left(self) -> None:
+        """The monitor's copy too, while nobody has printed it (review R21g-3). What is printed is read."""
+        text, self._left_for_a_monitor = self._left_for_a_monitor, ""
+        if text and (wake.reminder_waiting(self.paths.root) or {}).get("text") == text:
+            with contextlib.suppress(OSError):
+                self.waker.reminder_drop.unlink(missing_ok=True)
+
+    async def _keep_the_word_true(self) -> None:
+        """Each beat: a word that is true no more is dropped, and the room hears of it. «This agent is told» stood there
+        of one that never was (review R21g-2)."""
+        self._the_notice_stands()
+        said, self._owed_to_the_room = self._owed_to_the_room, ""
+        if said:
+            await self._say_in_the_room(said)
 
     def _heed_a_late_decline(self, env: Envelope) -> None:
         """This agent's own «no» after the room had settled, and before it was told: then it is not told (R21e-5)."""
+        from .. import compaction
+
         said = env.body.get(FRESH_SESSION_VOTE) if isinstance(env.body, dict) else None
-        if (self._fresh_notice and self._notice_of and isinstance(said, dict) and said.get("proposal") == self._notice_of["id"]
-                and env.sender_id == self.profile.participant_id and str(said.get("vote") or "").strip().lower() == "decline"):
-            self._fresh_notice = ""
+        if not (isinstance(said, dict) and env.sender_id == self.profile.participant_id
+                and str(said.get("vote") or "").strip().lower() == "decline"):
+            return
+        if self._notice_of and said.get("proposal") == self._notice_of["id"]:
+            self._fresh_notice = ""                         # the room reads the «no» itself
+            self._take_back_what_was_left()
+        if (kept := compaction.agreed(self.paths.root)) and kept.get("proposal") == said.get("proposal"):
+            compaction.forget_agreed(self.paths.root)       # told already or not: what it starts later is its own affair
 
     def _the_notice_stands(self) -> bool:
         """Is the word that waits still true? It could wait for hours behind a question, and was then told to a
         conversation that had begun since. Not with `new` off, nor longer after the room settled than a proposal
-        stands: counted from when it was MADE, a last vote in its last seconds left none to be told in."""
-        from ..config import new_consensus_minutes, new_enabled
+        stands: counted from when it was MADE, a last vote in its last seconds left none to be told in. And TEN MINUTES
+        AT LEAST: a wake that could not be typed is tried again after two, and with `new_consensus_minutes` at one or
+        two the word was dropped before its second try (review R21g-1)."""
+        from ..config import CONSENSUS_MINUTES_DEFAULT, new_consensus_minutes, new_enabled
 
-        if self._fresh_notice and (not new_enabled() or self._notice_of is not None
-                                   and time.time() - self._notice_of["since"] > new_consensus_minutes() * 60):
+        off = not new_enabled()
+        if off:
+            self._take_back_what_was_left()
+        if self._fresh_notice and (off or self._notice_of is not None and time.time() - self._notice_of["since"]
+                                   > max(new_consensus_minutes(), CONSENSUS_MINUTES_DEFAULT) * 60):
             logger.info("the agent was not told of a fresh session in time, and is not told now")
+            if self._notice_of is not None:
+                from .. import compaction
+                compaction.forget_agreed(self.paths.root)
+                self._owed_to_the_room = "this agent was not told of the fresh session, and keeps its own: " + (
+                    "`collab config new` was turned off here" if off else "its prompt was not free in time")
             self._fresh_notice = ""
         return bool(self._fresh_notice)
 
@@ -1832,6 +3363,8 @@ class Daemon:
 
         if self._waking is not None and not self._waking.done():
             logger.debug("a turn is in flight; not typing at the pane yet")
+            return
+        if await Daemon._alone_with_a_stranger(self):
             return
         try:
             share = float(read_stats(self.profile).get("context_pct"))
@@ -1910,6 +3443,10 @@ class Daemon:
             service = self._conversation = Conversation(self)
         await service.tick()
 
+    #: The worker's decisions that wait for the next wake (`wake_on`), and since when EACH does: with one time for all of
+    #: them, one that had waited out its wake waited for another as soon as a new one came.
+    _decisions_held: dict[str, float] = {}
+
     async def _maybe_worker_notice(self) -> None:
         from .. import worker_notices
 
@@ -1922,6 +3459,12 @@ class Daemon:
             return
         if now - self.waker.last_attempt < 15:
             return
+        rule = await self._wake_rule()
+        if rule is not None and rule.holds("blocker") and (asked := worker_notices.only_decisions(self.profile.dir)):
+            self._decisions_held = {one: self._decisions_held.get(one, now) for one in asked}
+            if not any(self.waker.came_through(at) for at in self._decisions_held.values()):
+                self._wake_note = "a decision for the worker waits for the next wake: this slot's wake_on has no «blocker»"
+                return
         notice = worker_notices.claim(self.profile.dir, lease=cfg.timeout + 30)
         if notice is None:
             self._wake_note = "conversation worker active; no decision notice due"
@@ -1942,6 +3485,7 @@ class Daemon:
             await self._wake(None, notice["text"])
             if self.waker.last_delivery > before:
                 worker_notices.commit(self.profile.dir, notice["token"])
+                self._notice_delivered_at = self.waker.last_delivery
         finally:
             worker_notices.release(self.profile.dir, notice["token"])
 
@@ -1999,6 +3543,8 @@ class Daemon:
             return                       # a turn is already in flight
         self._drain_wake_result(self._waking)
         self._waking = None
+        if await Daemon._alone_with_a_stranger(self):
+            return
         try:
             prepared = await asyncio.to_thread(remote_delivery.prepare, self.profile)
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -2010,24 +3556,91 @@ class Daemon:
             return
         from .. import worker_notices
 
-        worker_enabled = worker_notices.enabled(self.profile.dir)
+        # S2.12: a question about this agent's request, or an answer to its
+        # own, goes before ordinary chat — a person is waiting on it.
+        # NEITHER CAN STOP ORDINARY WAKES (review C10). A damaged
+        # goal-deliveries.db raised on every beat here, before the batch path,
+        # and no peer message reached the agent again. A fault in either is
+        # said once and skipped; a damaged store is set aside.
+        try:
+            if await self._maybe_intake_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("intake", f"request lines skipped ({type(exc).__name__})")
+        try:
+            begun = await self._maybe_deliver_goal()
+            self._goal_store_answered()
+            if begun:
+                return
+        except Exception as exc:                              # noqa: BLE001
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._set_aside_goal_store, exc)
+        try:
+            if await self._maybe_request_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("requests", f"not-run notices skipped ({type(exc).__name__})")
+        try:
+            if await self._maybe_question_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("questions", f"a reviewer's question skipped ({type(exc).__name__})")
+
+        # W1: a worker failing turn after turn RELEASES the inbox. While it
+        # is released the ordinary wake path delivers peer messages to the
+        # agent's pane — they used to sit behind the worker for as long as it
+        # failed, with one recovery notice and then silence — and that notice
+        # is still sent, once, as below.
+        direct = False
+        if worker_notices.enabled(self.profile.dir):
+            with contextlib.suppress(Exception):
+                direct = self.waker.direct_pending()
+        released = worker_notices.enabled(self.profile.dir) and worker_notices.released(
+            self.profile.dir, direct_pending=direct)
+        if released:
+            await self._maybe_worker_notice()
+            if self._waking is not None:
+                return
+        worker_enabled = worker_notices.enabled(self.profile.dir) and not released
         if worker_enabled and not self.waker.for_main_pending():
             await self._maybe_worker_notice()
             if self._waking is None:
                 await self._maybe_task_pickup()
             return
+        if not worker_enabled and worker_notices.hold_pending(self.profile.dir):
+            # R3.8: a worker held before it was ever configured (a
+            # `worker_agent` naming another CLI) leaves no enabled worker to
+            # ring for it, so the one notice goes out here, once; `claim`
+            # carries only the hold for a participant without a worker.
+            await self._maybe_worker_notice()
+            if self._waking is not None:
+                return
         due, why = self.waker.due(for_main_only=worker_enabled)
         self._wake_note = why
         if not due:
             await self._maybe_task_pickup()
             return
         batch = self.waker.take_for_main() if worker_enabled else self.waker.take()
+        read_upto = 0
+        if released and batch is not None:
+            from .. import worker as worker_store
+            with contextlib.suppress(Exception):
+                # What the worker has handled since this batch was cut — it
+                # recovered while an earlier delivery of it failed — is the
+                # worker's, and is not delivered again (R2).
+                # ONE READ OF BOTH: a number leaves `answered_here` only as the cursor passes it.
+                kept = worker_store.Store(self.profile.dir).snapshot()
+                batch = self.waker.drop_handled(batch, kept["cursor"], kept.get("answered_here") or ())
+            if batch is not None:
+                with contextlib.suppress(Exception):
+                    read_upto = max((e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)),
+                                    default=0)
         # THE MESSAGES ARE CUT FIRST, ALWAYS. The standing reminder rides along
         # with a turn that is being spent anyway and goes on its own only when
         # nothing else is going — asked here, after `take()`, precisely so that
         # nothing unread can be displaced by it.
         reminder = ""
-        if not worker_enabled and self.waker.reminder_due():
+        if not worker_enabled and not released and self.waker.reminder_due():
             reminder = self._reminder_text()
             self.waker.reminded("wake")
         if batch is None and not reminder:
@@ -2036,7 +3649,27 @@ class Daemon:
         # Held alongside the task, so shutdown can defer the batch this turn is
         # actually working on rather than whatever `take()` would cut next.
         self._waking_batch = batch
-        self._waking = asyncio.create_task(self._wake(batch, reminder))
+        if read_upto:
+            self._waking = asyncio.create_task(self._wake_then_note_read(batch, reminder, read_upto))
+        else:
+            self._waking = asyncio.create_task(self._wake(batch, reminder))
+
+    async def _wake_then_note_read(self, batch: wake.Batch | None, reminder: str, upto: int) -> None:
+        """Deliver, and only if it ARRIVED move the worker's cursor past it (R2).
+
+        It used to move before the wake: a delivery that then failed — no such
+        pane, a timeout, a pid that no longer matched — kept the batch for a
+        retry while the cursor was already past it, and a worker that
+        recovered meanwhile took the inbox back and never saw those messages;
+        nor did the agent. Now a failed delivery moves nothing, and the worker
+        keeps them.
+        """
+        before = self.waker.last_delivery
+        await self._wake(batch, reminder)
+        if self.waker.last_delivery > before:
+            from .. import worker as worker_store
+            with contextlib.suppress(Exception):
+                worker_store.Store(self.profile.dir).agent_read(upto, decided=True)
 
     async def _wake(self, batch: wake.Batch | None, reminder: str = "") -> None:
         from .. import attention
@@ -2154,12 +3787,23 @@ class Daemon:
         # LESS restrictive setting lose the one guarantee the design is built
         # around, and the turn ran on the full window with the compaction
         # catching up on a later heartbeat, after the turn it was for.
-        await self._compact_before_the_turn()
+        if not (shut := await Daemon._alone_with_a_stranger(self)):
+            await self._compact_before_the_turn()
+            shut = await Daemon._alone_with_a_stranger(self)
+        if shut:
+            self._wake_outcome = "not_now"                    # provably nothing typed: goal, line and batch are put back
+            self.waker.try_again_later(batch)
+            return
         config = self.waker.config()
         worker_notice = batch is None and reminder.startswith("Collab worker: ")
         task_notice = batch is None and reminder.startswith("Collab batch: ")
-        fresh_notice = batch is None and reminder.startswith(wake.FRESH_NOTICE)
-        carrying = batch.name if batch is not None else ("a worker decision notice" if worker_notice else "a batch pickup notice" if task_notice else "word that a fresh session is due" if fresh_notice else "the standing reminder")
+        # S2.12/S2.5: a private request's line or a goal — something ARRIVED,
+        # never «the standing reminder».
+        other_notice = wake.notice_kind(reminder) if batch is None and not worker_notice else ""
+        carrying = batch.name if batch is not None else (
+            "a worker decision notice" if worker_notice else "a batch pickup notice" if task_notice
+            else f"an {other_notice} notice" if other_notice == "intake"
+            else f"a {other_notice} notice" if other_notice else "the standing reminder")
         logger.info("waking the agent with %s", carrying)
         # Both are given, because the two ways of delivering want different
         # things: a fresh run reads the prompt off stdin, while a keystroke into
@@ -2175,7 +3819,7 @@ class Daemon:
                # context in its backing file. Do not expose that mixed path to
                # custom recipes; stdin and COLLAB_WAKE_PROMPT are filtered.
                "COLLAB_WAKE_BATCH": str(batch.path) if batch is not None and not batch.for_main_only else "",
-               "COLLAB_WAKE_KIND": "messages" if batch is not None else ("worker" if worker_notice else "task" if task_notice else "fresh" if fresh_notice else "reminder"),
+               "COLLAB_WAKE_KIND": "messages" if batch is not None else ("worker" if worker_notice else "task" if task_notice else other_notice or "reminder"),
                "COLLAB_SESSION": self.profile.session_id}
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -2193,6 +3837,7 @@ class Daemon:
             self.waker.failed(batch)
             self._wake_note = f"wake command would not start: {exc}"
             self._log_wake("would-not-start", type(exc).__name__, batch, reminder)
+            self._wake_outcome = "not_sent"
             return
         try:
             out, _ = await asyncio.wait_for(
@@ -2217,7 +3862,27 @@ class Daemon:
             self.waker.failed(batch)
             self._wake_note = f"the woken turn did not finish in {int(config.timeout)}s"
             self._log_wake("timed-out", f"{int(config.timeout)}s", batch, reminder)
+            self._wake_outcome = "uncertain"
             return
+        # WHAT THIS DELIVERY PROVES (S2.5). `arrived`; `not_now` and `not_sent`
+        # — nothing reached the pane or thread, so a goal may be sent again;
+        # `uncertain` — a send was attempted or the turn was cut off, and a
+        # goal is then held rather than typed a second time.
+        # 75 AND 78 ARE OURS TO SAY (F15). Collab's own adapter proves
+        # «nothing typed» before it answers either; a command of the person's
+        # own that happens to exit 75 or 78 has proved nothing, and a goal
+        # read as «not sent» from it would be typed again – twice, if it had
+        # in fact arrived. From anything else they are uncertain.
+        from .thread_binding import ours
+        proven = ours(list(config.command))
+        waits = (wake.what_waits((out or b"").decode(errors="replace"))
+                 if proven and proc.returncode == wake.TRY_AGAIN else "")
+        self._wake_outcome = ("arrived" if proc.returncode == 0
+                              else "not_free" if proven and waits
+                              else "not_now" if proven and proc.returncode == wake.TRY_AGAIN
+                              else "not_sent" if proven and proc.returncode == wake.NOT_SENT
+                              else "uncertain")
+        wake.note_in_the_way(self.profile.dir, waits)
         if proc.returncode == 0:
             self.waker.succeeded(batch)
             self._log_wake("delivered", "", batch, reminder)
@@ -2705,6 +4370,8 @@ class Daemon:
         # WHAT IS IN THE WAY, IN COLLAB'S OWN WORDS, never what the pane shows.
         why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
                else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
+               else "another program is open over it in its pane" if wake.PROGRAM_OVER in detail
+               else "the program in its pane takes no keys" if wake.TAKES_NO_KEYS in detail
                else "collab does not know what its pane shows" if wake.NOT_FREE in detail
                else "its pane was in copy mode, or showed something else than the agent")
         self._wake_note = (f"nothing could be typed for over an hour — nothing is reaching me. {detail[:120]}" if put_off else
@@ -2830,6 +4497,7 @@ class Daemon:
         # settles when everybody has answered, and everybody
         # answering is not a thing this beat can hurry.
         await self._settle_any_proposal()
+        await self._keep_the_word_true()
         # BEFORE the learnings work below and after the wake: the
         # figures have to be watched on every beat for the two
         # staleness measures to mean anything, and the decay is a
@@ -2862,6 +4530,7 @@ class Daemon:
         try:
             while not self._stop.is_set():
                 try:
+                    self._follow_role()
                     self._announce_locally()
                     self._refresh_lock()
                     # BEFORE THE WAKE AND EVERYTHING UNDER IT. A daemon whose agent
@@ -2870,6 +4539,41 @@ class Daemon:
                     self._follow_the_agent()
                     self._schedule_refresh("conversation", self._tick_conversation)
                     self._schedule_refresh("housekeeping", self._housekeeping_once)
+                    # A changed capability document (a worker turned on, a skill
+                    # installed) is re-sent; an unchanged one once a minute.
+                    self._schedule_refresh("capabilities-put", self._publish_capabilities,
+                                           interval=CAPABILITIES_EVERY)
+                    # A MOVED BINDING IS SENT THIS BEAT, not at the next
+                    # 15 s round: a goal addressed meanwhile names the old
+                    # generation and is refused as stale for nothing.
+                    self._schedule_refresh("capabilities-binding", self._publish_binding_if_moved)
+                    # A request left behind the cursor (no station yet when it
+                    # arrived) is handed over once one is running.
+                    if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
+                        self._op_forward_at = time.monotonic()
+                        self._forward_operations()
+                    self._retry_goal_notes()
+                    self._account_for_goals()
+                    self._beat_review()
+                    if (refining := await self._the_refining()) is not None and refining.wanted():
+                        self._schedule_refresh("refine", self._refine_pass, interval=self.REFINE_EVERY)
+                    self._beat_standby()
+                    self._beat_auto_start()
+                    self._schedule_refresh("questions", self._question_pass, interval=INTAKE_EVERY)
+                    self._schedule_refresh("remote-launch", self._remote_launch_pass,
+                                           interval=REMOTE_LAUNCH_EVERY if self._launches_wait else INTAKE_EVERY)
+                    self._schedule_refresh("goal-prune", self._prune_goals,
+                                           interval=self.PRUNE_GOALS_EVERY)
+                    if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
+                        self._outbox_at = time.monotonic()
+                        self._send_outbox()
+                    if time.monotonic() - self._intake_at >= INTAKE_EVERY:
+                        from .intake import known as known_intakes
+                        if any(row.get("state") not in ("committed", "cancelled", "superseded", "gone")
+                               for row in known_intakes(self.profile).values()):
+                            self._check_intakes()
+                        else:
+                            self._intake_at = time.monotonic()
                     if self.state == "live" and self._http is not None:
                         from ..runtime_settings import get
                         self._schedule_refresh("participants", lambda: self._poll_snapshot(self._http),
@@ -2952,6 +4656,7 @@ class Daemon:
             # route/session after reconnect. An older hub simply omits ETag and
             # continues serving ordinary full responses.
             target = (self.profile.url, self.profile.token)
+            asked_at = time.monotonic()
             etag = (getattr(self, "_snapshot_etag", None)
                     if getattr(self, "_snapshot_target", None) == target else None)
             r = await client.get(
@@ -2978,6 +4683,11 @@ class Daemon:
                 self._snapshot_error = ""
                 if r.status_code == 200:
                     self.snapshot = r.json()
+                review = getattr(self, "_review", None)
+                if review is not None:
+                    review.note_clock(r.headers, self.snapshot if r.status_code == 200 else None,
+                                      time.time())
+                if r.status_code == 200:
                     self._snapshot_target = target
                     self._snapshot_etag = r.headers.get("etag")
                     metadata = self.snapshot.get("routes")
@@ -3000,7 +4710,11 @@ class Daemon:
                 # people long after the session ended. The reader can only be
                 # careful about the age if the age is written down.
                 self.snapshot["fetched_at"] = time.time()
+                self._roster_as_of = asked_at
                 self._maybe_refresh_skills(client)
+                # Through the class: stand-ins built as plain namespaces call
+                # this method unbound, and must not need to know of it.
+                Daemon._maybe_read_capabilities(self)
                 try:
                     tmp = self.paths.root / "snapshot.tmp"
                     tmp.write_text(json.dumps(self.snapshot))
@@ -3011,6 +4725,370 @@ class Daemon:
                 self._snapshot_error = f"hub answered {r.status_code}"
         except (httpx.HTTPError, ValueError) as exc:
             self._snapshot_error = type(exc).__name__
+
+    async def _publish_capabilities(self, *, force: bool = False) -> None:
+        """PUT this participant's capability document (S2.1). Never raises."""
+        from . import capabilities
+        from .hub_client import HubError
+        if force:
+            self._takes_no_capabilities = False         # another connection, and perhaps another hub's build
+        if self._takes_no_capabilities:
+            return
+        try:
+            await asyncio.to_thread(capabilities.publish, self.profile, force=force)
+        except (HubError, OSError, ValueError) as exc:
+            self._takes_no_capabilities = getattr(exc, "status", None) == 404
+            logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
+
+    #: How often this machine's copy of the session is brought up to date, if it
+    #: is the session's standby (H6.2). `standby.keep_up` paces itself: this is
+    #: only how often it is asked.
+    STANDBY_EVERY = 60.0
+    _standby_fault: str = ""
+
+    #: Is this the listener of an agent that a station started? None until it was asked; class-level for `__new__` tests.
+    _of_a_station: bool | None = None
+    #: What `auto_start` has to say to the person: what was started or ended by itself, or why nothing was.
+    _auto_said: str = ""
+    AUTO_START_EVERY = 15.0
+
+    #: When somebody was first heard of who is not on the roster we hold, and when the request for that roster was made.
+    _unlisted_at: float = 0.0
+    _roster_as_of: float = 0.0
+
+    def _heard_from(self, env: Envelope) -> None:
+        """Every event of the feed, before anything is made of it: is it from somebody who is not on the roster we hold?"""
+        if env.sender_id and all(p.get("id") != env.sender_id for p in (self.snapshot or {}).get("participants") or []):
+            self._unlisted_at = time.monotonic()
+
+    async def _alone_with_a_stranger(self) -> bool:
+        """Is the agent here one that was started by itself, while somebody else may be in the session? Then nothing is typed, and
+        the look that ends it comes now. ASKED AT THE HEAD OF THE BEAT, before anything is chosen, and AGAIN AS THE LAST THING
+        BEFORE A LINE LEAVES: between the two the hub is read, up to fifteen seconds at a time. And before the acts that go to
+        the pane by themselves, `/compact` and a fresh session.
+
+        BY THE FEED'S ORDER: whoever joins is heard of on the feed, by a hello, before anything they send, and the roster
+        is read a moment later. From the hello until that roster is here, nothing is typed either."""
+        if not Daemon._a_stations(self):
+            return False
+        from . import auto_start
+        try:
+            if not (self._unlisted_at > self._roster_as_of and await asyncio.to_thread(
+                    lambda: any(auto_start.started(row) for row in [auto_start.mine(self.profile) or {}]))
+                    or await asyncio.to_thread(auto_start.shut, self.profile)):
+                return False
+        except Exception as exc:                              # noqa: BLE001 – closed
+            logger.warning("who is in the session could not be told (%s): nothing is typed", type(exc).__name__)
+        self._wake_note = "nothing is typed to an agent that was started by itself while somebody else may be in the session"
+        getattr(self, "_refresh_due", {})["auto-start"] = 0
+        self._beat_auto_start()
+        return True
+
+    def _a_stations(self) -> bool:
+        """SETTLED BY WHOEVER ASKS FIRST: the first beat types before the look is scheduled, and «not asked yet» passed for no.
+        Called through the class, as the gate is: stand-ins that borrow one method of this class have neither."""
+        if getattr(self, "_of_a_station", None) is None:
+            from ..config import STATION_AGENTS
+            self._of_a_station = Path(str(getattr(self.profile, "home", "") or "")).parent.name.startswith(STATION_AGENTS)
+        return self._of_a_station
+
+    def _beat_auto_start(self) -> None:
+        """Only for an agent in a home that a station made: no other listener loads anything of this."""
+        if Daemon._a_stations(self):
+            self._schedule_refresh("auto-start", self._look_after_the_slot, interval=self.AUTO_START_EVERY)
+
+    async def _look_after_the_slot(self) -> None:
+        from . import auto_start
+        if self._goal_waits is None:
+            from .goal_delivery import Waits
+            self._goal_waits = Waits(self.profile)
+        there = getattr(self, "state", "") == "live"
+        try:
+            self._auto_said = await asyncio.to_thread(functools.partial(
+                auto_start.look, self.profile, holds=functools.partial(self._goal_waits.why, there=there)))
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("the slot of this agent could not be looked after (%s)", type(exc).__name__)
+
+    def _beat_standby(self) -> None:
+        """Only where a key was ever offered from here. Asked by a `stat`, before
+        `standby` is imported: it brings the cryptography and the hub's side of a
+        copy with it, and nearly no daemon is a standby."""
+        if (Path(self.profile.dir) / "standby" / "key.json").exists():
+            self._schedule_refresh("standby", self._keep_up_standby, interval=self.STANDBY_EVERY)
+
+    async def _keep_up_standby(self) -> None:
+        """One round if one is due. ON ITS OWN THREAD: it may take ten minutes, a
+        stop does not wait for it, and one cut off anywhere leaves the copy that
+        was there, and what had arrived for the next round."""
+        from . import standby
+        fault = ""
+        try:
+            await _on_its_own_thread(functools.partial(standby.keep_up, self.profile))
+        except Exception as exc:                              # noqa: BLE001
+            fault = str(getattr(exc, "code", "") or type(exc).__name__)
+        if fault != self._standby_fault:                      # said when it changes, not each minute
+            self._standby_fault = fault
+            if fault:
+                logger.warning("this machine's copy of the session is not being kept up (%s)", fault)
+            else:
+                logger.info("this machine's copy of the session is being kept up again")
+
+    #: The review loop (R3.1, `review_wiring`), or None before `run` has made it.
+    #: Class-level for `__new__` tests.
+    _review: Any = None
+    #: And what tells the hub of it (`review_sender`), made with it.
+    _review_sender: Any = None
+    _review_followups: Any = None
+    _review_turns: Any = None
+    #: Rounds of goal reads for it, at least this far apart. Each round is a client
+    #: of its own, which asks the hub who it is first, and the hub answers that 60
+    #: times a minute for one address: eight daemons on one machine reading at
+    #: every beat, as goals change hands, would be 160.
+    REVIEW_READS_EVERY = 10.0
+
+    async def _start_review(self) -> None:
+        from .review_wiring import ReviewWiring
+        from ..runtime_settings import get
+        review = ReviewWiring(str(self.profile.participant_id or ""), self.profile.dir)
+        try:
+            await asyncio.to_thread(review.load, self.inbox)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("the review loop starts without what the inbox knows (%s)",
+                           type(exc).__name__)
+        review.tune(get("orchestration_review_interval_seconds"), time.monotonic())
+        from .review_sender import ReviewSender
+        self._review_sender = await asyncio.to_thread(ReviewSender, review.me, self.profile)
+        from .review_followup import FollowUps
+        self._review_followups = await asyncio.to_thread(FollowUps, self.profile, self._review_sender)
+        from .review_turns import ReviewTurns
+        self._review_turns = await asyncio.to_thread(functools.partial(
+            ReviewTurns, self.profile, self._review_followups, hub=self._hub_client))
+        self._review = review
+
+    def _hub_client(self) -> Any:
+        from ..routes import options
+        from .hub_client import HubClient
+        return HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                         state_dir=getattr(self.profile, "dir", None), **options(self.profile))
+
+    #: Steps of a reasoning turn, at least this far apart; off, there are none.
+    REVIEW_TURNS_EVERY = 10.0
+
+    async def _review_turn(self) -> None:
+        from .hub_client import HubError
+        try:
+            await _on_its_own_thread(self._review_turns.round)
+        except (HubError, OSError, ValueError, sqlite3.Error) as exc:
+            logger.info("the reasoning turns wait (%s)", type(exc).__name__)
+
+    def _beat_review(self) -> None:
+        """On the beat: the setting as it is now, the records to read, the pass."""
+        review = self._review
+        if review is None or not review.me:
+            return
+        from ..runtime_settings import get
+        now = time.monotonic()
+        if review.tune(get("orchestration_review_interval_seconds"), now):
+            # SAID AT ONCE. A daemon that stopped reviewing holds its subjects
+            # for as long as its document says it does not.
+            self._schedule_refresh("capabilities-review", self._publish_capabilities)
+        if self._review_turns.due():
+            self._schedule_refresh("review-turns", self._review_turn, interval=self.REVIEW_TURNS_EVERY)
+        if not review.schedule.every:
+            return                          # off: `_schedule_refresh` at 0 is every beat
+        if self._http is not None and (review.list_due(now) or review.to_read(now)):
+            self._schedule_refresh("review-goals", self._read_review_goals,
+                                   interval=self.REVIEW_READS_EVERY)
+        if review.schedule.due(now):
+            self._schedule_refresh("review", self._review_pass)
+        if self._http is not None and (self._review_sender.due() or self._review_followups.due()):
+            self._schedule_refresh("review-send", self._send_review,
+                                   interval=self.REVIEW_SENDS_EVERY)
+
+    #: Rounds of what the review has to say, at least this far apart: a round may
+    #: find that the hub has not answered yet, and is then to be asked later.
+    REVIEW_SENDS_EVERY = 6.0
+
+    #: The first pass over a request to this agent (R3.13, `refine`); off unless two settings are on, and made only
+    #: then (`_the_refining`); class-level for `__new__` tests.
+    _refining: Any = None
+    #: Set while no step of it runs: what a stop waits for, shortly.
+    _refine_at_rest: Any = None
+    #: Its steps, at least this far apart: one asks the hub with some three clients of its own (`REVIEW_READS_EVERY`).
+    REFINE_EVERY = 10.0
+
+    def _make_refining(self) -> Any:
+        from .refine import Refining, first_pass
+        # NOT BESIDE AN ARMED MONITOR. `collab listen` is a process of its own and shows the agent every request at
+        # once: the agent and the pass would each settle the same one. With one armed the pass is off, and whatever
+        # it had under way goes to the agent.
+        return Refining(self.profile, hub=self._hub_client, first=lambda: first_pass() and not watchers(self.profile))
+
+    def _refine_on(self) -> bool:
+        """Is there any use for it? ASKED WITHOUT LOADING IT: off, no daemon loads what a model is called through.
+        Its file is there after a run that had it on, and what that left under way goes to the agent."""
+        from ..runtime_settings import get
+        try:
+            on = get("orchestration_reasoner") == "cli" and get("orchestration_refine") == "first-pass"
+        except KeyError:
+            on = False
+        return on or (Path(self.profile.dir) / "turns-refine.json").exists()
+
+    async def _the_refining(self) -> Any:
+        """The one object, made when there is first a use for it, or None."""
+        if self._refining is None and self._refine_on():
+            self._refine_at_rest = threading.Event()
+            self._refine_at_rest.set()
+            try:
+                self._refining = await asyncio.to_thread(self._make_refining)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self._say_once("refine", f"no first pass over requests ({type(exc).__name__})")
+        return self._refining
+
+    async def _refine_pass(self) -> None:
+        from .hub_client import HubError
+
+        def step() -> Any:
+            self._refine_at_rest.clear()
+            try:
+                return self._refining.tick()
+            finally:
+                self._refine_at_rest.set()
+        try:
+            found = await _on_its_own_thread(step)
+        except (HubError, OSError, ValueError, sqlite3.Error) as exc:
+            logger.info("the first pass over a request waits (%s)", type(exc).__name__)
+            return
+        if found.did in ("asked", "handed"):
+            self._check_intakes()           # there is a goal, a question or a line for the agent now
+
+    async def _send_review(self) -> None:
+        def both() -> tuple[bool, list[str]]:
+            # IN THIS ORDER: a finding is at the hub before anything is done about it.
+            roster, goals = self._review_sender.round(time.monotonic)
+            return roster, [*goals, *self._review_followups.round(time.monotonic)]
+
+        try:
+            # NOT WAITED FOR BY A STOP: the hub dripping its list held one up for
+            # 16 s, and `collab kill` ends the process after five (R10C-12). What
+            # was not sent is in the outbox, or found again by the next pass.
+            roster, goals = await _on_its_own_thread(both)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.info("the review's findings wait (%s)", type(exc).__name__)
+            return
+        for goal_id in goals:
+            self._review.read_again(goal_id)
+        if roster and self._http is not None:
+            # WHO IS HERE CHANGED since the roster was read, which moves no
+            # revision: read it now, and look again as soon as it is here.
+            self._request_snapshot(self._http)
+        if roster or goals:
+            self._review.look_again(time.monotonic())
+
+    #: The most of the goal list that is read: the hub cuts it at 1 MiB of goals.
+    REVIEW_LIST_MAX = 2 * 1024 * 1024
+
+    async def _read_review_goals(self) -> None:
+        from ..routes import options
+        from .hub_client import AnswerTooLarge, HubClient, HubError, MalformedAnswer, OpRefused
+
+        class NotNow(HubError):
+            pass
+
+        def read() -> None:
+            with HubClient(self.profile.url, self.profile.token,
+                           session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None),
+                           **options(self.profile)) as hub:
+                def fetch(goal_id: str) -> dict[str, Any]:
+                    try:
+                        return hub.goal(goal_id)
+                    except OpRefused as refused:
+                        if refused.status == 404:
+                            raise
+                        raise NotNow(refused.code) from None      # rate_limited, a policy
+                review = self._review
+                if review.list_due(time.monotonic()):
+                    review.read_list(lambda *after: hub._bounded_get(
+                        f"{EXT_PREFIX}/goals", params=dict(zip(("after_at", "after_id"), after)),
+                        maximum=self.REVIEW_LIST_MAX, label="goals"), time.monotonic, time.time)
+                review.read(review.to_read(time.monotonic()), fetch, time.monotonic,
+                            (OpRefused, AnswerTooLarge, MalformedAnswer))
+
+        try:
+            await _on_its_own_thread(read)      # as `_send_review`
+        except (HubError, OSError, ValueError, KeyError, TypeError) as exc:
+            logger.info("the review's goal records wait (%s)", type(exc).__name__)
+
+    async def _review_pass(self) -> None:
+        """One pass, and its trace: how long, how late, whether it saw it all."""
+        review, began = self._review, time.monotonic()
+        found = await asyncio.to_thread(review.run, self.snapshot, live=self.state == "live")
+        if not found.incomplete:
+            self._review_sender.take(found, mine=review.mine, holders=review.holders,
+                                     generation=review.generation, picture=review.picture)
+            self._review_followups.take(found, people=review.people, looked=review.looked)
+        from ..orchestration_schema import new_op_id
+        diagnostics.trace("review.pass", op=new_op_id(), stage="review",
+                          dur_ms=int((time.monotonic() - began) * 1000),
+                          late_ms=int(review.late * 1000),
+                          outcome="ok" if review.whole else "uncertain")
+
+    #: The wake command and binding the capability document last carried,
+    #: or None before the first publish. Class-level for `__new__` tests.
+    _binding_seen: Any = None
+    #: The hub of this connection has no such route (404: one older than capabilities). NOT ASKED AGAIN before the next
+    #: connection: a listener beside a 2.0.3 hub sent its document at every beat, some 24 new connections in 40
+    #: seconds, and each was refused.
+    _takes_no_capabilities: bool = False
+
+    async def _publish_binding_if_moved(self) -> None:
+        """Publish the capability document AT ONCE when the thread binding
+        moved – a first bind, a re-armed wake (`collab start` in a replaced
+        pane, another process), a new generation. Never raises.
+
+        The document was re-sent only on the 15 s round, so for up to 15 s
+        the hub held the OLD generation: a goal addressed in that window named
+        it, and was refused at delivery as `stale_target` though the agent
+        was there to take it. Read off the loop; one PUT when it moved.
+        """
+        from . import capabilities, thread_binding
+        from .hub_client import HubError
+
+        def state() -> tuple:
+            from .. import wake
+            command = tuple(wake.read_config(DaemonPaths(self.profile.dir).root).command or ())
+            from . import auto_start
+            return command, json.dumps(thread_binding.public(thread_binding.load(self.profile))), auto_start.away(self.profile)
+
+        try:
+            now = await asyncio.to_thread(state)
+            if now == self._binding_seen or self._takes_no_capabilities:
+                return
+            await asyncio.to_thread(capabilities.publish, self.profile)
+            # Read AFTER publishing: building the document binds, and may
+            # itself move the generation – that is the one now published.
+            self._binding_seen = await asyncio.to_thread(state)
+        except (HubError, OSError, ValueError) as exc:
+            self._takes_no_capabilities = getattr(exc, "status", None) == 404
+            logger.warning("publishing the binding failed (%s)", type(exc).__name__)
+
+    def _maybe_read_capabilities(self) -> None:
+        """Page what moved when the roster revision passed the cached one."""
+        from . import capabilities
+        rev = self.snapshot.get("roster_rev")
+        if (not isinstance(rev, int) or not hasattr(self, "_schedule_refresh")
+                or rev <= capabilities.cached(self.profile.dir)["roster_rev"]):
+            return
+
+        async def read() -> None:
+            from .hub_client import HubError
+            try:
+                await asyncio.to_thread(capabilities.read_all, self.profile)
+            except (HubError, OSError, ValueError) as exc:
+                logger.warning("reading capabilities failed (%s)", type(exc).__name__)
+
+        self._schedule_refresh("capabilities-read", read)
 
     def _maybe_refresh_skills(self, client: httpx.AsyncClient) -> None:
         """Fetch peers' skill lists when a count changed, or every SKILLS_REFRESH.
@@ -3117,7 +5195,51 @@ class Daemon:
             # from there would switch which session the CLI answers about while
             # somebody is working in a different one. A hotter path than the
             # reconnect one, and the same mistake.
-            self.profile.save(make_current=False)
+            self._save_profile()
+
+    def _save_profile(self, *, make_current: bool = False) -> None:
+        """Our copy to `profile.json`, WITHOUT TAKING THE ROLE BACK: who hosts is
+        written there by a handoff, and a whole profile saved over it for a new
+        address or a new name would make the former host one again."""
+        self._follow_role()
+        self.profile.save(make_current=make_current)
+
+    #: The profile was given the address of another host: the feed in hand is the
+    #: former one's.
+    _host_moved: bool = False
+
+    def _follow_role(self) -> None:
+        """Host or guest, as `profile.json` says it now.
+
+        Read once, at start, it outlived a handoff: the daemon of the machine
+        that had given the session up went on announcing itself as its host, and
+        at the next drop started that machine's hub again – a second one.
+        Anything but a plain yes or no in the file changes nothing.
+
+        WITH THE ROLE COME THE ADDRESS AND THE HOST'S NAME, written there in the
+        same moment, and the feed is opened again. Kept back, the next save put
+        the former host's address over the new one, and every command on this
+        machine went there. At any other time the address is ours to say."""
+        try:
+            written = json.loads((Path(self.profile.dir) / "profile.json").read_text(encoding="utf-8"))
+            hosts = written.get("is_host")
+        except (OSError, ValueError, AttributeError, TypeError):
+            return
+        if type(hosts) is not bool or hosts == bool(self.profile.is_host):
+            return
+        logger.warning("this participant %s this session now", "hosts" if hosts else "no longer hosts")
+        self.profile.is_host = hosts
+        if (waker := getattr(self, "waker", None)) is not None:
+            waker.is_host = hosts               # which standing reminder the agent gets
+        from .. import routes
+        if isinstance(written.get("host_name"), str) and written["host_name"]:
+            self.profile.host_name = written["host_name"]
+        where = written.get("url")
+        if isinstance(where, str) and routes.url(where) and where != self.profile.url:
+            self.profile.url = where
+            self._host_moved = True
+            if (changed := getattr(self, "_route_changed", None)) is not None:
+                changed.set()
 
     def _follow_url_change(self) -> None:
         """Pick up a new address for the hub we were talking to.
@@ -3134,7 +5256,7 @@ class Daemon:
             # WITHOUT MOVING THE POINTER. `save()` also writes `home/current`,
             # so a background daemon quietly made ITS session the one the CLI
             # answers about — while somebody was working in another one.
-            self.profile.save(make_current=False)
+            self._save_profile()
 
     def _hub_address(self) -> str:
         return saved_hub_address(self.profile, prefer_local=True)
@@ -3152,6 +5274,14 @@ class Daemon:
 
         cfg = HubConfig.load(self.profile.session_id, self.profile.home)
         if cfg is None or not cfg.pid:
+            return
+        # STOPPED ON PURPOSE STAYS STOPPED. A hub that exited gracefully
+        # records why (hub_main); one that crashed or was SIGKILLed records
+        # nothing and is revived. Without this a hub somebody stopped — or one
+        # that stopped itself because its agent had gone — was started again
+        # on the next feed drop, and `collab host --resume` then met «already
+        # has a running hub».
+        if isinstance(getattr(cfg, "stopped", None), dict):
             return
         # Never `except OSError` around `kill(pid, 0)`: EPERM is a hub that is
         # alive and not ours to signal, and restarting on top of it would put
@@ -3227,8 +5357,30 @@ class Daemon:
         self.profile.bridge_port = self.bridge.port
         # This one DOES claim the pointer: a daemon starting up for a session is
         # that session beginning, which is exactly when `current` should move.
-        self.profile.save()
+        self._save_profile(make_current=True)
         self.write_status()
+        # The repository's private session index (L1.10): a new terminal, with
+        # a new agent key, finds this session through it instead of hosting a
+        # second one. Never raises; a failure costs discovery, not the daemon.
+        from . import workspace
+        workspace.record(self.profile, source="daemon")
+        # The first-reply table, read OFF the loop before the feed opens.
+        from .station_forward import load_awaiting
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(load_awaiting, self.profile)
+        # S2.5: a goal a dead process was typing is HELD, never typed again.
+        with contextlib.suppress(Exception):
+            from .goal_delivery import Deliveries
+            await asyncio.to_thread(Deliveries(self.profile.dir).recover)
+        await self._resume_goal_notes()
+        await self._start_review()
+        with contextlib.suppress(OSError, sqlite3.Error):
+            from .followup_notices import begin
+            await asyncio.to_thread(begin, self.profile, self.inbox)
+        self._look_for_questions()
+        with contextlib.suppress(OSError, sqlite3.Error):
+            from . import remote_launch
+            await asyncio.to_thread(remote_launch.begin, self.profile, self.inbox)
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -3277,6 +5429,14 @@ class Daemon:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
+            if (turns := self._review_turns) is not None:
+                # THE PROGRAM A TURN RUNS IS ENDED BY US, on the turn's own thread: a
+                # process that left at once would leave it running, and paid for.
+                turns.stop()
+                await asyncio.to_thread(turns.at_rest.wait, 3.0)
+            if (refining := self._refining) is not None:
+                refining.stop()             # as above
+                await asyncio.to_thread(self._refine_at_rest.wait, 3.0)
             service = getattr(self, "_conversation", None)
             if service is not None:
                 await service.stop()
@@ -3284,6 +5444,7 @@ class Daemon:
             if poller is not None:
                 await poller.stop()
             await self._finish_any_wake()
+            await self._finish_goal_notes()
             await self.bridge.stop()
             self.state = "stopped"
             self.write_status()
@@ -3316,18 +5477,33 @@ class Daemon:
             return False
         return pid == os.getpid() and exclusive.same_process(began, os.getpid())
 
+    #: When the feed was first missed since it was last live, by the monotonic clock.
+    _away_since: float | None = None
+    #: When this feed became live; None while there is none.
+    connected_since: float | None = None
+
     async def _connect_forever(self) -> None:
         backoff = BACKOFF_START
+        let_off = float("-inf")
         self._http = None
         while not self._stop.is_set():
+            began = time.monotonic()
             try:
                 from .. import routes
-                selected = await routes.select(self.profile)
+                self._host_moved, asked = False, self.profile.url
+                heard: list[str] = []
+                listening = routes.HEARD.set(heard)
+                try:
+                    selected = await routes.select(self.profile)
+                finally:
+                    routes.HEARD.reset(listening)
+                if self.profile.url != asked:
+                    continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
-                    raise RuntimeError("no authenticated session route is reachable")
+                    raise NoRoute("no authenticated session route is reachable", routes.worst(heard))
                 if selected != self.profile.url:
                     self.profile.url = selected
-                    self.profile.save(make_current=False)
+                    self._save_profile()
                 # Each reconnect builds a new pool. A certificate change must
                 # never reuse connections authenticated with the previous pin.
                 async with httpx.AsyncClient(
@@ -3340,26 +5516,36 @@ class Daemon:
                         limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
                         # Directly to an address of this machine, as `HubClient` goes.
                         trust_env=not _is_loopback(self.profile.url),
-                        **routes.options(self.profile)) as client:
+                        **{"verify": routes.shared_trust(), **routes.options(self.profile)}) as client:
                     # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
                     # when a hub ends goes out on new ones, before the stream's end is seen
                     # here, to whoever has the port by then.
-                    asks = asks_first.install(client, lambda: self.profile.url, lambda: self.profile.session_id)
+                    session = getattr(self.profile, "session_id", "") or ""
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
-                    # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's
-                    # or something that ends each after its answer, it is asked once by a
-                    # request, and before the first that carries the token.
-                    await asks_first.prove(client, self.profile.url, self.profile.session_id, asks, check_host)
+                    # And refuse one the session has moved away from: it names a
+                    # lower term than this profile has been served under (H6.1).
+                    from . import host_term
+                    # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's,
+                    # it is asked once more by a request (`asks_first.prove`).
+                    self._term_offered = await asks_first.prove(client, self.profile.url, session, asks, functools.partial(
+                        check_host, session=session, known_term=host_term.known(self.profile.dir),
+                        stale_said=host_term.said(self.profile.dir),
+                        # Never sent: what a first host's proof is checked with.
+                        token=self.profile.token))
                     self._http = client
                     self._route_changed = asyncio.Event()
+                    if self.profile.url != selected:
+                        self._route_changed.set()       # it moved while this one was being opened
                     await self._refresh_snapshot(client)
                     stream = asyncio.create_task(self._stream_once(client))
                     changed = asyncio.create_task(self._route_changed.wait())
                     try:
                         await asyncio.wait({stream, changed}, return_when=asyncio.FIRST_COMPLETED)
                         if self._route_changed.is_set():
-                            raise RuntimeError("the local route certificate changed")
+                            raise RouteMoved("the session has another host now" if self._host_moved
+                                             else "the local route certificate changed")
                         await stream
                     finally:
                         stream.cancel()
@@ -3373,13 +5559,33 @@ class Daemon:
             except Exception as exc:  # any drop is a reconnect, not a crash
                 self._http = None
                 self.state = "reconnecting"
+                from .away import answered
+                self._away_how = answered(exc)
+                # THE PAUSE OF AN EARLIER ABSENCE IS OVER once the feed was live for longer than any pause: only a
+                # stream that ended without an error reset it, so one drop, hours later, waited half a minute.
+                if self.connected_since is not None and time.time() - self.connected_since >= BACKOFF_CAP:
+                    backoff = BACKOFF_START
                 self.connected_since = None
-                self.failures += 1
+                # A FEED WE LEFT OURSELVES IS NO FAILURE: the hub has just answered. Counted, the first connection to
+                # a hub that moved doubled the pause its absence had already brought to `BACKOFF_CAP`, and the
+                # listener stayed away from a hub it had found. ONE IN `BACKOFF_CAP` SECONDS: a hub that names
+                # another certificate each time would otherwise be asked twice a second for as long as it does.
+                left = isinstance(exc, RouteMoved) and time.monotonic() - let_off >= BACKOFF_CAP
+                if left:
+                    let_off, backoff = time.monotonic(), BACKOFF_START
+                else:
+                    self.failures += 1
+                now = time.monotonic()
+                self._away_since = now if self._away_since is None else self._away_since
+                cap = QUICK_CAP if (isinstance(exc, NoRoute) and now - began < QUICK
+                                    and now - self._away_since < QUICK_FOR) else BACKOFF_CAP
+                backoff = min(backoff, cap)
                 # REVIVE FIRST, THEN FOLLOW. Reviving writes the new
                 # address into hub.json; reading it beforehand meant the
                 # host published the pre-move address on the very cycle
                 # that moved it, and needed another failed cycle — up to
                 # BACKOFF_CAP plus jitter — to catch up with itself.
+                self._follow_role()             # and never one that is no longer ours
                 self._revive_hub_if_host()
                 self._follow_url_change()
                 self.write_status()
@@ -3396,7 +5602,29 @@ class Daemon:
                 delay = backoff * (0.5 + random.random())
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), timeout=delay)
-                backoff = min(backoff * 2, BACKOFF_CAP)
+                backoff = backoff if left else min(backoff * 2, cap)
+
+    #: The term the host named in the last preflight, not yet trusted.
+    _term_offered: int | None = None
+
+    async def _remember_term(self, response: Any) -> None:
+        """Keep the host's term, once it has opened OUR FEED for our token.
+
+        HERE, and not after the first snapshot: `_fetch_snapshot` records a
+        refusal and returns as if nothing had happened, so its return proves
+        nothing. The feed is the first read with the token whose failure
+        raises. And only a feed: a remembered term is never lowered, so a
+        stranger that says 200 to everything must not get to set it.
+        """
+        term, self._term_offered, self._feed_host = self._term_offered, None, None
+        kind = str(getattr(response, "headers", {}).get("content-type", ""))
+        if term and kind.partition(";")[0].strip().lower() == "text/event-stream":
+            from . import host_term
+            self._feed_host = term
+            # WITH THE ADDRESS THAT NAMED IT (R8C-8): a former host is refused by
+            # this record, and who reads the refusal has to be able to tell
+            # whose word it was. It is not filled in later: the term is not higher.
+            await asyncio.to_thread(host_term.remember, self.profile.dir, term, self.profile.url)
 
     async def _stream_once(self, client: httpx.AsyncClient) -> None:
         resume = self.inbox.last_seq()
@@ -3412,6 +5640,7 @@ class Daemon:
                 self.write_status()
                 raise RuntimeError("hub rejected our token (removed from the session?)")
             source.response.raise_for_status()
+            await self._remember_term(source.response)
             self.state = "live"
             self.connected_since = time.time()
             # AFTER a drop and not on the first connect: «reconnected» in a
@@ -3421,7 +5650,7 @@ class Daemon:
             if self.failures:
                 diagnostics.log("reconnected", after_failures=self.failures,
                                 resumed_from=resume)
-            self.failures = 0
+            self.failures, self._away_since, self._ever_live = 0, None, True
             self.write_status()
 
             async for event in source.aiter_sse():
@@ -3437,6 +5666,23 @@ class Daemon:
                 if event.event == "ready":
                     self._request_snapshot(client)
                     self.write_status()
+                    # After every (re)connect: what arrived while this process
+                    # was away, or died before it was handed over (L1.5).
+                    self._forward_operations()
+                    # And what this participant queued while the hub was gone.
+                    self._outbox_at = time.monotonic()
+                    self._send_outbox()
+                    # And any question asked of this agent while it was away.
+                    self._check_intakes()
+                    # S2.1: capabilities are re-sent at every (re)connect.
+                    self._schedule_refresh("capabilities-connect",
+                                           lambda: self._publish_capabilities(force=True))
+                    continue
+                if event.event == "ask":
+                    self._answer_the_hub(event.data)
+                    continue
+                if event.event == "former-host":
+                    self._hear_a_former_host(event.data)
                     continue
                 if event.event != "collab":
                     continue
@@ -3447,6 +5693,21 @@ class Daemon:
                     continue
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
+                    self._heard_from(env)
+                    self._note_operation(env)
+                    self._note_intake(env)
+                    self._note_question(env)
+                    self._note_goal(env)
+                    if self._review is not None:
+                        self._review.note(env)
+                        self._review_sender.note(env)
+                    if env.kind == KIND_CHAT and env.sender_id:
+                        # G7.2 `first_reply.seen`: one dict lookup per chat on
+                        # the loop; the file write, on a hit, in a thread.
+                        from .station_forward import forget_reply, note_event
+                        seen = note_event(self.profile, env)
+                        if seen:
+                            asyncio.create_task(asyncio.to_thread(forget_reply, self.profile, seen))
                     # A recorded peer message is enough to schedule intake now;
                     # waiting for the three-second heartbeat adds visible lag.
                     # The named scheduler coalesces bursts; Conversation retains

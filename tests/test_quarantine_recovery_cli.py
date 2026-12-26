@@ -7,13 +7,16 @@ import pytest
 
 from collab import cli, worker
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 @pytest.mark.parametrize('verbatim', [False, True])
 def test_a_full_queue_recovery_is_local_and_keeps_the_original_private_answer(tmp_path, monkeypatch, capsys, verbatim):
     """The held record doubles as its notice, with no capacity growth or model answer."""
     monkeypatch.setattr(worker, 'MAX_PENDING', 1)
     state=worker.Store(tmp_path)
-    state.configure({'agent':'command','command':['never-executed'],'scope':'Synthetic only'})
+    state.configure({'agent':'claude','scope':'Synthetic only'})
     assert state.commit_turn(expected_cursor=0,cursor=1,summary='',replies=[],
         escalations=[{'seq':1,'reason':'decision','question':'Synthetic question'}],
         decision_sources={1:{'sender_id':'p_original','sender':'old','room':'','broadcast':False}})
@@ -52,7 +55,7 @@ def test_waiting_for_human_recovery_never_starts_a_daemon_or_exposes_the_note(tm
     """The generic waiting command must keep an unknown-recipient review local."""
     monkeypatch.setattr(worker,'MAX_PENDING',1)
     state=worker.Store(tmp_path)
-    state.configure({'agent':'command','command':['never-executed'],'scope':'Synthetic only'})
+    state.configure({'agent':'claude','scope':'Synthetic only'})
     state.commit_turn(expected_cursor=0,cursor=1,summary='',replies=[],
         escalations=[{'seq':1,'reason':'decision','question':'Synthetic'}])
     record=state.pending()[0]['id']
