@@ -3028,10 +3028,27 @@ def cmd_task(args: argparse.Namespace) -> int:
                     return 2
                 if getattr(args, "depends_on", None):
                     extra["depends_on"] = list(args.depends_on)
-                task = client.task_action(
-                    args.action, task_id=args.id, title=args.title or "",
-                    detail=args.detail, room=args.room, **extra,
-                )
+                revision, kept = getattr(args, "revision", None), getattr(args, "proposal", None)
+                if (revision is not None or kept) and args.action != "update":
+                    fail("--revision and --proposal go with `collab task update`")
+                    return 2
+                if kept and (args.title or args.detail is not None or project is not None):
+                    # What is taken is what was kept: other words under its
+                    # name would be an edit nobody had been shown.
+                    fail("--proposal takes the kept-aside words as they are; leave the title,"
+                         " --detail and --project out")
+                    return 2
+                if revision is not None or kept:
+                    task = client.task_request({
+                        "action": "update", "id": args.id, **({"title": args.title} if args.title else {}),
+                        **({"detail": args.detail} if args.detail is not None else {}),
+                        **({"revision": revision} if revision is not None else {}),
+                        **({"proposal": kept} if kept else {}), **extra})["task"]
+                else:
+                    task = client.task_action(
+                        args.action, task_id=args.id, title=args.title or "",
+                        detail=args.detail, room=args.room, **extra,
+                    )
     except HubError as exc:
         fail(str(exc))
         if args.action == "claim":
@@ -3161,6 +3178,8 @@ def _describe_task(task: dict[str, Any], *, as_json: bool = False,
     # thing happened is one question, and it already has an answer.
     if seen := activity.elapsed({"since": task.get("updated_at")}):
         print(f"  {'last change':<12} {seen}")
+    if type(task.get("updated_at")) in (int, float):
+        print(f"  {'revision':<12} {task['updated_at']!r}")
     if task.get("detail"):
         print(f"\n  {said(task['detail'])}")
     for kept in task.get("proposals") or []:
@@ -3196,8 +3215,8 @@ def _describe_kept_aside(task: dict[str, Any], kept: Any) -> None:
         if field in kept["words"]:
             print(f"    {field}: {said(str(kept['words'][field])) or dim('(cleared)')}")
     if kept.get("yours_to_take") is True:
-        print(dim(f"    to accept it: give the task these words, `collab task update --id"
-                  f" {said(str(task['id']))} …`"))
+        print(dim(f"    to accept it: `collab task update --id {said(str(task['id']))}"
+                  f" --proposal {said(str(kept.get('id')))}`"))
     else:
         print(dim("    the task's owner can accept it, or whoever proposed the task while nobody has it"))
     print(dim("    to decline it, leave it: nothing is applied, and it ends when the words change or the"
@@ -10269,6 +10288,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="title when proposing, or the text when commenting")
     t.add_argument("--id", help="task id for show/claim/update/complete")
     t.add_argument("--detail", help="longer description")
+    t.add_argument("--revision", type=float, metavar="R",
+                   help="with update: the revision you read (`collab task show`"
+                        " says it); changed since, your words are kept aside")
+    t.add_argument("--proposal", metavar="ID",
+                   help="with update: take the words kept aside under this id")
     t.add_argument("--project", metavar="ID",
                    help="with propose, the project to file it under; with"
                         " move, where to file it — `--project ''` takes it out"

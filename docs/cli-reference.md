@@ -391,7 +391,8 @@ options:
 ## task
 
 ```text
-usage: collab task [-h] [--id ID] [--detail DETAIL] [--project ID] [--to NAME]
+usage: collab task [-h] [--id ID] [--detail DETAIL] [--revision R]
+                   [--proposal ID] [--project ID] [--to NAME]
                    [--result {verified,rejected}] [--note NOTE] [--url URL]
                    [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
                    [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
@@ -408,6 +409,9 @@ options:
   -h, --help            show this help message and exit
   --id ID               task id for show/claim/update/complete
   --detail DETAIL       longer description
+  --revision R          with update: the revision you read (`collab task show`
+                        says it); changed since, your words are kept aside
+  --proposal ID         with update: take the words kept aside under this id
   --project ID          with propose, the project to file it under; with move,
                         where to file it — `--project ''` takes it out of the
                         one it is in. `move` changes nothing else: not the

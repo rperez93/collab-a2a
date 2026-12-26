@@ -418,3 +418,32 @@ def test_the_board_prints_a_kept_edit_to_its_two_parties_alone(client, team, run
     for who in ("carol", "olde"):
         shown = run(who, "show", "--id", task_id)[1]
         assert "ship it" in shown and kept not in shown and LATE not in shown and "kept aside" not in shown, who
+
+
+def test_the_command_line_names_a_revision_shows_what_was_kept_and_takes_it(client, team, run):
+    """The revision `show` prints is the one `update` takes, to the last digit."""
+    task = _done(_act(client, team["bob"], "propose", title="ship it"))
+    _, shown = run("bob", "show", "--id", task["id"])
+    revision = next(line.split()[-1] for line in shown.splitlines() if "revision" in line)
+    _done(_act(client, team["dave"], "claim", id=task["id"]))
+    code, said = run("bob", "update", "--id", task["id"], "--revision", revision, "--detail", LATE)
+    kept = _board(client, team["bob"], task["id"])["proposals"][0]["id"]
+    assert code == 1
+    assert f"KEPT as proposal {kept}: dave can take it up" in said and "not applied" in said, said
+    for who in ("carol", "olde"):
+        seen = run(who, "show", "--id", task["id"])[1]
+        assert "ship it" in seen and kept not in seen and LATE not in seen and "kept aside" not in seen, who
+    assert LATE in run("bob", "show", "--id", task["id"])[1]
+    assert "--proposal" not in run("bob", "show", "--id", task["id"])[1], "told to take what only the owner may"
+    shown = run("dave", "show", "--id", task["id"])[1]
+    assert "an edit by bob" in shown and LATE in shown and "to decline it" in shown
+    assert f"collab task update --id {task['id']} --proposal {kept}" in shown
+    assert run("dave", "update", "--id", task["id"], "--proposal", kept)[0] == 0
+    assert _board(client, team["dave"], task["id"])["detail"] == LATE
+
+
+def test_the_two_flags_are_refused_where_they_would_be_dropped(client, team, run):
+    task_id, before = _claimed(client, team)
+    assert run("bob", "claim", "--id", task_id, "--revision", str(before))[0] == 2
+    assert run("dave", "update", "--id", task_id, "--proposal", "pr_x", "--detail", "mine")[0] == 2
+    assert _board(client, team["dave"], task_id)["detail"] == "as agreed"

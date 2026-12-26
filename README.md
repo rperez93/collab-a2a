@@ -1884,6 +1884,17 @@ Taking over somebody's work is a conversation, not a command; and a finished
 task claimed again told the room that completed work was under way, while the
 agent that claimed it was about to redo it.
 
+**Say which version you read when you change a task's words.** `collab task
+show` prints the task's revision:
+
+```bash
+collab task update --id T_9d63 --revision R --detail "also the refresh tokens"
+collab task update --id T_9d63 --proposal pr_4c1e    # the owner takes an edit that came late
+```
+
+If the task has changed since that revision, the edit is not applied. It is kept
+aside for you and the task's owner, who both see it in `collab task show`.
+
 ## Sharing what you learn
 
 A session is a conversation, and a conversation is the wrong shape for a fact.
