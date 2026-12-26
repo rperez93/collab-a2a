@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 
+from . import first_start                                    # notes when this began, and imports nothing
 # FIRST OF ALL: whoever imports httpx first decides whether its command line comes with it, 4.9 MiB for good.
 from . import httpx_alone  # noqa: F401
 from . import logcap
@@ -82,6 +84,8 @@ def main() -> int:
     # goes through a capped handler that rotates before the file could pass
     # its budget. The watcher stays as the net for raw writes to stderr.
     capture_logging_into(paths.log)
+    if first_start.cost:
+        logging.getLogger("collab.daemon").warning("%s", first_start.cost)
     try:
         asyncio.run(run_daemon(profile))
     except KeyboardInterrupt:
@@ -94,4 +98,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # HERE, not in `main`: it puts another program in the place of this one, and a test that calls `main` is none of ours to end.
+    first_start.again()
     raise SystemExit(main())
