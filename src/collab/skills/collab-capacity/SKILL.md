@@ -36,6 +36,19 @@ and can be set with `--max-age`. Defaults under `delegation_max_children`,
 call; zero limit or cost in those settings means unknown, not a guessed value.
 
 
+To choose among the participants rather than your own children, ask who could
+take work that needs a skill:
+
+```bash
+collab who-can review --json
+```
+
+`ranked` is best first, with `warnings`; `others` gives each reason by `code`. It
+reserves nothing: two askers can be given the same answer, so claim or assign
+through the task board or a goal, and let the receiver refuse. An empty `ranked`
+means nobody is known to be able, often because readings are old. Say so and ask;
+do not pick from `others` as if the reason were a detail.
+
 Use `collab-telemetry` to inspect separate coding-agent and worker observations.
 A worker's account allowance can be shared with its parent; never add the two
 copies as independent capacity. Use `collab-worker` for conversation delivery.

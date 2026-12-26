@@ -16,7 +16,7 @@ from ..remote_requests import (OFFER_PREFIX, RECEIVER_TARGET, validate, digest, 
                                reply_policy, delivery_sha256, check_answer, REPLY_WINDOW)
 from . import approval_challenge as canonical
 from . import approval_crypto as crypto
-from .approval_store import Rejected
+from .approval_store import RECEIPT_SECONDS, Rejected
 
 MAX_SOURCE = 32768
 MAX_BINDINGS = 4096
@@ -36,12 +36,19 @@ CREATE INDEX IF NOT EXISTS approval_remote_owner ON approval_remote_bindings(ses
 OUTCOME_COLUMNS = (('offer_digest', 'TEXT'), ('reply_deadline', 'REAL'), ('delivery', 'TEXT'),
                    ('delivery_key', 'TEXT'), ('reply_key', 'TEXT'), ('reply_sha256', 'TEXT'))
 REPORTED = ('delivered', 'failed', 'uncertain')
+#: How long after a strong gesture its receipt is left to the accept that made
+#: it (S2.7, A1). That accept consumes at once, in the same process; a second
+#: one asking sooner than this would void a receipt still in use. After it the
+#: receipt was lost with the answer that carried it, and the request may be
+#: reviewed again: with a NEW gesture, never with the old one.
+RECEIPT_IN_USE = 10
 _SAID = {
     'approved': 'the receiver approved it with a strong gesture; delivery to its agent follows.',
     'delivered': 'it was handed to the receiving agent (the adapter accepted it; the task itself is not reported done).',
     'failed': 'it was approved but never reached the receiving agent; nothing ran, and it will not be retried.',
     'uncertain': 'the hand-off to the receiving agent may or may not have happened; it will not be retried.',
     'answered': 'the receiving agent answered.',
+    'declined': 'the receiver declined it; nothing ran.',
 }
 
 
@@ -174,6 +181,8 @@ class RemoteApprovals:
             if old is not None:
                 if old['owner_id'] != owner or old['source_hash'] != source_hash or old['binding_hash'] != review.digest:
                     raise Rejected('remote_binding_changed', 409)
+                if old['state'] == 'declined':
+                    raise Rejected('remote_declined', 409)
                 if old['state'] != 'prepared':
                     raise Rejected('remote_already_consumed', 409)
                 request = db.execute('SELECT * FROM approval_requests WHERE id=? AND session_id=? AND target_id=?',
@@ -181,8 +190,14 @@ class RemoteApprovals:
                 if request is not None:
                     if request['state'] not in ('pending', 'approved'):
                         raise Rejected('request_unavailable', 409)
-                    expired = now >= request['expires_at'] or (request['state'] == 'approved' and now >= request['receipt_expires'])
-                    if not expired:
+                    # APPROVED BUT NEVER CONSUMED: the answer with the receipt
+                    # was lost, and the hub keeps only its hash. Handing this
+                    # request back made every retry fail for two minutes,
+                    # because an approved review cannot be reviewed (A1).
+                    if request['state'] == 'approved' and now < request['expires_at'] \
+                            and now < request['receipt_expires'] - RECEIPT_SECONDS + RECEIPT_IN_USE:
+                        raise Rejected('remote_approval_in_use', 409)
+                    if request['state'] == 'pending' and now < request['expires_at']:
                         return {'api_version': 1, 'request_id': request['id'], 'digest': request['digest'],
                                 'expires_at': request['expires_at'], 'source_seq': source_seq}
                     # Explicit re-review may renew an unconsumed operation;
@@ -282,9 +297,59 @@ class RemoteApprovals:
             raise Rejected('invalid_field', 400)
         return key
 
-    def report(self, token, offer_id, *, state, key):
-        """The RECEIVER says how its one dispatch ended. The first report
-        stands; the same one again is its existing success, another is 409."""
+    def _declined(self, token, offer_id, *, key, source_seq):
+        """The RECEIVER says no, before anything was approved (S2.7, A5). The
+        offer cannot be reviewed after it, and its requester is told; until
+        this, a declined request read `offered` for ever."""
+        try:
+            _identifier(offer_id, 'remote request id')
+        except ValueError:
+            raise Rejected('unknown_remote_approval', 404) from None
+        self._key(key)
+        with self.core._transaction(token) as (db, owner, now):
+            row = db.execute('SELECT * FROM approval_remote_bindings WHERE session_id=? AND owner_id=? AND offer_id=?',
+                             (self.core.session_id, owner, offer_id)).fetchone()
+            said = {'api_version': 1, 'offer_id': offer_id, 'state': 'declined'}
+            if row is not None and row['state'] == 'declined':
+                if row['delivery_key'] != key:
+                    raise Rejected('remote_already_reported', 409)
+                return said
+            if row is not None and row['state'] != 'prepared':
+                raise Rejected('remote_already_consumed', 409)
+            if row is not None:
+                # A review prepared for it ends with it, receipt and all.
+                db.execute("UPDATE approval_requests SET state='declined',receipt_hash=NULL WHERE id=? "
+                           "AND state IN ('pending','approved')", (row['request_id'],))
+                self.core.forget_review(db, row['request_id'])
+                db.execute('DELETE FROM approval_challenges WHERE request_id=?', (row['request_id'],))
+                db.execute("UPDATE approval_remote_bindings SET state='declined',delivery_key=? WHERE request_id=?",
+                           (key, row['request_id']))
+            else:
+                offer, source_hash = self._source(db, owner, source_seq, now)
+                if offer['id'] != offer_id:
+                    raise Rejected('unknown_remote_approval', 404)
+                db.execute('DELETE FROM approval_remote_bindings WHERE expires_at<=? '
+                           'AND (reply_deadline IS NULL OR reply_deadline<=?)', (now, now))
+                if (db.execute('SELECT COUNT(*) FROM approval_remote_bindings').fetchone()[0] >= MAX_BINDINGS
+                        or db.execute('SELECT COUNT(*) FROM approval_remote_bindings WHERE owner_id=?', (owner,)).fetchone()[0] >= MAX_OWNER_BINDINGS):
+                    raise Rejected('remote_capacity', 429)
+                from .approval_store import _id
+                db.execute('INSERT INTO approval_remote_bindings(session_id,source_seq,owner_id,requester_id,offer_id,'
+                           'source_hash,request_id,binding_hash,expires_at,state,consumption_id,offer_digest,delivery_key) '
+                           "VALUES(?,?,?,?,?,?,?,'',?,'declined',NULL,?,?)",
+                           (self.core.session_id, source_seq, owner, offer['sender_id'], offer_id, source_hash,
+                            _id('rd_'), offer['expires_at'], digest(offer), key))
+                row = db.execute('SELECT * FROM approval_remote_bindings WHERE session_id=? AND source_seq=?',
+                                 (self.core.session_id, source_seq)).fetchone()
+            self._tell(db, row, 'declined', now)
+            return said
+
+    def report(self, token, offer_id, *, state, key, source_seq=None):
+        """The RECEIVER says how its one dispatch ended, or that it declined.
+        The first report stands; the same one again is its existing success,
+        another is 409."""
+        if state == 'declined':
+            return self._declined(token, offer_id, key=key, source_seq=source_seq)
         if state not in REPORTED:
             raise Rejected('invalid_field', 400)
         self._key(key)

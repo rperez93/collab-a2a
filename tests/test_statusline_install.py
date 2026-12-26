@@ -457,7 +457,10 @@ def _tmux_actually_runs_it(conf: Path, socket: str, sentinel: Path) -> bool:
     subprocess.run(["tmux", "-L", socket, "kill-server"], capture_output=True, timeout=20)
     subprocess.run(["tmux", "-L", socket, "-f", str(conf), "new-session", "-d", "sleep 30"],
                    capture_output=True, timeout=20)
+    # The PTY belongs to this test. Inheriting TERM=dumb from a headless
+    # runner made tmux refuse the attachment before it ever drew the bar.
     client = subprocess.Popen(["script", "-qc", f"tmux -L {socket} attach", "/dev/null"],
+                              env={**os.environ, "TERM": "xterm-256color"},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 8

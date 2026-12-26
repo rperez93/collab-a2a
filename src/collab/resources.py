@@ -335,13 +335,15 @@ def proxy_roots():
 def own_roots(profile):
     from . import lockfile
     from .client.exclusive import decode, stamp_for
-    from .server.session import HubConfig
     roots = {'daemon': [stamp_for()], 'worker': list(_ACTIVE_WORKERS.values()),
              'hub': [], 'agent': None, 'watch': None, 'proxy': proxy_roots()}
     held = lockfile.read(profile.home)
     if held and held.session_id == profile.session_id and held.owner:
         roots['agent'] = [decode(held.owner)]
     if profile.is_host:
+        # HERE AND NOT AT THE TOP: this brings the hub's store with it, and a guest's listener, which has no hub to look for,
+        # kept 0.6 MiB of that for as long as it ran (31.4 to 31.5 of its own memory two minutes after its start, against 32.1).
+        from .server.session import HubConfig
         cfg = HubConfig.load(profile.session_id, profile.home)
         roots['hub'] = [cfg.hub_stamp()] if cfg else None
     # Proxy and watcher identity adapters are integrated only where their own

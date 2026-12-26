@@ -19,6 +19,9 @@ ONE BAD ANSWER IS ASKED ABOUT AGAIN, on a new connection and within the same fiv
 and whoever got through that before this question existed gets through it now. An answer that names ANOTHER session is
 an answer, and is not asked about again.
 
+WHAT IT DOES NOT ASK is the term and the proof (`compatibility.HostProof`): those are asked by a request, before the first
+that carries the token and again as they age. A former host of the same session on the port passes here, and not there.
+
 httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the
 address is reached through a proxy of the environment's, `install` says so and the caller asks by a request.
 """
@@ -365,12 +368,12 @@ def ask_apart(client: Any, asks: _Asks) -> None:
     client.headers["Connection"] = "close"
 
 
-async def prove(client: Any, base: str, session: str, asks: _Asks | None, check: Callable[..., Any]) -> None:
-    """Before a listener's first token: `check` (`compatibility.check_host`), which is its first request, and the question
-    by a request where no connection is asked."""
+async def prove(client: Any, base: str, session: str, asks: _Asks | None, check: Callable[..., Any]) -> Any:
+    """Before a listener's first token: `check` (`compatibility.check_host`, with the session, its term and the proof), which
+    is its first request, and whose answer is given back; and the question by a request where no connection is asked."""
     for again in (True, False):
         try:
-            await check(client, base)
+            found = await check(client, base)
             break
         except Exception as exc:
             if asks is None or not ended_without_a_word(exc):
@@ -378,9 +381,10 @@ async def prove(client: Any, base: str, session: str, asks: _Asks | None, check:
             # TWICE, AND THEN IT IS HOW IT ALWAYS IS THERE. Once is also a hub that ended in that moment.
             if not again:
                 ask_apart(client, asks)
-                await check(client, base)
-    if asks is None:
+                found = await check(client, base)
+    if asks is None and session:
         await by_a_request(client, base, session)
+    return found
 
 
 __all__ = ["NotSaid", "WrongHub", "ask_apart", "by_a_request", "ended_without_a_word", "install", "prove"]

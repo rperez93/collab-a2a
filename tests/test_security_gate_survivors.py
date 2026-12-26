@@ -6,6 +6,9 @@ import json
 import httpx
 import pytest
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 PREFIX = "/ext/collab/v1"
 
@@ -81,7 +84,7 @@ def test_a_duplicate_roster_name_cannot_choose_a_principal_or_queue_a_message(
     # creates no daemon/provider: resolution must fail before any enqueue.
     monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     monkeypatch.setattr(cli, "_require_own_profile", lambda _: SimpleNamespace(
         dir=tmp_path, name="alice", room="general"))
     monkeypatch.setattr(cli, "_client", api)

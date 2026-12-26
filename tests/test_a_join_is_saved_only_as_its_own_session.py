@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import time
 import threading
 
 import pytest
@@ -161,7 +162,24 @@ def test_a_membership_from_another_address_is_kept_whole_beside_the_new_one(home
     # What it says is so: put back, it is the old one, and the stranger's address is none of its own.
     _put_back(old.dir, kept)
     assert _tree(old.dir) == files
-    assert onboard._resume_token(stranger.url, "", "ann") == "" and onboard._resume_token("https://old.example", "", "ann") == "tok-mine"
+    assert _proof(stranger.url) == "" and _proof("https://old.example") == "tok-mine"
+
+
+def _proof(base, session=MINE, name="ann", kept=False):
+    """What would be sent to a host at `base` that says it serves `session`."""
+    class Client:
+        base_url = base
+
+        def check_host(self):
+            pass
+
+        def host_session(self, known):
+            known(session)
+            return session
+
+        def _ask_host(self):
+            return type("Older", (), {"named": session, "term": None})
+    return onboard._kept_proof(Client(), name)[0] if kept else onboard._resume_proof(Client(), name)
 
 
 def _put_back(where, kept):
@@ -196,7 +214,7 @@ def test_a_worker_somebody_turned_off_stays_off(home, stranger, monkeypatch, cho
     """Of its settings that one alone is carried: a new membership would have set one up, and it spends."""
     from collab import worker
     monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
-    monkeypatch.setattr(worker, "default_agent", lambda: "codex")
+    monkeypatch.setattr(worker, "_detected_cli", lambda env=None: "codex")
     old = _member()
     if choice != "never set up":
         worker.Store(old.dir).configure({"agent": "codex", "model": "m", "scope": "talk", "enabled": choice == "on"})
@@ -491,10 +509,10 @@ def test_a_kept_membership_is_offered_only_at_its_own_address_and_by_its_own_nam
     _member()
     stranger.health = stranger.join = MINE
     _join(stranger, "another")
-    assert onboard._kept_token("https://old.example", "", "ann")[0] == "tok-mine"
-    for base, session, name in ((stranger.url, "", "ann"), ("https://old.example:8443", "", "ann"), ("https://old.example/x", "", "ann"),
-                                ("https://old.example", "s_other", "ann"), ("https://old.example", "", "another")):
-        assert onboard._kept_token(base, session, name) == ("", None), (base, session, name)
+    assert _proof("https://old.example", kept=True) == "tok-mine"
+    for base, session, name in ((stranger.url, MINE, "ann"), ("https://old.example:8443", MINE, "ann"), ("https://old.example/x", MINE, "ann"),
+                                ("https://old.example", "s_other", "ann"), ("https://old.example", MINE, "another")):
+        assert _proof(base, session, name, kept=True) == "", (base, session, name)
 
 
 def test_put_back_over_another_name_of_the_same_place_neither_is_lost(home, stranger):
@@ -533,8 +551,7 @@ def test_a_state_folder_that_was_moved_is_looked_at_where_it_is(tmp_path, strang
     monkeypatch.setenv("COLLAB_HOME", str(new))
     stranger.health = stranger.join = "s_theirs"
     assert _join(stranger)[0].dir == new / "sessions" / "s_theirs"
-    assert onboard._kept_token("https://old.example", "", "ann")[1].parent == new / "sessions" / MINE
-    assert onboard._kept_token("https://other.example", "", "ann") == ("", None)
+    assert _proof("https://old.example", kept=True) == "tok-mine" and _proof("https://other.example", kept=True) == ""
     # And the membership in it is kept where it is, by the next join from elsewhere.
     SessionProfile(MINE, "https://third.example", "ann", "x", "tok-3", home=str(old)).save()
     saved = (old / "sessions" / MINE / "profile.json").read_bytes()
@@ -595,7 +612,7 @@ def test_a_token_the_hub_has_issued_is_not_lost_with_a_move_that_fails(home, str
     assert json.loads((kept / "profile.json").read_text())["token"] == "theirs" and (kept / "profile.json").stat().st_mode & 0o777 == 0o600
     monkeypatch.undo()
     monkeypatch.setenv("COLLAB_HOME", str(home))
-    assert onboard._kept_token(stranger.url, "", "ann") == ("theirs", kept)
+    assert _proof(stranger.url, kept=True) == "theirs"
     _join(stranger)
     assert (present.dir / "history").read_text() == "of ann"
 
@@ -617,7 +634,7 @@ def test_an_armed_wake_goes_on_in_the_new_membership_from_where_its_log_stands(h
     assert wake.read_config(kept).to_dict() == armed.to_dict()
     now = wake.read_config(old.dir)
     if seq == 41:
-        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too" in said and "collab wake off" in said
+        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too, for this hub" in said and "collab wake off" in said
         assert [p.name for p in (old.dir / "wake").iterdir()] == ["config.json"], "its setting, and nothing that waited"
     else:
         assert not now.enabled and "arm it again with `collab wake set`" in said
@@ -765,6 +782,35 @@ def test_a_name_that_is_taken_is_passed_over_and_a_failed_join_leaves_no_folder(
     assert (present.dir / "before-now-2" / "profile.json").exists()
 
 
+def test_a_join_under_way_is_not_taken_for_one_that_was_killed(home, stranger, monkeypatch):
+    """The second put back what the first had just moved, and one of the two ended in a traceback (R20c-2)."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    old = _member()
+    (old.dir / "inbox.db").write_text("of ann")
+    before, real, half, go_on = _tree(old.dir), onboard.os.replace, threading.Event(), threading.Event()
+
+    def replace(source, to):
+        real(source, to)
+        if str(source).endswith("inbox.db") and not half.is_set():
+            half.set()
+            assert go_on.wait(20)
+    monkeypatch.setattr(onboard.os, "replace", replace)
+    stranger.health = stranger.join = MINE
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_join, stranger)
+        assert half.wait(20)
+        second = pool.submit(_join, stranger)
+        time.sleep(1)
+        waited = not second.done() and stranger.joins == 1
+        go_on.set()
+        said = first.result(20)[2]["join_notice"]
+        assert waited and second.result(20)[0].token == "theirs" and stranger.joins == 2
+    assert "was kept in" in said
+    [kept] = old.dir.glob("before-*")
+    assert _tree(kept) == before
+
+
 def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkeypatch):
     _member()
     monkeypatch.setattr(onboard, "TURN", 0.2)
@@ -773,6 +819,22 @@ def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkey
             _join(stranger)
     assert stranger.joins == 0
     assert _join(stranger)[0].token == "theirs"
+
+
+def test_one_whose_new_token_can_be_put_nowhere_is_told_the_way_back(home, stranger, monkeypatch):
+    """The disk was full for the kept profile too: a traceback, and the next join refused «ann» to ann."""
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    stranger.health = stranger.join = MINE
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(onboard, "_move_all", full)
+    monkeypatch.setattr("collab.atomic.scratch", full)
+    monkeypatch.setattr(onboard, "_takes", lambda folder: None)             # it filled up after it was asked
+    before = _tree(kept)
+    with pytest.raises(HubError, match="let you in as 'ann'.*could not be kept in .*No space left.*collab kick ann`, and join again"):
+        _join(stranger)
+    assert _tree(kept) == before
 
 
 def test_a_join_has_its_turn_until_its_listener_is_up(home, stranger, monkeypatch):

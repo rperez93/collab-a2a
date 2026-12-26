@@ -76,7 +76,14 @@ def test_rotation_retires_old_key_and_prevents_replay(hub, signer, candidate):
     changes = KeyChanges(hub.api)
     req = propose(changes, candidate, kind="rotate", replaced=old)
     result = authorize(hub, signer, req)
+    owner = hub.store.participant_for_token("test-bob").id
+    with hub.store._lock:                   # what the old key opened (review R14-4)
+        hub.store._db.execute("INSERT INTO remote_launch_grants VALUES (?,'m_1','allow','ar_1',1)", (owner,))
+        hub.store._db.execute("INSERT INTO remote_launch_yes VALUES ('op_1',?,'d',1)", (owner,))
+        hub.store._db.commit()
     changes.apply("test-bob", req["change_id"], receipt=result["receipt"])
+    with hub.store._lock:
+        assert not hub.store._db.execute("SELECT 1 FROM remote_launch_grants UNION ALL SELECT 1 FROM remote_launch_yes").fetchall()
     assert {k["credential_id"]: k["state"] for k in hub.api.keys("test-bob")}[old] == "retired"
     with pytest.raises(Rejected, match="credential_changed"):
         changes.apply("test-bob", req["change_id"], receipt=result["receipt"])

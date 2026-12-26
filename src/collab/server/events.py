@@ -17,7 +17,7 @@ from starlette.requests import Request
 
 from ..protocol import Envelope
 from ..remote_requests import event_visible_to_receiver
-from .hub import Hub
+from .hub import Hub, Question
 
 logger = logging.getLogger(__name__)
 
@@ -57,11 +57,16 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                 # so replaying past it would send those events twice.
                 top = hub.store.max_seq()
                 cursor = resume_from
-                while cursor < top:
+                # A FEED CLOSED WHILE IT REPLAYS stops replaying (review V1):
+                # a participant removed mid-replay must not be handed the rest
+                # of the backlog first. Checked before every page and event.
+                while cursor < top and not sub.close_reason:
                     missed, moved = await asyncio.to_thread(
                         hub.store.since_page, cursor, viewer=participant, through=top
                     )
                     for env in missed:
+                        if sub.close_reason:
+                            break
                         if event_visible_to_receiver(env, supports_consent):
                             yield _frame(env)
                     if moved <= cursor:
@@ -92,9 +97,15 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                     reason = sub.close_reason or "revoked"
                     # Old clients treat `closed` as revocation; a distinct
                     # retry frame followed by EOF also makes them reconnect.
-                    yield {"event": "retry" if reason == "slow-consumer" else "closed",
+                    # So does a handoff: `closed` had every listener say that
+                    # it had been removed from the session.
+                    yield {"event": "retry" if reason in ("slow-consumer", "handed-over") else "closed",
                            "data": json.dumps({"reason": reason})}
                     break
+                if isinstance(item, Question):
+                    # A NAME OF ITS OWN AND NO ID: a listener that does not know it passes over it, and nobody's place moves.
+                    yield {"event": item.event, "data": json.dumps(item)}
+                    continue
                 if resume_from is not None and resume_from <= top and item.seq <= cursor:
                     continue  # a publish during replay was also queued live
                 if event_visible_to_receiver(item, supports_consent):

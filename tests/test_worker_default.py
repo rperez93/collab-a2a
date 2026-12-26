@@ -57,7 +57,8 @@ def test_status_does_not_prevent_default_setup_and_reconnect_preserves_off(tmp_p
 def test_automatic_setup_preserves_custom_scope_provider_and_pending_context(tmp_path):
     """Rejoining must never silently reset delegated authority or queued facts."""
     store = worker.Store(tmp_path)
-    expected = store.configure({'agent': 'claude', 'scope': 'Only coordinate tests'})
+    expected = store.configure({'agent': 'codex', 'model': 'gpt-5.6-sol',
+                                'scope': 'Only coordinate tests'})
     store.context('Tests pass')
     store.ensure_default()
     assert store.configuration() == expected
@@ -72,17 +73,20 @@ def test_concurrent_setup_initializes_only_once(tmp_path):
 
 
 def test_global_opt_out_and_provider_selection_apply_to_unconfigured_sessions(tmp_path, monkeypatch):
-    """Automatic setup follows settings without overriding session choices."""
+    """Automatic setup follows settings without overriding session choices.
+
+    A `worker_agent` naming the participant's own CLI (Codex here) is the one
+    value that still configures a worker; another is held (R3.8)."""
     from collab import runtime_settings
     original = runtime_settings.get
-    values = {'worker_auto_start': False, 'worker_agent': 'claude'}
+    values = {'worker_auto_start': False, 'worker_agent': 'codex'}
     monkeypatch.setattr(runtime_settings, 'get', lambda key: values.get(key, original(key)))
     store = worker.Store(tmp_path)
     store.ensure_default()
     assert not store.path.exists()
     values['worker_auto_start'] = True
     store.ensure_default()
-    assert store.configuration()['agent'] == 'claude'
+    assert store.configuration()['agent'] == 'codex'
 
 
 def test_join_without_a_listener_prepares_the_default_worker(live_server, tmp_path, monkeypatch):
@@ -111,7 +115,9 @@ def test_a_global_opt_out_cannot_disable_an_existing_worker(tmp_path, monkeypatc
 def test_an_empty_default_model_reports_an_error_without_blocking_the_listener(tmp_path, monkeypatch, agent):
     """An allowed empty model setting must not strand an already joined session."""
     from collab import runtime_settings
-    runtime_settings.set_value('worker_agent', agent)
+    if agent == 'claude':                  # the worker is the participant's own CLI (R3.8)
+        monkeypatch.delenv('CODEX_THREAD_ID')
+        monkeypatch.setenv('CLAUDECODE', '1')
     runtime_settings.set_value('worker_' + agent + '_model', '')
     profile = SessionProfile(session_id='test', url='http://localhost', name='alice',
                              host_name='bob', token='test', home=str(tmp_path))
@@ -172,7 +178,10 @@ def test_opencode_gets_an_opencode_worker_that_asks_for_a_model(tmp_path, monkey
 
 
 def test_an_untouched_automatic_worker_realigns_but_explicit_ones_stay(tmp_path, monkeypatch):
-    """Setup under Codex picked codex; the same profile under Claude follows it."""
+    """Setup under Codex picked codex; the same profile under Claude follows it.
+
+    An explicit choice is never switched — and, now that the participant is
+    Claude Code, it is HELD rather than run on Codex (R3.8)."""
     auto = worker.Store(tmp_path / 'auto')
     auto.ensure_default()
     assert auto.configuration()['agent'] == 'codex'
@@ -189,15 +198,26 @@ def test_an_untouched_automatic_worker_realigns_but_explicit_ones_stay(tmp_path,
     assert auto.configuration()['scope'] == worker.DEFAULT_SCOPE
     assert explicit.configuration()['agent'] == 'codex'
     assert explicit_default.configuration()['agent'] == 'codex'
+    held = 'worker held: configured for codex, this participant is claude-code'
+    assert explicit.status()['held'] == held and explicit_default.status()['held'] == held
+    assert 'held' not in auto.status()
 
 
-def test_an_explicit_worker_agent_setting_beats_detection(tmp_path, monkeypatch):
+def test_a_worker_agent_setting_for_another_cli_no_longer_beats_detection(tmp_path, monkeypatch):
+    """CHANGED DELIBERATELY for R3.8. This was
+    `test_an_explicit_worker_agent_setting_beats_detection`, which pinned the
+    old rule: `worker_agent codex` gave a Claude Code participant a Codex
+    worker. That is the cross-provider worker R3.8 forbids. The setting is now
+    held — no worker configured, one notice — and never chooses another CLI."""
     from collab import runtime_settings
     runtime_settings.set_value('worker_agent', 'codex')
+    monkeypatch.delenv('CODEX_THREAD_ID')
     monkeypatch.setenv('CLAUDECODE', '1')
     store = worker.Store(tmp_path)
     store.ensure_default()
-    assert store.configuration()['agent'] == 'codex'
+    assert store.configuration() is None
+    assert store.status()['held'] == 'worker held: configured for codex, this participant is claude-code'
+    assert [row['held_notice'] for row in store.pending()] == [True]
 
 
 def test_a_legacy_automatic_state_without_the_flag_realigns(tmp_path, monkeypatch):
@@ -222,7 +242,7 @@ def test_collab_no_worker_skips_automatic_setup_only(tmp_path, monkeypatch):
     monkeypatch.delenv('COLLAB_NO_WORKER')
     store.ensure_default()
     assert store.configuration() is None, 'the off persists for a later join without the variable'
-    store.configure({'agent': 'claude', 'scope': 'Coordinate'})
+    store.configure({'agent': 'codex', 'scope': 'Coordinate'})
     assert store.status()['enabled'], 'an explicit start still works'
 
 

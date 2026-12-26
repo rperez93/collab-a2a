@@ -63,6 +63,9 @@ class _Daemon:
     _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
     _heed_a_late_decline = d.Daemon._heed_a_late_decline
     _the_notice_stands = d.Daemon._the_notice_stands
+    _take_back_what_was_left = d.Daemon._take_back_what_was_left
+    _keep_the_word_true = d.Daemon._keep_the_word_true
+    _left_for_a_monitor = _owed_to_the_room = ""
     _fresh_notice, _notice_of = "", None
 
     def __init__(self, profile, me, others, *, pane=True):
@@ -627,7 +630,7 @@ def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty
     path = claude.waker.write_prompt(None, told)
     from collab import wake
     assert wake._bare("a fresh session is due") in wake._ABOUT, "left in the prompt, it is known for a line of ours"
-    assert path.name == "fresh-session.txt" and path.read_text() == told, "not framed as the standing reminder"
+    assert path.name.startswith("fresh-notice-") and path.read_text() == told, "not framed as the standing reminder"
 
 
 @pytest.mark.parametrize("then, stands", [
@@ -649,6 +652,64 @@ def test_word_that_waits_is_dropped_when_it_is_true_no_more(claude, monkeypatch,
         later = 660 if then.startswith("eleven") else 540
         monkeypatch.setattr(d.time, "time", lambda: real() + later)
     assert claude._the_notice_stands() is stands
+
+
+@pytest.mark.parametrize("why, minutes, says", [
+    ("time", 11, "its prompt was not free in time"), ("off", 0, "`collab config new` was turned off here"), ("still", 9, "")])
+def test_the_room_reads_that_an_agent_was_not_told_after_all(claude, monkeypatch, why, minutes, says):
+    """And ten minutes there are, however short a proposal stands: the wake's second try comes after two (R21g-1, -2)."""
+    cfg.setting("new_consensus_minutes").write(1)
+    for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+        claude._note_fresh_session(env)
+    _settle(claude)
+    before, real = len(claude.said), time.time
+    if why == "off":
+        cfg.setting("new").write(False)
+    monkeypatch.setattr(d.time, "time", lambda: real() + 60 * minutes)
+    for _ in range(3):
+        asyncio.run(claude._keep_the_word_true())
+    assert [says in line for line in claude.said[before:]] == ([True] if says else []) and bool(claude._fresh_notice) == (not says)
+
+
+@pytest.mark.parametrize("then, left", [("nothing", True), ("it declines", False), ("`new` is off", False), ("another reminder came", True)])
+def test_word_left_for_a_monitor_is_taken_back_while_nobody_has_printed_it(claude, monkeypatch, then, left):
+    monkeypatch.setattr(d, "watchers", lambda profile: [4242])
+    for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+        claude._note_fresh_session(env)
+    _settle(claude)
+    if then == "another reminder came":
+        claude.waker.offer_reminder("the standing one")
+    if then == "`new` is off":
+        cfg.setting("new").write(False)
+    elif then != "nothing":
+        claude._heed_a_late_decline(_vote("p_bob", vote="decline", seq=4))
+    asyncio.run(claude._keep_the_word_true())
+    assert claude.waker.reminder_drop.exists() is left
+
+
+@pytest.mark.parametrize("then", ["it does", "it declines after all", "a day goes by", "it was asked by nobody", "it is refused"])
+def test_the_room_reads_once_that_the_agent_did_start_fresh(claude, profile, monkeypatch, then):
+    """«This agent is told» was the last word the room had of it (review R21f-3)."""
+    from collab import compaction, wake
+    if then != "it was asked by nobody":
+        for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+            claude._note_fresh_session(env)
+        _settle(claude)
+        assert compaction.agreed(claude.paths.root)["proposal"] == "fs_1"
+    if then == "it declines after all":
+        claude._fresh_notice = ""                           # told already
+        claude._heed_a_late_decline(_vote("p_bob", vote="decline", seq=4))
+    elif then == "a day goes by":
+        real = time.time
+        monkeypatch.setattr(compaction.time, "time", lambda: real() + 25 * 3600)
+    elif then == "it is refused":
+        monkeypatch.setattr(wake, "send_keys", lambda *a, **kw: (wake.TRY_AGAIN, wake.QUESTION_OPEN))
+    sent = []
+    for _ in range(2):
+        _cli(profile, monkeypatch, sent)
+    said = ["starts a fresh session now: the room agreed to start fresh"] if then == "it does" else []
+    assert [env.text for env in sent] == said
+    assert (compaction.agreed(claude.paths.root) is not None) == (then == "it is refused"), "refused, it is still to come"
 
 
 def test_the_word_goes_by_the_wake_until_it_has_arrived_and_by_a_monitor_where_one_follows(claude, monkeypatch):

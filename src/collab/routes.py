@@ -7,7 +7,7 @@ certificate; local HTTP is selected only from this user's private registry.
 """
 from __future__ import annotations
 
-import asyncio
+import contextvars
 import ipaddress
 from itertools import islice
 import json
@@ -15,6 +15,7 @@ import os
 import re
 import ssl
 import stat
+import time
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .atomic import discard, scratch
@@ -23,6 +24,9 @@ from .protocol import EXT_PREFIX
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
 MAX_ROUTE_BYTES = 16 * 1024
+#: What may come before that body: twice what common proxies let a header block weigh. NOT MORE: «103» sent a line at
+#: a time costs a read for each, and with 64 KiB a listener paid 2.1 % of a core for a hub that did so.
+HEAD_BYTES = 16 * 1024
 LOCAL_DEADLINE = 0.75
 PUBLIC_DEADLINE = 5.0
 MAX_REGISTRY_ENTRIES = 1024
@@ -85,6 +89,28 @@ def tls_context(pem):
     return context
 
 
+#: The public CA roots as httpx loads them, once a process.
+_PUBLIC_TRUST = []
+
+
+def shared_trust(verify=True):
+    """`verify` for a client this process makes: the one public trust store for
+    the default, and anything else – a pinned certificate – as it is.
+
+    httpx loads every CA root anew for each client: 0.66 MiB and 3.6 ms of CPU
+    measured, on a plain `http://` address too. The daemon makes one for each
+    capability round, feed pass and outbox send, and the pieces they leave
+    behind were most of what its memory grew by in its first minutes. A
+    context may be shared between clients and threads; it is only read.
+    """
+    if verify is not True:
+        return verify
+    if not _PUBLIC_TRUST:
+        import httpx
+        _PUBLIC_TRUST.append(httpx.create_ssl_context())
+    return _PUBLIC_TRUST[0]
+
+
 def hints(raw):
     """Read an expected session id, never destination/certificate authority.
 
@@ -128,9 +154,19 @@ def load(profile):
         normalized["secure_local_url"] = secure_local(data.get("secure_local_url"))
         pem = data.get("local_certificate")
         normalized["local_certificate"] = pem if isinstance(pem, str) and len(pem) <= 8192 else ""
+        normalized.update(_standby(data))
         return normalized if normalized["original_user_url"] else {}
     except (OSError, ValueError, RecursionError, AttributeError, TypeError):
         return {}
+
+
+def _standby(metadata):
+    """Where the hub said the session would go in a handoff, and until when that
+    holds; {} for neither. Absent from the hub's answer, it is forgotten."""
+    where, until = url(metadata.get("standby_url")), metadata.get("standby_until")
+    if not where or type(until) is not int or not 0 < until < 2 ** 40:
+        return {}
+    return {"standby_url": where, "standby_until": until}
 
 
 def remember(profile, metadata, *, original_url=None, expected=None):
@@ -146,6 +182,7 @@ def remember(profile, metadata, *, original_url=None, expected=None):
     saved = {"session_id": profile.session_id, "original_user_url": original}
     for name in ("local_url", "secure_local_url", "public_url"):
         saved[name] = url(metadata.get(name))
+    saved.update(_standby(metadata))
     pem = metadata.get("local_certificate", "")
     try:
         tls_context(pem)
@@ -277,6 +314,7 @@ def join_route(raw, original, invite):
 
 
 def _synchronous(operation):
+    import asyncio
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -291,40 +329,155 @@ def after_join(profile):
     return _synchronous(lambda: _preferred_local(profile, load(profile)))
 
 
+def for_a_newcomer(profile):
+    """An address of this session that a participant with nothing saved yet can join by, or "".
+
+    NOT THE ONE WE ARE SERVED AT: a listener on the host's own computer moves to the hub's local address,
+    whose certificate is pinned in OUR sidecar, and a join takes no certificate from a link (`hints`). So the
+    public address, or the one our own person joined with – each asked first whether it serves this session.
+    As in `select`, plain HTTP is trusted only where that person typed it, and the two share one budget."""
+    state = load(profile)
+    original = state.get("original_user_url") or url(profile.url)
+    public = state.get("public_url") or ""
+    viable = [one for one in dict.fromkeys((public if public.startswith("https://") else "", original)) if one]
+
+    async def choose():
+        for candidate in viable:
+            if await healthy(candidate, profile.session_id, timeout=PUBLIC_DEADLINE / len(viable)):
+                return candidate
+        return ""
+    return _synchronous(choose)
+
+
 def for_resume(profile):
     """Resume uses the same pinned route selection as a running listener."""
     return _synchronous(lambda: select(profile))
 
 
+def _count(client, most):
+    """End a client's exchange once it has READ `most` bytes, on whatever connection and through whatever proxy.
+
+    EVERY BYTE, and not the body alone: httpcore reads interim answers for as long as they come, so a peer that sends
+    «103» without an end never reaches a body, and kept up to a whole core for the whole deadline, each time it was
+    asked. The backend is httpcore's own part with no public way to it from httpx: where it is not found, the
+    deadline alone bounds the check, as before."""
+    import httpcore
+    left = [most]
+
+    class Counted(httpcore.AsyncNetworkStream):
+        def __init__(self, stream):
+            self.stream = stream
+
+        async def read(self, max_bytes, timeout=None):
+            data = await self.stream.read(max_bytes, timeout)
+            left[0] -= len(data)
+            if left[0] < 0:
+                raise httpcore.ReadError("the route check was answered at too great a length")
+            return data
+
+        async def write(self, buffer, timeout=None):
+            await self.stream.write(buffer, timeout)
+
+        async def aclose(self):
+            await self.stream.aclose()
+
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            return Counted(await self.stream.start_tls(ssl_context, server_hostname, timeout))
+
+        def get_extra_info(self, info):
+            return self.stream.get_extra_info(info)
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def connect_tcp(self, *args, **kwargs):
+            return Counted(await self.inner.connect_tcp(*args, **kwargs))
+
+        async def connect_unix_socket(self, *args, **kwargs):
+            return Counted(await self.inner.connect_unix_socket(*args, **kwargs))
+
+        async def sleep(self, seconds):
+            await self.inner.sleep(seconds)
+
+    for transport in (getattr(client, "_transport", None), *getattr(client, "_mounts", {}).values()):
+        pool = getattr(transport, "_pool", None)
+        if (inner := getattr(pool, "_network_backend", None)) is not None:
+            pool._network_backend = Backend(inner)
+
+
+#: What each address came to that was NOT chosen, "" for silence, for whoever put a list here before it asked `select`.
+#: A choice says only that none was the session's hub, and a person was told «no connection» of an address where
+#: another session's hub answers. It changes nothing in the choice.
+HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_routes_heard", default=None)
+
+
+def _heard(how=""):
+    """Note it and say no: `another_session`, `unreadable`, `says_moved`, or "" for one that gave no answer of a host's."""
+    if (said := HEARD.get()) is not None:
+        said.append(how)
+    return False
+
+
+def worst(heard):
+    """What to tell a person of all of them. ONE STALE ADDRESS DOES NOT SPEAK FOR THE REST: another program on an old
+    port was taken for the session's fate while its real address had merely not answered in time. So nothing is said
+    unless every address answered, and of answers that differ only that they were of no use. But where one SAYS THAT
+    THE SESSION HAS MOVED, that is told whoever else is silent, as what it says: this check proves nobody, and any
+    program that knows the session's id can say it."""
+    if "says_moved" in heard:
+        return "says_moved"
+    if not heard or "" in heard:
+        return ""
+    return "another_session" if set(heard) == {"another_session"} else "unreadable"
+
+
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
     """Probe without credentials; TLS authenticates the channel before health."""
+    import asyncio
     import httpx
     from . import peers
     from .compatibility import request_headers
     async def read():
         # As whoever then uses it goes there: `HubClient`.
-        async with httpx.AsyncClient(verify=verify, timeout=timeout, trust_env=not peers.is_loopback(candidate),
+        async with httpx.AsyncClient(verify=shared_trust(verify), timeout=timeout, trust_env=not peers.is_loopback(candidate),
                 limits=httpx.Limits(max_connections=8, max_keepalive_connections=2)) as client:
+            _count(client, MAX_ROUTE_BYTES + HEAD_BYTES)
             async with client.stream("GET", candidate + EXT_PREFIX + "/health",
                     headers=request_headers(extra={"Accept-Encoding": "identity"}),
                     follow_redirects=False) as response:
-                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
-                    return False
+                if response.status_code != 200:
+                    # A TUNNEL'S OWN «nothing there» is a 404 or a 502, and is no answer of a host's. NEVER «REFUSED»: this
+                    # check names nobody, so a 401 turns a stranger away – a sign-in wall, a proxy – and not this
+                    # participant. That only the feed can hear, which carries the token (`away.answered`).
+                    return _heard("unreadable" if response.status_code in (401, 403, 426) else "")
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    return _heard("unreadable")
                 data = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(data) + len(chunk) > MAX_ROUTE_BYTES:
-                        return False
+                        return _heard("unreadable")
                     data.extend(chunk)
-                value = json.loads(data)
-                return isinstance(value, dict) and value.get("session_id") == session_id
+                try:
+                    value = json.loads(data)
+                except (ValueError, RecursionError):
+                    return _heard("unreadable")         # the page of whatever stands in between, as a rule
+                said = value.get("session_id") if isinstance(value, dict) else None
+                if not isinstance(value, dict) or said != session_id:
+                    return _heard("another_session" if isinstance(said, str) and said else "unreadable")
+                # A host that has handed the session over still answers for it,
+                # and every read; a daemon that took it for healthy stayed
+                # there, reading a session nobody writes any more (H6.6).
+                return value.get("authority") != "relinquished" or _heard("says_moved")
     try:
         return await asyncio.wait_for(read(), timeout)
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError, ssl.SSLError):
-        return False
+        return _heard()
 
 
 async def _preferred_local(profile, state):
     # One 750ms budget for ALL local candidates, not 750ms per address.
+    import asyncio
     deadline = asyncio.get_running_loop().time() + LOCAL_DEADLINE
     local = trusted_local(profile.session_id)
     remaining = deadline - asyncio.get_running_loop().time()
@@ -336,16 +489,20 @@ async def _preferred_local(profile, state):
         try:
             context = tls_context(state.get("local_certificate"))
             remaining = deadline - asyncio.get_running_loop().time()
-            if remaining > 0 and await healthy(secure, profile.session_id, verify=context,
-                             timeout=remaining):
+            if remaining <= 0:
+                _heard()
+            elif await healthy(secure, profile.session_id, verify=context, timeout=remaining):
                 return secure
         except (ValueError, ssl.SSLError):
-            pass
+            _heard()                            # not asked at all
+    elif secure:
+        _heard()
     return ""
 
 
 async def select(profile):
     """Spend at most 750 ms on local probes, then 5 s on all public fallbacks."""
+    import asyncio
     state = load(profile)
     if not state:
         # A legacy profile still knows its session id. A reused port must not
@@ -374,10 +531,63 @@ async def select(profile):
     for index, candidate in enumerate(viable):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
+            _heard()                            # no time left to ask this one
             break
         # Share the finite public budget so a silent new address cannot use
         # it all before the original explicit URL gets a chance to recover.
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
             return candidate
+    return await _successor(profile, state, tried=seen)
+
+
+async def _successor(profile, state, tried=()):
+    """The standby's address, or the one the profile names, if the session is
+    served there NOW; else "".
+
+    THE PROFILE'S TOO: on the machine that handed the session over it is where
+    its hub saw the new host (`host_role.retire`), and nothing else here says
+    it. routes.json there is still the former hub's own, so a daemon started
+    after the standby's day was over asked every address but the right one.
+
+    THE LAST RESORT, and never on being reachable alone (H6.4). A standby that
+    has not taken the session over answers 503. One that says it has must prove
+    a term the host known here handed on (`collab.succession`), and the token
+    leaves only after that. A profile with no host's key kept has nothing to
+    check it by, and needs a fresh link."""
+    from .client import host_term
+    known, wanted = host_term.known(getattr(profile, "dir", None)), []
+    if state.get("standby_url") and state["standby_until"] > time.time():
+        wanted.append(state["standby_url"])
+    if url(profile.url) not in ("", *tried, *wanted):
+        wanted.append(url(profile.url))
+    for where in wanted:
+        proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
+        # ABOVE 1, not above the one known: a command may have kept the new term
+        # before the daemon that asks here has been served at the new address.
+        if proved is not None and proved > 1:
+            return where
+        _heard()                                # a standby that does not hold the session, as a rule
     return ""
+
+
+def proved_at(where, session_id, known, *, timeout):
+    """The term, with its key, that a host at `where` proves to somebody who
+    keeps `known`; None for no answer, no proof or nothing to check it by. No
+    credential is sent."""
+    return _synchronous(lambda: _proved_at(where, session_id, known, "", timeout))
+
+
+async def _proved_at(where, session_id, known, token, timeout):
+    import asyncio
+    import httpx
+    from .compatibility import check_host
+    from .peers import is_loopback
+    if not known or not (where.startswith("https://") or is_loopback(where)):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=timeout, verify=shared_trust(), limits=httpx.Limits(
+                max_connections=2, max_keepalive_connections=1)) as client:
+            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout)
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
+        return None

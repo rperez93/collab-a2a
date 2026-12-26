@@ -48,7 +48,15 @@ def test_compatibility_is_public_and_does_not_change_the_hub(client, session):
     before = session['store'].max_seq()
     response = client.get(EXT_PREFIX + '/compatibility')
     assert response.status_code == 200
-    assert response.json() == {'protocol_major': 2, 'version': __version__, 'minimum_version': '2.0.0'}
+    answer = response.json()
+    # The operation contract rides beside the protocol (S2.10): the versions
+    # this hub reads and the kinds it executes. An older client reads only the
+    # three keys it always read, so the addition changes nothing for it.
+    from collab.orchestration_schema import ENABLED
+    from collab.protocol import ORCHESTRATION_VERSIONS
+    assert answer.pop('orchestration') == {'versions': list(ORCHESTRATION_VERSIONS),
+                                           'kinds': sorted(ENABLED)}
+    assert answer == {'protocol_major': 2, 'version': __version__, 'minimum_version': '2.0.0'}
     assert session['store'].max_seq() == before
 
 

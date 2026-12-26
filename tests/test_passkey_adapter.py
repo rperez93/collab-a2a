@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from collab.client.passkey import NotReady, _review_payload
+from approval_hub_stub import hub_transport
 from collab.client.passkey_adapter import (
     AdapterError, ApprovalBinding, ApprovalTransport, PasskeyHubAdapter, MAX_RESPONSE, strict_json,
 )
@@ -91,7 +92,7 @@ def adapter_case(tmp_path):
         host_name="host", token="synthetic-token", home=str(tmp_path), participant_id="p_target")
     profile.dir.mkdir(parents=True, exist_ok=True)
     adapter = PasskeyHubAdapter(profile, credential_id=hub.credential_id, bindings=[hub.binding],
-        transport=httpx.MockTransport(hub.handle))
+        transport=hub_transport(hub.handle, "s_test"))
     return hub, profile, adapter
 
 
@@ -107,7 +108,7 @@ async def test_requester_label_is_display_only_and_never_substitutes_for_the_can
     label = "Untrusted <img src=x onerror=bad> label"
     binding = replace(hub.binding, requester_name=label)
     adapter = PasskeyHubAdapter(profile, credential_id=hub.credential_id, bindings=[binding],
-        transport=httpx.MockTransport(hub.handle))
+        transport=hub_transport(hub.handle, "s_test"))
     try:
         review, ceremony = await begin(hub, adapter)
         assert review.requester.display_name == label
@@ -218,7 +219,7 @@ async def test_a_review_must_match_every_trusted_dispatcher_binding(adapter_case
     await adapter.close()
     hub.binding = replace(hub.binding, digest=hashlib.sha256(hub.canonical).hexdigest())
     adapter = PasskeyHubAdapter(profile, credential_id=hub.credential_id, bindings=[hub.binding],
-                               transport=httpx.MockTransport(hub.handle))
+                               transport=hub_transport(hub.handle, "s_test"))
     try:
         with pytest.raises(AdapterError): await adapter.review("ar_request")
         assert not adapter.states["ar_request"].canonical
@@ -281,7 +282,7 @@ async def test_a_profile_change_during_a_read_cannot_cache_an_obsolete_review(ad
         response = await original(request)
         if request.url.path.endswith("/review"):profile.token = "replacement-token"
         return response
-    adapter.transport.client._transport = httpx.MockTransport(changed)
+    adapter.transport.client._transport = hub_transport(changed, "s_test")
     try:
         with pytest.raises(AdapterError, match="route changed"):await adapter.review("ar_request")
         assert not adapter.states["ar_request"].canonical
@@ -340,7 +341,7 @@ async def test_the_whole_review_has_one_budget_including_its_three_network_reads
     async def slow(request):
         await asyncio.sleep(.03)
         return await original(request)
-    adapter.transport.client._transport = httpx.MockTransport(slow)
+    adapter.transport.client._transport = hub_transport(slow, "s_test")
     monkeypatch.setattr("collab.client.passkey_adapter.SECONDS", .06)
     try:
         with pytest.raises(AdapterError):await adapter.review("ar_request")
@@ -356,7 +357,7 @@ async def test_a_full_core_challenge_is_locally_capped_by_a_nearly_expired_reque
     await adapter.close()
     hub.binding = replace(hub.binding, expires_at=hub.now + 30)
     adapter = PasskeyHubAdapter(profile, credential_id=hub.credential_id, bindings=[hub.binding],
-                               transport=httpx.MockTransport(hub.handle))
+                               transport=hub_transport(hub.handle, "s_test"))
     hub.overrides["requests/ar_request/challenge"] = {"api_version": 1, "request_id": "ar_request",
         "challenge_id": "ac_short_request", "credential_id": hub.credential_id, "method": "passkey",
         "challenge": hub.challenge, "expires_at": hub.now + 120, "digest": hub.binding.digest,
@@ -433,6 +434,7 @@ with TemporaryDirectory(prefix='owned-approval-budget-') as home:
  import httpx
  from collab.config import SessionProfile
  from collab.client import passkey_adapter as adapter
+ from approval_hub_stub import hub_transport
  def memory():
   return {r.split(':')[0]:int(r.split()[1]) for r in Path('/proc/self/status').read_text().splitlines() if r.startswith(('VmRSS:','VmHWM:'))}
  async def run():
@@ -448,7 +450,7 @@ with TemporaryDirectory(prefix='owned-approval-budget-') as home:
    return httpx.Response(200,headers={'content-type':'application/json'},stream=Flood())
   profile=SessionProfile(session_id='s_test',participant_id='p_target',name='target',host_name='host',token='synthetic',url='https://owned.example',home=home)
   profile.dir.mkdir(parents=True,exist_ok=True)
-  transport=adapter.ApprovalTransport(profile,transport=httpx.MockTransport(hostile))
+  transport=adapter.ApprovalTransport(profile,transport=hub_transport(hostile,'s_test'))
   before=memory();start=time.monotonic();cpu=time.process_time();refused=False
   try:await transport.request('GET','capabilities')
   except adapter.AdapterError:refused=True
@@ -458,7 +460,8 @@ with TemporaryDirectory(prefix='owned-approval-budget-') as home:
 '''
     done = subprocess.run([sys.executable, "-c", code, mode], capture_output=True, text=True, timeout=5,
         env={**os.environ, "COLLAB_NO_WORKER": "1", "PYTHONNOUSERSITE": "1",
-             "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
+             "PYTHONPATH": os.pathsep.join((str(Path(__file__).resolve().parents[1] / "src"),
+                                            str(Path(__file__).resolve().parent)))})
     assert done.returncode == 0, done.stdout + done.stderr
     result = json.loads(done.stdout)
     print(json.dumps(result, sort_keys=True))

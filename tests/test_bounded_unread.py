@@ -10,6 +10,9 @@ from collab.client import inbox as inbox_module
 from collab.client.inbox import Inbox, UNREAD_KEEP
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 ME, MY_NAME = "p_me", "cortex"
 
 

@@ -222,12 +222,19 @@ async def test_activity_refresh_does_not_hold_up_the_next_chat_message(profile, 
         yield Stream()
     monkeypatch.setattr(d, 'aconnect_sse', connect)
     try:
-        await asyncio.wait_for(daemon._stream_once(object()), 1)
-        await asyncio.wait_for(intake.wait(), .5)
+        # THE BOUNDS ARE NOT THE CLAIM. The refresh hangs until `release`,
+        # which is set only in `finally`, so a reader that waited for it would
+        # time out at ANY bound. They were 1 s and 0.5 s, and one run in a
+        # 1,794-test batch on a machine at load 12 – other suites writing and
+        # syncing beside it – took longer than a second to store two events
+        # («1 failed, 1793 passed», 2026-12-22; alone, 30 of 30 under 24 busy
+        # loops). Ten seconds says the same thing and survives that machine.
+        await asyncio.wait_for(daemon._stream_once(object()), 10)
+        await asyncio.wait_for(intake.wait(), 5)
         # Roster invalidations now share a fixed 100 ms window. Wait until
         # that independent HTTP operation actually hangs before checking the
         # inbox, rather than requiring it to start in the SSE reader's turn.
-        await asyncio.wait_for(entered.wait(), .5)
+        await asyncio.wait_for(entered.wait(), 5)
         assert daemon.inbox.all_events()[-1].text == 'delivered without waiting'
     finally:
         release.set()

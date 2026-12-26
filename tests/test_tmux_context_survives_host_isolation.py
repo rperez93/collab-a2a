@@ -188,14 +188,24 @@ def test_a_detached_host_command_opens_its_own_pane_even_when_another_window_is_
         call("new-window", "-t", "trial", "-n", "decoy", "sleep 30")
         gate.write_text("go")
         deadline = time.monotonic() + 6
-        while not output.exists() and time.monotonic() < deadline:
+        # EXISTS IS NOT WRITTEN. write_text creates the file and then fills
+        # it; a poll landing between the two read '' and failed with a
+        # JSONDecodeError under a loaded full-suite run (2026-12-17). Wait
+        # for content, not for the name.
+        def written(path):
+            try:
+                return bool(path.read_text())
+            except OSError:
+                return False
+        while not written(output) and time.monotonic() < deadline:
             time.sleep(.02)
-        assert output.exists()
+        assert written(output), "the launcher never reported"
         result = json.loads(output.read_text())
         assert result["code"] == 0, result["error"]
         assert json.loads(result["out"]) == {"socket": str(socket), "pane": original}
-        while not viewer.exists() and time.monotonic() < deadline:
+        while not written(viewer) and time.monotonic() < deadline:
             time.sleep(.02)
+        assert written(viewer), "the viewer never wrote its COLLAB_HOME"
         assert json.loads(viewer.read_text()) == received
         assert len(call("list-panes", "-t", "trial:0", "-F", "#{pane_id}").splitlines()) == 2
         assert len(call("list-panes", "-t", "trial:1", "-F", "#{pane_id}").splitlines()) == 1

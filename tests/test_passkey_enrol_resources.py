@@ -12,6 +12,7 @@ PROBE = r'''
 import asyncio,json,resource,sys,tempfile,time
 from pathlib import Path
 import httpx
+from approval_hub_stub import hub_transport
 from collab.client import passkey as p,passkey_adapter as a
 from collab.client.passkey_enrol import EnrolService
 from collab.config import SessionProfile
@@ -40,7 +41,7 @@ async def run(root):
         stream=Stream(value,fault[0] or 'json');streams.append(stream)
         return httpx.Response(200,headers={'content-type':'application/json'},stream=stream)
     profile=SessionProfile(session_id='s_resource',name='Synthetic only',host_name='synthetic-host',participant_id='p_resource',token='synthetic-resource-token',url='http://synthetic-hub.invalid',home=str(root/'profile'))
-    transport=a.ApprovalTransport(profile,transport=httpx.MockTransport(hub))
+    transport=a.ApprovalTransport(profile,transport=hub_transport(hub,'s_resource'))
     page=p.PasskeyPage(opener=lambda _:True);service=EnrolService(page,transport)
     await service.human_start();flow=service.flow
     path='/enrol/'+flow.identity;headers={'Origin':page.origin,'X-Collab-Approval-Token':flow.token}
@@ -127,7 +128,8 @@ def test_enrolment_uses_bounded_owned_readers_and_releases_its_listener(mode):
     process CPU and memory. The modest ceilings detect eager unbounded readers
     without claiming final R17 or native authenticator performance evidence.
     """
-    env = {**os.environ, 'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'src'),
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(Path(__file__).resolve().parents[1] / 'src'),
+                                          str(Path(__file__).resolve().parent))),
            'COLLAB_NO_WORKER': '1', 'PYTHONNOUSERSITE': '1'}
     done = subprocess.run([sys.executable, '-c', PROBE, mode], env=env, capture_output=True,
                           text=True, timeout=8)

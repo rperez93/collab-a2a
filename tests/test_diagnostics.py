@@ -629,3 +629,439 @@ def test_closing_writes_the_tail_and_ends_the_thread_and_a_later_record_still_la
     diag.log("after_close", n=2)
     assert [r["event"] for r in _rows(recording)] == ["before_close", "after_close"]
     assert diag.close() is True
+
+
+# --- the v2 trace, its bounds, and what a full disk costs ------------------------
+
+def _reset_trace_state():
+    """Every module-level figure the v2 additions keep, back to a new process's."""
+    with diag._ready:
+        diag._cap_dropped = diag._filtered = diag._lost = diag._lost_total = 0
+        diag._queue_dropped_total = diag._oversize = diag._vocab_refused = 0
+        diag._last_error = ""
+    diag._cap_noted.clear()
+    diag._aggregate.clear()
+    diag._pseudonyms.clear()
+    diag._inst, diag._lseq, diag._mach = "", 0, ""
+    diag._trace_read = (False, -1e9)
+    diag._record_read = (False, -1e9)
+    diag._mach_failed_at = -1e9
+    diag._book_failed_at.clear()
+
+
+@pytest.fixture
+def tracing(recording, monkeypatch):
+    """The record on, AND the opt-in trace on, with fresh counters."""
+    _reset_trace_state()
+    monkeypatch.setattr(diag, "tracing_enabled", lambda: True)
+    yield recording
+    diag.flush()
+    _reset_trace_state()
+
+
+def _traces(root):
+    return [r for r in _rows(root) if r.get("v") == 2]
+
+
+def test_the_trace_is_off_until_its_own_setting_exists_and_says_so(recording):
+    """Detailed correlation fields are opt-in (4.12): a default left as it was
+    must not have turned them on — and before the lead registers
+    `diagnostics_trace`, `runtime_settings.get` raises KeyError, which must read
+    as OFF rather than break the caller."""
+    _reset_trace_state()
+    assert diag.tracing_enabled() is False
+    diag.trace("launch.started", op="op_1", outcome="ok")
+    assert _traces(recording) == []
+
+
+def test_turning_diagnostics_off_silences_the_trace_whatever_it_says(tracing):
+    """The user's existing opt-out overrides everything: with the record off, a
+    trace switched on still writes nothing — within the one second the trace
+    path trusts its reading of the setting (here: the reading is expired)."""
+    cfg.set_diagnostics(False)
+    diag._record_read = (True, -1e9)
+    diag.trace("launch.started", op="op_1", outcome="ok")
+    cfg.set_diagnostics(True)
+    assert _traces(tracing) == []
+
+
+def test_a_trace_record_carries_the_v2_header_and_its_links(tracing):
+    """The 4.12 record: version, instance, per-instance sequence, build and a
+    pseudonymous machine — plus the causal fields the caller supplied."""
+    from collab import __version__
+
+    diag.trace("launch.started", op="op_7f3a", parent="op_11be", attempt=1,
+               stage="launch", dur_ms=2840.4, trigger="human_request",
+               reason="profile:codex", outcome="ok", who="pp_4", seq=1902)
+    diag.trace("thread.bound", op="op_7f3a", dur_ms=12, outcome="ok")
+    first, second = _traces(tracing)
+    assert first["v"] == 2 and first["build"] == __version__
+    assert first["inst"].startswith("i_") and first["inst"] == second["inst"]
+    assert (first["lseq"], second["lseq"]) == (1, 2)
+    assert first["mach"].startswith("m_")
+    assert {k: first[k] for k in ("op", "parent", "attempt", "stage", "dur_ms",
+                                  "trigger", "reason", "outcome", "who", "seq")} == {
+        "op": "op_7f3a", "parent": "op_11be", "attempt": 1, "stage": "launch",
+        "dur_ms": 2840, "trigger": "human_request", "reason": "profile:codex",
+        "outcome": "ok", "who": "pp_4", "seq": 1902}
+
+
+def test_the_machine_id_is_random_stable_and_never_the_hostname(tracing):
+    """A hash of a hostname is the hostname to anyone who can guess candidates.
+    The id is made once beside the global config and read back thereafter."""
+    import socket
+
+    first = diag.machine_id()
+    diag._mach = ""                      # a new process on the same machine
+    assert diag.machine_id() == first
+    assert socket.gethostname() not in first
+    assert (cfg.global_config_path().parent / "machine-id").read_text().strip() == first
+
+
+def test_a_forked_child_is_a_new_instance(tracing):
+    """`inst` names a process instance; a fork shares memory but is not the
+    same instance, so its records must not continue the parent's sequence."""
+    diag.trace("a", op="op_1", outcome="failed")
+    diag._forget_instance()              # what `os.register_at_fork` runs in the child
+    diag.trace("b", op="op_1", outcome="failed")
+    a, b = _traces(tracing)
+    assert a["inst"] != b["inst"] and b["lseq"] == 1
+
+
+def test_fields_outside_the_allowlist_are_dropped_and_counted_never_written(tracing):
+    """Allowlisted, not filtered: an unknown field, a non-scalar value and a
+    `who` that is a real name are each refused — the record is kept without
+    them and the refusals are counted where the dashboard can read them."""
+    diag.trace("op.submitted", op="op_9", outcome="ok", prompt="secret words",
+               seq={"nested": "payload"}, who="alice")
+    (row,) = _traces(tracing)
+    body = diag.path_for(tracing).read_text()
+    assert "secret words" not in body and "payload" not in body and "alice" not in body
+    assert "prompt" not in row and "seq" not in row and "who" not in row
+    assert diag.status()["filtered_fields"] == 3
+
+
+def test_a_record_past_one_kibibyte_is_dropped_whole_and_counted(tracing, monkeypatch):
+    """A record cut to fit is one somebody would read as complete."""
+    monkeypatch.setattr(diag, "TRACE_FIELDS", diag.TRACE_FIELDS | {
+        f"f{n}" for n in range(20)})
+    diag.trace("too.big", op="op_1", outcome="failed",
+               **{f"f{n}": "x" * 200 for n in range(20)})
+    diag.trace("launch.failed", op="op_1", outcome="failed")
+    assert [r["event"] for r in _traces(tracing)] == ["launch.failed"]
+    assert diag.status()["oversize"] == 1
+
+
+def test_a_pseudonym_is_stable_per_session_and_the_real_id_never_reaches_disk(
+        tracing, tmp_path):
+    """`who` is a session-scoped pseudonym. The book holds keyed hashes, so
+    neither the id nor a plain hash of it (reversible by hashing the roster) is
+    on the disk, and another session numbers the same participant on its own."""
+    import hashlib
+
+    alice, bob = diag.pseudonym("p_alice"), diag.pseudonym("p_bob")
+    assert (alice, bob) == ("pp_1", "pp_2")
+    diag._pseudonyms.clear()                     # another process, same session
+    assert diag.pseudonym("p_bob") == "pp_2" and diag.pseudonym("p_alice") == "pp_1"
+    on_disk = b"".join(p.read_bytes() for p in (tracing / diag.DIRNAME).iterdir()
+                       if p.is_file())
+    assert b"p_alice" not in on_disk and b"p_bob" not in on_disk
+    assert hashlib.sha256(b"p_alice").hexdigest()[:16].encode() not in on_disk
+    other = tmp_path / "other-session"
+    assert diag.pseudonym("p_bob", other) == "pp_1"
+
+
+def test_concurrent_processes_converge_on_one_pseudonym(tracing):
+    """The daemon and the hub share a session directory and take no lock: two
+    racing to name the same participant must still give it one number."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fresh(pid):
+        diag._pseudonyms.pop((str(tracing), pid), None)
+        return diag.pseudonym(pid)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        names = list(pool.map(fresh, ["p_x", "p_y"] * 16))
+    assert set(names[0::2]) == {names[0]} and set(names[1::2]) == {names[1]}
+    assert names[0] != names[1]
+
+
+def test_identical_healthy_checks_become_one_counted_record_per_minute(tracing):
+    """A check every two seconds is thirty identical lines a minute. The first
+    is written at once, so it is visible; the repeats become one record with a
+    count and the longest duration among them."""
+    for n in range(10):
+        diag.trace("health.check", op="op_beat", outcome="ok", dur_ms=n)
+    rows = _traces(tracing)
+    assert len(rows) == 2
+    assert "count" not in rows[0] and rows[1]["count"] == 9 and rows[1]["dur_ms"] == 9
+
+
+def test_failures_and_slow_operations_are_never_folded_into_a_count(tracing):
+    """What a report is made of must arrive one record per occurrence."""
+    for _ in range(3):
+        diag.trace("launch.failed", op="op_1", outcome="failed", dur_ms=5)
+        diag.trace("launch.started", op="op_1", outcome="ok", dur_ms=diag.SLOW_MS)
+    rows = _traces(tracing)
+    assert len(rows) == 6 and not any("count" in r for r in rows)
+
+
+def test_v1_records_still_read_beside_v2_ones(tracing):
+    """Old lines on file (no `v`) and new ones in the same day file are read
+    by the same reader, counted together, and rendered by `collab logs`."""
+    path = diag.path_for(tracing)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"ts": time.time() - 5, "proc": "daemon", "pid": 1,
+                                "event": "memory", "rss_mb": 40.0}) + "\n")
+    diag.log("reconnected", attempt=2)
+    diag.trace("first_reply.seen", op="op_feed", outcome="ok")
+    rows = _rows(tracing)
+    assert [r.get("v") for r in rows] == [None, None, 2]
+    assert diag.counts(rows) == {"reconnected": 1, "memory": 1, "first_reply.seen": 1}
+    assert diag.memory_span(rows)["daemon"]["last"] == 40.0
+    assert len(cli._rendered_records(rows)) == 3
+
+
+def _fill_to(path, size):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"ts": time.time(), "proc": "hub", "pid": 1, "event": "x"}) + "\n"
+    path.write_text(line * (size // len(line)))
+
+
+def test_the_day_cap_stops_healthy_records_with_one_marker_and_keeps_failures(
+        tracing, monkeypatch):
+    """The retention rule bounded how many files, nothing bounded their size.
+    Past the cap ordinary records are dropped and counted, ONE marker says
+    where they stopped, and an error after it is still written."""
+    monkeypatch.setattr(diag, "DAY_CAP_BYTES", 20_000)
+    monkeypatch.setattr(diag, "PRIORITY_ALLOWANCE", 4_000)
+    path = diag.path_for(tracing)
+    _fill_to(path, 19_000)
+    for n in range(200):
+        diag.log("wake_attempt", n=n)
+    diag.log("error", where="feed", kind="OSError")
+    rows = _rows(tracing)
+    events = [r["event"] for r in rows]
+    assert events.count("cap_reached") == 1
+    assert "error" in events[events.index("cap_reached"):]
+    assert "wake_attempt" not in events[events.index("cap_reached"):]
+    assert path.stat().st_size <= 20_000 + 4_000
+    assert diag.status()["cap_dropped"] > 150
+    assert diag.coverage(rows)["capped_days"] == 1
+
+
+def test_a_file_another_process_already_capped_gets_no_second_marker(
+        tracing, monkeypatch):
+    """The daemon and the hub share the day file. Only the one whose write
+    crossed the cap marks it; the other sees a file already over and drops."""
+    monkeypatch.setattr(diag, "DAY_CAP_BYTES", 10_000)
+    _fill_to(diag.path_for(tracing), 12_000)
+    diag.log("wake_attempt")
+    assert "cap_reached" not in [r["event"] for r in _rows(tracing)]
+    assert diag.status()["cap_dropped"] == 1
+
+
+def test_priority_records_past_the_cap_are_themselves_bounded(tracing, monkeypatch):
+    """A crash loop is also a flood: failures get an allowance, not a blank cheque."""
+    monkeypatch.setattr(diag, "DAY_CAP_BYTES", 5_000)
+    monkeypatch.setattr(diag, "PRIORITY_ALLOWANCE", 2_000)
+    for _ in range(300):
+        diag.log("error", where="loop", kind="RuntimeError")
+    diag.flush()
+    assert diag.path_for(tracing).stat().st_size <= 7_000
+
+
+def _caller_cost(n):
+    """CPU the CALLING thread spends on n `log` + n `trace` calls, and its
+    slowest pair. RUSAGE_THREAD where there is one, so the writer thread's
+    own work — which is allowed to be slow — is not charged to the caller."""
+    import resource
+
+    who = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
+
+    def cpu():
+        used = resource.getrusage(who)
+        return used.ru_utime + used.ru_stime
+
+    before, slowest = cpu(), 0.0
+    for i in range(n):
+        began = time.monotonic()
+        diag.log("wake_attempt", n=i)
+        diag.trace("launch.failed", op=f"op_{i}", outcome="failed", dur_ms=i)
+        slowest = max(slowest, time.monotonic() - began)
+    return cpu() - before, slowest
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_a_full_disk_stops_only_the_record_and_the_loss_is_visible_afterwards(
+        tracing):
+    """A full disk must cost the CALLER nothing it can notice, and the gap must
+    say it is a gap once the disk has room again.
+
+    The day file is a symlink to `/dev/full`, so every write is a real ENOSPC.
+    THE CLAIM IS RELATIVE: the caller's cost on a full disk is the cost on a
+    healthy one, because the caller never touches the disk. Measured on this
+    machine (WSL2, ext4), 1,500 `log` + 1,500 `trace` calls, three runs:
+    healthy disk 0.87–1.14 s of calling-thread CPU, full disk 0.64–0.73 s;
+    slowest pair 3.0–4.4 ms; resident size grew by at most 0.1 MiB. Most of that is the config read `enabled()`
+    makes per record while the just-written config's stamp is distrusted —
+    an existing cost, the same on both sides. The bounds allow a loaded
+    machine its noise; what they rule out is a caller that blocks on, retries
+    or queues without limit against the disk.
+    """
+    import resource
+
+    healthy_cpu, _ = _caller_cost(1500)
+    diag.flush()
+    path = diag.path_for(tracing)
+    path.unlink()
+    path.symlink_to("/dev/full")
+    before_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    full_cpu, slowest = _caller_cost(1500)
+    diag.flush()
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before_rss) / 1024
+    assert full_cpu < healthy_cpu * 2 + 0.3, (
+        f"a full disk cost the caller {full_cpu:.2f}s against {healthy_cpu:.2f}s")
+    assert slowest < 0.25, f"one call took {slowest * 1000:.0f} ms: it waited on the disk"
+    assert grew < 50, f"the queue held {grew:.0f} MiB while the disk refused it"
+    figures = diag.status()
+    assert figures["lost"] > 0 and figures["last_error"] == "OSError"
+    # The disk recovers: the first record written says how much went missing.
+    path.unlink()
+    diag.log("reconnected")
+    rows = _rows(tracing)
+    lost = [r for r in rows if r["event"] == "lost"]
+    assert len(lost) == 1 and lost[0]["records"] == figures["lost_unreported"] > 0
+    assert lost[0]["error"] == "OSError"
+    assert diag.coverage(rows)["lost"] == lost[0]["records"]
+    assert diag.status()["lost_unreported"] == 0
+
+
+def test_status_reports_recording_and_tracing_apart(tracing, monkeypatch):
+    """The dashboard needs to tell «record off» from «trace off» from «both on»."""
+    assert diag.status()["recording"] and diag.status()["tracing"]
+    monkeypatch.setattr(diag, "tracing_enabled", lambda: False)
+    assert diag.status()["recording"] and not diag.status()["tracing"]
+    cfg.set_diagnostics(False)
+    assert not diag.status()["recording"]
+
+
+def test_a_crossing_record_larger_than_the_headroom_still_caps_the_file_once(
+        tracing, monkeypatch):
+    """The marker is padded to the cap. Without that, a crossing record bigger
+    than the room left put the marker in but left the file under the cap, and
+    the next batch wrote ordinary records after it and marked it again."""
+    monkeypatch.setattr(diag, "DAY_CAP_BYTES", 20_000)
+    path = diag.path_for(tracing)
+    _fill_to(path, 20_000 - 300)
+    diag.log("big", blob=["x" * 150] * 4)            # ~600 bytes, past the headroom
+    diag.flush()
+    assert path.stat().st_size >= 20_000
+    for n in range(20):
+        diag.log("wake_attempt", n=n)
+    events = [r["event"] for r in _rows(tracing)]
+    assert events.count("cap_reached") == 1
+    assert "wake_attempt" not in events
+
+
+def test_an_unwritable_config_directory_costs_the_caller_one_attempt_not_one_per_record(
+        tracing, tmp_path, monkeypatch):
+    """`machine_id` lives beside the global config. Where that cannot be
+    written, the failure is remembered: retrying it per trace put a mkdir, a
+    temp-file create and a failed write on the caller's thread every time.
+    Measured here: 2,000 traces made one attempt, and the calling thread's
+    CPU stayed within the bound of the healthy case."""
+    import resource
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    monkeypatch.setenv("COLLAB_CONFIG", str(locked / "sub" / "config.json"))
+    monkeypatch.setattr(cfg, "global_config_path", lambda: locked / "sub" / "config.json")
+    monkeypatch.setattr(diag, "enabled", lambda: True)
+    attempts = []
+    real = diag._create_once
+    monkeypatch.setattr(diag, "_create_once",
+                        lambda *a, **k: (attempts.append(1), real(*a, **k))[1])
+    who = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
+    before = resource.getrusage(who)
+    try:
+        for n in range(2000):
+            diag.trace("check", op="op_1", outcome="failed", dur_ms=n)
+    finally:
+        locked.chmod(0o700)
+    after = resource.getrusage(who)
+    spent = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    assert len(attempts) <= 1, f"{len(attempts)} attempts to create the machine id"
+    assert spent < 2.0, f"the caller spent {spent:.2f}s of CPU"
+    rows = _traces(tracing)
+    assert rows and "mach" not in rows[0]
+
+
+
+def test_a_word_outside_the_schemas_vocabulary_is_written_as_other_and_counted(tracing):
+    """G7.2: the export checks every class field against the schema's sets; a
+    word the writer invented used to reach the file and vanish at export. Now
+    it is refused where it is written — «other» — and counted."""
+    diag.trace("launch.started", op="op_1", stage="launch", outcome="ok", wait="provider",
+               reason="profile:codex", error_class="rate_limit")
+    diag.trace("made.up", op="op_2", stage="somewhere", outcome="sort-of", reason="hunch")
+    good, bad = _traces(tracing)
+    assert (good["event"], good["stage"], good["wait"], good["reason"]) == (
+        "launch.started", "launch", "provider", "profile:codex")
+    assert (bad["event"], bad["stage"], bad["outcome"], bad["reason"]) == ("other",) * 4
+    assert diag.status()["vocabulary_refused"] == 4
+
+
+def test_a_process_name_outside_the_vocabulary_is_other(tracing):
+    diag._proc = "laptop-of-alice"
+    try:
+        diag.trace("op.received", op="op_1")
+    finally:
+        diag._proc = "daemon"
+    (row,) = _traces(tracing)
+    assert row["proc"] == "other"
+
+
+def test_tracing_off_costs_one_cached_check(recording, monkeypatch):
+    """Off must cost nothing measurable: one cached setting read and a return.
+    Measured here: 4.1 million calls a second (WSL2, Python 3.13)."""
+    import time as clock
+    _reset_trace_state()
+    diag._trace_read = (False, clock.monotonic())       # the setting, read and off
+    began = clock.perf_counter()
+    for _ in range(100_000):
+        diag.trace("op.received", op="op_1", stage="op")
+    rate = 100_000 / (clock.perf_counter() - began)
+    assert rate > 300_000, f"{rate:.0f} calls a second with tracing off"
+    assert _traces(recording) == []
+
+
+def test_ten_thousand_emits_cost_bounded_cpu(tracing):
+    """On: the per-day cap and the queue already built. Measured here: 10,000
+    failed-outcome traces (never folded) in 0.26 s of calling-thread CPU, past
+    the config's just-written window. It was 2.67 s before the trace path
+    stopped re-reading the record's setting for every record."""
+    import resource
+    who = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
+    before = resource.getrusage(who)
+    for n in range(10_000):
+        diag.trace("launch.failed", op=f"op_{n}", stage="launch", outcome="failed", dur_ms=n)
+    after = resource.getrusage(who)
+    spent = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    assert spent < 2.5, f"10,000 emits cost {spent:.2f}s of CPU"
+
+
+def test_a_replay_storm_of_arrivals_is_every_arrival_never_a_count(tracing):
+    """Review b: identical healthy records fold into a per-minute count — but
+    an arrival (`op.received`) is what a storm IS. Every one is its own record,
+    in its own place; and the bytes it costs are measured, not guessed."""
+    for n in range(1000):
+        diag.trace("op.received", op="op_storm", stage="op", kind="launch.request")
+        if n % 100 == 99:
+            diag.flush()        # a storm over seconds; a burst past BUFFER_MAX is the queue's case
+    rows = [r for r in _traces(tracing) if r["event"] == "op.received"]
+    assert len(rows) == 1000 and not any("count" in r for r in rows)
+    assert [r["lseq"] for r in rows] == sorted(r["lseq"] for r in rows)
+    size = diag.path_for(tracing).stat().st_size
+    assert size < 300_000, f"a storm of 1,000 cost {size} bytes"

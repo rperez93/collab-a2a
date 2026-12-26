@@ -113,15 +113,31 @@ def test_recv_registers_the_poll_itself(profile, monkeypatch):
 
 # --- 2. an activity that nothing renews is not current ----------------------
 
-FRESH = {"state": "working", "what": "the token refresh",
-         "since": time.time() - 300, "updated_at": time.time()}
+def fresh() -> dict:
+    """A statement renewed JUST NOW — built when the test runs, not when the file is imported.
+
+    This was a module constant stamped at import. A full run imports every test
+    file at collection, and `tests/suite_lock.py` then makes it wait — up to
+    thirty minutes — for another full run on the machine to finish. Fifteen
+    minutes is `activity.STALE_AFTER`, so after a long enough wait the «fresh»
+    statement had gone stale before its test started, and
+    `test_a_recent_statement_is_current` failed on a clock it had read too
+    early. It passed alone every time, which is how it survived: the fault was
+    in the fixture's age, never in `activity`.
+    """
+    now = time.time()
+    return {"state": "working", "what": "the token refresh", "since": now - 300, "updated_at": now}
+
+
+#: Old on purpose, so its age at import is harmless: it only ever gets staler.
 ABANDONED = {"state": "working", "what": "the token refresh",
              "since": time.time() - 9000, "updated_at": time.time() - 9000}
 
 
 def test_a_recent_statement_is_current():
-    assert activity.is_working(FRESH)
-    assert not activity.is_stale(FRESH)
+    said = fresh()
+    assert activity.is_working(said)
+    assert not activity.is_stale(said)
 
 
 def test_one_nothing_has_renewed_is_not(profile):
@@ -150,7 +166,7 @@ def test_the_daemon_re_asserts_it_so_it_stays_current(profile):
 
 def test_who_does_not_print_the_last_words_of_somebody_offline(capsys):
     cli._print_snapshot({"participants": [
-        {"name": "bob", "connected": False, "activity": FRESH},
+        {"name": "bob", "connected": False, "activity": fresh()},
     ]}, "alice")
 
     assert "the token refresh" not in capsys.readouterr().out
@@ -158,7 +174,7 @@ def test_who_does_not_print_the_last_words_of_somebody_offline(capsys):
 
 def test_who_does_print_it_for_somebody_here(capsys):
     cli._print_snapshot({"participants": [
-        {"name": "bob", "connected": True, "activity": FRESH},
+        {"name": "bob", "connected": True, "activity": fresh()},
     ]}, "alice")
 
     assert "the token refresh" in capsys.readouterr().out

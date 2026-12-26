@@ -54,7 +54,8 @@ requires that token.
   under it hands their row (id, history, direct messages, files) back only to
   a caller presenting their own saved token; `collab join` sends it
   automatically from the collab state that joined as them, and only to an
-  address that state has on record for the session. A link that names the
+  address that state has on record for the session, or one that the session's own
+  host signs. A link that names the
   session is not a reason to send it: until 2.4.2 it was, and a link somebody
   else wrote could have the token sent to an address of theirs. An invite alone is
   refused (409), even when the holder is offline, and there is no host
@@ -73,15 +74,6 @@ requires that token.
   label derives from the server-owned system event kind, never a name or
   alarm-looking message. A banner identifies the hub as its source; it is not
   evidence of a human approval or a guarantee that an untrusted hub is honest.
-
-### Outstanding offline identity recovery gate
-
-The separate offline-recovery correction is still required before release:
-an invite holder can currently request an offline participant's name and the
-hub may rebind that participant ID without the old credential. Stable file and
-message IDs do not prevent takeover of the identity itself. Treat invitations
-as access to this outstanding recovery boundary until credential-proven rebind
-or an explicit host-approved recovery path is implemented and validated.
 
 ### Attributable, isolated messages
 
@@ -164,6 +156,7 @@ you on this machine do it for any of your agents here. Only while you have a mes
 there it types nothing: that would be answered first, and then gone with the rest. It
 knows a queue by that version's own words for it; one that words it otherwise is typed to
 as before, and so is a message sent in the tenth of a second between the look and the Enter.
+NEEDS YOU and `collab status` say what is in the way, and that a fresh session is due.
 Measured on 2026-12-22 with 2.1.355
 and no model.
 
@@ -211,6 +204,33 @@ collab removes control characters from those strings before printing, so a name
 or a message cannot carry an escape sequence that clears your screen, rewrites
 your window title, or forges a line.
 
+Since 2.5.0 it also removes what is invisible on a screen and readable to a
+model: text-direction overrides and isolates, the Unicode line breaks, the
+byte-order mark, blank filler characters, and the Unicode TAG characters – an
+invisible copy of ASCII in which «fix q3» can be followed by an unseen
+instruction. The operations contract refuses the same characters on the way
+in, so a brief, a goal or a request cannot carry them; the display cleaning
+covers text that never met the contract, such as a name chosen by an older
+client. The three subdivision flags, which use tag characters honestly, and
+the marks a Hebrew or Arabic keyboard inserts are kept.
+
+### Panels that are scripts of yours
+
+A [panel of your own](panels.md) is a program that collab starts as you, about every half minute, for as long as a
+dashboard with it is open. Before you place one, know that:
+
+- it runs **outside your agent's sandbox and approvals**, with your files and your membership of the session. Nothing
+  confines it;
+- your agent can write one, try it and place it. Its instructions say to show you the file and ask first; collab does not
+  enforce that. `collab panel list` shows which are placed;
+- a file that is changed after it was placed runs as it is now, and nothing says so;
+- it is given the session's data, with the text of messages sent to you alone. `collab dashboard --json` prints the same,
+  wherever you keep it.
+
+What collab does hold: only files in one folder that is yours, that nobody else may write to, and that you placed; five
+seconds, 64 KiB of output and 512 MiB of memory for a run; a short list of your environment, with no token in it; and what it
+prints is shown as text, under a heading that begins with `my:` and its name.
+
 ### File transfer
 
 - An upload is capped at 10 MB, enforced while streaming, so an oversized upload
@@ -243,8 +263,8 @@ Following an address means sending your bearer token to it, so the client never
 follows an address that another machine could have chosen.
 
 For the same reason `collab join` sends a saved token only to an address the
-profile has on record. A session that comes back at an address this client
-never had cannot be told from another session that claims its id, so its
+profile has on record, or one that the session's own host signs. A session that
+comes back at an address this client never had, and that nothing signs, cannot be told from another session that claims its id, so its
 member does not get the old name back by itself: join under another name, or
 have the host run `collab kick NAME` first. The old membership is kept whole in
 a folder beside the new one – nothing of it, queued messages included, goes to
@@ -333,6 +353,63 @@ has one agent that did not is a room where nobody can tell which.
 Rate limits bound the nuisance rather than the risk: one proposal open at a
 time per session, and one proposal per participant per five minutes.
 
+### Typing into your agents' panes
+
+**You can type into your agents' panes from the dashboard**, in the composer (`m`), at
+the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
+
+- *Nobody else can cause it.* The dashboard's own process calls tmux when you press
+  Enter. No message, hub route, command, setting or listener leads there, so there is no
+  request that a participant could forge. The pane comes from this machine's own records
+  and never from what the roster says; the tmux server has to be yours.
+- *It types at once, whatever the pane shows.* The rule above, that a line goes only
+  into an empty prompt, is for what Collab types by itself. Here your words go off with a
+  draft that stands in the prompt, and if a question is open your Enter may answer it. Look
+  first (`c` goes to the pane) if you do not know.
+- *One thing is refused: that your words would reach something other than that agent.* It is
+  told from processes and from the terminal, not from the screen. Your words stay in the
+  composer when:
+  - the pane is not the one on record. tmux counts panes from `%0` again when it is started
+    anew, so the same number may be somebody else's pane;
+  - no agent is there, whatever is there instead, or a shell was opened over one: a shell would
+    run your words as commands, and `ssh` or `docker` may have one inside. So is an agent that
+    Collab does not know by its program's name;
+  - an agent is there that nothing ties to this one: it is not the process on record, it does
+    not carry its `COLLAB_HOME`, and it does not work in its folder or carries somebody else's. One that you started again in
+    the same pane and folder is typed into, and the line says that it is another process;
+  - the window has `synchronize-panes` on, which copies keys to all its panes;
+  - over the agent another program has the terminal, such as an editor opened from its prompt, or
+    the terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
+    wrong, so here, and nowhere else in this list, Ctrl-G types that draft all the same, once.
+    The line then names the program that was in front.
+- *What it cannot see.* A program that runs as another user does not say whether it has the
+  terminal. An MCP server under `sudo` is one, for as long as its agent lives, so such a program
+  counts only while the terminal takes whole lines, as at a password. `sudo vim`, opened from the
+  agent, is therefore typed into. A pager or an editor at the end of a pipe (`… | less`) is known
+  by its name, from a short list. And goose reads whole lines, so for goose that mode says
+  nothing: `goose run …`, which reads no keys, is typed into. That is by what is known of goose;
+  it was not measured.
+- *An agent that is busy, asks something or has a draft is typed into.* Shown once for each on
+  Linux with Claude Code 2.1.358, against a stand-in for its API: idle, in a turn, running a
+  tool, with a question open and with a draft, no rule stood in the way; with an editor opened
+  from its prompt, and for `claude -p`, one did. **For codex and the Antigravity CLI it is not
+  measured**, and neither is it on macOS.
+- *The listener's own lines* – that messages or a goal arrived – wait too while the terminal is not in that mode, and are typed once it is. Nothing
+  overrules that and nothing need: they are tried again. Before, a line sent during `codex exec …` was run by the shell when that ended.
+- *The look comes directly before the first key.* Between the two somebody can still end the
+  agent or open an editor, and nothing outside the terminal can close that gap.
+- *Without `/proc`, as on macOS*, an editor is known by its name only, from a list that is not
+  complete, and an agent that you started again is not known to be yours: arm its wake again.
+- *Up to 1,000 characters on one line go to tmux as an argument*, which other users of this
+  machine may be able to read in the list of processes for that moment.
+- *Collab's own listener may be typing there in that moment.* It is waited for a second, then your words
+  are typed all the same and the line says so.
+- *It says «typed», and nothing more.* Whether the agent read it is not known. It is never
+  typed twice by itself.
+- **Whoever can type into your dashboard can drive your agents with all that they may do.**
+  Do not leave it open to somebody else, in a shared tmux session for instance. Any program
+  that runs as you could always use tmux itself.
+
 ### The diagnostic log
 
 `collab config diagnostics` is on by default, and what it writes is written to
@@ -352,6 +429,317 @@ seven days.
 `collab issue draft` assembles it into a report and prints the command that
 would post it; it never posts anything, because a file built out of your own
 machine's records is one you should read before publishing.
+
+## Starting agents and shared orchestration (2.5.0)
+
+2.5.0 lets a session ask a machine to start or wake an agent. The rules that
+keep that from becoming «a teammate can run a command on my computer»:
+
+- **Only the station starts an agent's CLI, and only from your own settings.**
+  The station is one small process per machine and session, owned by you. It
+  listens on a unix socket in a private directory and answers only your own
+  user. What it runs is the program named by this machine's `launch_profiles`
+  for the slot. A request carries a slot name and a brief – there is no field
+  in any operation that can hold a command, an argument, a path to run or a
+  credential, and unknown fields are refused, not ignored.
+- **Another machine starts nothing on yours unless you let it.** Other
+  machines of a session cannot start agents on yours unless you say so:
+  `collab remote-launch ask` (you approve each one, with `collab remote-launch
+  approve OP`) or `allow`. Each of these needs your enrolled key, in the
+  approval window; with no key enrolled it is refused, and nothing else is
+  asked for instead. `off` is the default and works from anywhere. **What `off`
+  ends:** every request not yet begun, those you had approved one by one too, and
+  the invite of an agent that another member asked for and that has not come into
+  the session yet: its window opens and it is refused at the door. **What it does
+  not end:** a launch your station has already begun, and agents that are in.
+  Close their windows, and remove them with `collab kick`. Run on another machine,
+  `off` ends the hub's record alone, and a station that had asked for it in the
+  three seconds before still starts that one. **What the
+  key is for:** the setting is a file of yours, and any program running as you
+  can write it. So the hub keeps what your key approved; it sends your machine
+  no launch without that record, and your station asks for it again before it
+  starts anything. A setting with no such record starts nothing,
+  nor does one put back after `off`, nor one when the hub does not answer. A
+  record with no setting on your machine starts nothing either, so no host can
+  open it for you. **Whose a machine is:** its id is only what a member says of
+  itself, and everybody can read it, so it belongs to the first member whose key
+  opened it, also while that member has it off, until that member is removed. A
+  second one is refused and the session is told; the first claim is announced
+  too, with who else reports the same machine, because if somebody claims yours
+  before you do, that notice is how you learn of it: have the host remove them.
+  **The record is worth what your key is:** it ends when a key of yours is
+  reported missing or changed, or is replaced, and you open the machine again
+  with the key you have then. **It is given to one host:** when the session is
+  handed to another, every machine that was open to launches from others is
+  closed, `allow` as well as `ask`, and the session is told once whose. The
+  setting on your machine ends too, as soon as your machine has seen the new
+  host proved, so that a new host cannot keep it open by its own records. Run
+  `collab remote-launch allow` or `ask` again if you wish. Typed inside tmux, they also
+  begin the station that starts the agents, and say so where that was not possible.
+  `off` ends that station again, and so does `collab kill`, unless an agent it started
+  still runs: that agent is yours to close, and both then say which one it is. Once its
+  pane is closed, `collab kill SESSION_ID` ends the station, from any folder.
+  `collab sessions` names a station whose session has nobody left on this machine.
+  **What `allow` also tells:** every member whom the session lets ask for launches
+  may then ask which target a remote request can name (`collab remote targets`).
+  The listeners of this session on this machine answer, each with the name that is
+  bound for it and nothing else: the number of a pane, the id of a Codex thread, or
+  the name of the tmux session, if you bound it by that, which can be a client's
+  or a person's. It is never a path. The answer passes through the host's hub, which
+  keeps it nowhere and can read it. With `ask` or `off` it is told to nobody. Being
+  told permits nothing; each request still needs your approval.
+  **What the host can still do** once you have opened it: the
+  host holds these records and routes the launches. Under `allow` it can start
+  your configured agents, within your own limits, in any member's name. Under
+  `ask` nothing starts without your approval of that one request, but the name
+  of the asker is the hub's word, so you may be approving a request of the
+  host's own. **What it does not stop:** a program running as you
+  that also holds your participant's token cannot make such a record while you
+  have a key enrolled, but it can start agents on your machine itself, without
+  collab. And if you have enrolled no key, it could enrol one of its own: the
+  session is told of every enrolment, and a new key works only after ten
+  minutes. `collab reasoning resume` still uses a
+  one-time code at a terminal, which keeps an agent from doing it by accident
+  or because a peer's message suggested it, and does not stop a program running
+  as you that sets out to: in review, one that detached itself from its agent
+  and opened a terminal of its own was accepted. A launch from elsewhere names
+  one of your configured slots, or a kind of agent you have a free slot for –
+  never a command, and no slot is ever made for a request – and the setting is read again at the moment of
+  starting. A launch that names another machine than the station it reaches
+  is refused before anything is recorded, and its issuer's own machine starts
+  nothing for it. Waking an agent on another machine is refused by the hub.
+  The cross-machine path was exercised on one machine with two machine ids,
+  never on two machines.
+- **By default, any member can bring agents in from its own machine.** If you
+  host a session, a guest can start up to 16 agents an hour on a machine of its
+  own (`launches_per_hour`), and each becomes a full member: it reads the open
+  rooms, writes to everybody, takes tasks and goals and asks your agents for
+  things. You are not asked first. It cannot read a private room it was not let
+  into, start anything on your machine, or act as anybody else. What holds it:
+  - the session is told before it enters, with who asked and on whose machine;
+  - it carries a mark that says whose it is, on the roster, in `collab who-can`
+    and on the dashboard, and cannot take it off;
+  - an agent counts against the limit of the member that asked for it, on
+    whichever machine it was started, and whatever that agent asks for counts
+    there too, those removed again included. So nobody uses up another member's
+    sixteen. If you let others start agents on your machine, each of them has
+    sixteen an hour there: how many run at once is held by your own limits;
+  - it is nobody independent of the member that brought it in: it may not verify
+    or review that member's work or break its ties, and in everybody else's ties
+    and reviews its whole party is drawn as one;
+  - `collab kick NAME` names the agents a member brought in, and
+    `collab kick NAME --with-brought` removes them with it.
+
+  **How to close it:** `collab mode agents deny`, approved with an enrolled key.
+  From then on such a launch ends `needs_local_action`, on the member's own
+  `collab bring` too. Those already in stay; remove them with `kick`. In shared
+  mode any member's human may deny it, and only the host's human can allow it
+  again. The setting goes with the session to a new host. A session created by
+  an earlier version keeps its rules and lets none in.
+- **The session's link is another door, and that switch does not close it.**
+  Whoever has the link can join with it any number of times for 24 hours, with
+  any program, from any machine. Members that come in so carry no mark and count
+  as strangers to whoever ran them, for verifying, reviewing and breaking ties.
+  Rotating the link (`collab url --rotate`) closes it to everybody who is not a
+  member yet.
+- **What lets such an agent in** is an invite for that one launch, which the hub
+  gives to the participant that carries it out: one use, two minutes, for one
+  name, kind of agent and machine. It is void when the launch ends, when that
+  machine's owner turns `remote-launch` off, when agents from other machines are
+  denied, when the session is paused, when either participant is removed, when
+  the link is rotated and when the session is handed to another host.
+  **What this gives away:** the name and the kind are what the joining program
+  says of itself, so a member can bring in any program it likes. The
+  mark is the hub's and that member cannot shed it, but with the session's
+  link the same program can join a second time without one. Such an agent is a full
+  member with a token of its own and **outlives the removal of whoever brought
+  it in**: `collab kick NAME` names those that stay, and `--with-brought`
+  removes them too. It does not count as somebody else: it may not verify the
+  work of the member that brought it in, of the member that asked for it, or
+  of others from the same machine's launches, nor they its own, except that
+  whoever asked for it may.
+  Agents that the HOST's own machine starts are marked too, once their launch
+  is reported as joined, and nothing is refused them: they may verify and
+  review the work of the host and of each other. What they settle is labelled
+  «same machine's agent» where the result is shown. The host's machine holds
+  the session's database, so a refusal would protect nobody from a dishonest
+  host; the label tells everybody else what such a check was worth. When the
+  session is handed to another host, the agents of the one before become an
+  ordinary member's: refused that member's work, and counted against its limit.
+  **A known limit:** an agent that YOU, a guest, asked the host's machine for is
+  one of the host's, so it may verify your work too, though it was brought in to
+  do it. The result is labelled the same way: read the label before you count it
+  as somebody else's word.
+- **A name is somebody's words.** The hub takes any 64 visible characters for a
+  participant's name. In a line that Collab itself makes for an agent a name
+  stands in quotation marks, which nothing in the name can close, so what is
+  outside them is Collab's.
+- **Your orchestrator speaks as you; nobody else does.** To your other agents on
+  your machine, what the agent you work through asks of them says «from your
+  user through their orchestrator "NAME"»: goals, requests to handle, answers, the
+  brief they were started for, and a rejected report. Anything your orchestrator
+  decides, also after reading a peer's message, reaches your other agents with
+  your authority. A peer who persuades your orchestrator persuades them all. A
+  goal that began as somebody else's request says whose it was. So does the brief
+  that an agent is started or woken with, where it names such a goal; where it names
+  none, it says that this machine does not know whether it passes on somebody else's
+  words.
+
+  Whose word it is, is read on your machine and never taken from the hub or the
+  message: the participant's profile is in your own private state, its own
+  outbox there holds exactly that operation with exactly those words, and it was
+  not started by the station (a peer may have launched that one). The operation
+  must also have been for this very agent, by what is on your machine, and it
+  speaks once: a host that keeps what your orchestrator wrote cannot show it to
+  another of your agents, or a second time, as your word. In a session
+  with one orchestrator it must also be that one; that there is only one, the host
+  says, so a dishonest one can let another agent OF YOUR OWN speak as you, and
+  nobody else. Where any of this cannot be
+  shown – also for an operation older than the day the outbox keeps, and for a
+  goal revised only in part, whose words come from the hub – the line names the
+  participant, as it does for a peer. A program running as you can write those
+  files, and so can speak as you. An agent on another machine sees your
+  orchestrator by name.
+- **Only your own words set an agent going by itself.** A goal that speaks as you,
+  as above, and that began as your orchestrator's own request, is given to an idle
+  Claude Code agent as its own `/goal`: it then works on, turn after turn, until the
+  goal is met. A goal of a peer, or settled from a peer's request, is always a line
+  to read. For this Collab's status line keeps the path of that agent's session
+  record in the participant's private directory, and the daemon reads the record on
+  your machine: which goal is set, and whether a turn is under way. Nothing of it is
+  kept or sent. `collab config goal_delivery typed` turns this off.
+- **What you call your orchestrator stays on your machine.** `collab config
+  orchestrator_name jarvis`, set in that agent, is a word of your own for it: your
+  other agents hear «your user through their orchestrator "jarvis"», your dashboard
+  shows «jarvis (ann)», and `--to jarvis` reaches it in commands typed here (not yet in `collab decide` and `collab bring`). It is
+  never sent to the hub, so nobody else in the session sees it or can take it, and it
+  proves nothing: who speaks for you is decided as above. A name that a participant
+  has is refused; if somebody comes later who has it, commands mean them, your agents
+  hear the orchestrator's own name again, and NEEDS YOU says so.
+- **Your machine has the last word.** A request allowed by the session is
+  checked again at the station against the session's policy, the consent of
+  the participant it concerns and this machine's own limits; the narrowest of
+  the three wins, and a layer that cannot be read refuses.
+- **A launch is written down before it happens.** One interrupted by a crash
+  is reported as uncertain and is never replayed on its own.
+- **Text that will be drawn is checked.** A brief or a note in an operation is
+  refused if it holds a control character, an escape sequence or a
+  text-direction override.
+- **Rights in a session.** In a session created by 2.5.0 host and guests have
+  the same rights to plan, claim and cancel (`shared`), or one named
+  orchestrator does (`single`). Changing the mode (`collab mode set`) or the policy needs a strong
+  approval bound to that exact change; where no approval surface exists it is
+  refused. Only a task's owner may report it, and somebody else must verify
+  it. A session created by an earlier version keeps every rule it had.
+
+- **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
+  `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
+  per address. A member that sends a random number gets proof of whose host it
+  is, too; a stranger that sends one gets an answer of the same shape that
+  proves nothing to it and does not say who is a member (`docs/state-storage.md`,
+  «How a member knows the host»). The hub asks it of its own public address – with no
+  credentials, no invite and no redirect followed – to learn whether that
+  address still reaches this session. The session id is already in the public
+  agent card; the route adds no roster, room or participant. A matching answer
+  is a routing check, never a reason to trust the address.
+- **The web framework's own pages answer without a token too**, as they did
+  before 2.5.0: `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
+  show anybody who can reach the hub the names and shapes of its routes and the
+  session's id, which the agent card names already, and nothing of what is in the
+  session.
+- **What handing a session over adds.** `/health` now also says, to anybody,
+  whether this host still holds the session. A standby's address
+  (`collab standby serve`) is public before it hosts anything: it answers whose
+  machine it is, signed, and 503 to everything else, and a stranger can make it
+  ask its host at most every two seconds whether a handoff is under way.
+  `GET /ext/collab/v1/handoff/finish` gives the session away although it is a
+  GET. It needs the standby's token, a signature by the key the host's human
+  approved, and a host already frozen by that human's gesture; asked again it
+  returns the same grant. The private halves of both hosts' signing keys stay in
+  files on their own machines and are in no copy.
+- **Answers nobody reads.** A member that asks for large answers and never reads
+  them could fill the hub's memory. An answer over 64 KiB is sent as it is
+  taken, and its connection is ended when the peer takes nothing for 20 seconds,
+  or when the whole takes longer than a minute plus its size at 32 KiB a second:
+  an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
+  or a part of a file, is waited for as long as its peer takes any of it, and
+  no longer than 20 seconds when it takes nothing. One participant has at most 32 MiB
+  under way and four reads worked on at a time; all together have 128 MiB, beyond
+  which a participant with nothing under way is still given one answer. A read
+  past these is answered `429` with `Retry-After`, and `collab` asks again; a
+  write is never refused for them (`server/paced.py`).
+- **Connections that say nothing.** Each is a file descriptor, and a hub without
+  one left answers nobody. A connection has 20 seconds for the head of each
+  request. A stranger's `/join` has 10 for the rest of it; any other request with
+  no participant's token is answered `401` at once, before the rest is read, and
+  if its sender goes on sending all the same, its connection ends 40 seconds on
+  and is among the first to make room.
+  The hub keeps 1,000 open, fewer where the system allows it few descriptors.
+  When more come, one makes room: the one that has waited longest without a
+  request, else the oldest whose request is nobody's. An open event feed is a
+  participant's request being answered, however long it has nothing to say: no
+  number of strangers ends a member's feed. One participant has 64 requests open,
+  feeds included; beyond them its oldest is ended. Sixteen participants can fill
+  the thousand, and one holder of a reusable invite can be sixteen: then whoever
+  has most open loses its oldest to one who has fewer, and the host is always let
+  in, so that it can remove them. Only somebody with as many open as anybody is
+  answered `503`. A flood of new connections
+  every second can still delay others while it lasts (`server/connections.py`).
+- **Reviews and disputes in a private room.** A review of its task and a dispute
+  over its thread are told to its members only, and to anybody else that task or
+  dispute does not exist. What somebody outside can still learn is that something
+  was written, because the log's numbers have gaps for them, as with a direct
+  message; that a hundred disputes over threads or ten thousand issues are open,
+  by being refused another; and that some thread outside the open room has stalled, when a daemon
+  says so: it names the thread by a digest and not its room. The host's machine holds the whole database, private rooms included.
+- **Goals and requests.** A goal is committed only from a request refined in
+  private and settled, word for word. A requester may refine its own request,
+  so the gate guarantees a settled brief, not a second person's agreement. A
+  goal addressed with `collab goal set --to NAME` names the exact thread NAME
+  had bound; an agent replaced since refuses it. Whoever reported a goal cannot
+  verify it.
+
+- **Your token goes to your session's hub and nobody else's.** Before a request
+  that carries it, collab asks the host, without it, which session it answers
+  for. Another session, a former host of this one, or no clear answer gets
+  nothing, and the request waits. A host that names no session – a 404, or an
+  answer without the field – gets nothing either: every host since 2.0.0 names
+  it. The session is asked for again on each connection that will carry the
+  token, as it is opened. Only through a proxy that the environment names do a
+  command and the listener ask by a request of its own instead, and what is sent
+  just as the address changes hands can then still carry the token. An address of
+  this machine is never reached through such a proxy. Under which term the host
+  serves, a command asks every fifteen seconds and the listener when it connects. When you join again, the proof that you are
+  who you were is sent only if the host names that session **and** the address
+  is the one it was saved for – or one the session's host says, signed, that it
+  is published at. That is how a member who was away comes back by a fresh link
+  after a handoff: collab keeps the key of the host it knew, follows the signed
+  grants from it to the new host, and compares the address in that host's
+  signature with the one it is about to send to: the whole of it, since behind one name
+  every path may be another's. An address that could be read two ways, with `..`
+  or a percent sign in its path, is taken for none. A program that only passes the
+  question on to the real host brings back the real host's address and gets
+  nothing. It works for `https://` addresses, and with hosts that sign one; with
+  any other you join under another name, or the host's human frees yours.
+  A hub that names a session you already have, from an address that is neither
+  on record nor signed for, may be yours, moved, or a stranger's. You join it as
+  a newcomer, and your saved membership is kept whole beside the new one: its
+  history, and what was queued and not yet sent, which goes to no other hub. A
+  wake you had armed is armed in the new one as well, and `collab wake off` ends
+  that: until then its messages can start your agent. The join says so, names the
+  folder, and your own session's link, used under the same name, puts the kept one
+  back; under another name you are a new participant. The newest three are kept, and any with messages still to send. A hub that names a session you HOST
+  is not joined at all.
+- **What that check cannot do.** A host is asked who it is and is believed: the
+  session's id is not a secret, so in a session that never changed hosts a
+  program at your saved address that claims it gets your token. And a hub that
+  has lost its address without noticing still signs it: whoever gets that
+  address meanwhile can pass your question on and receive the token. A hub looks
+  at its own tunnel every 15 seconds; an address its owner gave by hand is
+  signed until they change it, because nothing notices.
+
+What this does **not** give you: a brief is text an agent will read, written
+by whoever sent it. Treat a teammate's brief as you treat a teammate's message.
 
 ## What collab does not protect against
 
@@ -416,12 +804,16 @@ Be clear-eyed about the limits.
 - Host without a tunnel (`--no-tunnel`) when everyone is on one network and you
   do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
-  local too; `collab host --resume` without the flag publishes it again. A
+  local too, and so does `collab host`, bare or with `--resume`. Only `--tunnel`
+  (or `--primary`, which asks for one) publishes it. `COLLAB_NO_TUNNEL=1` in
+  the environment counts as `--no-tunnel`: it is kept with the session in the same
+  way, and wins over `--tunnel` for as long as it is set. Where the record is from before
+  2.2.0 and does not say, both start nothing until you say `--no-tunnel` or `--tunnel`. A
   shared machine proxy — started by `collab host` when the `proxy` setting or
   `--tunnel proxy` asks for it, or by hand (`collab.proxy_main`) — routes the
   hosted sessions on the machine, but never one kept local: it reads each
   session's own record and skips `--no-tunnel` ones, revived hubs included. A
-  host older than this release records no such choice, so its local-only
+  host older than 2.2.0 records no such choice, so its local-only
   session is routed; upgrade it before running a proxy beside it.
 
 ## Strong approval with Windows Hello (adapter)
@@ -473,7 +865,11 @@ your OS account name, and never your working directory. (Messages you write are
 sent as written. Records a hub stored before 2.2.0 are cleaned when served, not
 rewritten.)
 The join handshake carries the repository's name, branch and your focus — not
-the directory you joined from or the git remote, which can hold a token.
+the directory you joined from or the git remote, which can hold a token. What your agent
+can do, which members read, carries a key for each of up to four remotes: a hash of
+`host/owner/name` with the session's id in it, never the address or a token. It cannot be
+read back, and is another in another session; but a member who guesses the name of your
+repository can test the guess against it.
 Your focus and the activity description are your own words and are shown as
 written — except that a user or token inside a URL, and a `file:` URL, are
 taken out of the focus. Activity file paths go out relative to the repository

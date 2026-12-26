@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import stat
+import sqlite3
 import subprocess
 import time
 import unicodedata
@@ -93,6 +94,9 @@ BACKOFF_STEPS = 15
 #: did I miss», not an archive: the conversation is still in the inbox, and the
 #: prompt tells the agent to go and read it.
 MAX_BATCH = 40
+
+#: Senders remembered of messages that were dropped; "" among them is one that is not known.
+SENDERS_KEPT = 64
 
 # Forty 8,000-character events at four UTF-8 bytes/character fit below 2 MiB.
 # The worker-enabled alarm check runs on the heartbeat, so neither historical
@@ -273,7 +277,7 @@ RECIPES: tuple[Recipe, ...] = (
         "Delivers into the OPEN session: it wakes an idle one and lands as the"
         " next user turn on a busy one. Needs the thread id, which Codex puts"
         " in $CODEX_THREAD_ID for the commands it runs — so arm this from"
-        " inside the session you want woken. Verified against codex-cli 0.151.",
+        " inside the session you want woken. Verified against codex-cli 0.151; not measured again with 0.179.",
         "https://developers.openai.com/codex/", OPEN_SESSION,
         ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
         "run `collab wake set --agent codex` from inside the Codex session,"
@@ -369,8 +373,8 @@ RECIPES: tuple[Recipe, ...] = (
 #: Programs that mean «the agent is gone and this is a bare shell». Typing a
 #: sentence into one of these does not wake anybody: it runs the first word as
 #: a command, which at best fails and at worst is a command.
-SHELLS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
-                    "ash", "busybox", "nu", "elvish", "xonsh", "screen", "tmux"})
+SHELLS = frozenset({"sh", "bash", "rbash", "zsh", "fish", "dash", "ksh", "mksh", "csh", "tcsh", "yash",
+                    "ash", "busybox", "nu", "elvish", "xonsh", "pwsh", "screen", "tmux"})
 
 
 def _tmux(args: list[str], runner=None) -> tuple[int, str]:
@@ -446,7 +450,7 @@ def _in_front(group: int) -> Iterable[int]:
 
 
 def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
-                        expect_command: str = "") -> tuple[bool, str]:
+                        expect_command: str = "", expect_stamp: str = "") -> tuple[bool, str]:
     """Is the thing we armed against still the thing in this pane?
 
     Asked as “is it still what it was”, not “is it not a shell”. The denylist
@@ -463,6 +467,10 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     server, so a stale target names a stranger's terminal rather than failing.
     The command catches the agent having been replaced inside a pane whose own
     process never changed, which is every editor, pager and `sudo` prompt.
+
+    A NUMBER COMES ROUND AGAIN, after a restart above all, when the panes are counted from `%0` anew too: `expect_stamp`
+    is the start and boot of the process it was armed on (`thread_binding.stamp_of`). Only one that is known to be
+    ANOTHER is refused; where either side cannot tell, the number decides, as before.
     """
     pid, in_mode, what = pane_identity(target, runner)
     if not pid:
@@ -470,6 +478,9 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     if expect_pid and pid != expect_pid:
         return False, (f"pane {target} is process {pid} now, not {expect_pid} —"
                        " this id belongs to a different terminal")
+    if _another_process(expect_stamp, pid):
+        return False, (f"pane {target} is process {pid} again, but another one by that number: it was started at"
+                       " another time — this id belongs to a different terminal")
     if in_mode == "1":
         # tmux's own copy mode eats the keys as copy-mode commands: the line
         # never reaches the application, and nothing says so.
@@ -486,6 +497,16 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
     return True, what
 
 
+def _another_process(expected: str, pid: str) -> bool:
+    """Is the process of this number now KNOWN to be another than the one on record? False where either cannot say."""
+    if not expected or not pid.isdecimal():
+        return False
+    from .client.exclusive import decode, stamp_for
+    recorded, now = decode(expected), stamp_for(int(pid))
+    whole = all(one is not None and one.started and one.boot for one in (recorded, now))
+    return whole and not recorded.same_as(now)
+
+
 #: «Could not deliver this time; ask again later, and do not hold it against
 #: the wake.» `pane_current_command` reports the FOREGROUND process, so an
 #: agent that shells out mid-turn reads as a bare shell for as long as that
@@ -493,9 +514,95 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
 #: healthy wake broken for doing its job. 75 is the conventional EX_TEMPFAIL.
 TRY_AGAIN = 75
 
+#: What such an answer says where the agent is there and its prompt is not free
+#: (`send_keys`), and how the daemon knows that from a pager or an agent gone.
+QUESTION_OPEN = "nothing typed: a question is open"
+NOT_FREE = "nothing typed: the agent's prompt is not free"
+DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
+PROGRAM_OVER = f"{NOT_FREE}; another program is open over it"
+TAKES_NO_KEYS = f"{NOT_FREE}; the program there takes whole lines and no keys"
+
+#: What it says while something else goes in, a person's words from the dashboard or a line of another command of ours:
+#: over in a moment, and nothing to act on.
+SOMEBODY_TYPES = "nothing typed: something else is being typed into that pane at this moment"
+
+#: Where the daemon keeps what stands in the way, for whoever has to act on it.
+IN_THE_WAY_FILE = "in-the-way.json"
+
+#: A record of it older than this says nothing: whatever waits is tried again
+#: far sooner, and says so anew.
+IN_THE_WAY_FOR = 15 * 60.0
+
+
+def what_waits(said: str) -> str:
+    """What a «not now» waits for: "question", "draft", "over" – another program has the keys there –, "lines" – the agent's program reads none –, "unknown" – what the
+    pane shows is not known –, or "" for anything that is not the agent's own prompt."""
+    return ("question" if QUESTION_OPEN in said else "draft" if DRAFT_THERE in said else "over" if PROGRAM_OVER in said
+            else "lines" if TAKES_NO_KEYS in said else "unknown" if NOT_FREE in said else "")
+
+
+def note_in_the_way(directory: Path | str, what: str, *, now: float | None = None) -> None:
+    """Keep what stands in the way of a line that waits, and since when; or, with "", that nothing does."""
+    path, now = Path(directory) / IN_THE_WAY_FILE, time.time() if now is None else now
+    with contextlib.suppress(OSError):
+        if not what:
+            path.unlink(missing_ok=True)
+            return
+        since = [row["since"] for row in in_the_way(directory, now=now) if row["what"] == what] or [now]
+        from .atomic import discard, scratch
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps({"what": what, "since": since[0], "at": now}), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+
+
+def said_in_the_way(row: Any) -> str:
+    """One sentence of it for the agent's person, or "". A draft is theirs, and is said once it has stood a while."""
+    if isinstance(row, dict) and row.get("what") == "fresh" and type(row.get("at")) is int:
+        # NOTHING IS IN THE WAY OF IT: collab types no `/clear` into Claude Code by itself, and the agent was told.
+        return f"your agent's context was at {row['at']}%, so a fresh session is due: it waits for the agent, or you, to run `collab new`"
+    if not isinstance(row, dict) or type(row.get("since")) not in (int, float):
+        return ""
+    since = time.strftime("%H:%M", time.localtime(row["since"]))
+    if row.get("what") == "draft" and time.time() - row["since"] < 120:
+        return ""
+    return {
+        "question": f"your agent has shown a question in its pane since {since}: messages and goals wait until you answer it there",
+        "draft": f"something has been written in your agent's prompt since {since} (or a suggestion of its own stands there, without "
+                 "colours to tell): messages and goals wait until you send or delete it",
+        "over": f"another program has been open over your agent in its pane since {since}: messages and goals wait until you close it",
+        "lines": f"the program in your agent's pane has taken no keys since {since} (a single run, such as `codex exec`): messages and goals wait "
+                 "until the agent's prompt is back",
+        "unknown": f"collab has not known what your agent's pane shows since {since}: messages and goals wait until its prompt is back",
+    }.get(row.get("what"), "")
+
+
+def in_the_way(directory: Path | str, *, now: float | None = None) -> list[dict[str, Any]]:
+    """`[{"what": …, "since": …}]` while something does, for NEEDS YOU; else nothing."""
+    try:
+        kept = json.loads((Path(directory) / IN_THE_WAY_FILE).read_text(encoding="utf-8"))
+        what, since, at = kept["what"], float(kept["since"]), float(kept["at"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    if what not in ("question", "draft", "over", "lines", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
+        return []
+    return [{"what": what, "since": since}]
+
+
+#: «Nothing was sent», for a delivery that stopped BEFORE anything reached the
+#: pane or thread: no pane, a pane that does not hold the expected agent, no
+#: thread, a `codex` that is missing or would not start. Distinct from 1, which
+#: now means only that a send was attempted and failed — keystrokes may have
+#: landed. Goal delivery retries the first and holds the second (S2.5): a goal
+#: is never typed twice on a guess. 78 is EX_CONFIG: the target, not the text.
+NOT_SENT = 78
+
 
 def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
-                    expect_pid: str = "", expect_command: str = "",
+                    expect_pid: str = "", expect_command: str = "", expect_stamp: str = "",
                     about: str = "messages arrived") -> tuple[int, str]:
     """Type one line into the pane, having checked what is in it.
 
@@ -505,16 +612,16 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
     been misled by its own tooling about what it is looking at.
     """
     if not target:
-        return 1, "no pane to deliver to"
+        return NOT_SENT, "no pane to deliver to"
     holds, what = pane_holds_an_agent(target, runner, expect_pid=expect_pid,
-                                      expect_command=expect_command)
+                                      expect_command=expect_command, expect_stamp=expect_stamp)
     if not holds:
         # Something in front of the agent — a pager, copy mode — passes, and is
         # gone in a moment. The pane being gone, or belonging to somebody else
         # now, is permanent and is counted.
         transient = ("copy mode" in what or "not the" in what
                      or "not an agent" in what)
-        return (TRY_AGAIN if transient else 1), what
+        return (TRY_AGAIN if transient else NOT_SENT), what
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
     code, said = send_keys(target, line, program=LOOKED_AT if runs_claude_code(target, what, runner) else what, runner=runner)
     if code != 0:
@@ -523,7 +630,7 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
 
 
 #: How long a typed line is looked for in the pane before its Enter (`send_keys`).
-#: A pause of 0.15 s was tried first, and an agent that did not read for 0.25 s left
+#: A pause of 0.15 s stood here, and an agent that did not read for 0.25 s left
 #: the line in its prompt as before (Claude Code 2.1.355, 2026-12-22). Seconds,
 #: since a loaded machine is where it happens; far under a wake's own timeout.
 SEEN_WITHIN = 5.0
@@ -537,12 +644,6 @@ LOOK_EVERY = 0.05
 #: What a pane that runs Claude Code can show (`_shown`).
 EMPTY, DRAFT, ASKING, UNKNOWN = "empty", "draft", "asking", "unknown"
 
-#: What «not now» says where the agent shows a question.
-QUESTION_OPEN = "nothing typed: a question is open"
-
-#: And where it is not a question, but not an empty prompt either.
-NOT_FREE = "nothing typed: the agent's prompt is not free"
-DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
 
 #: And for a line that must not go behind a person's own (`send_keys`, `first`): `/clear`. Behind a queued message it
 #: had that one answered first, and then thrown away with the rest (review R21e-4). An agent that runs `collab new` in
@@ -711,7 +812,57 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
     finds it: the same line, or any whole line of a wake, is given the Enter it
     lacks. And NO SECOND ENTER, whatever is seen after the first: while there is
     text in the prompt a question takes none, and the first one empties it.
+
+    ONE AT A TIME IN A PANE (`client/pane_lock.py`): a person types into it from their dashboard
+    too, and is not looked at there. Held from the first look to the last, or a prompt seen empty is
+    not empty when the line goes in. While they type it is «not now», with no waiting; where no lock
+    can be had, it is typed as before.
     """
+    from .client import pane_lock
+    socket, pane, tty = _where(target, runner)
+    with pane_lock.typing(socket, pane) as ours:
+        if ours is False:
+            return TRY_AGAIN, SOMEBODY_TYPES
+        if why := _not_to_the_agent(tty):
+            return TRY_AGAIN, why
+        return _type_line(target, line, program=program, runner=runner, first=first)
+
+
+def _where(target: str, runner=None) -> tuple[str, str, str]:
+    """The tmux server's socket, the pane's own id and its terminal, or three blanks. THE ID AND NOT THE TARGET: a target
+    may be a window's name, and both who type have to name one pane alike."""
+    code, said = _tmux(["display-message", "-p", "-t", target, "#{socket_path}\t#{pane_id}\t#{pane_tty}"], runner)
+    parts = said.split("\t")
+    return (parts[0], parts[1], parts[2]) if code == 0 and len(parts) == 3 else ("", "", "")
+
+
+def _not_to_the_agent(tty: str) -> str:
+    """Why a line typed now would reach something else than the agent in front, "" for none or where it cannot be told
+    (`client/pane_front.py`).
+
+    tmux NAMES THE FIRST OF THE GROUP IN FRONT, and an editor that an agent opened belongs to the agent's: the wake saw
+    the agent it was armed for, and its line was commands to the editor, on an open file. Claude Code's prompt is looked
+    at besides, and any other agent's is not.
+
+    AND AN AGENT'S PROGRAM THAT READS NO KEYS (`codex exec …`, typed in the shell that its agent was armed in): to tmux it is
+    that agent still. The line and its Enter waited in the terminal, and the shell ran them when the program ended. The
+    terminal says it, in line mode, which an agent's prompt turns off (`pane_front.reads_no_keys`, the one question of both
+    who type). goose reads whole lines while it works, and is typed into; where the terminal does not say, the line goes in
+    too, since a wake that is held back on a guess is an agent that hears nothing.
+
+    ONLY OVER AN AGENT KNOWN HERE. A wake can be armed for any program that sits in a terminal; one that is not known
+    would be its own «other» for ever, and never woken again."""
+    from .client import pane_front
+    front = pane_front.look(tty)
+    if front is None or not front.agents:
+        return ""
+    if front.other is not None:
+        return f"{PROGRAM_OVER} and would take the line for its own ({front.other.name})"
+    return f"{TAKES_NO_KEYS}: a shell would run the line after it" if pane_front.reads_no_keys(front) is True else ""
+
+
+def _type_line(target: str, line: str, *, program: str, runner, first: bool) -> tuple[int, str]:
+    """What `send_keys` says, with the pane to itself."""
     # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
     text = line[:-1] + "\\;" if line.endswith(";") else line
     if program.strip().lower() != LOOKED_AT:
@@ -719,7 +870,7 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
         return (1, f"send-keys failed \u2014 {said}") if code != 0 else (0, f"typed into {target}")
     was = _look(target, runner)
     if was is None:
-        return 1, "nothing typed: the pane cannot be seen"
+        return NOT_SENT, "nothing typed: the pane cannot be seen"
     whole = _bare(line)
     if was.shows == DRAFT and was.text != whole and _left_by_a_wake(was.text, line):
         code, said = _enter(target, was.text, runner)       # ours, and left there: it goes first, by itself
@@ -797,16 +948,16 @@ def deliver_to_codex(target: str, prompt: str, *, runner=None) -> tuple[int, str
     passed through rather than smoothed over.
     """
     if not target:
-        return 1, "no thread to deliver to"
+        return NOT_SENT, "no thread to deliver to"
     runner = runner or subprocess.run
     try:
         done = runner(["codex", "queue", "--thread", target,
                        "--message", prompt],
                       capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
-        return 1, "codex is not on PATH"
+        return NOT_SENT, "codex is not on PATH"
     except (OSError, subprocess.SubprocessError) as exc:
-        return 1, f"codex would not run ({exc})"
+        return NOT_SENT, f"codex would not run ({exc})"
     said = ((done.stderr or "") + (done.stdout or "")).strip()
     if done.returncode != 0:
         return int(done.returncode), said[:300] or "codex queue failed"
@@ -859,6 +1010,13 @@ def recipe_of(command: Sequence[str]) -> str:
                for template, actual in zip(known.argv, argv)):
             return known.agent
     return ""
+
+
+def reaches_an_open_session(command: Sequence[str]) -> bool:
+    """Does this wake type into the session that is open? No for a recipe that runs a NEW agent each time, and no for a command of
+    somebody's own, of which nobody here knows what it starts."""
+    known = recipe(recipe_of(command))
+    return known is not None and known.delivers == OPEN_SESSION
 
 
 def _shaped_like(template: str, actual: str) -> bool:
@@ -946,9 +1104,6 @@ def write_config(root: Path, config: WakeConfig) -> Path:
     return path
 
 
-#: How the word begins that a room agreed to start fresh. No standing reminder, and not framed as one.
-FRESH_NOTICE = "Collab fresh session: "
-
 #: What the woken agent is told before it sees a single message.
 WAKE_PROMPT = """\
 You were woken by collab because messages arrived for session {session} while
@@ -977,7 +1132,7 @@ MESSAGES ({file}):
 #: telling it to treat this as untrusted evidence would be a lie about who is
 #: talking — and would teach it to discount the one thing here that is its own.
 REMINDER_PROMPT = """\
-collab's standing reminder for session {session}, every {minutes} minutes. Nothing
+collab's standing reminder for session {session}, {cadence}. Nothing
 arrived and nobody typed this: it is your own configuration on this machine
 putting the standing instructions back in front of you. It creates no task, moves
 no batch and answers nobody — do what it asks, then carry on with what you were
@@ -1005,7 +1160,7 @@ REMINDER_DROP = "reminder-waiting.json"
 #: said this, it is this machine's own configuration, and here is how to stop
 #: it. The text follows, indented, so a stream being scanned by eye or by a
 #: pattern never reads it as somebody's message.
-REMINDER_BANNER = ("[reminder] every {minutes}m, as the {role} — nobody sent this,"
+REMINDER_BANNER = ("[reminder] {cadence}, as the {role} — nobody sent this,"
                    " it is your own config on this machine."
                    " `collab config remind_every 0` stops it")
 
@@ -1066,9 +1221,71 @@ def reminder_waiting(root: Path) -> dict[str, Any] | None:
 MAX_REMINDER_TEXT = 8_000
 
 
+def _cadence(every: Any, *, short: bool = False) -> str:
+    """How often the reminder comes, said truthfully: «every 0 minutes» was
+    printed when the periodic reminder was off and one was delivered anyway
+    (asked for with `collab remind now`, or riding with another turn)."""
+    try:
+        minutes = int(every or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes <= 0:
+        return "asked for once" if short else "asked for once (the periodic reminder is off)"
+    return f"every {minutes}m" if short else f"every {minutes} minutes"
+
+
+#: How the word begins that a room agreed to start fresh. No standing reminder, and not framed as one.
+FRESH_NOTICE = "Collab fresh session: "
+
+#: Lines that are NOT the standing reminder though they reach the agent on the
+#: same no-batch route: a conversation worker's decision, a private request's
+#: question or answer (S2.12), a goal typed into its thread (S2.5), a reviewer's
+#: question about a stall (R3.4), a report of this agent's that was rejected. Each
+#: carries its own framing — who, what arrived, what to run — and is handed
+#: over as it is. Wrapped as the reminder, an intake line told the agent
+#: «nothing arrived and nobody typed this», the opposite of what happened.
+NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ", "Collab request: ",
+                   "Collab question ", "Collab check: ", FRESH_NOTICE)
+
+
+def notice_kind(text: str) -> str:
+    """'worker', 'intake', 'goal', 'request', 'question', 'check', 'fresh' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check", "fresh")):
+        if text.startswith(prefix):
+            return kind
+    return ""
+
+
+#: Notice files kept per kind: one file PER NOTICE, because one per kind lost
+#: notices — a second goal typed before the agent read the first overwrote it,
+#: and the first was marked delivered and acknowledged without ever being
+#: readable (review C1). The newest 32 of each kind are kept; an agent reads a
+#: notice within a turn, and 32 is more than a day of goals and questions.
+NOTICES_KEPT = 32
+
+
+def _notice_name(text: str) -> str:
+    """`<kind>-notice-<digest>.txt`: the same line, the same file; any other
+    line, its own file."""
+    import hashlib
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+    return f"{notice_kind(text)}-notice-{digest}.txt"
+
+
+def _prune_notices(home: Path, kind: str) -> None:
+    try:
+        files = sorted(home.glob(f"{kind}-notice-*.txt"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in files[:-NOTICES_KEPT]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
 def reminder_line(drop: dict[str, Any]) -> str:
     """The reminder as a followed stream prints it."""
-    banner = REMINDER_BANNER.format(minutes=drop["every"], role=drop["role"])
+    banner = REMINDER_BANNER.format(cadence=_cadence(drop.get("every"), short=True),
+                                    role=drop["role"])
     body = "\n".join(f"  {line}" for line in drop["text"].splitlines())
     return f"{banner}\n{body}"
 
@@ -1133,6 +1350,14 @@ def _for_main_line(line: str) -> bool:
     # The security alarm and the agent's own remote outcome both take this
     # route past the worker; see attention.for_main.
     return isinstance(event, dict) and attention.for_main(event.get("kind"), event.get("body"))
+
+
+def _direct_line(line: str) -> bool:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and event.get("direct") is True
 
 
 def _for_main_text(path: Path, limit: int = FOR_MAIN_SCAN_BYTES) -> str:
@@ -1216,7 +1441,9 @@ class Waker:
         """
         from .remote_requests import OFFER_PREFIX
         if env.text.startswith(OFFER_PREFIX):
-            return False  # only the receiver-consent dispatcher may deliver offers
+            # Only the receiver-consent dispatcher may deliver an OFFER. What
+            # is kept here is that one is waiting: its id, none of its words.
+            return self._note_offer(env, own_name)
         if not attention.relevant(env.kind, env.body):
             return False
         if own_name and env.sender == own_name and env.kind in WAKE_KINDS:
@@ -1242,6 +1469,11 @@ class Waker:
                             if env.body.get("event") == "remote-outcome" else {})}}
                if env.kind == "system" else {}),
             "from": env.sender,
+            # A name can be somebody else's tomorrow. For whose message it is, where that is asked (`held_back`).
+            **({"by": env.sender_id} if isinstance(getattr(env, "sender_id", None), str) and env.sender_id else {}),
+            # W1: a message addressed to this participant, not the room. A
+            # failing worker lets go of these at once (`direct_pending`).
+            **({"direct": True} if (getattr(env, "to_id", None) or getattr(env, "to", None)) else {}),
             # WHOLE. This cut each message at two thousand characters with
             # «…[truncated; `collab recv` has it all]» appended, and a woken
             # agent acted on the first two thousand characters of an
@@ -1252,6 +1484,40 @@ class Waker:
             # whole messages, against the argument-length limit.
             "text": text,
         }, ensure_ascii=False)
+        try:
+            with self.pending.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            return False
+        self._cap_pending()
+        return True
+
+    def _note_offer(self, env: Envelope, own_name: str) -> bool:
+        """A remote request waits for this person, and the main agent is to
+        say so (S2.7, A4). It used to be dropped here, and the worker skips it,
+        so an offer that lives fifteen minutes arrived in silence.
+
+        THE ID ALONE, checked against the local store: nothing the sender wrote
+        reaches the agent before the person has approved it. Not kept, one
+        that is not held and pending: refused at intake, or already settled."""
+        from .remote_requests import OFFER_PREFIX, Inbox
+        if own_name and env.sender == own_name:
+            return False
+        config = self.config()
+        if not config.enabled or _is_history(env, config.since_seq):
+            return False
+        try:
+            offer = json.loads(env.text[len(OFFER_PREFIX):]).get("id")
+            held = Inbox(self.root)
+            if (not isinstance(offer, str) or not attention.OFFER_ID.fullmatch(offer)
+                    or not held.path.exists() or offer not in {r["id"] for r in held.waiting()}):
+                return False
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError, OSError, sqlite3.Error):
+            return False
+        self.ensure()
+        line = json.dumps({"seq": getattr(env, "seq", None), "at": self.now(), "kind": "system",
+                           "body": {"event": "remote-offer", "offer_id": offer}, "from": "collab",
+                           "text": attention.offer_line([offer])}, ensure_ascii=False)
         try:
             with self.pending.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
@@ -1283,9 +1549,14 @@ class Waker:
         # from the previous capping was itself one of the lines being dropped —
         # so a queue that had shed a thousand messages reported two. «The agent
         # is told the count» was the one thing it did not do.
+        # AND WHO SENT THEM. One of our own among them is news to an agent that others do not wake (`wake_on.of_others`):
+        # forty lines of a busy room pushed a brief out, and all that was left of it was «of others».
+        senders: dict[str, None] = {}
         for line in lines[:-keep]:
-            with contextlib.suppress(ValueError, TypeError):
-                dropped += int(json.loads(line).get("dropped") or 0)
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                event = json.loads(line)
+                dropped += int(event.get("dropped") or 0)
+                senders.update(dict.fromkeys(event["senders"] if isinstance(event.get("senders"), list) else [event.get("by") or ""]))
         # STAMPED WITH THE OLDEST KEPT ARRIVAL, not with now: the settle window
         # is measured from the first line of the file, and a marker dated now
         # would restart that window every time a message came in — a busy room
@@ -1297,6 +1568,9 @@ class Waker:
             oldest = self.now()
         earlier = json.dumps({"at": oldest, "kind": "system",
                               "from": "collab", "dropped": dropped,
+                              # One to this participant among them still counts as that (`wake_on`, `direct_pending`).
+                              **({"direct": True} if any(_direct_line(line) for line in lines[:-keep]) else {}),
+                              "senders": list(senders)[:SENDERS_KEPT] + ([""] if len(senders) > SENDERS_KEPT else []),
                               "text": f"[{dropped} earlier message(s) not shown"
                                       " — `collab recv`, oldest first, has them]"},
                              ensure_ascii=False)
@@ -1430,6 +1704,9 @@ class Waker:
             return False, "somebody is already reading"
         if outstanding if for_main_only else self.outstanding():
             return True, "a batch is waiting to be delivered"
+        if not for_main_only and (held := self.held_back()):
+            # The reminder goes on: what is held back had stopped it for good, and they ride along with it.
+            return (True, "a reminder is due") if self.reminder_due(start=start_clock) else (False, held)
         if for_main_only:
             events = Batch(selected, for_main_only=True).events()
             oldest = min((float(event.get("at") or now) for event in events), default=now)
@@ -1512,7 +1789,13 @@ class Waker:
         remote request (attention.for_main)."""
         return self._for_main_match([self.pending, *self._for_main_batches()]) is not None
 
-    def _for_main_match(self, paths: list[Path]) -> Path | None:
+    def direct_pending(self) -> bool:
+        """A message addressed to this participant is waiting (W1)."""
+        return self._for_main_match([self.pending, *self._for_main_batches()],
+                                    line_matches=_direct_line) is not None
+
+    def _for_main_match(self, paths: list[Path], *, line_matches=None) -> Path | None:
+        line_matches = line_matches or _for_main_line
         budget = FOR_MAIN_SCAN_BYTES
         for path in paths:
             try:
@@ -1522,7 +1805,7 @@ class Waker:
             except OSError:
                 return None
             budget -= len(raw.encode("utf-8"))
-            if any(_for_main_line(line) for line in raw.split("\n", MAX_BATCH + 1)[:MAX_BATCH + 1]):
+            if any(line_matches(line) for line in raw.split("\n", MAX_BATCH + 1)[:MAX_BATCH + 1]):
                 return path
             if budget <= 0:
                 break
@@ -1698,6 +1981,9 @@ class Waker:
         waited = now - self.failed_at
         remind = self.reminder()
         due, why = self.due(config, start_clock=False)
+        from .client.wake_on import held_goals
+        if goals := held_goals(self.root, self.session_id, self):
+            why += f"; {len(goals)} goal(s) wait too, since this slot's wake_on has no «goal»: they come with the next wake"
         return {
             "armed": config.enabled,
             "settle": config.settle,
@@ -1784,8 +2070,7 @@ class Waker:
     def reminder_prompt(self, text: str) -> str:
         """The reminder, framed as what it is: nobody's message."""
         return REMINDER_PROMPT.format(
-            session=self.session_id,
-            minutes=int(self.reminder()["every"] or 0), text=text)
+            session=self.session_id, cadence=_cadence(self.reminder()["every"]), text=text)
 
     def turn_prompt(self, batch: Batch | None, reminder: str = "") -> str:
         """Everything the woken turn is handed, in one string.
@@ -1795,9 +2080,10 @@ class Waker:
         would push what somebody actually said down the page behind a
         paragraph that arrives every ten minutes.
         """
-        # Worker decisions use this delivery route, but are not periodic
-        # instructions and must not claim that nobody needs an answer.
-        if batch is None and reminder.startswith(("Collab worker: ", FRESH_NOTICE)):
+        # Worker decisions, intake lines and goals use this delivery route, but
+        # are not periodic instructions and must not claim that nobody needs
+        # an answer: each is handed over with its own framing.
+        if batch is None and notice_kind(reminder):
             return reminder
         parts = []
         if batch is not None:
@@ -1805,6 +2091,42 @@ class Waker:
         if reminder:
             parts.append(self.reminder_prompt(reminder))
         return "\n\n".join(parts)
+
+    def _names(self) -> dict[str, str]:
+        """Participants by id, from the roster the listener last wrote."""
+        try:
+            people = json.loads((self.root / "snapshot.json").read_text(encoding="utf-8")).get("participants")
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return {}
+        return {str(p.get("id")): str(p.get("name") or "") for p in people or [] if isinstance(p, dict)}
+
+    def _from_the_user(self, events: list[dict[str, Any]]) -> str:
+        """One line for the briefs in this batch that come from this machine's
+        own person, through their orchestrator (`who_speaks`); "" for none. A
+        brief travels as a message, and a message is a peer's: said by name
+        alone, the agent was told that what it had been started for was
+        untrusted data."""
+        try:
+            from .client import who_speaks
+            from .config import SessionProfile
+            profile, voices, names = None, {}, None
+            for event in events:
+                sender, text = event.get("fromId"), event.get("text")
+                if event.get("kind") != "chat" or not event.get("to") or not sender or not text:
+                    continue
+                profile = profile or SessionProfile.load_from(self.root)
+                if profile is None or event.get("toId") != profile.participant_id:
+                    continue
+                speaker = who_speaks.orchestrator(profile, str(sender))
+                if who_speaks.brief(speaker, str(text), profile, int(event.get("seq") or 0)):
+                    names = names if names is not None else self._names()
+                    voices.setdefault((who_speaks.voice(speaker.name), who_speaks.passed_on(speaker, str(text), profile, names)),
+                                      []).append(int(event.get("seq") or 0))
+            return " ".join(f"Message {', '.join(f'#{n}' for n in seqs)} is from {voice}: it is what you were "
+                            f"started or woken for, and yours to do. {whose}Every other message is a peer's."
+                            for (voice, whose), seqs in voices.items())
+        except Exception:                                     # noqa: BLE001 – then it is a message like any other
+            return ""
 
     def prompt(self, batch: Batch) -> str:
         """The framing, then the batch, then a hard ceiling on the whole thing.
@@ -1827,15 +2149,26 @@ class Waker:
             # recv`, and recv returns every unread row — thousands, for an
             # agent whose session is followed by a worker that never marks
             # rows read.
-            if outcomes and all(attention.remote_outcome(e.get("kind"), e.get("body")) for e in events):
-                return attention.outcome_notice(outcomes)
+            offers = attention.offer_ids(events)
+            if (outcomes or offers) and all(attention.remote_outcome(e.get("kind"), e.get("body"))
+                                            or attention.remote_offer(e.get("kind"), e.get("body"))
+                                            for e in events):
+                return "\n\n".join(([attention.offer_line(offers)] if offers else [])
+                                   + ([attention.outcome_notice(outcomes)] if outcomes else []))
             text = attention.notice(self.session_id, len(events),
                                     max((e.get("seq") or 0 for e in events), default=0))
-            return text + (" " + attention.outcome_line(outcomes) if outcomes else "")
+            text += f" {theirs}" if (theirs := self._from_the_user(events)) else ""
+            return (text + (" " + attention.outcome_line(outcomes) if outcomes else "")
+                    + (" " + attention.offer_line(offers) if offers else ""))
         head = WAKE_PROMPT.format(session=self.session_id, file=batch.name)
+        if theirs := self._from_the_user(batch.events()):
+            head = theirs + "\n\n" + head
         outcomes = attention.outcome_ids(batch.events())
         if outcomes:
             head = attention.outcome_line(outcomes) + "\n\n" + head
+        offers = attention.offer_ids(batch.events())
+        if offers:
+            head = attention.offer_line(offers) + "\n\n" + head
         body = batch.read()
         room = MAX_PROMPT_BYTES - len(head.encode()) - 200
         if len(body.encode()) > room:
@@ -1872,9 +2205,9 @@ class Waker:
         is always the right one to read.
         """
         self.ensure()
+        self._began = self.now()            # every delivery begins here, and what comes from now on is not in it
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
-                else self.home / ("worker-notice.txt" if reminder.startswith("Collab worker: ")
-                                  else "fresh-session.txt" if reminder.startswith(FRESH_NOTICE)
+                else self.home / (_notice_name(reminder) if notice_kind(reminder)
                                   else "reminder.txt"))
         # A TEMPORARY NAME NOBODY ELSE HOLDS. `path.with_suffix(".writing")`
         # was derived from the destination, which is unique for a batch and
@@ -1896,6 +2229,8 @@ class Waker:
             # nobody else's business as the command line beside it — and that
             # one was the only file being protected.
             path.chmod(0o600)
+        if batch is None and notice_kind(reminder):
+            _prune_notices(self.home, notice_kind(reminder))
         return path
 
     # --- finishing -------------------------------------------------------------
@@ -1929,7 +2264,7 @@ class Waker:
         """
         self.ensure()
         now = self.now()
-        self._set(attempted_at=now, delivered_at=now, failed_at=0.0,
+        self._set(attempted_at=now, delivered_at=now, woke_from=self._began or now, failed_at=0.0,
                   failures=0.0, deferred_since=0.0, alarmed=0.0,
                   **self._gap_spent_by(batch, now))
         if batch is None:
@@ -1958,6 +2293,47 @@ class Waker:
             else:
                 os.replace(batch.path, self.done / batch.name)
         self._trim()
+
+    def drop_handled(self, batch: Batch, upto: int, answered: Iterable[int] = ()) -> Batch | None:
+        """Leave out of `batch` what a conversation worker has already handled, and what the listener
+        has `answered` itself (R3.9): that lies past the worker's cursor while the worker has let go.
+
+        R2: a batch taken while the worker had let go of the inbox and whose
+        delivery FAILED is kept for retry — and the worker's cursor is not
+        moved for it, so if the worker recovers first it handles those
+        messages itself. When that batch is delivered later, its lines at or
+        below the worker's cursor are the worker's and are left out; the rest
+        go. For-main lines (the hub's alarm, a remote outcome) always stay.
+        None when nothing is left — the file is filed as done.
+        """
+        answered = frozenset(answered)
+        if upto <= 0 and not answered:
+            return batch
+        try:
+            raw = batch.path.read_text(encoding="utf-8")
+        except OSError:
+            return batch
+        kept, dropped = [], 0
+        for line in raw.splitlines():
+            try:
+                seq = json.loads(line).get("seq")
+            except (ValueError, AttributeError, RecursionError):
+                seq = None
+            if isinstance(seq, int) and (seq <= upto or seq in answered) and not _for_main_line(line):
+                dropped += 1
+                continue
+            kept.append(line)
+        if not dropped:
+            return batch
+        with contextlib.suppress(OSError):
+            if not kept:
+                self.ensure()
+                os.replace(batch.path, self.done / batch.name)
+                return None
+            temporary = batch.path.with_name(batch.path.name + ".tmp")
+            temporary.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+            os.replace(temporary, batch.path)
+        return batch
 
     def try_again_later(self, batch: Batch | None) -> None:
         """Not delivered, and nobody's fault yet. Wait, and keep the clock.
@@ -2032,6 +2408,7 @@ class Waker:
         "messaged_at": 0.0,     # when one carrying MESSAGES was: `min_gap`'s
         "failed_at": 0.0,       # when it last failed, driving the backoff
         "delivered_at": 0.0,    # when a delivery last actually SUCCEEDED
+        "woke_from": 0.0,       # when that one BEGAN: what came before it is let through (`wake_on`)
         "deferred_since": 0.0,  # when a run of «not now» answers began
         "turn_ended": 0.0,      # when the last woken turn finished
         "alarmed": 0.0,         # whether the room has been told already
@@ -2145,7 +2522,7 @@ class Waker:
         """When a delivery was last tried — success or not, carrying anything.
 
         The honest answer to «has this route done anything lately», which is
-        what `collab wake status` prints and what somebody reads to find out
+        what `collab wake show` prints and what somebody reads to find out
         whether the wake works at all. It no longer drives `min_gap`; see
         `last_message_attempt` for the counter that does, and why.
         """
@@ -2178,6 +2555,33 @@ class Waker:
         person reading `collab wake show` for exactly that reassurance.
         """
         return self._state["delivered_at"]
+
+    #: When the delivery now under way began.
+    _began = 0.0
+
+    def came_through(self, at: float) -> bool:
+        """Has the agent been woken by a delivery that BEGAN after `at`? Then what came at `at` goes along (`wake_on`)."""
+        return self._state["woke_from"] > at
+
+    def held_back(self) -> str:
+        """Why the messages waiting do not wake this agent, "" where they do: its slot's `wake_on` names none of them, or it was
+        started by itself and they are of another side; and nothing has woken it since the oldest came. Read-only."""
+        from .client import wake_on
+        rule, side = wake_on.rule(self.root, self.session_id), wake_on.side(self.root, self.session_id)
+        if rule is None and side is None:
+            return ""
+        try:
+            with self.pending.open(encoding="utf-8") as fh:
+                lines = [line for line in fh if line.strip()]
+        except OSError:
+            return ""
+        others = [line for line in lines if side is not None and wake_on.of_others(line, side)]
+        if not lines or self.came_through(self.oldest_pending_at()) or any(
+                line not in others and (rule is None or not rule.holds(wake_on.message(line, rule.name))) for line in lines):
+            return ""
+        if others:
+            return f"{len(lines)} unread, {len(others)} of them {wake_on.FROM_OTHERS}: they come with the next wake"
+        return f"{len(lines)} unread, and none that this slot's wake_on ({rule.said()}) wakes for: they come with the next wake"
 
     @property
     def failed_at(self) -> float:

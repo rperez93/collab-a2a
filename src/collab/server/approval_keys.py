@@ -11,6 +11,7 @@ import json
 
 from . import approval_challenge as challenges
 from . import approval_crypto as crypto
+from . import remote_launch_grants
 from .approval_store import KEY_COOLDOWN, REQUEST_SECONDS, Rejected, _id, _text
 
 MAX_ACTIVE_KEYS = 4
@@ -177,6 +178,8 @@ class KeyChanges:
             elif change["kind"] == "recover":
                 db.execute("UPDATE approval_keys SET state='retired' WHERE session_id=? AND owner_id=?",
                            (core.session_id, owner))
+            if change["kind"] in ("rotate", "recover"):
+                remote_launch_grants.end(db, owner)
             db.execute("INSERT INTO approval_keys VALUES(?,?,?,?,?,?,?,?,?,'active',?,?)",
                        (core.session_id, owner, change["credential_id"], change["method"], change["algorithm"],
                         change["spki"], change["fingerprint"], now, now + KEY_COOLDOWN,

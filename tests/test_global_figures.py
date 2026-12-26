@@ -82,18 +82,20 @@ def test_the_hub_counts_what_was_said_and_not_everything_it_sequenced(
         "and more than two things happened, or this proves nothing"
 
 
-def test_a_direct_message_is_counted_for_everybody_including_the_uninvolved(
+def test_a_direct_message_is_counted_for_nobody_and_the_open_room_for_everybody(
         client, session, host_headers):
-    """The count says how much has been said in here, not how much you saw.
+    """The count says how much has been said in the OPEN, the same for all.
 
-    `history` and `since_page` hide a direct message from everybody but its two
-    ends. A count that did the same would be a different number for each
-    reader, which is the one thing a session-wide figure may not be — and the
-    reader with the smaller number would have no way of knowing why.
+    It used to count direct messages too, so every reader was told how much
+    two other people had said to each other — a fact about a conversation
+    they are not in (S2.8). A count filtered per reader would fix that and
+    break the one thing a session-wide figure may not do: differ between
+    readers. Counting only what everybody can read keeps both.
     """
     bob = _join(client, session, "bob")
     carol = _join(client, session, "carol")
     _say(client, bob["token"], "a word in private", to="carol")
+    _say(client, bob["token"], "a word for everyone")
 
     for token in (session["host_token"], bob["token"], carol["token"]):
         assert _snapshot(client, token)["messages"] == 1, token
@@ -253,7 +255,9 @@ def test_two_viewers_of_one_session_read_the_same_roster_row(
     # Each figure is a tuple of forms, widest first; the claim is about the
     # figure, not the form.
     assert any("1/4" in form for part in reference for form in part), reference
-    assert any("3 messages" in part for part in reference), reference
+    # Two: the direct message «between us» is not counted for anybody — the
+    # row speaks for what was said in the open (S2.8).
+    assert any("2 messages" in part for part in reference), reference
     for name, row in rows.items():
         assert row == reference, f"{name} reads a different row: {row}"
 

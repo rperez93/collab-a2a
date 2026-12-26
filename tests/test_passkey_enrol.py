@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from approval_hub_stub import hub_transport
 from collab.client import passkey
 from collab.client.passkey_adapter import ApprovalTransport
 from collab.client.passkey_enrol import EnrolService
@@ -83,7 +84,7 @@ async def subject(tmp_path):
     profile = SessionProfile(session_id="s_enrol", name="Original label", host_name="synthetic-host", participant_id="p_original",
         token="synthetic-bearer", url="http://synthetic-hub", home=str(tmp_path / "profile"))
     hub = SyntheticHub()
-    transport = ApprovalTransport(profile, transport=httpx.MockTransport(hub))
+    transport = ApprovalTransport(profile, transport=hub_transport(hub, profile.session_id))
     urls = []
     page = passkey.PasskeyPage(opener=lambda value: urls.append(value) or True)
     service = EnrolService(page, transport)

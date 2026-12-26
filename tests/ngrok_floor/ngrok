@@ -1,0 +1,5 @@
+#!/bin/sh
+# In place of the machine's own ngrok, for everything that a test starts: see tests/conftest.py, «NO TEST OPENS A TUNNEL».
+[ -n "$TESTS_NGROK_ASKED" ] && echo "$PPID $*" >> "$TESTS_NGROK_ASKED"
+echo "tests/conftest.py: a test may not start this machine's own ngrok; bring a fake one, first on PATH, or say COLLAB_NO_TUNNEL=1" >&2
+exit 1

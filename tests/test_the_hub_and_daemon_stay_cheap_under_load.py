@@ -380,10 +380,9 @@ def test_the_streaming_send_closes_its_task_too(session, host_headers):
 
 def test_closing_an_answered_task_takes_nothing_a_client_could_retrieve(session, host_headers):
     """What a client can see of a sent message is unchanged by closing its
-    task: the ack is a Message with no task id, nothing is stored as a task,
-    and `ListTasks`/`GetTask` answer exactly as with the stock handler (empty,
-    and «task not found» for the message's own id). A reconnecting client
-    never had a task to poll or resubscribe to — the id was never sent."""
+    task: the ack is a Message with no task id, and nothing is stored as a task.
+    A reconnecting client never had a task to poll or resubscribe to — the id was
+    never sent — and `ListTasks`/`GetTask` say that there are none to be had."""
     import uuid
 
     from fastapi.testclient import TestClient
@@ -402,6 +401,7 @@ def test_closing_an_answered_task_takes_nothing_a_client_could_retrieve(session,
                 "mediaType": "application/json"}]}})
         ack = sent["result"]["message"]
         assert "taskId" not in ack and "contextId" not in ack
-        assert rpc(client, "ListTasks", {})["result"].get("tasks", []) == []
-        missing = rpc(client, "GetTask", {"id": message_id})
-        assert missing["error"]["message"] == "Task not found"
+        kept = session["app"].state.a2a_handler.task_store._impl
+        assert not kept.tasks, "looked at itself: the calls below are refused whatever it holds"
+        for method, params in (("ListTasks", {}), ("GetTask", {"id": message_id})):
+            assert "keeps no A2A tasks" in rpc(client, method, params)["error"]["message"]

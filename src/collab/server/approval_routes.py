@@ -143,6 +143,9 @@ def install(app, store, session_id):
         async def sweep():
             while True:
                 await asyncio.sleep(core.FORGET_SECONDS)
+                from . import authority
+                if not await asyncio.to_thread(authority.writable, store):
+                    continue            # not this host's to clear (H6.1)
                 try:
                     await asyncio.to_thread(core.forget_expired)
                 except Exception:
@@ -243,7 +246,7 @@ def install(app, store, session_id):
     route("/remote/{request_id}/consume", "POST", lambda token, path, body: remote.consume(token, path["request_id"], **body),
           {"receipt": str})
     route("/remote/offers/{offer_id}/report", "POST", lambda token, path, body: remote.report(token, path["offer_id"], **body),
-          {"state": str, "key": str})
+          {"state": str, "key": str}, {"source_seq": int})
     route("/remote/offers/{offer_id}/reply", "POST", lambda token, path, body: remote.reply(token, path["offer_id"], **body),
           {"answer": str, "key": str})
     app.include_router(router)

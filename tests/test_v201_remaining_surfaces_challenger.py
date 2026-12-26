@@ -11,6 +11,9 @@ from collab.client.recovery import repair_inbox
 from collab.compatibility import request_headers
 from collab.protocol import Envelope, EXT_PREFIX
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 def test_extremely_small_child_budgets_stay_bounded_by_native_slots_and_tightest_quota():
     """A finite positive budget must never overflow its intermediate ratio."""

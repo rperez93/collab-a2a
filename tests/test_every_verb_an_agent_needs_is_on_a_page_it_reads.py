@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from collab.cli import build_parser
+from collab.cli import build_parser, subcommand_parsers
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_PAGES = (sorted((ROOT / "src" / "collab" / "skills").rglob("*.md"))
@@ -40,6 +40,26 @@ AGENT_PAGES = (sorted((ROOT / "src" / "collab" / "skills").rglob("*.md"))
 #: the point of the table. A form that is in this table AND on an agent page
 #: fails too: the reason has stopped being true, and one of the two should go.
 OPERATOR_ONLY: dict[str, str] = {
+    "reasoning resume": "what the machine's own model calls cost, and `resume`: the OWNER "
+                 "agreeing to pay again after a turn went over its cap, by a code typed "
+                 "at a terminal opened by a person. An agent that was taught it would "
+                 "only be refused – docs/state-storage.md describes it for the person",
+    "standby": "a machine's OWNER offers it and the host's HUMAN approves it with "
+               "the strong gesture; whoever runs a standby can read the whole "
+               "session, private rooms included. An agent must never offer, "
+               "approve or end one by itself, so no agent page teaches the verb – "
+               "docs/state-storage.md describes it for the person",
+    **{f"remote-launch {form}":
+       "this machine's OWNER decides whether other machines of the session may "
+       "start agents here, at a terminal of their own with a one-time code; an "
+       "agent that was taught it would only be refused, and must never open a "
+       "machine – docs/security.md describes it for the person"
+       for form in ("show", "ask", "allow", "off", "approve")},
+    "handoff": "the HOST'S HUMAN moves the session to its standby's machine, with "
+               "the strong gesture; it gives the whole session, and the authority "
+               "to write it, to another machine. An agent must never start one, so "
+               "no agent page teaches the verb – docs/state-storage.md and "
+               "docs/proxy-hosting.md describe it for the person",
     "lock show": "the lock is collab's own record; `lock clear` is documented "
                  "for the one case an agent meets, a stale lock",
     "rooms": "no agent page introduces rooms as a concept; a verb without its "
@@ -74,12 +94,9 @@ OPERATOR_ONLY: dict[str, str] = {
 
 def _forms() -> list[str]:
     """Every `collab <command> [<action>]` the parser accepts."""
-    parser = build_parser()
     out: list[str] = []
-    for action in parser._actions:
-        if not getattr(action, "choices", None):
-            continue
-        for name, sub in action.choices.items():
+    for _table in (subcommand_parsers(build_parser()),):
+        for name, sub in _table.items():
             verbs: list[str] = []
             for a in sub._actions:
                 if a.dest in ("action", "what") and a.choices:

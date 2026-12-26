@@ -6,6 +6,9 @@ import pytest
 
 from collab import cli, worker
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 
 @pytest.fixture(autouse=True)
@@ -16,7 +19,7 @@ def workers_allowed(monkeypatch):
 
 def configured(tmp_path):
     store = worker.Store(tmp_path)
-    store.configure({"agent": "codex", "scope": "Coordinate test ownership"})
+    store.configure({"agent": "claude", "scope": "Coordinate test ownership"})
     return store
 
 
@@ -146,15 +149,20 @@ def test_health_updates_neither_consume_messages_nor_claim_success(tmp_path):
     assert not store.status()["running"]
 
 
+CLI_OF = {"codex": "codex", "claude": "claude-code", "cursor": "cursor", "opencode": "opencode"}
+
+
 @pytest.mark.parametrize("agent,model", [("codex", "gpt-5.6-luna"), ("claude", "claude-haiku-5-5")])
-def test_native_providers_have_explicit_cheap_defaults(tmp_path, agent, model):
+def test_native_providers_have_explicit_cheap_defaults(tmp_path, agent, model, claude_code_participant):
+    claude_code_participant(CLI_OF[agent])      # each for a participant on that CLI (R3.8)
     store = worker.Store(tmp_path)
     store.configure({"agent": agent, "scope": "Only coordinate ownership"})
     assert store.configuration()["model"] == model
 
 
 @pytest.mark.parametrize("agent", ["cursor", "opencode"])
-def test_providers_without_a_stable_cheap_alias_require_a_model(tmp_path, agent):
+def test_providers_without_a_stable_cheap_alias_require_a_model(tmp_path, agent, claude_code_participant):
+    claude_code_participant(CLI_OF[agent])
     store = worker.Store(tmp_path)
     with pytest.raises(ValueError, match="model"):
         store.configure({"agent": agent, "scope": "Only coordinate ownership"})
@@ -163,10 +171,11 @@ def test_providers_without_a_stable_cheap_alias_require_a_model(tmp_path, agent)
 
 
 @pytest.mark.parametrize("config", [
-    {"agent": "codex", "scope": ""},
+    {"agent": "claude", "scope": ""},
     {"agent": "command", "scope": "Coordinate", "command": "sh -c bad"},
     {"agent": "command", "scope": "Coordinate", "command": ["bad\0command"]},
-    {"agent": "codex", "scope": "Coordinate", "command": ["custom"]},
+    {"agent": "claude", "scope": "Coordinate", "command": ["custom"]},
+    {"agent": "codex", "scope": "Coordinate"},          # another participant's CLI (R3.8)
 ])
 def test_invalid_configuration_never_replaces_a_working_worker(tmp_path, config):
     store = configured(tmp_path)
@@ -191,7 +200,7 @@ def test_worker_cli_starts_the_daemon_and_reports_persisted_configuration(tmp_pa
     started = []
     monkeypatch.setattr(cli.onboard, "ensure_daemon", lambda p: started.append(p))
     monkeypatch.setattr(cli, "is_running", lambda p: 123)
-    assert cli.main(["worker", "start", "--agent", "codex", "--scope", "Coordinate tests"]) == 0
+    assert cli.main(["worker", "start", "--agent", "claude", "--scope", "Coordinate tests"]) == 0
     assert started == [profile]
     assert cli.main(["worker", "context", "Tests pass"]) == 0
     assert cli.main(["worker", "status", "--json"]) == 0
@@ -202,9 +211,18 @@ def test_worker_cli_starts_the_daemon_and_reports_persisted_configuration(tmp_pa
 
 def test_worker_cli_rejects_shell_text_before_starting_a_daemon(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_require_own_profile", lambda args: SimpleNamespace(dir=tmp_path))
-    assert cli.main(["worker", "start", "--agent", "command", "--scope", "Coordinate",
+    assert cli.main(["worker", "start", "--scope", "Coordinate",
                      "--command", "echo hello"]) == 1
     assert "JSON argv array" in capsys.readouterr().err
+    # Valid argv is refused too: a custom command is never the participant's CLI (R3.8).
+    assert cli.main(["worker", "start", "--scope", "Coordinate",
+                     "--command", '["/usr/local/bin/adapter"]']) == 1
+    assert "custom command workers are retired" in capsys.readouterr().err
+    # F14: `--agent command`, as older docs and scripts spell it, gets the same
+    # explanation — not argparse's «invalid choice».
+    assert cli.main(["worker", "start", "--agent", "command", "--scope", "Coordinate",
+                     "--command", '["/usr/local/bin/adapter"]']) == 1
+    assert "custom command workers are retired" in capsys.readouterr().err
     assert worker.Store(tmp_path).configuration() is None
 
 
@@ -338,6 +356,7 @@ def test_main_send_while_worker_enabled_is_queued_not_posted(tmp_path, monkeypat
         def __enter__(self): return self
         def __exit__(self, *exc): return False
         def participants(self): return {'participants': [{'name': 'alice'}, {'name': 'bob'}]}
+        def rooms(self): return ['general', 'ops']
         def resolve_recipient(self, name):
             if name != 'bob':
                 raise cli.HubError('unknown synthetic recipient')

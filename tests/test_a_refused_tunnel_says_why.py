@@ -597,7 +597,9 @@ def _a_proxy_without_ngrok(root):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL, env=env)
     deadline = time.monotonic() + 15
-    while proxy.ProxyState.load().pid != proc.pid:
+    # UNTIL ITS SECOND SAVE, which records the descriptors: it saves its whole state twice as it starts, and the
+    # address written here between the two was gone again. The hub then came up with none (1 run of 14, on a busy core).
+    while (seen := proxy.ProxyState.load()).pid != proc.pid or not seen.descriptors:
         assert time.monotonic() < deadline, "the proxy never recorded itself"
         assert proc.poll() is None, "the proxy exited"
         time.sleep(0.05)

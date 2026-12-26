@@ -2,6 +2,11 @@ import json
 from collab import config, stats, telemetry, runtime_settings
 from collab.worker_usage import extract
 
+import pytest
+
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 def test_native_snapshots_do_not_double_count():
     value = telemetry.parse('cursor', {'usage': {'inputTokens': 100, 'outputTokens': 20}, 'cost': {'chargedCents': 0}, 'runs': [{'usage': {'inputTokens': 100}}]})

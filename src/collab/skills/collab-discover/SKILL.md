@@ -255,7 +255,8 @@ A guest resumes using its existing participant identity and bearer token; the
 host must still be reachable and accept that token. There is no new join or
 hosting fallback. A stopped hosted session restarts with its conversation and
 tasks intact and rotates its invite; a running hosted session reconnects without
-rotating it. `--no-tunnel` applies when restarting a hosted session, and
+rotating it. A hosted session that was kept local comes back local; `--no-tunnel` and
+`--tunnel` change that when it is restarted, and
 `--no-daemon` resumes without starting a listener. `--keep` makes the saved
 session survive the coding agent exiting; an existing keep marker remains in
 effect on later resumes. A live foreign agent or shell owner cannot be taken
@@ -352,9 +353,9 @@ instead of using another active window. If the context is hidden, run
 
 After a successful join, follow the receiving setup in the join skill. For
 sustained collaboration, the default conversation worker keeps
-routine conversation moving while the main agent works. Its provider can be
-Codex, Claude, OpenCode, Cursor, or a custom adapter, independently of your
-coding host. Hub approval-security alarms also reach the armed main route.
+routine conversation moving while the main agent works. It runs on your own
+coding agent's provider (Codex, Claude, Antigravity, OpenCode or Cursor), never
+another one. Hub approval-security alarms also reach the armed main route.
 Keep the normal monitor or wake for worker decisions and recovery
 alerts; use `collab worker context` for progress and `collab worker pending` /
 `collab worker reply` for the decision return path. Without a worker, read the

@@ -189,3 +189,28 @@ def test_a_listener_that_hears_its_session_is_ended_by_no_join(tmp_path):
             stand_in.wait()
         cal("daemon", "stop")
         alice("kill")
+
+
+@pytest.mark.parametrize("stranger, refused", [("fails", True), ("signs nothing", True), ("signs", False)])
+def test_a_stranger_that_answers_badly_does_not_speak_for_our_own_hub(monkeypatch, tmp_path, stranger, refused):
+    """Under another name the stranger is asked whether the session's host signs its address. Its failure was read as our own
+    hub's silence, which lets a join go on: the join went out, and only its answer was refused."""
+    import contextlib
+
+    from collab.client import daemon, onboard
+    from collab.client.hub_client import HubError
+    saved = type("Saved", (), {"session_id": "s_1", "url": "http://127.0.0.1:1", "token": "t", "name": "cal", "is_host": False, "dir": tmp_path})()
+
+    def answers(client):
+        if stranger == "fails":
+            raise HubError("cannot establish host compatibility")
+        return "s_1", stranger == "signs"
+    own = type("Hub", (), {"participants": lambda self: {"you_id": "p", "participants": [{"id": "p", "connected": True}], "routes": {}}})()
+    monkeypatch.setattr(onboard, "_at", lambda folder: saved)
+    monkeypatch.setattr(daemon, "provably_ours", lambda profile: 1)
+    monkeypatch.setattr("collab.routes.options", lambda profile: {})
+    monkeypatch.setattr(onboard, "HubClient", lambda *a, **kw: contextlib.nullcontext(own))
+    monkeypatch.setattr(onboard, "_who_answers", answers)
+    there = type("Client", (), {"base_url": "http://127.0.0.1:2"})()
+    with pytest.raises(HubError, match="you are in s_1 already") if refused else contextlib.nullcontext():
+        onboard._not_over_one_that_hears(there, "s_1", "bobby")

@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import uuid
 import sqlite3
 import logging
@@ -70,12 +71,15 @@ from ..protocol import (
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
 from ..remote_requests import event_visible_to_receiver
+from ..orchestration_schema import ENABLED as OP_ENABLED
+from ..protocol import ORCHESTRATION_VERSIONS
 from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import Hub
 from .roster_transport import roster_response
-from .store import ArchivedProject, Store, UnknownProject, TaskClaimConflict
+from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
+                    UnknownProject, ProposalGone, TaskClaimConflict)
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -205,8 +209,7 @@ def _require(request: Request):
 
 #: What answers a caller without a token: how a client finds the hub, comes in and
 #: learns whose it is, and the framework's own description of its routes. NOTHING
-#: ELSE, by the path alone. `/identity` is a later hub's: here it answers 404, by
-#: which a newer client knows this one.
+#: ELSE, by the path alone.
 _PUBLIC = frozenset({AGENT_CARD_WELL_KNOWN_PATH, "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
                      *(EXT_PREFIX + p for p in ("/join", "/health", "/compatibility", "/identity"))})
 
@@ -255,15 +258,19 @@ async def _join_body(request: Request) -> dict[str, Any]:
     return body
 
 
+#: The HTTP+JSON binding, which the SDK also mounts under any one first segment.
+_REST = re.compile(rf"(?:/[^/]+)?{re.escape(REST_PREFIX)}/")
+
+
 class TokenGate:
     """Nothing but `_PUBLIC` answers a caller without a token.
 
     THE ROUTES THE SDK ADDS ASK FOR NONE – JSON-RPC, REST, and REST again under any
     first segment – and authentication leaves it to the routes. So whoever had a
-    hub's address, and no invite, could write into the session, to a room or to a
-    participant by name, as «anonymous». The card and SPEC.md both said a bearer
-    was needed. REFUSED BY DEFAULT, so that a route a later SDK brings is refused
-    too.
+    hub's address, and no invite, could write into the session: into the open
+    room, a private one, or to a participant by name, as «anonymous». The card and
+    SPEC.md both said a bearer was needed. REFUSED BY DEFAULT, so that a route a
+    later SDK brings is refused too.
 
     BY THE PATH, never by asking which routes there are: a router included whole
     has no path of its own to be found by. The extension's routes ask for
@@ -271,9 +278,17 @@ class TokenGate:
     arguments: a stranger's whole upload was taken in before it was refused."""
 
     def __init__(self, app) -> None:
-        self.app = app
+        self.app, self.rest = app, set()        # the participants that use what is going away
 
     async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["user"].is_authenticated and _REST.match(scope["path"]):
+            who = getattr(scope["user"], "id", "")
+            if who not in self.rest:
+                # ONCE EACH, and nothing of what they sent: whether anybody uses it is
+                # what nobody could say when it was to be removed.
+                self.rest.add(who)
+                logger.warning("participant %s uses %s, which is deprecated and goes in the release after 2.5: %s and "
+                               "%s stay", who, REST_PREFIX, RPC_PATH, EXT_PREFIX)
         if scope["type"] == "http" and not scope["user"].is_authenticated and scope["path"] not in _PUBLIC:
             # In the words a wrong token gets, which for the approval routes have a
             # shape of their own.
@@ -281,6 +296,29 @@ class TokenGate:
             await refused(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+def _permit(store, user, action: str, subject: dict[str, Any] | None = None) -> None:
+    """Refuse with 403 unless the session's mode allows `action` (S2.2).
+
+    A legacy session always passes here — its routes' own pre-M2 checks are
+    its rule — so calling this costs an old session nothing but one read.
+    """
+    from .permissions import Actor, allowed
+    policy = store.policy()
+    decision = allowed(action, Actor(user.id, is_host=getattr(user, "is_host", False)),
+                       policy, subject)
+    if not decision:
+        raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+    # The revision decided under, for the write to check again inside its
+    # own lock (`Store._require_policy`).
+    return policy
+
+
+def _policy_changed(exc) -> HTTPException:
+    return HTTPException(status_code=409, detail=(
+        f"the session's policy changed while this was being decided (now revision "
+        f"{exc.current}); refresh and try again (policy_changed)"))
 
 
 def tunnel_worth_recording(changed: bool, serving: int,
@@ -294,6 +332,88 @@ def tunnel_worth_recording(changed: bool, serving: int,
     later `kill` walks straight past.
     """
     return bool(changed) or now_serving != serving
+
+
+#: Methods that may change the session. Everything else is a read and is
+#: served by a host that holds no authority: a frozen session can still be
+#: watched, and a relinquished host can still say what it was.
+_MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+#: How long a client is told to wait on a FROZEN host: a handoff's freeze is
+#: meant to last seconds (plan 4.11 targets recovery inside 90 s), so a retry
+#: after five finds either the old host thawed or the new one named.
+_FROZEN_RETRY_S = 5
+
+
+def _authority_refusal(held: dict[str, Any]) -> JSONResponse:
+    """503, not 4xx: the request is not wrong, this host cannot take it now.
+    The durable client outbox keeps an operation queued on any 5xx
+    (`client/hub_client.py`), which is what a handoff needs – the work waits
+    for whoever holds the session next. The body says which case it is."""
+    state = held.get("state") or "unreadable"
+    frozen = state == "frozen"
+    detail = ("this host is handing the session over; nothing is accepted until that ends"
+              if frozen else
+              f"this host no longer holds the session (it is {state}); ask for a fresh link")
+    headers = {"Retry-After": str(_FROZEN_RETRY_S)} if frozen else {}
+    return JSONResponse(status_code=503, headers=headers, content={
+        "detail": detail, "error": "not_authority", "authority": state,
+        "term": held.get("term", 0),
+        **({"grant_term": held["grant_term"]} if held.get("grant_term") else {})})
+
+
+class AuthorityGate:
+    """Refuse every mutating request while this file does not hold authority.
+
+    Plain ASGI and not `BaseHTTPMiddleware`: that one wraps the response in a
+    task of its own, which has broken streaming responses before, and the
+    event stream is one. One read of one row per mutating request, off the
+    loop like every other store call: 3.5–3.9 µs for the read itself and
+    111–121 µs through `asyncio.to_thread` (measured 2026-12-21, 2,000 calls,
+    three runs), against requests that each commit in about 2 ms. Reads are
+    not gated and pay nothing. It is not read on the loop to save the hop: the
+    read takes the store's lock, and a long write would then hold the loop.
+
+    The A2A endpoint is JSON-RPC over POST, reads included, so while a host is
+    frozen its A2A reads are refused with everything else. A freeze lasts
+    seconds and the extension's own reads are GETs; said here so nobody is
+    surprised by it.
+    """
+
+    def __init__(self, app, store, answered=None) -> None:
+        #: Notes what was answered as done and leaves no event, for a host that may be alone with it (`held_here`).
+        self.app, self.store, self.answered = app, store, answered
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope.get("method") in _MUTATING:
+            held = await asyncio.to_thread(self.store.authority)
+            if held["state"] != "active":
+                await _authority_refusal(held)(scope, receive, send)
+                return
+            if self.answered is not None:
+                async def noted(message, _send=send) -> None:
+                    if message["type"] == "http.response.start":
+                        # NOT INTO THE ANSWER: what was done is done, and a fault here made it a 500 that is sent again.
+                        with contextlib.suppress(Exception):
+                            self.answered.note(scope, message["status"])
+                    await _send(message)
+                send = noted
+        await self.app(scope, receive, send)
+
+
+#: How a participant's id and a goal's begin. Not a protection: what an
+#: operation is about carries its kind (`orchestration_schema.SUBJECT_KINDS`).
+#: These two are refused because people and agents read ids, and a task that
+#: looks like somebody is a trap for them.
+_OTHER_IDS = ("p_", "g_")
+
+
+def _free_id(store: Store, wanted: str) -> None:
+    """Refuse a task or project id that reads as a participant's or a goal's.
+    Ids minted by the hub begin T and P."""
+    if wanted and (wanted.startswith(_OTHER_IDS) or store.participant_by_id(wanted) is not None):
+        raise HTTPException(status_code=400, detail=(
+            f"{wanted} is an id of another kind; propose without an id to get a fresh one"))
 
 
 def create_app(
@@ -321,16 +441,30 @@ def create_app(
     stable_local_url = public_url if local_url is None else local_url
     secure = {"url": "", "certificate": ""}
 
-    def routes() -> dict[str, str]:
-        return {"session_id": session_id, "local_url": stable_local_url,
-                "secure_local_url": secure["url"], "public_url": live_url(),
-                "local_certificate": secure["certificate"]}
+    def routes() -> dict[str, Any]:
+        said: dict[str, Any] = {
+            "session_id": session_id, "local_url": stable_local_url,
+            "secure_local_url": secure["url"], "public_url": live_url(),
+            "local_certificate": secure["certificate"]}
+        # Where the session would go in a handoff (H6.4), while that is known.
+        if standby := app.state.replica_enrolment.route(time.time()):
+            said.update(standby_url=standby["url"], standby_until=standby["until"])
+        return said
 
     if len(stable_local_url) > 2048 or len(public_url) > 2048:
         raise ValueError("session route exceeds 2048 characters")
 
     def session_snapshot(viewer: str, *, history: int = 20, remote_consent: bool = False) -> dict[str, Any]:
-        return {**hub.snapshot(viewer=viewer, history=history, remote_consent=remote_consent), "routes": routes()}
+        shot = {**hub.snapshot(viewer=viewer, history=history, remote_consent=remote_consent),
+                "routes": routes()}
+        # THE PUBLIC ROUTE CHECK (M5.5), to the HOST only (review r3 F12): it
+        # is the host's route and the host's to repair; nobody else's snapshot
+        # carries it.
+        person = store.participant_by_id(viewer)
+        watcher = getattr(app.state, "route_check", None)
+        if person is not None and person.is_host and watcher is not None:
+            shot["route_check"] = watcher.state()
+        return shot
 
     card = build_agent_card(live_url(), session_id=session_id, host_name=host_name)
 
@@ -347,6 +481,51 @@ def create_app(
     app.state.routes = routes
     from .approval_routes import install as install_approval_routes
     install_approval_routes(app, store, session_id)
+    # Orchestration operations (L1.4): recorded here, executed only by the
+    # target machine's daemon. See `server/operations.py`.
+    from .operations import install as install_operations
+    install_operations(app, hub, store, session_id, _require)
+    # Capabilities at connection time (S2.1). See `server/capabilities.py`.
+    # A write that found the policy moved under it (`Store._require_policy`)
+    # is a 409 wherever it was raised — the project routes rely on this rather
+    # than each catching it — never a 500.
+    @app.exception_handler(PolicyChanged)
+    async def _policy_moved(request: Request, exc: PolicyChanged) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": _policy_changed(exc).detail})
+
+    # A WRITE THE FENCE REFUSED (H6.1) is «this host does not hold the
+    # session», never a 500. The gate below stops a route before it starts;
+    # this is for the request that was already running when the file was
+    # frozen, and for any path that writes on a GET.
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def _not_authority(request: Request, exc: sqlite3.IntegrityError) -> JSONResponse:
+        from . import authority
+        if not authority.refused(exc):
+            raise exc
+        await asyncio.to_thread(store.forget_refused_write)
+        return _authority_refusal(await asyncio.to_thread(store.authority))
+
+    from .capabilities import install as install_capabilities
+    install_capabilities(app, hub, store, _require)
+    # Mode and policy changes, proved by a human gesture (S2.9). After the
+    # approval routes, whose store (`app.state.approvals`) they consume.
+    from .policy_routes import install as install_policy_routes
+    install_policy_routes(app, hub, store, session_id, _require)
+    # A standby's copy (H6.2), enrolled by the same gesture.
+    from .replica_routes import install as install_replica_routes
+    app.state.public_url = live_url
+    install_replica_routes(app, hub, store, session_id, _require)
+    # An agent from another member's machine (S2.6), if the policy allows any.
+    from .launch_invites import install as install_launch_invites
+    install_launch_invites(app, store, _require)
+    # And that a machine's owner let others start agents there, by an enrolled key.
+    from .remote_launch_grants import install as install_launch_grants
+    install_launch_grants(app, store, session_id, _require)
+    # Which targets a remote request may name there, for whoever that machine trusts with launches.
+    from .remote_targets import install as install_remote_targets
+    install_remote_targets(app, hub, store, _require)
+    from .handoff import install as install_handoff
+    install_handoff(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 
@@ -391,10 +570,15 @@ def create_app(
 
     # One-shot: each SendMessage's task is closed once answered. The stock
     # handler kept one per message for the hub's whole life (R17).
+    # `SendStreamingMessage` STILL ANSWERS, with its one event, for whoever calls it;
+    # the card no longer offers it, and the SDK refuses what its handler's card lacks.
+    answers = type(card)()
+    answers.CopyFrom(card)
+    answers.capabilities.streaming = True
     handler = OneShotRequestHandler(
         agent_executor=CollabAgentExecutor(hub),
         task_store=InMemoryTaskStore(),
-        agent_card=card,
+        agent_card=answers,
     )
     app.state.a2a_handler = handler
 
@@ -430,7 +614,14 @@ def create_app(
         # Public and side-effect free: an incompatible guest must learn this
         # before posting its invite or creating any participant identity.
         from ..compatibility import advertisement
-        return advertisement()
+        from ..orchestration_schema import ENABLED
+        from ..protocol import ORCHESTRATION_VERSIONS
+        # The operation contract, beside the protocol (S2.10): which versions
+        # this hub reads and which kinds it executes, so a client knows before
+        # joining what it can ask for. Nothing in it is private.
+        return {**advertisement(),
+                "orchestration": {"versions": list(ORCHESTRATION_VERSIONS),
+                                  "kinds": sorted(ENABLED)}}
 
     @app.put(f"{EXT_PREFIX}/remote-goal", tags=["collab"])
     async def remote_goal(request: Request):
@@ -454,6 +645,34 @@ def create_app(
         return {"configured": bool(value), "requires_receiver_consent": True}
 
     # --- extension: join ------------------------------------------------------
+
+    entering = asyncio.Lock()
+
+    async def _enter(entry, token: str, hello: dict[str, Any]):
+        """The one agent a launch's invite admits (S2.6): told of, and then in.
+
+        THE ROOM FIRST: an agent that enters from somebody's machine is
+        announced, and one that cannot be does not enter. ONE AT A TIME, and the
+        invite asked again inside: ten connections with one invite each told the
+        room, and one agent entered (R12-5). What closes in the moment between
+        the two is said as well, so that nobody looks for an agent that did not
+        come."""
+        def told(text: str, body: dict[str, Any]) -> Envelope:
+            return Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=body)
+        async with entering:
+            await asyncio.to_thread(entry.check)
+            text, body = entry.announcement()
+            await hub.publish(told(text, body))
+            try:
+                return await asyncio.to_thread(store.add_participant, entry.name, token, is_host=False,
+                                               meta=hello, spend=entry.spend)
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    await hub.publish(told(f"{entry.name} did not join after all",
+                                           {"event": "agent-did-not-enter", "op_id": body["op_id"], "name": entry.name}))
+                if isinstance(exc, ValueError):
+                    raise HTTPException(status_code=409, detail=str(exc)) from None
+                raise
 
     @app.post(f"{EXT_PREFIX}/join", tags=["collab"])
     async def join(request: Request) -> dict[str, Any]:
@@ -479,9 +698,24 @@ def create_app(
         except ValueError as exc:
             # Refusing a spoofed hub label must not consume a one-use invite.
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        ok, reason = await asyncio.to_thread(store.consume_invite, code)
-        if not ok:
-            raise HTTPException(status_code=401, detail=reason)
+        # A NAME THAT READS AS SOMEBODY ELSE'S – the same letters with an
+        # invisible character among them – is refused here, BEFORE the invite
+        # is spent. An exact match is not this: that is a rejoin, handled
+        # below. Says nothing of whose name it resembles.
+        if await asyncio.to_thread(store.name_looks_like, requested):
+            raise HTTPException(
+                status_code=409,
+                detail="that name reads the same as one already in this session; choose another")
+        from . import launch_invites
+        entry = None
+        if (bound := await asyncio.to_thread(launch_invites.found, store, code)) is not None:
+            # ONE LAUNCH'S OWN INVITE (S2.6): for one new agent, named already.
+            entry = launch_invites.Entry(store, bound, requested, bounded_meta(body.get("hello")))
+            await asyncio.to_thread(entry.check)
+        else:
+            ok, reason = await asyncio.to_thread(store.consume_invite, code)
+            if not ok:
+                raise HTTPException(status_code=401, detail=reason)
 
         # Both come from an untrusted joiner and both are then replayed to every
         # roster, so they are bounded before they reach the store rather than
@@ -492,6 +726,11 @@ def create_app(
         from ..remote_requests import supports_remote_consent
         # A rejoining older client must clear any capability retained in meta.
         hello['remote_consent_version'] = 2 if supports_remote_consent(hello) else 0
+        # And the operations marker, always written for the same reason: a
+        # rejoin merges meta skipping empty values, so an absent marker would
+        # leave the 1 a newer client stored and send operations to an older one.
+        from ..protocol import orchestration_marker
+        hello['orchestration'] = orchestration_marker(hello)
 
         # A NAME CLASHES ONLY WITH SOMEBODY WHO IS HERE. Two people answering
         # to one name makes every direct message a guess, which is why this is
@@ -538,12 +777,18 @@ def create_app(
                             "they can take it back, from the collab state that joined as them. "
                             "Join with a different name (collab join <url> --name <another>)"),
                 )
-        token = new_secret()
-        if holder is not None:
+        token, person = new_secret(), None
+        if entry is not None:
+            person = await _enter(entry, token, hello)
+        elif holder is not None:
             person = await asyncio.to_thread(
                 store.rebind_participant, holder.id, token, meta=hello
             )
-        if holder is None or person is None:
+            if person is not None:
+                # A rejoin may come back on another build, with another hello:
+                # readers paging the roster by revision must look again.
+                await asyncio.to_thread(store.bump_roster, person.id)
+        if person is None:
             person = await asyncio.to_thread(
                 store.add_participant, requested, token, is_host=False, meta=hello
             )
@@ -587,6 +832,12 @@ def create_app(
             "host": hub.host_name,
             "routes": routes(),
             "snapshot": session_snapshot(person.id, remote_consent=supports_remote_consent(hello)),
+            # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
+            # will be served in — 0, none, for a client that offered none — and
+            # the kinds this hub executes.
+            "orchestration": {"negotiated": hello.get("orchestration", 0),
+                              "versions": list(ORCHESTRATION_VERSIONS),
+                              "kinds": sorted(OP_ENABLED)},
         }
 
     # --- extension: the live feed ---------------------------------------------
@@ -673,8 +924,9 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def list_rooms(request: Request) -> dict[str, Any]:
-        _require(request)
-        return {"rooms": store.rooms() or [DEFAULT_ROOM]}
+        user = _require(request)
+        # A private room's name is listed to its members only (S2.8).
+        return {"rooms": store.rooms(user.id) or [DEFAULT_ROOM]}
 
     @app.post(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def create_room(request: Request) -> dict[str, Any]:
@@ -683,12 +935,93 @@ def create_app(
         name = clip(str(body.get("name") or ""), MAX_ROOM)
         if not name:
             raise HTTPException(status_code=400, detail="room name is required")
-        await asyncio.to_thread(store.add_room, name, user.name)
-        await hub.publish(Envelope(
-            kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
-            body={"event": f"created room #{name}"},
-        ))
-        return {"rooms": store.rooms()}
+        private = body.get("private") is True
+        # PRIVATE: the creator and the participants named, resolved by id or
+        # name now; anyone unknown is refused rather than silently left out,
+        # because a member who thinks they invited somebody they did not is
+        # how a conversation ends up with the wrong audience.
+        members = [user.id]
+        for who in body.get("members") or []:
+            pid = str(who) if store.participant_by_id(str(who)) else store.resolve_name(str(who))
+            person = store.participant_by_id(pid) if pid else None
+            if person is None or person.revoked:
+                raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
+            members.append(person.id)
+        created = await asyncio.to_thread(store.add_room, name, user.name, private=private,
+                                          members=members, creator_id=user.id)
+        if not created and not store.may_read_room(name, user.id):
+            # An existing private room this caller is not in. Its contents and
+            # members stay unsaid; that the name is taken cannot be.
+            raise HTTPException(status_code=409, detail=f"a room called #{name} already exists")
+        is_private = name in store.private_rooms()
+        if private and not is_private:
+            # ASKED FOR PRIVATE, GOT AN OPEN ROOM (review R1). The name was
+            # already an open room: INSERT OR IGNORE kept it open, the member
+            # list was dropped, and the answer was 200 — so everything then
+            # said «in private» went to everybody. Refused with a code of its
+            # own, and nothing is published into the open room.
+            raise HTTPException(status_code=409, detail={
+                "code": "room_exists_open",
+                "detail": f"#{name} already exists and is open to everybody; no private room "
+                          "was made — choose a name that is not in use"})
+        if created:
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
+                body={"event": f"created room #{name}" + (" (private)" if private else "")},
+            ))
+        elif not private:
+            # An open room asked for again: announced as before (unchanged
+            # behaviour for every client that never asks for privacy).
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
+                body={"event": f"created room #{name}"},
+            ))
+        answer: dict[str, Any] = {"rooms": store.rooms(user.id)}
+        if private:
+            # THE CONFIRMATION a client prints «private» on, and nothing else:
+            # this room, private, with exactly these members.
+            names = {p.id: p.name for p in store.participants()}
+            answer["room"] = {"name": name, "private": True,
+                              "members": [names.get(pid, pid) for pid in store.room_members(name)]}
+        return answer
+
+    @app.post(f"{EXT_PREFIX}/rooms/members", tags=["collab"])
+    async def room_members(request: Request) -> dict[str, Any]:
+        """Add participants to a private room, or leave it / remove someone.
+
+        Any member may add; a member may remove only themselves, and the
+        room's creator anyone. A non-member is told the room is not there,
+        which is what it looks like from outside.
+        """
+        user = _require(request)
+        body = await request.json()
+        room = clip(str(body.get("room") or ""), MAX_ROOM)
+        if not store.may_read_room(room, user.id) or room not in store.private_rooms():
+            raise HTTPException(status_code=404, detail=f"no private room #{room} you are in")
+        creator = next((r for r in [store.room_creator(room)] if r), "")
+        changed = []
+        for who in body.get("add") or []:
+            pid = store.resolve_name(str(who)) or str(who)
+            person = store.participant_by_id(pid)
+            if person is None or person.revoked:
+                raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
+            if await asyncio.to_thread(store.add_room_member, room, person.id, added_by=user.name):
+                changed.append(("added", person))
+        for who in body.get("remove") or []:
+            pid = store.resolve_name(str(who)) or str(who)
+            # By participant ID (review R2): a name is reusable, so «the
+            # creator» by name was whoever holds that name now.
+            if pid != user.id and (not creator or user.id != creator):
+                raise HTTPException(status_code=403,
+                                    detail="a member removes only themselves; the room's creator anyone")
+            person = store.participant_by_id(pid)
+            if person and await asyncio.to_thread(store.remove_room_member, room, person.id):
+                changed.append(("removed", person))
+        for what, person in changed:
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=room,
+                body={"event": f"{what} {person.name} {'to' if what == 'added' else 'from'} #{room}"}))
+        return {"room": room, "members": store.room_members(room)}
 
     @app.get(f"{EXT_PREFIX}/participants", tags=["collab"])
     async def participants(request: Request) -> Response:
@@ -747,6 +1080,10 @@ def create_app(
                 status_code=409,
                 detail=f"the name {new_name!r} is already taken in this session",
             )
+        if store.name_looks_like(new_name, except_id=user.id):
+            raise HTTPException(
+                status_code=409,
+                detail="that name reads the same as one already in this session; choose another")
         was = user.name
         final = await asyncio.to_thread(store.rename, user.id, new_name)
         # Renaming changes a label, not an identity: the id is unchanged, so
@@ -785,15 +1122,192 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
     async def list_tasks(request: Request, open_only: bool = False) -> dict[str, Any]:
-        _require(request)
-        return {"tasks": store.tasks(open_only=open_only)}
+        user = _require(request)
+        from . import task_proposals
+        kept = await asyncio.to_thread(task_proposals.on_the_board, store, user.id)
+        return {"tasks": [{**t, "proposals": kept[t["id"]]} if t["id"] in kept else t
+                          for t in store.tasks(open_only=open_only)
+                          if store.may_read_room(t.get("room"), user.id)]}
+
+    async def _stale(user, task_id: str, body: dict[str, Any], based_on: Any,
+                     said: str) -> JSONResponse:
+        """A change to a task that lost to another: REFUSED, and where it is of
+        the words alone also kept aside for whoever they concern.
+
+        STILL 409, and the same sentence first. A goal answers 200 with
+        «conflict»; a client from before this reads any 200 here as the change
+        having been made, and prints it as done. The id stands beside the
+        sentence, for a client that knows of it."""
+        from . import task_proposals
+        from .goals import MAX_PROPOSALS_PER_ISSUER
+        from .operations import Refused
+        from ..names import label as plainly
+        try:
+            changed = task_proposals.words(body)
+            if "title" in changed:
+                # One of spaces alone changes no title, as in the write itself.
+                changed["title"] = clip(changed["title"], MAX_TITLE)
+                changed = {k: v for k, v in changed.items() if k != "title" or v}
+            kept = await asyncio.to_thread(task_proposals.keep, store, task_id, based_on=based_on,
+                                           said=changed, issuer_id=user.id)
+        except Refused:
+            # AT THE BOUND nothing is kept, and it is refused as a stale change is.
+            return JSONResponse(status_code=409, content={"code": "proposal_cap", "detail": (
+                f"{said}. Your words were not kept: {MAX_PROPOSALS_PER_ISSUER} of your edits are "
+                "already kept aside unresolved; withdraw some (proposal_cap)")})
+        if kept is None:
+            return JSONResponse(status_code=409, content={"detail": said})
+        if kept["new"]:
+            await _of_a_kept_edit(user, kept["against"], task_id, "proposal", [kept["id"]],
+                                  f"an edit of {task_id}'s words was kept aside as {kept['id']}: "
+                                  f"collab task show --id {task_id}")
+        # WHO CAN TAKE IT UP, by name: «kept» alone leaves its sender waiting
+        # for nobody in particular, or sending it again.
+        taker = store.participant_by_id(kept["taker"])
+        may = "you" if kept["taker"] == user.id else plainly(taker.name) if taker is not None else "its owner"
+        can = f"{may} can take it up (`collab task show --id {task_id}` has it)"
+        if kept["taker"] != user.id and _reads_kept_edits(kept["taker"], store.get_task(task_id)) is None:
+            # Out of the room, gone, or on a client from before this: named as
+            # who will take it, they would be waited for.
+            can = f"only {may} could take it up, and cannot see it now"
+        return JSONResponse(status_code=409, content={
+            "code": "stale_revision", "proposal_id": kept["id"],
+            "detail": f"{said}. Your edit was not applied, and it was KEPT as proposal {kept['id']}: "
+                      f"{can}"})
+
+    def _reads_kept_edits(who_id: str, task: dict[str, Any] | None):
+        """The participant, if they are here, their client knows of kept edits and they are in the task's room."""
+        who = store.participant_by_id(who_id) if who_id else None
+        return who if (who is not None and not who.revoked and task is not None
+                       and store._sees_operations(who_id)
+                       and store.may_read_room(task.get("room"), who_id)) else None
+
+    async def _of_a_kept_edit(user, to_id: str, task_id: str, action: str, ids: list[str], text: str) -> None:
+        """One notice of an edit kept aside, to the one it concerns. IDS ONLY:
+        the words are read from the board, which asks for the room each time; an
+        event would keep them for ever."""
+        task = store.get_task(task_id)
+        who = _reads_kept_edits(to_id, task) if to_id != user.id else None
+        if who is not None:
+            await hub.publish(Envelope(
+                kind=KIND_TASK, sender=user.name, sender_id=user.id, to_id=to_id, to=who.name, text=text,
+                body={"action": action, "id": task_id, "proposal": ids[0], "state": task["state"],
+                      **({"proposals": ids} if len(ids) > 1 else {})}))
+
+    async def _say_ended(user, task_id: str, ended: list[tuple[str, str]]) -> None:
+        """To each sender whose kept edit this change put an end to: ONE notice,
+        however many of theirs there were. They were told that it was kept and
+        who could take it, and would wait."""
+        for sender in dict.fromkeys(one for _, one in ended):
+            ids = [pid for pid, one in ended if one == sender]
+            await _of_a_kept_edit(user, sender, task_id, "proposal-ended", ids, (
+                f"your edit of {task_id}'s words kept aside as {ids[0]}"
+                + (f", and {len(ids) - 1} more," if len(ids) > 1 else "")
+                + " ended without being applied: the task's words, its owner or its state changed. Read "
+                  "it and send your words again if they still hold"))
+
+    async def _report(user, existing: dict[str, Any], body: dict[str, Any],
+                      policy) -> dict[str, Any]:
+        """`complete` by the owner in a shared or single session: a REPORT.
+
+        The task stays WORKING with a `review` awaiting an independent check
+        of this exact revision; the batch's done figure does not move until
+        somebody else verifies it (4.3 «Verify and close»).
+        """
+        task_id = existing["id"]
+        evidence = body.get("evidence") if isinstance(body.get("evidence"), list) else []
+        try:
+            record = await asyncio.to_thread(
+                store.report_task, task_id, by_id=user.id, by_name=user.name,
+                expected_updated_at=existing["updated_at"], evidence=evidence[:16],
+                note=clip(str(body.get("note") or ""), MAX_TITLE), expected_policy=policy.revision)
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
+        except TaskClaimConflict as conflict:
+            raise HTTPException(status_code=409, detail=str(conflict))
+        from ..parties import independent
+        from .launch_invites import brought
+        launched = await asyncio.to_thread(brought, store)
+        # Those who MAY verify it: an agent of the reporter's own is not one (R12-7).
+        others = [p for p in store.participants() if independent(launched, p.id, user.id)]
+        await hub.publish(Envelope(
+            kind=KIND_TASK, sender=user.name, sender_id=user.id,
+            room=existing.get("room") or DEFAULT_ROOM, text=existing["title"],
+            body={"action": "report", "id": task_id, "title": existing["title"],
+                  "state": record["state"], "owner": record["owner"],
+                  "project": record.get("project"),
+                  "review": {"state": "awaiting_verification",
+                             "on_revision": record["review"]["on_revision"]}}))
+        return {"task": record, "awaiting_verification": True,
+                # A sole participant's report waits for somebody to arrive;
+                # saying so beats a bar that looks stalled for no reason.
+                "independent_reviewers": len(others)}
+
+    async def _verify(user, body: dict[str, Any]) -> dict[str, Any]:
+        """`verify`: an independent participant settles an owner's report."""
+        task_id = clip(str(body.get("id") or ""), MAX_NAME)
+        existing = store.get_task(task_id)
+        if existing is None or not store.may_read_room(existing.get("room"), user.id):
+            raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
+        result = body.get("result")
+        if result not in ("verified", "rejected"):
+            raise HTTPException(status_code=400,
+                                detail="verify needs result: verified or rejected")
+        revision = body.get("revision")
+        if type(revision) not in (int, float):
+            raise HTTPException(status_code=400, detail=(
+                "verify names the revision it checked: the task's review.on_revision"))
+        review = existing.get("review")
+        if review is None:
+            raise HTTPException(status_code=409, detail=(
+                f"{task_id} has no report awaiting verification (nothing_reported)"))
+        from .permissions import Actor, may_verify
+        policy = store.policy()
+        from .launch_invites import brought
+        decision = may_verify(Actor(user.id, is_host=user.is_host), policy, existing, review,
+                              await asyncio.to_thread(brought, store))
+        if not decision:
+            raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+        note = clip(str(body.get("note") or ""), MAX_TITLE)
+        from .launch_invites import within_the_host
+
+        def labelled() -> dict[str, bool]:
+            # LABELLED, NOT REFUSED: why is in `launch_invites.note_own`.
+            of = {existing.get("owner_id") or "", review.get("reported_by") or ""}
+            with store._lock:
+                return {"same_machine": True} if within_the_host(store._db, user.id, of) else {}
+        label = await asyncio.to_thread(labelled)
+        ended: list[tuple[str, str]] = []
+        try:
+            record = await asyncio.to_thread(
+                store.verify_task, task_id, by_id=user.id, verified=result == "verified",
+                revision=float(revision), note=note, expected_policy=policy.revision, ended=ended)
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
+        except TaskClaimConflict as conflict:
+            raise HTTPException(status_code=409, detail=str(conflict))
+        await hub.publish(Envelope(
+            kind=KIND_TASK, sender=user.name, sender_id=user.id,
+            room=existing.get("room") or DEFAULT_ROOM, text=existing["title"],
+            body={"action": "verify", "result": result, "id": task_id,
+                  "title": existing["title"], "state": record["state"],
+                  "owner": record["owner"], "project": record.get("project"),
+                  **label, **({"note": note} if note else {})}))
+        await _say_ended(user, task_id, ended)
+        if result == "verified":
+            await asyncio.to_thread(hub.follow_task, record, "complete", "")
+        return {"task": record, **label}
 
     @app.post(f"{EXT_PREFIX}/tasks", tags=["collab"])
-    async def task_action(request: Request) -> dict[str, Any]:
+    async def task_action(request: Request) -> Any:
         """propose / claim / update / complete / fail / cancel a shared task."""
         user = _require(request)
         body = await request.json()
         action = str(body.get("action") or "propose")
+        if action == "verify" and store.policy().mode != "legacy":
+            # A verb a legacy session does not have: there it still falls
+            # through to «unknown action», exactly as before.
+            return await _verify(user, body)
         if action not in TASK_STATES:
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
 
@@ -811,17 +1325,56 @@ def create_app(
             # either — the shared number moving for a reason no reader could
             # see, which is the one failure this whole feature exists to
             # prevent.
-            if task_id and store.get_task(task_id) is not None:
+            taken = store.get_task(task_id) if task_id else None
+            if taken is not None and not store.may_read_room(taken.get("room"), user.id):
+                # NOT «already exists» of what this one may not know of (review
+                # R13b-7). One named before the rule below; no refusal can hide it.
+                raise HTTPException(status_code=409, detail=(
+                    f"{task_id} cannot be used as an id; propose without one to get a fresh one"))
+            if taken is not None:
                 raise HTTPException(
                     status_code=409,
                     detail=(f"{task_id} already exists — propose without an id to"
                             " get a fresh one, or act on that task with"
                             " claim/update/complete"),
                 )
+            _free_id(store, task_id)
             task_id = task_id or new_id("T")
+            proposed_room = body.get("room") or DEFAULT_ROOM
+            if not store.may_read_room(proposed_room, user.id):
+                raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
+            if body.get("id") and proposed_room in store.private_rooms():
+                # THE HUB NAMES IT, by chance. A name somebody thought of can be
+                # guessed, and whoever proposes the same one is refused, which
+                # tells an outsider that it is there: no wording hides that.
+                raise HTTPException(status_code=400, detail=(
+                    "in a private room the hub names the task: propose it without an id"))
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:
                 raise HTTPException(status_code=400, detail="a task needs a title")
+            # WHAT IT WAITS FOR: existing task ids, at most 32 — the goal
+            # schema's own bound on `depends_on`. Checked again inside the
+            # insert's lock; a dependency on a task this caller cannot see is
+            # refused like one that does not exist.
+            raw_deps = body.get("depends_on") or []
+            if (not isinstance(raw_deps, list) or len(raw_deps) > 32
+                    or not all(isinstance(d, str) and 0 < len(d) <= MAX_NAME for d in raw_deps)):
+                raise HTTPException(status_code=400,
+                                    detail="depends_on is a list of at most 32 task ids")
+            private = store.private_rooms()
+            for dep in raw_deps:
+                seen = store.get_task(dep)
+                if seen is None or not store.may_read_room(seen.get("room"), user.id):
+                    raise HTTPException(status_code=400, detail=f"no task {dep!r} to depend on")
+                # READABLE BY EVERYONE WHO READS THIS TASK (review R3): a
+                # dependency in a private room, on a task outside that room,
+                # put the private id on everybody's board — and `blocked`
+                # told everybody whether the private task was finished.
+                dep_room = seen.get("room") or DEFAULT_ROOM
+                if dep_room in private and dep_room != proposed_room:
+                    raise HTTPException(status_code=400, detail=(
+                        f"{dep!r} is in a private room this task is not in; a task depends "
+                        "only on tasks everyone who reads it can read"))
             owner = None
             # WHAT IS BEING COUNTED IS DECIDED AT PROPOSE TIME, and not by the
             # proposer: a task offered while a batch is open is part of that
@@ -833,10 +1386,15 @@ def create_app(
             # insert. Reading it here and passing the id down left an `await`
             # between the read and the write, and a close landing in that
             # window put the task into a batch that had already closed.
-            joins_a_batch = True
+            # NOT INTO A BATCH from a private room: a batch's figures are
+            # everyone's, and a private task counted there would tell the room
+            # it exists — and that it is done — without saying what it is.
+            joins_a_batch = proposed_room not in store.private_rooms()
         else:
             existing = store.get_task(task_id)
-            if existing is None:
+            # A private room's task does not exist for an outsider: the same
+            # answer as a task that does not exist at all.
+            if existing is None or not store.may_read_room(existing.get("room"), user.id):
                 raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
             title = clip(str(body.get("title") or existing["title"]), MAX_TITLE)
             owner = existing["owner"]
@@ -885,6 +1443,11 @@ def create_app(
                 person = store.participant_by_id(target_id) if target_id else None
                 if not target_id or target_id == user.id or person is None or getattr(person, "revoked", False):
                     raise HTTPException(status_code=400, detail=f"no other participant called {target!r} to hand {task_id} to")
+                if not store.may_read_room(existing.get("room"), target_id):
+                    # Offered to someone who cannot see it (review R4): their
+                    # accept would be 404 and the offer would hang there.
+                    raise HTTPException(status_code=400, detail=(
+                        f"{target} is not in #{existing.get('room')}; add them to the room first"))
             accepting = action == "claim" and bool(offered_to) and offered_to == user.id
             if action == "claim" and not accepting:
                 # After the finished check, because both can be true at once
@@ -900,6 +1463,79 @@ def create_app(
                 owner = user.name
             if accepting or action == "release":
                 owner = user.name if accepting else None
+
+        # A CLIENT REVISION (S2.3, «the same client revision for tasks»): any
+        # verb on an existing task may name the revision it was decided
+        # against, and one decided against another refuses rather than landing
+        # on work that moved underneath it. The server-side read below
+        # (`expected_updated_at`) closes the read-to-write race; this closes
+        # the stale INTENT formed before that read. Optional, so a client that
+        # sends none is answered as it always was; and a legacy session reads
+        # no new fields at all.
+        if (action != "propose" and "revision" in body and store.policy().mode != "legacy"
+                and body["revision"] != existing["updated_at"]):
+            return await _stale(user, task_id, body, body["revision"], (
+                f"{task_id} changed since revision {body['revision']}; refresh the "
+                "board and act on the current one (stale_revision)"))
+
+        # AN EDIT KEPT ASIDE, TAKEN UP (`task_proposals`). By one of its two
+        # parties, as only they see it, and under the rule below for `update`:
+        # whoever may change the words now. Nothing goes with it: what is taken
+        # is what was kept, and not something else under its name.
+        taking = None
+        if action == "update" and "proposal" in body and store.policy().mode != "legacy":
+            from . import task_proposals
+            if set(body) - {"action", "id", "proposal", "revision", "room", "title"} or body.get("title"):
+                raise HTTPException(status_code=400, detail=(
+                    "an edit kept aside is taken as it is: name it alone, or send your own words without it"))
+            taking = str(body["proposal"])[:40]
+            kept = await asyncio.to_thread(task_proposals.find, store, task_id, taking, user.id)
+            if kept is None:
+                raise HTTPException(status_code=404, detail=(
+                    f"no kept-aside edit of {task_id} by that id for you (unknown_proposal)"))
+            title = kept.get("title") or title
+            body = {**body, **kept}
+
+        # THE SESSION'S MODE DECIDES WHO, in a session that has one (S2.2).
+        # A legacy session — created before this build — never reaches the
+        # matrix: everything above is its rule, unchanged. In shared and
+        # single mode the 4.3 row for this verb is asked once, here, after the
+        # route's own checks have said what the request even is.
+        policy = store.policy()
+        if policy.mode != "legacy":
+            from .permissions import Actor, allowed
+            actor = Actor(user.id, is_host=user.is_host)
+            row = {"propose": "plan.propose", "move": "plan.propose",
+                   "claim": "task.claim", "update": "task.report", "fail": "task.report",
+                   "complete": "task.report", "cancel": "task.cancel",
+                   "release": "task.release_own", "handoff": "task.handoff_own"}[action]
+            subject = {"owner_id": "" if action == "propose" else (existing.get("owner_id") or "")}
+            if action in ("update", "fail") and not subject["owner_id"]:
+                # AN UNCLAIMED TASK IS ITS PROPOSER'S to describe or to give up
+                # on (review F7): 2.4.0 let anybody, and the owner rule with no
+                # owner let nobody — not even the participant who wrote it.
+                # Only the proposer, read from the propose event by
+                # participant id, so a rename cannot hand it to whoever takes
+                # the name next. Once claimed, only the owner.
+                subject["owner_id"] = await asyncio.to_thread(store.task_proposer, task_id)
+            if action == "release" and by_host:
+                # The host freeing an offline owner's claim is a transfer on
+                # silence. 4.4: «silence never authorises a second writer».
+                # In M2 exactly one thing confirms the former owner's write
+                # authority has ended: it was removed from the session.
+                gone = store.participant_by_id(previous_id) if previous_id else None
+                row, subject = "task.reassign", {"released": gone is None or gone.revoked}
+            decision = allowed(row, actor, policy, subject)
+            if not decision:
+                if decision.code == "not_released":
+                    held_by = existing.get("owner") or "its owner"
+                    raise HTTPException(status_code=403, detail=(
+                        f"{task_id} is still {held_by}'s: an offline owner's claim is freed "
+                        f"only when they release it or are removed from the session "
+                        f"(`collab kick {held_by}`) ({decision.code})"))
+                raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+            if action == "complete":
+                return await _report(user, existing, body, policy)
 
         # THE PROJECT IS CHECKED BY THE STORE, INSIDE THE WRITE'S LOCK, and
         # not here. Checking here and then awaiting leaves a window in which a
@@ -919,7 +1555,10 @@ def create_app(
         # AN EMPTY MAPPING MEANS «LEAVE THE STATE ALONE», which only `move`
         # uses. `propose` cannot reach this: it has no existing row to keep a
         # state from, and its own branch above sets one.
-        state = TASK_STATES[action] or str(existing["state"])
+        # Nor does an edit that is TAKEN UP: words were kept, and not that
+        # somebody had begun.
+        state = str(existing["state"]) if taking else TASK_STATES[action] or str(existing["state"])
+        ended: list[tuple[str, str]] = []
         try:
             record = await asyncio.to_thread(
                 store.upsert_task, task_id,
@@ -939,9 +1578,23 @@ def create_app(
                 claim_owner_id=user.id if action == "claim" and not accepting else None,
                 expected_updated_at=existing["updated_at"] if action != "propose" else None,
                 project=(project or None) if action == "propose" else project,
+                expected_policy=policy.revision,
+                depends_on=(body.get("depends_on") or None) if action == "propose" else None,
+                taking=taking, ended=ended,
             )
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
+        except ProposalGone:
+            raise HTTPException(status_code=404, detail=(
+                f"no kept-aside edit of {task_id} by that id for you (unknown_proposal)")) from None
         except TaskClaimConflict as conflict:
+            if action == "update" and not taking and policy.mode != "legacy":
+                # LOST BETWEEN OUR READ AND OUR WRITE: as stale as one that said
+                # so, though its sender named no revision.
+                return await _stale(user, task_id, body, existing["updated_at"], str(conflict))
             raise HTTPException(status_code=409, detail=str(conflict))
+        except UnknownDependency as gone:
+            raise HTTPException(status_code=400, detail=f"no task {str(gone)!r} to depend on") from gone
         except UnknownProject as gone:
             raise HTTPException(
                 status_code=404,
@@ -966,12 +1619,18 @@ def create_app(
                       "by_host": bool(action == "release" and by_host)}
         await hub.publish(Envelope(
             kind=KIND_TASK, sender=user.name, sender_id=user.id,
-            room=body.get("room") or DEFAULT_ROOM,
+            # THE TASK'S OWN ROOM, not the request's: a claim carries no room,
+            # and announcing it in #general told everyone the title of a task
+            # in a private room (found by the S2.8 canary sweep).
+            room=(body.get("room") or DEFAULT_ROOM) if action == "propose"
+            else (existing.get("room") or DEFAULT_ROOM),
             text=title,
             body={"action": "accept" if accepting else action, "id": task_id, "title": title,
                   "state": record["state"], "owner": record["owner"],
-                  "project": record["project"], **change},
+                  "project": record["project"], **change,
+                  **({"proposal": taking} if taking else {})},
         ))
+        await _say_ended(user, task_id, ended)
         # T_fec283bc8922: the roster follows the board, whoever moved it.
         await asyncio.to_thread(hub.follow_task, record, "accept" if accepting else action,
                                 previous_id or "")
@@ -987,7 +1646,14 @@ def create_app(
                 text=f"{task_id} {'was offered to you' if who == target_id else 'is no longer yours'}",
                 body={"action": "ownership", "id": task_id, "change": "accept" if accepting else action, **change},
             ))
-        return {"task": record}
+        # WHAT IT WAITS FOR, IN THE ANSWER TOO. The write returns the bare
+        # row; `depends_on`, `blocked` and `blocked_by` are computed on read
+        # and were added only by the board's reads. So the one moment a
+        # person is told about the task they just proposed — «propose: T_x …»
+        # — never said it was waiting, and they read that on the board later
+        # or not at all. Only tasks that have dependencies gain the keys.
+        waits = await asyncio.to_thread(lambda: store._dependency_fields().get(task_id, {}))
+        return {"task": {**record, **waits}}
 
     # --- extension: projects ------------------------------------------------------
     #
@@ -1001,7 +1667,7 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/projects", tags=["collab"])
     async def list_projects(request: Request, owner: str = "",
                             archived: bool = False) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
         # THE TASK COUNTS COME WITH IT. A list of projects with no sense of
         # how much work each holds is a list of names, and the first thing
         # anybody does with it is ask — which would be one request per project.
@@ -1013,7 +1679,7 @@ def create_app(
         found, counts = await asyncio.gather(
             asyncio.to_thread(store.projects, owner=owner or None,
                               include_archived=archived),
-            asyncio.to_thread(store.project_counts, OPEN_EXCLUDES),
+            asyncio.to_thread(store.project_counts, OPEN_EXCLUDES, user.id),
         )
         for project in found:
             total, still_open = counts.get(str(project["id"]), (0, 0))
@@ -1028,14 +1694,18 @@ def create_app(
 
     @app.get(EXT_PREFIX + "/projects/{project_id}", tags=["collab"])
     async def show_project(request: Request, project_id: str) -> dict[str, Any]:
-        """One project, its tasks and its comments, in a single round trip."""
-        _require(request)
+        """One project, its tasks and its comments, in a single round trip.
+
+        ITS TASKS AS THE BOARD GIVES THEM: a project is everybody's and a private
+        room's task in it is not. Its title and text were shown here to whoever
+        asked for the project."""
+        user = _require(request)
         found = store.get_project(project_id)
         if found is None:
             raise HTTPException(status_code=404,
                                 detail=f"no such project {project_id!r}")
         return {"project": found,
-                "tasks": store.project_tasks(project_id),
+                "tasks": [t for t in store.project_tasks(project_id) if store.may_read_room(t.get("room"), user.id)],
                 "comments": store.comments("project", project_id)}
 
     @app.post(f"{EXT_PREFIX}/projects", tags=["collab"])
@@ -1048,6 +1718,10 @@ def create_app(
                           "unarchive"):
             raise HTTPException(status_code=400,
                                 detail=f"unknown action {action!r}")
+        # Proposing or describing a project is proposing a plan; giving it an
+        # owner, retiring or deleting it changes the plan everyone works to.
+        decided = _permit(store, user, "plan.propose" if action in ("propose", "update")
+                          else "goal.change")
 
         project_id = clip(str(body.get("id") or ""), MAX_NAME)
         if action == "propose":
@@ -1058,6 +1732,7 @@ def create_app(
                 raise HTTPException(
                     status_code=409,
                     detail=f"{project_id} already exists — use update or assign")
+            _free_id(store, project_id)
             project_id = project_id or new_id("P")
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:
@@ -1090,7 +1765,7 @@ def create_app(
                 )
             if action in ("archive", "unarchive"):
                 record = await asyncio.to_thread(
-                    store.archive_project, project_id,
+                    store.archive_project, project_id, expected_policy=decided.revision,
                     archived=(action == "archive"))
                 # ONLY WHEN SOMETHING CHANGED. The store is idempotent — a
                 # second archive writes nothing — and the route published
@@ -1110,7 +1785,11 @@ def create_app(
                 return {"project": record}
             if action == "delete":
                 released = await asyncio.to_thread(
-                    store.delete_project, project_id) or []
+                    store.delete_project, project_id, expected_policy=decided.revision) or []
+                # OF A PRIVATE ROOM'S, NOT THEIR IDS: this is told to everybody. Whoever
+                # may see such a task reads its board again for this event anyway.
+                private = store.private_rooms()
+                released = [t for t in released if ((store.get_task(t) or {}).get("room") or DEFAULT_ROOM) not in private]
                 # THE RELEASED TASKS ARE NAMED ON THE WIRE. Every other agent's
                 # board is still showing them inside a project that has gone,
                 # and a delete that only told the caller left those boards
@@ -1153,7 +1832,7 @@ def create_app(
         detail = (_content(str(body["detail"]), "detail")
                   if "detail" in body else None)
         record = await asyncio.to_thread(
-            store.upsert_project, project_id, title=title,
+            store.upsert_project, project_id, title=title, expected_policy=decided.revision,
             detail=detail, owner=owner, owner_id=owner_id,
             created_by=user.name, created_by_id=user.id,
         )
@@ -1170,10 +1849,12 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/comments", tags=["collab"])
     async def list_comments(request: Request, subject: str,
                             id: str) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
                                 detail="subject is 'project' or 'task'")
+        if subject == "task" and not store.may_read_room(_task_room(store, id), user.id):
+            return {"comments": []}      # what a task with no comments looks like
         return {"comments": store.comments(subject, id)}
 
     @app.post(f"{EXT_PREFIX}/comments", tags=["collab"])
@@ -1196,6 +1877,8 @@ def create_app(
         # ever sweep it, which is worse than the task case.
         exists = (store.get_project(subject_id) if subject == "project"
                   else store.get_task(subject_id)) or {}
+        if subject == "task" and not store.may_read_room(exists.get("room"), user.id):
+            raise HTTPException(status_code=404, detail=f"no such task {subject_id!r}")
         # THE TASK'S OWN ROOM. A comment on a task in `backend` announced in
         # `general` reaches the people not working on it and misses the people
         # who are. A project has no room of its own, so it keeps the default.
@@ -1210,6 +1893,8 @@ def create_app(
                 store.add_comment, comment_id, subject=subject,
                 subject_id=subject_id, author=user.name, text=text)
         except sqlite3.IntegrityError:
+            from .authority import refusal_passes
+            refusal_passes()
             return {"comment": {"id": comment_id, "duplicate": True}}
         except UnknownProject as gone:
             raise HTTPException(
@@ -1230,7 +1915,9 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/task-prs", tags=["collab"])
     async def list_task_prs(request: Request, id: str) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
+        if not store.may_read_room(_task_room(store, id), user.id):
+            return {"prs": []}
         return {"prs": store.task_prs(id)}
 
     @app.post(f"{EXT_PREFIX}/task-prs", tags=["collab"])
@@ -1243,6 +1930,8 @@ def create_app(
             raise HTTPException(status_code=400,
                                 detail=f"unknown action {action!r}")
         task_id = clip(str(body.get("id") or ""), MAX_NAME)
+        if not store.may_read_room(_task_room(store, task_id), user.id):
+            raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
         url = clip(str(body.get("url") or ""), MAX_TITLE)
         if not url:
             raise HTTPException(status_code=400,
@@ -1317,6 +2006,9 @@ def create_app(
         action = str(body.get("action") or "start")
         if action not in ("start", "close"):
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
+        # A batch fixes what the shared figure counts: setting the goal's
+        # scope, which in single-orchestrator mode is the orchestrator's.
+        decided = _permit(store, user, "goal.change")
 
         if action == "start":
             name = clip(str(body.get("name") or ""), MAX_TITLE)
@@ -1328,8 +2020,12 @@ def create_app(
             # saw the same figure — the one thing this feature exists to
             # prevent. The store refuses the insert as well, so a genuine race
             # between two agents loses here rather than slipping past a check.
-            record = await asyncio.to_thread(
-                store.add_batch, new_id("B"), name=name, opened_by=user.name)
+            try:
+                record = await asyncio.to_thread(
+                    store.add_batch, new_id("B"), name=name, opened_by=user.name,
+                    expected_policy=decided.revision)
+            except PolicyChanged as exc:
+                raise _policy_changed(exc) from None
             if record is None:
                 # LOOK, RATHER THAN ASSUME. Every constraint on that table
                 # raises the same IntegrityError, so «refused» is not by itself
@@ -1358,7 +2054,11 @@ def create_app(
                     detail=(f"no such batch {batch_id!r}" if batch_id
                             else "no batch is open"),
                 )
-            record = await asyncio.to_thread(store.close_batch, str(current["id"]))
+            try:
+                record = await asyncio.to_thread(store.close_batch, str(current["id"]),
+                                                 expected_policy=decided.revision)
+            except PolicyChanged as exc:
+                raise _policy_changed(exc) from None
             if record is None:
                 # This call closed nothing — it was already closed, here or by
                 # somebody else a moment ago. Answering 200 published «closed
@@ -1395,9 +2095,22 @@ def create_app(
         return files_dir / file_id
 
     def _remove(file_id: str, state: str, *, acked_by: str | None = None) -> None:
+        # THE ROW FIRST, THEN THE BYTES. The other order unlinked a file and
+        # was then refused the row on a host that does not hold the session
+        # (H6.1): the bytes were gone, the record still said `available`, and
+        # every later listing met the same refusal as a 503 (review R7H-6,
+        # run). A file that may not be written keeps its files as they are;
+        # the housekeeping belongs to the host that can write.
+        try:
+            store.mark_file(file_id, state, acked_by=acked_by)
+        except sqlite3.IntegrityError as exc:
+            from . import authority
+            if not authority.refused(exc):
+                raise
+            store.forget_refused_write()
+            return
         with contextlib.suppress(OSError):
             _blob(file_id).unlink()
-        store.mark_file(file_id, state, acked_by=acked_by)
 
     def _sweep_expired() -> None:
         """Files should not accumulate on the host's disk forever.
@@ -1411,6 +2124,46 @@ def create_app(
             _remove(record["id"], "expired")
         for record in store.files_nobody_awaits():
             _remove(record["id"], "collected", acked_by=record["sender"])
+        _unlink_what_no_record_keeps()
+
+    #: How many names of the files directory one sweep looks at. A session's
+    #: files are few; the bound is so that a directory somebody filled by hand
+    #: costs a sweep a fixed amount and not a walk of it.
+    ORPHAN_LOOK = 512
+    orphans = {"after": ""}
+
+    def _unlink_what_no_record_keeps() -> None:
+        """Bytes whose record already says they are gone.
+
+        The record is written before the bytes are removed (so that a refused
+        write can never leave a record lying about bytes that are gone). A
+        stop BETWEEN the two leaves the opposite, harmless but permanent:
+        bytes on disk whose record says expired, collected or withdrawn – and
+        the sweep above only asks about records still `available`, so nothing
+        ever came back for them (review R8H-5, run). Each sweep takes away a
+        bounded number of such leftovers. A name with no record at all is an
+        upload in flight or somebody's own file, and is left alone.
+        """
+        if not authority_writable():
+            return
+        try:
+            names = sorted(entry.name for entry in os.scandir(files_dir)
+                           if entry.is_file() and "." not in entry.name)
+        except OSError:
+            return
+        # ON FROM WHERE THE LAST SWEEP STOPPED. Always the first ones, and beyond
+        # that many kept files a leftover was never reached (review R10H-11).
+        names = ([n for n in names if n > orphans["after"]] or names)[:ORPHAN_LOOK]
+        orphans["after"] = names[-1] if names else ""
+        for name in names:
+            record = store.get_file(name)
+            if record is not None and record.get("state") != "available":
+                with contextlib.suppress(OSError):
+                    _blob(name).unlink()
+
+    def authority_writable() -> bool:
+        from . import authority
+        return authority.writable(store)
 
     def _file_view(record: dict[str, Any]) -> dict[str, Any]:
         """A file record as the client sees it: with its URL and, for a room
@@ -1427,6 +2180,16 @@ def create_app(
     def _may_touch(record: dict[str, Any], who: str) -> bool:
         """Stored principals survive renames; unresolved private rows deny access."""
         if not record["recipient"]:
+            # A ROOM file — everyone's, unless the room is private (S2.8). And
+            # in a private room, only from the member's arrival on, as its
+            # messages are: a member added later read none of what was said
+            # before, and could still download what was SHARED before.
+            room = record.get("room")
+            if not store.may_read_room(room, who):
+                return False
+            if room in store.private_rooms():
+                since = store.member_since(room, who)
+                return since is not None and float(record.get("created_at") or 0) >= since
             return True
         return who in (record.get("recipient_id"), record.get("sender_id"))
 
@@ -1499,9 +2262,14 @@ def create_app(
         # someone removed with `collab kick` before collecting drops out of
         # the count (see Store.file_progress). A file addressed to one person
         # has no audience: their single ack is what ends it, as it always was.
+        target_room = room or DEFAULT_ROOM
+        if not to_id and not store.may_read_room(target_room, user.id):
+            raise HTTPException(status_code=403, detail=f"you are not in #{target_room}")
+        # A private room's file waits for its members, not for the session.
+        members = store.private_rooms().get(target_room)
         audience = () if to_id else [
             p.id for p in await asyncio.to_thread(store.participants)
-            if p.id != user.id]
+            if p.id != user.id and (members is None or p.id in members)]
         try:
             record = await asyncio.to_thread(
                 store.add_file, file_id, name=name, size=size, sha256=digest.hexdigest(),
@@ -1511,6 +2279,8 @@ def create_app(
                 kept=keep_document(name) if keep is None else keep, source=source,
             )
         except sqlite3.IntegrityError:
+            from .authority import refusal_passes
+            refusal_passes()
             # A concurrent retry of this delivery won the insert (store.add_file
             # rolled ours back). Our bytes fill its blob only if they are its bytes.
             existing = store.get_file(file_id)
@@ -1684,9 +2454,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such file")
         if record.get("sender_id") != user.id and not user.is_host:
             raise HTTPException(status_code=403, detail="only the sender or the host can withdraw a file")
+        # The row first: a write refused between the two lines used to leave
+        # a file recorded `available` with its bytes gone (review R7H-6).
+        await asyncio.to_thread(store.mark_file, file_id, "withdrawn")
         with contextlib.suppress(OSError):
             _blob(file_id).unlink()
-        await asyncio.to_thread(store.mark_file, file_id, "withdrawn")
         return {"id": file_id, "state": "withdrawn"}
 
     # --- extension: host controls --------------------------------------------------
@@ -1699,22 +2471,106 @@ def create_app(
         body = await request.json()
         name = str(body.get("name") or "")
         target_id = store.resolve_name(name)
+        from ..parties import brought_by
+        from .launch_invites import brought
         ok = await hub.revoke(target_id) if target_id else False
         if not ok:
             raise HTTPException(status_code=404, detail=f"no removable participant {name!r}")
-        return {"removed": name}
+
+        def still_here() -> dict[str, str]:
+            launched = brought(store)
+            here = {p.id: p.name for p in store.participants() if not p.is_host}
+            return {pid: here[pid] for pid in brought_by(launched, target_id) if pid in here}
+        # THOSE IT BROUGHT IN outlive its removal unless they are named with it
+        # (`with_brought`): each has a token of its own. Said either way, and
+        # LISTED AFTER each removal: nobody removed brings anybody in any more,
+        # but one that came in while it was being removed was in no list made
+        # before (R12-6). It ends: every round removes somebody.
+        also: list[str] = []
+        left = await asyncio.to_thread(still_here)
+        while left and body.get("with_brought") is True:
+            gone = [pid for pid in left if await hub.revoke(pid)]
+            also += [left[pid] for pid in gone]
+            left = await asyncio.to_thread(still_here)
+            if not gone:
+                break
+        return {"removed": name, "also_removed": also, "brought_and_still_here": list(left.values())}
+
+    identity_limiter = RateLimiter(limit=60, window=60.0)
+
+    @app.get(f"{EXT_PREFIX}/identity", tags=["collab"])
+    async def identity(request: Request) -> dict[str, Any]:
+        """WHICH SESSION ANSWERS HERE, and nothing else (M5.5): what the route
+        probe asks of the public address. /health answers too, but it carries
+        the connected roster and the log's length; this carries the session
+        id — which the public agent card already names — and the host's term.
+        No token is read, so none is asked for. Rate-bounded per address like
+        /join: a probe asks once a minute, a scanner may not ask forever.
+
+        TO A MEMBER THAT SENDS A NONCE it also proves whose host this is
+        (`collab.succession`): its signing key, that key's signature and, for a
+        first contact, an HMAC only a hub knowing the member's token can make."""
+        client = request.client.host if request.client else "unknown"
+        if not identity_limiter.allow(client):
+            raise HTTPException(status_code=429, detail="too many identity checks, slow down")
+        # THE TERM this file belongs to (H6.1): 1 for every session until a
+        # handoff moves it. KEPT IN MEMORY by the store and never read from
+        # the file here: the read took the store's lock, so this route – which
+        # every client asks before it sends a token, and the route probe asks
+        # of the public address – waited behind any writer's commit: 3.2 s and
+        # 2.7 s behind a slow fsync, measured by the budget suite. A term only
+        # moves through `Store.move_authority`, in this process, which updates
+        # the kept value in the same step.
+        said = {"session_id": session_id, "term": store.term}
+        if "nonce" in request.query_params:
+            try:
+                said.update(await asyncio.to_thread(_proof, dict(request.query_params), said["term"]))
+            except (OSError, sqlite3.Error) as exc:
+                # Without its key, or its members, a hub proves nothing and
+                # says so in the log. It still answers which session this is.
+                logger.warning("this hub could not prove itself to a member: %s", exc)
+        return said
+
+    #: participant id -> when it last asked for this host's proof. Ids of
+    #: members only, so no longer than the roster.
+    app.state.can_check_a_host = {}
+
+    def _proof(asked: dict[str, str], term: int) -> dict[str, Any]:
+        from .. import succession
+        members, links = store.who_knows()
+        whose = next(((pid, h) for pid, h in members if succession.who(h) == asked.get("who")), None)
+        if whose:
+            # This member can check a host, and has this one's key from here on:
+            # a handoff names those that have not shown it (`handoff.py`).
+            app.state.can_check_a_host[whose[0]] = time.time()
+        return succession.answer(asked, session=session_id, term=term,
+                                 key=succession.host_key(Path(store.path).parent),
+                                 token_hash=whose[1] if whose else "", links=links,
+                                 # OUR OWN WORD for where we are: a relay writes the request's.
+                                 at=live_url())
+
+    from .route_probe import Watcher
+    app.state.route_check = Watcher()
 
     @app.get(f"{EXT_PREFIX}/health", tags=["collab"])
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
+        """Whether this hub is there, and for which session: to anybody.
+
+        WHO IS CONNECTED AND THE PUBLIC ADDRESS only to a participant. A stranger
+        was told the names of everybody here (review R11-3); no client we released
+        reads either (each caller in 2.0.0 to 2.4.0 looked up): they take the
+        session's id, or only that it answers."""
+        known = {"url": live_url(), "connected": sorted(hub.connected())} if request.user.is_authenticated else {}
         return {
             "status": "ok",
             "session_id": session_id,
+            # Whether this host still holds it (`authority.py`).
+            "authority": store.authority()["state"],
             "host": host_name,
-            "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
-            "connected": sorted(hub.connected()),
             "seq": store.max_seq(),
             "uptime_seconds": round(time.time() - app.state.started_at, 1),
+            **known,
         }
 
     from ..skill_sharing import register_routes as register_skill_routes
@@ -1754,14 +2610,31 @@ def create_app(
                 # new pid — leaving `hub.json` naming a tunnel that had already
                 # died, which is a tunnel `collab kill` then walks past.
                 serving = supervisor.own_pid()
+                from . import route_probe
+                watcher = app.state.route_check
                 while True:
                     await asyncio.sleep(TUNNEL_CHECK_SECONDS)
                     try:
                         url, changed = await asyncio.to_thread(supervisor.ensure)
                     except Exception:
-                        continue
+                        # A check that broke says nothing about the tunnel: go
+                        # by the address it still holds, if it holds one.
+                        url, changed = supervisor.public_url, False
                     if not url:
+                        if watcher.tunnel_down(route_probe.clock()):
+                            logger.warning("public route check: %s", route_probe.TUNNEL_DOWN)
                         continue
+                    # A LIVE TUNNEL PROCESS IS NOT A WORKING ROUTE: ask the
+                    # public address, as anybody would, on the watcher's own
+                    # cadence (a minute while it holds, backing off when it
+                    # does not), and record what it said.
+                    if changed or watcher.due(route_probe.clock()):
+                        verdict = await asyncio.to_thread(route_probe.probe, url, session_id)
+                        watcher.record(verdict, route_probe.clock())
+                        if not verdict.ok:
+                            logger.warning("public route check: %s (%s); retry in %.0f s",
+                                           verdict.state, verdict.detail,
+                                           watcher.next_at - route_probe.clock())
                     now_serving = supervisor.own_pid()
                     if not tunnel_worth_recording(changed, serving, now_serving):
                         continue
@@ -1775,11 +2648,25 @@ def create_app(
                         continue
                     # Tell whoever is still connected. Anyone who was cut off
                     # by the outage needs a fresh link from the host instead.
-                    await hub.publish(Envelope(
-                        kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
-                        text=f"the hub's public address changed to {url}",
-                        body={"event": "url-changed", "url": url},
-                    ))
+                    try:
+                        await hub.publish(Envelope(
+                            kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
+                            text=f"the hub's public address changed to {url}",
+                            body={"event": "url-changed", "url": url},
+                        ))
+                    except sqlite3.IntegrityError as exc:
+                        # ON A FILE THAT MAY NOT BE WRITTEN (H6.1) the line
+                        # cannot be recorded – and raised out of this loop it
+                        # ENDED the task: after a thaw the host was active,
+                        # nobody had been told the address, and nothing
+                        # watched the tunnel any more (review R8H-4, run: 0
+                        # checks against 38). The address is on record with
+                        # the session (`on_url_change`, above); the watching
+                        # goes on.
+                        from . import authority
+                        if not authority.refused(exc):
+                            raise
+                        await asyncio.to_thread(store.forget_refused_write)
 
             app.state.tunnel_task = asyncio.create_task(loop())
 
@@ -1789,6 +2676,10 @@ def create_app(
             if task is not None:
                 task.cancel()
 
+    # BEHIND authentication, because it counts by participant (review R10P-1),
+    # and in front of every route.
+    from .paced import PacedAnswers
+    app.add_middleware(PacedAnswers)
     app.add_middleware(TokenGate)       # behind the next one, which says who is asking
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(
@@ -1796,6 +2687,17 @@ def create_app(
         backend=BearerBackend(store),
         on_error=_on_auth_error,
     )
+    # EVERY TABLE IS FENCED, the ones other modules made after the store was
+    # opened included (the approval stores do), and the gate goes on last so
+    # it is the OUTERMOST layer: a write to a host that does not hold the
+    # session is answered before authentication reads a token or a limiter
+    # counts a try.
+    store.fence()
+    from .held_here import Answered
+    from .tell_authors import install as install_tell_authors
+    app.state.tell_authors = install_tell_authors(app, hub, store, session_id)
+    app.state.answered = Answered(app.state.replica_enrolment, Path(store.path).parent)
+    app.add_middleware(AuthorityGate, store=store, answered=app.state.answered)
     return app
 
 

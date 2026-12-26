@@ -8,6 +8,8 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from collab import config, owner
 from collab.client.exclusive import Stamp
 
@@ -123,6 +125,21 @@ def test_a_hook_missing_thread_environment_requires_a_unique_stamped_owner(tmp_p
     assert config.process_owned_home(tmp_path) is None
     monkeypatch.setattr(owner, "current", lambda: Stamp(pid=1234))
     assert config.process_owned_home(tmp_path) is None
+
+
+@pytest.mark.parametrize("boot, found", [("btime:1788794193", True), ("btime:1788790592", False)])
+def test_a_hook_finds_its_session_after_the_clock_was_corrected(tmp_path, monkeypatch, boot, found):
+    """On a machine without a boot uuid the boot is a second by the clock; compared by `==`, one second's correction
+    made the hook's own agent somebody else, and its figures went nowhere."""
+    from collab import lockfile
+    monkeypatch.setenv("COLLAB_AGENT_ID", "thread-one")
+    home = config.base_home(tmp_path)
+    lockfile.acquire(lockfile.Lock(name="same", session_id="room", hub_pid=os.getpid(),
+                                   owner=Stamp(1234, "stamp", "btime:1788794192").encode()), home)
+    for key in ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(owner, "current", lambda: Stamp(1234, "stamp", boot))
+    assert config.process_owned_home(tmp_path) == (home if found else None)
 
 
 def test_background_profile_save_does_not_rebind_a_legacy_workspace(tmp_path, monkeypatch):

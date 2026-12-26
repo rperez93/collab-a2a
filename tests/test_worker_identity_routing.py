@@ -10,10 +10,13 @@ from collab.client.inbox import Inbox
 from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def _store(path, *, source=True, broadcast=False, sender_id="p_original"):
     store = worker.Store(path)
-    store.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    store.configure({"agent": "claude", "scope": "Synthetic only"})
     sources = {1: {"sender_id": sender_id, "sender": "bob", "room": "general",
                    "broadcast": broadcast}} if source else {}
     assert store.commit_turn(expected_cursor=0, cursor=1, summary="", replies=[],
@@ -113,7 +116,7 @@ async def test_the_service_records_the_exact_inbox_identity_before_a_later_decis
         service = Conversation(SimpleNamespace(profile=profile, inbox=inbox, _http=None,
                                                snapshot={"participants": [{"id": "p_replacement", "name": "bob"}]}))
         state = worker.Store(tmp_path)
-        state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+        state.configure({"agent": "claude", "scope": "Synthetic only"})
         inbox.record(Envelope(seq=1, kind="chat", sender="bob", sender_id="p_original",
                               to="alice", to_id="p_me", text="Synthetic source question"))
 
@@ -257,7 +260,7 @@ async def test_a_model_reply_keeps_the_prompt_time_identity_when_a_rename_lands_
     original = hub.add_participant("bob", "synthetic-original")
     replacement = hub.add_participant("carol", "synthetic-replacement")
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     inbox = Inbox(tmp_path)
     try:
         inbox.record(Envelope(seq=1, kind="chat", sender="bob", sender_id=original.id,
@@ -291,7 +294,7 @@ async def test_a_model_reply_with_missing_or_conflicting_prompt_identity_is_not_
         tmp_path, monkeypatch, source_id):
     """Names alone and a contradictory historical author cannot authorize delivery."""
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     inbox = Inbox(tmp_path)
     try:
         inbox.record(Envelope(seq=1, kind="chat", sender="bob", sender_id=source_id, text="Synthetic question"))
@@ -449,7 +452,7 @@ async def test_an_internal_unanchored_answer_is_context_and_does_not_stall_norma
         tmp_path, monkeypatch, reply):
     """A budget/quarantine instruction is local coordination, never guessed peer authority."""
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     assert state.commit_turn(expected_cursor=0, cursor=0, summary="", replies=[],
                              escalations=[{"seq": 0, "reason": "scope", "question": "Synthetic internal question"}])
     state.answer(state.pending()[0]["id"], "Synthetic internal instruction", verbatim=False)
@@ -478,7 +481,7 @@ async def test_an_internal_unanchored_answer_is_context_and_does_not_stall_norma
 async def test_answering_an_internal_decision_does_not_stall_later_conversation_turns(tmp_path, monkeypatch):
     """A sequence-zero instruction must be consumed once while later chats progress."""
     state=worker.Store(tmp_path)
-    state.configure({"agent":"command","command":["never-executed"],"scope":"Synthetic only"})
+    state.configure({"agent":"claude","scope":"Synthetic only"})
     state.commit_turn(expected_cursor=0,cursor=0,summary="",replies=[],
                       escalations=[{"seq":0,"reason":"scope","question":"Synthetic internal guidance"}])
     state.answer(state.pending()[0]["id"],"Continue ordinary peer coordination",verbatim=False)

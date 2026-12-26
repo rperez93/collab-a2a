@@ -30,11 +30,18 @@ somebody's session, so an unknown program is refused by name.
 
 from __future__ import annotations
 
+import contextlib
+import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import wake
+
+#: What the room was told that this agent would do itself, until it has (`agreed`), and how long that is remembered.
+AGREED = "fresh-agreed.json"
+AGREED_FOR = 24 * 3600.0
 
 #: The two things this does, in the words each agent's own prompt understands.
 #: Read off each vendor's documented list of slash commands rather than
@@ -156,6 +163,29 @@ def what_to_type(program: str, action: str) -> tuple[str, str]:
     return line, ""
 
 
+def note_agreed(root: Path, proposal: str, how: str) -> None:
+    """The room agreed, and this agent was told: kept so that `collab new` can tell the room that it was done. The last
+    word there was «This agent is told» (review R21f-3)."""
+    with contextlib.suppress(OSError):
+        path = root / AGREED
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
+
+
+def agreed(root: Path) -> dict[str, Any] | None:
+    try:
+        row = json.loads((root / AGREED).read_text(encoding="utf-8"))
+        fresh = 0 <= time.time() - float(row["at"]) < AGREED_FOR and isinstance(row["how"], str)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return row if fresh else None
+
+
+def forget_agreed(root: Path) -> None:
+    with contextlib.suppress(OSError):
+        (root / AGREED).unlink(missing_ok=True)
+
+
 def is_claude_code(root: Path) -> bool:
     """Is it Claude Code in the pane that this agent's wake is armed on?"""
     pane, _ = armed_pane(wake.read_config(root).command)
@@ -186,8 +216,9 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
     # terminal somebody is working in, which is the entire reason
     # `pane_holds_an_agent` exists — and a check written again here would be
     # the one that fell behind the day a new way of losing a pane was found.
+    from .client.thread_binding import stamp_of
     holds, what = wake.pane_holds_an_agent(
-        pane.target, runner, expect_pid=pane.pid, expect_command=pane.command)
+        pane.target, runner, expect_pid=pane.pid, expect_command=pane.command, expect_stamp=stamp_of(root, pane.target, pane.pid))
     if not holds:
         return 1, what
     code, said = wake.send_keys(pane.target, line, program=program, runner=runner, first=action == "clear")

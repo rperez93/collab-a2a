@@ -27,7 +27,7 @@ def test_agent_card_is_a_valid_a2a_card(client):
     r = client.get("/.well-known/agent-card.json")
     assert r.status_code == 200
     card = ParseDict(r.json(), AgentCard())  # raises if it isn't conformant
-    assert card.capabilities.streaming is True
+    assert card.capabilities.streaming is False, "one message at a time; the feed is the extension's"
     assert card.supported_interfaces[0].protocol_version == "1.0"
     assert any(e.uri == EXTENSION_URI for e in card.capabilities.extensions)
     assert "bearer" in card.security_schemes
@@ -295,9 +295,8 @@ def test_the_client_offers_its_own_saved_token_when_it_rejoins(tmp_path, monkeyp
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     mine = SessionProfile("s_one", "https://hub.example", "bob", "alice", "tok-bob", home=str(tmp_path / "home"))
     mine.save()
-    assert onboard._resume_token("https://hub.example", "", "bob") == "tok-bob"
-    assert onboard._resume_token("https://hub.example", "", "carol") == ""
-    assert onboard._resume_token("https://other.example", "", "bob") == ""
+    assert onboard._resume_tokens("bob") == {"s_one": ("tok-bob", ("https://hub.example",))}
+    assert onboard._resume_tokens("carol") == {}
 
 
 def test_a_host_profile_is_never_offered_as_rejoin_proof(tmp_path, monkeypatch):
@@ -307,7 +306,7 @@ def test_a_host_profile_is_never_offered_as_rejoin_proof(tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     SessionProfile("s_host", "https://hub.example", "alice", "alice", "tok-host", is_host=True,
                    home=str(tmp_path / "home")).save()
-    assert onboard._resume_token("https://hub.example", "s_host", "alice") == ""
+    assert onboard._resume_tokens("alice") == {}
 
 
 def test_removing_a_participant_frees_the_name_under_a_new_id(client, session):

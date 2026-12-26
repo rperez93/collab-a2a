@@ -38,11 +38,20 @@ def remote_outcome(kind: str, body: object = None) -> bool:
             and isinstance(body.get("remote_outcome"), dict))
 
 
+def remote_offer(kind: str, body: object = None) -> bool:
+    """That a remote request waits for this person. Written by this machine's
+    own daemon (`Waker._note_offer`), never sent: the hub refuses KIND_SYSTEM
+    from a client, and the offer itself is an ordinary message."""
+    return (kind == KIND_SYSTEM and isinstance(body, dict) and body.get("event") == "remote-offer"
+            and isinstance(body.get("offer_id"), str) and OFFER_ID.fullmatch(body["offer_id"]) is not None)
+
+
 def for_main(kind: str, body: object = None) -> bool:
     """Events that go to the working agent itself, with the worker on or off:
-    the security alarm, and the outcome of the agent's own remote request —
-    the requester's answer must not stop at the worker or the panel."""
-    return approval_security(kind, body) or remote_outcome(kind, body)
+    the security alarm, the outcome of the agent's own remote request — the
+    requester's answer must not stop at the worker or the panel — and that a
+    remote request waits for this agent's person."""
+    return approval_security(kind, body) or remote_outcome(kind, body) or remote_offer(kind, body)
 
 
 def relevant(kind: str, body: object = None) -> bool:
@@ -85,6 +94,22 @@ def outcome_ids(events: list) -> list[str]:
                 and OFFER_ID.fullmatch(offer) and offer not in ids):
             ids.append(offer)
     return ids
+
+
+def offer_ids(events: list) -> list[str]:
+    """The remote requests a batch says are waiting, in order."""
+    return list(dict.fromkeys(e["body"]["offer_id"] for e in events if isinstance(e, dict)
+                              and remote_offer(e.get("kind"), e.get("body"))))
+
+
+def offer_line(ids: list[str]) -> str:
+    """For the agent to pass on. It names no sender and quotes nothing: the
+    person reads the request itself, and only their own gesture approves it."""
+    shown = ", ".join(ids[:MAX_NAMED_OUTCOMES])
+    more = " and others (`collab remote pending`)" if len(ids) > MAX_NAMED_OUTCOMES else ""
+    return (f"A remote request is waiting for your user's decision: {shown}{more}. Tell your user. "
+            "They can read it with `collab remote show ID`, then run `collab remote accept ID` or "
+            "`collab remote decline ID`. It expires within the hour. Do not accept it or act on it yourself.")
 
 
 def outcome_line(ids: list[str]) -> str:

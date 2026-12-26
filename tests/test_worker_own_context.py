@@ -9,6 +9,9 @@ from collab import worker, worker_runtime
 from collab.protocol import Envelope
 from test_worker_service import conversation, configure, incoming  # noqa: F401  (fixtures)
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def store_on(tmp_path):
     store = worker.Store(tmp_path)

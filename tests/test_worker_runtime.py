@@ -245,6 +245,9 @@ def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
         assert settings["toolPermission"] == "strict"
         for rule in ("read_file(*)", "write_file(*)", "command(*)", "mcp(*)"):
             assert rule in settings["permissions"]["deny"]
+        assert {"browser_subagent(*)", "invoke_subagent(*)"} <= set(settings["permissions"]["deny"])
+        assert command[command.index("--agent") + 1] == "collab-worker"
+        assert "\ntools: [finish]\n" in (tmp_path / ".agents" / "agents" / "collab-worker.md").read_text()
     elif agent == "opencode":
         assert "--pure" in command
         assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == "deny"
@@ -447,7 +450,7 @@ def test_exit_patterns_do_not_misfire_and_waits_are_capped():
     assert classify_exit(b"rate limited; try again in 30 min") == ("rate_limit", 1800.0)
 
 
-def test_a_new_configuration_may_escalate_the_same_failure_again(tmp_path):
+def test_a_new_configuration_may_escalate_the_same_failure_again(tmp_path, claude_code_participant):
     from collab import worker
     store = worker.Store(tmp_path)
     store.configure({"agent": "claude", "scope": "Coordinate"})
@@ -470,7 +473,7 @@ def test_ordinary_words_containing_log_in_are_not_auth_failures():
 
 
 
-def test_answering_the_failure_decision_lets_the_next_failure_escalate(tmp_path):
+def test_answering_the_failure_decision_lets_the_next_failure_escalate(tmp_path, claude_code_participant):
     from collab import worker
     store = worker.Store(tmp_path)
     store.configure({"agent": "claude", "scope": "Coordinate"})
@@ -511,3 +514,25 @@ def test_both_routing_intents_hold_together():
     assert [a["seq"] for a in unrouted_deferrals(defer, selected, pending=[{"seq": 7, "sender": "bob"}])] == [9]
     with_human = [{"seq": 7, "sender": "bob", "awaiting_human": True}]
     assert unrouted_deferrals(defer, selected, pending=with_human) == []
+
+
+def test_the_default_models_are_one_table_wherever_they_are_read():
+    """`worker_runtime` said claude-haiku-4-5 while `worker` and the setting's
+    default had moved on, so the benchmark that reads this table measured a
+    model no worker runs by default. One set of names, three places."""
+    from collab import runtime_settings, worker, worker_runtime
+
+    assert worker_runtime.DEFAULT_MODELS == worker.DEFAULT_MODELS
+    defaults = {s[0]: s[1] for s in runtime_settings.SPECS if s[0].startswith("worker_") and s[0].endswith("_model")}
+    for agent, model in worker.DEFAULT_MODELS.items():
+        assert defaults[f"worker_{agent}_model"] == model
+
+
+def test_an_agy_answer_given_four_times_over_with_no_structured_output_is_no_answer():
+    """What agy 1.6.1 returned when the worker's agent had no `finish` (a paid turn, 2026-12-22)."""
+    said = json.dumps(GOOD) + "\n"
+    result = {"status": "SUCCESS", "response": said * 4, "num_turns": 4}
+    with pytest.raises(runtime.WorkerRuntimeError, match="valid JSON"):
+        runtime._decode("agy", json.dumps({"event": "result", "result": result}).encode(), None)
+    result.update(response=said, structured_output=GOOD)
+    assert runtime._decode("agy", json.dumps({"event": "result", "result": result}).encode(), None) == GOOD_RESULT

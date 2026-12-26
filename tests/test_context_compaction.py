@@ -38,7 +38,6 @@ import asyncio
 import contextlib
 import io
 import json
-import os
 import re
 
 import pytest
@@ -456,6 +455,8 @@ class _Daemon:
     _put_off = frozenset()
     _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
     _the_notice_stands = d.Daemon._the_notice_stands
+    _take_back_what_was_left = d.Daemon._take_back_what_was_left
+    _left_for_a_monitor = ""
     _say_that_a_fresh_session_is_due = d.Daemon._say_that_a_fresh_session_is_due
     _no_fresh_session_is_due = d.Daemon._no_fresh_session_is_due
     _fresh_notice, _told_at, _fresh_due = "", 0.0, 0
@@ -582,12 +583,13 @@ def test_new_at_types_nothing_into_claude_code_and_tells_the_agent_once_for_each
     assert daemon.applied == ["compact"], "a summary is typed as it was"
 
 
-@pytest.mark.parametrize("age, state, runs, shown", [
-    (0, "live", True, True), (20, "live", True, True), (0, "stopped", False, False), (3 * 86400, "live", False, False), (3, "live", False, False)])
-def test_the_status_says_that_a_fresh_session_waits_for_the_agent(tmp_path, monkeypatch, capsys, age, state, runs, shown):
+@pytest.mark.parametrize("age, state, shown", [(0, "live", True), (20, "live", True), (0, "stopped", False), (3 * 86400, "live", False)])
+def test_the_status_and_needs_you_say_that_a_fresh_session_waits_for_the_agent(tmp_path, monkeypatch, capsys, age, state, shown):
     """From what a listener itself writes. One that was killed never takes it back: the line stood there three days later."""
+    from types import SimpleNamespace
     from collab import cli
-    from collab.client import daemon_files
+    from collab.client import daemon_files, goal_delivery
+    from collab.client.panels import needs_you
     from test_global_figures import _bare_daemon
     daemon = _bare_daemon(tmp_path)
     daemon.snapshot, daemon._fresh_due, daemon.state = {"participants": []}, 92, state
@@ -595,10 +597,11 @@ def test_the_status_says_that_a_fresh_session_waits_for_the_agent(tmp_path, monk
     path = daemon_files.DaemonPaths(daemon.profile.dir).status
     said = json.loads(path.read_text())
     path.write_text(json.dumps({**said, "heartbeat": said["heartbeat"] - age}))
-    monkeypatch.setattr(cli, "is_running", lambda profile: os.getpid() if runs else None)
+    held = goal_delivery.figures(daemon.profile)
+    assert any("at 92%" in line for line in needs_you.held(SimpleNamespace(held_goals=held))) is shown
     monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: daemon.profile))
     cli.main(["status"])
-    assert ("at 92%, so a fresh session is due" in capsys.readouterr().out) is shown
+    assert ("context was at 92%, so a fresh session is due" in capsys.readouterr().out) is shown
 
 
 QUEUED = """\u276f SLOW 9 go
@@ -655,6 +658,28 @@ def test_claude_code_under_another_name_is_looked_at_before_it_is_typed_to(profi
     monkeypatch.setattr(wake, "runs_claude_code", lambda *a, **kw: False)
     compaction.apply(root, action)
     assert all(program != "claude" for _, program in typed[1:]), "and agy itself as it was"
+
+
+def test_wakes_one_after_the_other_bring_one_summary(acting):
+    """The one before a wake heeded no pause: two in 48 seconds, while the share stood still (review R21f-2)."""
+    daemon, share = acting
+    cfg.setting("compact_at").write(50)
+    share["pct"] = 90.0
+
+    def wake_at(now):
+        real, d.time.time = d.time.time, lambda: now
+        try:
+            asyncio.run(daemon._compact_before_the_turn())
+        finally:
+            d.time.time = real
+    for now in (10_000.0, 10_048.0, 12_000.0):
+        wake_at(now)
+    assert daemon.applied == ["compact"], "nor after ten minutes, while the figure has not moved"
+    share["pct"] = 10.0
+    _beat(daemon, 12_100.0)
+    share["pct"] = 90.0
+    wake_at(12_200.0)
+    assert daemon.applied == ["compact", "compact"]
 
 
 def test_word_of_the_percentage_waits_as_long_as_it_is_true_and_goes_with_the_switch(acting, monkeypatch):
@@ -906,21 +931,39 @@ def test_staying_at_work_is_not_a_second_boundary(acting):
     assert daemon.applied == ["compact"]
 
 
-def test_a_task_claimed_for_this_agent_is_a_boundary_too(acting):
-    """The board is watched as well as the activity file: somebody else
-    claiming a task FOR us is the case the file cannot see."""
+def _claimed(daemon, *, kind=KIND_TASK, by="p_me", state="TASK_STATE_WORKING", owner=None):
+    daemon.profile.participant_id = "p_me"
+    return Envelope(seq=1, ts=now_iso(), kind=kind, sender="alice", sender_id=by,
+                    body={"action": "claim", "id": "T_1", "title": "the parser",
+                          "state": state, "owner": owner or daemon.profile.name})
+
+
+def test_a_task_this_agent_claims_is_a_boundary_too(acting):
+    """The board is watched as well as the activity file."""
     daemon, share = acting
     cfg.setting("compact_when").write("task")
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"action": "claim", "id": "T_1", "title": "the parser",
-              "state": "TASK_STATE_WORKING", "owner": daemon.profile.name}))
+    daemon._note_task_boundary(_claimed(daemon))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == ["compact"]
+
+
+@pytest.mark.parametrize("sent", [{"by": "p_somebody"}, {"kind": "chat"}, {"kind": "chat", "by": "p_somebody"}])
+def test_nobody_else_says_when_this_agent_starts_something(acting, sent):
+    """Any message whose body said «working» and our name counted, a peer's chat among them: it chose the moment at
+    which `/compact` was typed into an agent that was at work."""
+    daemon, share = acting
+    cfg.setting("compact_when").write("task")
+    cfg.setting("compact_at").write(80)
+    share["pct"] = 99.0
+
+    daemon._note_task_boundary(_claimed(daemon, **sent))
+    _beat(daemon, 1000.0)
+
+    assert daemon.applied == [] and not daemon._boundary_at
 
 
 def test_somebody_elses_task_is_not_our_boundary(acting):
@@ -929,10 +972,7 @@ def test_somebody_elses_task_is_not_our_boundary(acting):
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"action": "claim", "id": "T_1", "title": "the parser",
-              "state": "TASK_STATE_WORKING", "owner": "carol"}))
+    daemon._note_task_boundary(_claimed(daemon, owner="carol"))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == []
@@ -945,9 +985,7 @@ def test_a_task_that_is_not_starting_is_not_a_boundary(state, acting):
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"id": "T_1", "state": state, "owner": daemon.profile.name}))
+    daemon._note_task_boundary(_claimed(daemon, state=state))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == []

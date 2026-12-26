@@ -12,6 +12,9 @@ from collab.client import worker_service as service_module
 from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 @pytest.fixture
 def conversation(tmp_path, monkeypatch):
@@ -22,7 +25,7 @@ def conversation(tmp_path, monkeypatch):
         inbox=inbox, snapshot={"participants": [{"name": "bob", "id": "p_b"}]}, _http=object())
     service = Conversation(daemon)
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     yield service, state
     inbox.close()
 
@@ -177,7 +180,7 @@ async def test_a_waiting_turn_rechecks_its_configuration_ownership(conversation,
     if change == "off":
         state.off()
     elif change == "reconfigure":
-        state.configure({"agent": "command", "command": ["never-executed"], "scope": "New scope"})
+        state.configure({"agent": "claude", "scope": "New scope"})
     else:
         monkeypatch.setenv("COLLAB_NO_WORKER", "1")
     service._coalescing_wake.set()

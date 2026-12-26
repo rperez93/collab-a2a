@@ -161,7 +161,9 @@ def opportunity(root, now):
         if reason is None:
             return None
         fingerprint = hashlib.sha256(json.dumps([batch_id, candidates, reason]).encode()).hexdigest()
-        return fingerprint, len(candidates)
+        # THE STRETCH this is said in: since when it is idle, or at the work it is at. It
+        # moves when the agent says it does something else, and not when it says the same again.
+        return fingerprint, len(candidates), activity.get('since')
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
@@ -172,16 +174,24 @@ def _claim(root, *, now=None, lease=120):
     found = opportunity(root, now)
     if found is None:
         return None
-    fingerprint, count = found
+    fingerprint, count, since = found
     with _db(root) as db:
         prior = _load(db)
         if prior.get('token') and prior.get('lease_until', 0) > now:
             return None
-        gap = get('task_pickup_repeat') if prior.get('fingerprint') == fingerprint else 30
+        same = prior.get('fingerprint') == fingerprint
+        repeat = get('task_pickup_repeat')
+        # ONCE IN A STRETCH OF IDLENESS, unless somebody has set how often. Every five minutes, as it
+        # was, one task that nobody took was a turn of the agent's six times in half an hour, and the
+        # second told it nothing that the first had not. A ledger from before this says no stretch:
+        # what it delivered last was in this one.
+        if same and repeat is None and prior.get('since', since) == since:
+            return None
+        gap = repeat if same and repeat is not None else 30
         if 'delivered_at' in prior and now - prior['delivered_at'] < gap:
             return None
         token = uuid.uuid4().hex
-        prior.update(token=token, lease_until=now + lease, claimed_fingerprint=fingerprint)
+        prior.update(token=token, lease_until=now + lease, claimed_fingerprint=fingerprint, claimed_since=since)
         _save(db, prior)
     return {'token': token, 'text': (
         f'Collab batch: {count} unclaimed task(s) may be available. '
@@ -197,7 +207,7 @@ def _commit(root, token, *, now=None):
         state = _load(db)
         if state.get('token') != token:
             return False
-        state.update(fingerprint=state.pop('claimed_fingerprint'),
+        state.update(fingerprint=state.pop('claimed_fingerprint'), since=state.pop('claimed_since', None),
                      delivered_at=time.time() if now is None else now, token='', lease_until=0)
         _save(db, state)
         return True

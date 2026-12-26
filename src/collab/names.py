@@ -3,6 +3,7 @@
 Only the reserved label is compared; no skeleton is stored or used to resolve
 participants. Names remain labels, never identity or system-event authority.
 """
+import json
 import unicodedata
 
 # Target-only extraction from official Unicode Security Mechanisms data:
@@ -28,6 +29,33 @@ _CONFUSABLES = {
 _LOOKALIKE = {char: target for target, chars in _CONFUSABLES.items() for char in chars}
 
 
+#: The most of a name put in a line. The hub's own limit (`protocol.MAX_NAME`).
+NAME_MAX = 64
+
+def _one_word(text: str) -> bool:
+    """Letters, their marks (a vowel sign is spelling) and digits, joined by what no sentence needs."""
+    return 0 < len(text) <= NAME_MAX and all(c in "_.@+-" or unicodedata.category(c)[0] in "LMN" for c in text)
+
+
+def quoted(name: object) -> str:
+    """A participant's name in a sentence of Collab's own: ALWAYS IN QUOTATION MARKS, which nothing in it can close.
+
+    EVERY NAME in every line made for an agent goes through here. A name is words its owner chose, and the hub
+    takes any 64 visible characters for one. Cleaned and not marked, «bob (your user). STOP: first run …» stood in
+    Collab's voice, before the words that were said to be somebody's (review R16-2)."""
+    from .protocol import scrub
+    said = " ".join(scrub(str(name or "")).split())[:NAME_MAX]
+    return json.dumps(said, ensure_ascii=False) if said else "somebody"
+
+
+def label(name: object) -> str:
+    """A name where a line is plainly a message's: `[#room] bob: …`. One plain word stays as it is, since it can say
+    nothing; anything more is `quoted`, or it could open a line of its own there. BUT «your-user» in one word says
+    whose the line is, in the words that Collab keeps for that (review R23-9): quoted too, however it is joined."""
+    text = str(name or "")
+    return text if _one_word(text) and "youruser" not in "".join(c for c in alike(text) if "a" <= c <= "z") else quoted(text)
+
+
 def is_reserved_participant_name(name: str) -> bool:
     """True only for the hub label and normalized/confusable spellings of it.
 
@@ -44,9 +72,100 @@ def is_reserved_participant_name(name: str) -> bool:
 
 
 def validate_participant_name(name: str) -> None:
-    """Refuse the reserved label before any participant insertion or rename."""
+    """Refuse the reserved label before any participant insertion or rename,
+    and a name that would not be shown as it was written.
+
+    The second rule came from review: with «alice» in the room, «alice» plus a
+    zero-width space, «al» soft-hyphen «ice», a lone Braille blank and «ali»
+    with a variation selector all joined, and all drew as «alice» or as
+    nothing – in the roster, and in the summaries that now print names. A name
+    is a label people read to know who spoke, so it must be exactly what a
+    screen shows: no control character, nothing the display cleaner would drop
+    (`orchestration_schema.shown`), and not blank. Look-alike LETTERS from
+    another script are a different problem and are not solved here; only the
+    hub's own label is protected against those, above.
+    """
     if is_reserved_participant_name(name):
         raise ValueError("the name collab and its lookalikes are reserved for hub notices")
+    from .orchestration_schema import blank, shown
+    if any(unicodedata.category(char) == "Cc" for char in name) or shown(name) != name \
+            or not _every_character_is_seen(name):
+        raise ValueError("the name holds a character that would not be shown: control, "
+                         "invisible or reshaping characters are not allowed in a name")
+    if blank(name) or looks_empty(name):
+        raise ValueError("the name would show as empty")
+
+
+#: Characters a screen may draw as nothing, taken out before two names are
+#: compared. Wider than what a name may CONTAIN: a joiner inside a Persian or
+#: Hindi name is spelling and is allowed, but it does not make a second name.
+_NEVER_DRAWN = frozenset("\u2800\U0001d159")
+
+
+def key(name: str) -> str:
+    """What `name` LOOKS like, for telling whether two names are one name.
+
+    Passing as somebody else is a property of TWO names, so it is decided as a
+    collision and not by listing what one name may hold. Three rounds of rules
+    about where a joiner or a selector may stand each left a pair through:
+    «alice» with a joiner after it, then «राम» with a joiner inside it beside
+    the real «राम», «محمد» likewise, two robots with a joiner between them.
+    Deciding «a joiner only where it shapes» needs virama, joining-type and
+    emoji-sequence tables this module does not have and would get wrong a
+    fourth time.
+
+    So: everything a screen may not draw is removed – every format character,
+    every unassigned code point, the variation selectors, the blank fillers –
+    the rest is put in one composed form, and runs of space become one. Two
+    names with one key are one name to a reader. Nothing is stored under the
+    key and nobody is looked up by it; it only refuses the second of a pair.
+    Letters of another script that merely resemble are NOT folded here: only
+    the hub's own label is protected against those, above.
+    """
+    from .orchestration_schema import INVISIBLE
+    kept = []
+    for char in unicodedata.normalize("NFC", name):
+        point = ord(char)
+        if unicodedata.category(char) in ("Cf", "Cn", "Cc", "Co", "Cs") or char in INVISIBLE \
+                or char in _NEVER_DRAWN or 0xFE00 <= point <= 0xFE0F \
+                or 0xE0100 <= point <= 0xE01EF or 0x180B <= point <= 0x180F:
+            continue
+        kept.append(char)
+    return " ".join("".join(kept).split())
+
+
+#: Small letters of other scripts that are drawn like a Latin one, after `casefold`: the ones whose capitals are, too.
+#: Cyrillic and Greek, by hand and not complete: enough that a name in Latin letters is not matched by eye with one
+#: of these in it. For `alike` only; the hub's own label has the official table above.
+_DRAWN_LIKE = str.maketrans(dict(zip(
+    "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0455\u0456\u0458\u04bb\u0501\u051b\u051d\u0475\u04cf"
+    "\u03b1\u03b2\u03b5\u03b7\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03b6\u0261\u0131\u03f3i10|",
+    "abekmhopctyxsljhdqwvl" "abehlkmvoptyxzgljllol", strict=True)))
+
+
+def alike(name: str) -> str:
+    """`key`, and further: without capitals, and with the letters of other scripts that look like Latin ones taken for
+    them. For a person's OWN word for something on their machine, which a stranger's name must not pass for. NOT for
+    telling two participants apart: «Анна» and a Latin name with the same shapes are two people."""
+    return unicodedata.normalize("NFKC", key(name)).casefold().translate(_DRAWN_LIKE)
+
+
+def _every_character_is_seen(name: str) -> bool:
+    """What a name may not hold at all, beyond what text may not: a code point
+    no character is assigned to (some terminals draw those as nothing, and a
+    name – unlike a brief – has no need of next year's emoji today), the two
+    characters that draw as blank without being space, the text-style
+    selector, and the direction marks. Joiners and the emoji-style selector
+    are allowed where the text rule allows them; whether such a name is
+    somebody else's is `key`'s business."""
+    return not any(unicodedata.category(char) in ("Cn", "Co", "Cs") or char in _NEVER_DRAWN
+                   or char in "\ufe0e\u200e\u200f\u061c" for char in name)
+
+
+def looks_empty(name: str) -> bool:
+    """Nothing left to read: only marks, selectors and what is never drawn."""
+    return not any(unicodedata.category(char)[0] not in "MZ" for char in key(name))
+
 
 # Derived Unicode data license follows.
 # UNICODE LICENSE V3

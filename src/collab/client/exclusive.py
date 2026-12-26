@@ -71,6 +71,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -733,6 +734,15 @@ class Stamp:
     def __bool__(self) -> bool:
         return self.pid > 0
 
+    def same_as(self, other: Stamp | None) -> bool:
+        """Do both name one process? Every part has to be there on both sides, the boot with the slack of `alive`.
+
+        By `==` the agent that holds a lock was not the one asking, once the clock had been corrected on a machine
+        without a boot uuid: its hook found no session and published nothing."""
+        return bool(other is not None and self.pid > 0 and self.pid == other.pid
+                    and self.started and self.started == other.started
+                    and self.boot and other.boot and not boots_differ(self.boot, other.boot))
+
     def alive(self) -> bool:
         """Is the process this stamp was written about still running?
 
@@ -741,8 +751,7 @@ class Stamp:
         """
         if self.pid <= 0:
             return False
-        here = boot_id()
-        if self.boot and here and self.boot != here:
+        if from_another_boot(self.boot):
             # Written before the machine restarted. Nothing that number names
             # now has anything to do with what it named then, so this is dead
             # by definition and — the point of the whole exercise — must never
@@ -758,7 +767,12 @@ class Stamp:
             return False
         if is_zombie(self.pid):
             return False        # exited, merely not reaped yet
-        return same_process(self.started, self.pid)
+        if not same_process(self.started, self.pid):
+            return False
+        # AND STILL THERE AFTER THOSE TWO, which say «cannot tell» of a process whose /proc is gone, and that is read as
+        # yes: one reaped just after the first question was alive. A station that stopped asked in that instant, once in
+        # sixty, and kept an agent that had ended as one that it could not close (2026-12-23).
+        return process_alive(self.pid)
 
     def text(self) -> str:
         """The three lines that go in `daemon.pid`.
@@ -879,22 +893,27 @@ def from_another_boot(recorded: str) -> bool:
     has gone. So a wrong True costs a running daemon its life, and that is the
     direction this refuses to fail in.
     """
-    here = boot_id()
+    return boots_differ(recorded, boot_id())
+
+
+def boots_differ(recorded: str, here: str) -> bool:
+    """Do these two texts definitely name two boots?"""
     if not recorded or not here:
         return False
     if recorded == here:
         return False
-    then, now = _btime(recorded), _btime(here)
+    then, now = _booted_at(recorded), _booted_at(here)
     if then is not None and now is not None:
         return abs(then - now) > BTIME_SLACK
     return True
 
 
-def _btime(value: str) -> int | None:
-    """The seconds out of a `btime:` boot id, or None for any other shape."""
-    if not value.startswith("btime:"):
-        return None
-    try:
-        return int(value.partition(":")[2])
-    except ValueError:
-        return None
+def _booted_at(value: str) -> int | None:
+    """The second of the boot, out of Linux's `btime:<seconds>` or what macOS prints for `kern.boottime`,
+    `{ sec = 1788794192, usec = 0 } Sun Sep  7 05:16:32 2026`; None for any other shape, a uuid above all.
+
+    THE SAME SLACK FOR BOTH: macOS keeps that value beside a clock that can be stepped as well. Compared letter by letter,
+    a listener that still ran would have been one of another boot after a correction of one second, and a join would not
+    have ended it (review R30c-5). NOT RUN ON macOS: nobody here has one."""
+    found = re.match(r"btime:\s*(\d{1,12})$|\{ sec = (\d{1,12}), usec = \d+ \}", value)
+    return int(found[1] or found[2]) if found else None

@@ -83,9 +83,16 @@ CHECK_FASTEST = 0.1
 HEADROOM_SHARE = 0.5
 
 #: A trim keeps re-reading what arrived during its own copy until a round
-#: brings in less than this, so the bytes lost to the truncate are at most one
-#: small read's worth. Bounded at `LATE_ROUNDS` so a writer faster than the
-#: copy cannot keep a trim running for ever.
+#: brings in less than this. WHEN A ROUND DOES, the bytes lost to the truncate
+#: are what a writer appends between that last read and the truncate — one
+#: `fstat` and a syscall apart, a line or so (one line in three runs of the
+#: slow-fsync test). WHEN THE ROUNDS RUN OUT instead — a writer appending
+#: LATE_ENOUGH or more in each of `LATE_ROUNDS` rounds — everything past the
+#: fifth round is lost: a probe measured 72 KB against this 64 KiB. That is
+#: the bound's price: a writer faster than the copy cannot keep a trim running
+#: for ever. Only a process writing the file directly can lose lines this
+#: way; collab's own writers go through `CappedFile`, which trims under the
+#: lock it writes under.
 LATE_ENOUGH = 64 * 1024
 LATE_ROUNDS = 5
 
@@ -183,8 +190,22 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
             copied_ok = False
             try:
                 with open(spare, "wb") as out:
-                    fh.seek(_tail_start(fh, size, keep))
+                    start = _tail_start(fh, size, keep)
+                    fh.seek(start)
                     done = _copy(fh, out, size)
+                    # THE SLOW PART FIRST, THEN THE LATE ROUNDS, THEN AT ONCE
+                    # THE TRUNCATE. Whatever a writer appends between the last
+                    # read of the live file and the truncate is lost, so that
+                    # gap must hold nothing slow. It used to hold the `fsync`:
+                    # under a loaded machine (the full suite beside the e2e)
+                    # that took long enough for a child to write its last 82
+                    # lines and exit inside it, and they were gone — the live
+                    # file empty, `.1` ending three lines short of `last`.
+                    # Injected, a 50 ms fsync lost hundreds of lines; with the
+                    # late rounds after it, none. The bulk is durable; the few
+                    # late bytes are in the page cache, which is all a log needs.
+                    out.flush()
+                    os.fsync(out.fileno())
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
                     # LATE_ENOUGH to the copy, so `.1` is never more than a
                     # generation and 320 KiB — the figure the budget is
@@ -198,12 +219,19 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                         if small:
                             break
                     out.flush()
-                    os.fsync(out.fileno())
                 copied_ok = True
             except OSError:
                 _discard(spare)
                 if not sacrifice:
                     return False
+            if copied_ok:
+                # WHERE `.1` BEGAN in the live file's bytes, for a follower
+                # that was part-way through them (Follower): the unread part
+                # is found by POSITION. Found by the last line printed, a log
+                # of identical lines lost every unread copy but the last.
+                # Written before the truncate, so it is there when the
+                # follower first sees the file shrink.
+                _write_start(path, start)
             os.truncate(path, 0)
             if copied_ok:
                 os.replace(spare, rotated(path))
@@ -211,6 +239,45 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
     except OSError:
         _discard(spare)
         return False
+
+
+def _start_path(path: Path) -> Path:
+    return path.with_name(path.name + ".1.start")
+
+
+def _write_start(path: Path, start: int) -> None:
+    """`<rotation> <start>`: WHICH rotation made `.1`, and where in the live
+    file's bytes it began (F8). The start alone was read against whatever
+    generation a follower had been reading: two rotations between its polls
+    and it measured the newest `.1` in the bytes of one that no longer
+    existed – a whole generation gone, and nothing said. Counted under the
+    trim lock, which every caller holds, so two trims never take one number.
+    """
+    seq, _start = _read_rotation(path)
+    tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
+    try:
+        tmp.write_text(f"{(seq or 0) + 1} {int(start)}")
+        os.replace(tmp, _start_path(path))
+    except OSError:
+        _discard(tmp)
+
+
+def _read_rotation(path: Path) -> tuple[int | None, int | None]:
+    """(rotation, start) from the sidecar; (None, start) for one written
+    before rotations were counted; (None, None) for none."""
+    try:
+        parts = _start_path(path).read_text().split()
+    except OSError:
+        return None, None
+    if len(parts) == 2 and all(p.isdigit() for p in parts):
+        return int(parts[0]), int(parts[1])
+    if len(parts) == 1 and parts[0].isdigit():
+        return None, int(parts[0])
+    return None, None
+
+
+def _read_start(path: Path) -> int | None:
+    return _read_rotation(path)[1]
 
 
 def _discard(path: Path) -> None:
@@ -661,6 +728,172 @@ def flush(timeout: float = FLUSH_WAIT) -> bool:
     return WRITER.flush(timeout)
 
 
+#: The most of a rotated generation a follower prints when a trim moved what it
+#: had not read yet into `.1`. A follow left asleep across a long flood would
+#: otherwise print megabytes at once; past this it says how much it skipped.
+FOLLOW_CATCHUP = 64 * 1024
+
+#: The most one pass reads from the live file, for the same reason.
+FOLLOW_PASS = 256 * 1024
+
+
+class Follower:
+    """Lines appended to one capped log, across its rotations (T2).
+
+    `collab logs --follow` read only the live file. A trim copies the tail into
+    `.1` and truncates the live file in place, so a follower that was behind
+    lost the unread part that moved into `.1`, and a live file that regrew past
+    the old offset between two polls was read from that old offset, in the
+    middle of what was now different text. A rotation is noticed by `.1` being
+    a different file than last time (its inode and mtime): the unread tail of
+    `.1` — after the last line this follower printed — is returned first, then
+    the live file from its start. Never more than `FOLLOW_CATCHUP` of `.1`;
+    what is skipped is said.
+    """
+
+    def __init__(self, path: Path | str, *, from_end: bool = True) -> None:
+        self.path = Path(path)
+        self.from_end = from_end
+        self._fh = None
+        self._rotated_id: tuple[int, int] | None = None
+        self._last = ""
+        self._before: int | None = None
+        # The rotation that made the generation this follower reads (F8):
+        # the next `.1` must be rotation + 1, or generations went by unread.
+        self._rotation: int | None = None
+
+    def _rot_id(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(rotated(self.path))
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns)
+
+    def close(self) -> None:
+        if self._fh is not None:
+            with _suppress_os():
+                self._fh.close()
+            self._fh = None
+
+    def read(self) -> list[str]:
+        """The new lines since the last call. Never raises."""
+        out: list[str] = []
+        try:
+            rid = self._rot_id()
+            if self._fh is None:
+                try:
+                    self._fh = open(self.path, "rb")
+                except OSError:
+                    return out
+                self._rotated_id = rid
+                self._rotation = _read_rotation(self.path)[0] or 0
+                if self.from_end:
+                    size = os.fstat(self._fh.fileno()).st_size
+                    self._fh.seek(max(0, size - 4096))
+                    tail = self._fh.read().decode("utf-8", "replace").splitlines()
+                    self._last = tail[-1] if tail else ""
+                    self._fh.seek(size)
+            elif rid is not None and rid != self._rotated_id:
+                self._rotated_id = rid
+                # Already read from 0 since the shrink? Then the live file is
+                # where it is: seeking to 0 again repeated those lines.
+                shrunk = self._before is not None
+                where = self._before if shrunk else self._fh.tell()
+                self._before = None
+                out.extend(self._unread_from_rotated(where))
+                if not shrunk:
+                    self._fh.seek(0)
+            elif os.fstat(self._fh.fileno()).st_size < self._fh.tell():
+                # Shrunk: a trim truncated it, and its `.1` may not be in place
+                # yet. Where this follower had got to is kept for when it is.
+                self._before = self._fh.tell()
+                self._fh.seek(0)
+            chunk = self._fh.read(FOLLOW_PASS)
+            if chunk:
+                cut = chunk.rfind(b"\n")
+                if cut < 0 and len(chunk) < FOLLOW_PASS:
+                    self._fh.seek(-len(chunk), os.SEEK_CUR)     # half a line: wait for the rest
+                    return out
+                if 0 <= cut < len(chunk) - 1:
+                    self._fh.seek(-(len(chunk) - cut - 1), os.SEEK_CUR)
+                    chunk = chunk[:cut + 1]
+                lines = chunk.decode("utf-8", "replace").splitlines()
+                out.extend(lines)
+                if lines:
+                    self._last = lines[-1]
+        except OSError:
+            pass
+        return out
+
+    def _unread_by_position(self, where: int, start: int) -> list[str]:
+        """`.1` holds the live file's bytes from `start`; this follower had read
+        them up to `where`. What it had not read is `.1` from `where - start`."""
+        try:
+            with open(rotated(self.path), "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                skip = max(0, where - start)
+                lost = max(0, start - where)
+                unread = max(0, size - skip)
+                begin = skip + max(0, unread - FOLLOW_CATCHUP)
+                fh.seek(begin)
+                data = fh.read(min(unread, FOLLOW_CATCHUP)).decode("utf-8", "replace")
+        except OSError:
+            return []
+        lines = data.splitlines()
+        cut = begin - skip
+        if cut and lines:
+            lines = lines[1:]                       # the first is the back half of one
+        if lines:
+            self._last = lines[-1]
+        if lost or cut:
+            gone = (lost + cut) // 1024
+            return [f"… earlier lines lost to the rotation ({gone} KiB not shown)", *lines]
+        return lines
+
+    def _unread_from_rotated(self, where: int) -> list[str]:
+        seq, start = _read_rotation(self.path)
+        mine, self._rotation = self._rotation, (seq if seq is not None else self._rotation)
+        if seq is not None and mine is not None and seq > mine + 1:
+            # MORE THAN ONE ROTATION SINCE THE LAST READ (F8): `where` is a
+            # place in a generation that is gone, and `.1` is the tail of a
+            # later one this follower never saw – all of it unread, and
+            # everything before its start lost. Said, with how much.
+            lines = self._unread_by_position(0, 0)
+            if lines and lines[0].startswith("… earlier lines lost"):
+                lines = lines[1:]
+            return [f"… {seq - mine - 1} rotation(s) went by between two reads; earlier lines "
+                    f"lost (at least {(start or 0) // 1024} KiB not shown)", *lines]
+        if start is not None:
+            return self._unread_by_position(where, start)
+        try:
+            with open(rotated(self.path), "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                fh.seek(max(0, size - FOLLOW_CATCHUP))
+                data = fh.read(FOLLOW_CATCHUP).decode("utf-8", "replace")
+        except OSError:
+            return []
+        lines = data.splitlines()
+        if size > FOLLOW_CATCHUP and lines:
+            lines = lines[1:]                   # the first is the back half of one
+        if self._last and self._last in lines:
+            at = len(lines) - 1 - lines[::-1].index(self._last)
+            rest = lines[at + 1:]
+            if rest:
+                self._last = rest[-1]
+            return rest
+        if not lines:
+            return []
+        self._last = lines[-1]
+        said = (f"… earlier lines lost to the rotation ({(size - FOLLOW_CATCHUP) // 1024} KiB "
+                "not shown)" if size > FOLLOW_CATCHUP else "… earlier lines lost to the rotation")
+        return [said, *lines]
+
+
+def _suppress_os():
+    import contextlib
+    return contextlib.suppress(OSError)
+
+
 def total(path: Path | str) -> int:
     """Bytes a log takes on disk: the live file, `.1`, and a trim's spare."""
     path = Path(path)
@@ -794,7 +1027,7 @@ def watch(*paths: Path | str) -> Watcher | None:
 
 
 __all__ = ["BUDGET", "GENERATION_CAP", "CHECK_EVERY", "CHECK_FASTEST", "LINES_MAX",
-           "LINE_MAX", "CappedFile", "LineWriter", "WRITER", "Watcher", "append_line",
+           "LINE_MAX", "CappedFile", "Follower", "LineWriter", "WRITER", "Watcher", "append_line",
            "capped_handler", "collect", "flush", "release_collector",
            "revive_collector", "rotated", "spare_for", "spawn_collected", "total",
            "trim", "watch"]

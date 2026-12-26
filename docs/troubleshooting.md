@@ -107,16 +107,16 @@ automatically from the same state). Anyone else, even with a valid invite, is
 refused, so an invite cannot be used to take over an absent participant's
 history, direct messages or files. If you lost that state, join under a new name.
 
-The token is sent only to an address your state has on record for that session.
-So if the session came back at **an address you never had** – a tunnel under a
-new address, a shared proxy that moved – your own name is refused there too:
-collab cannot prove that it is the same session. Join under another name, or
-ask the host to run `collab kick NAME` and join again; after a kick you are a
-new participant, and direct messages, files and held work addressed to the old
-one stay with it. `collab join` keeps your old membership whole in a folder
-beside the new one and says where; if the link was not your session's, join
-again by your session's own link, under the same name, and it is put back; where the
-session's hub runs on the same machine, do it by hand, as `collab join` says there.
+The token is sent only to an address your state has on record for that session,
+or one that the session's host signs. So if the session came back at **an
+address you never had** and nothing signs it – a plain `http://` address, a hub
+from before 2.5 behind a new tunnel – your own name is refused there too: collab
+cannot prove that it is the same session. Join under another name, or ask the
+host to run `collab kick NAME` and join again; after a kick you are a new
+participant, and direct messages, files and held work addressed to the old one
+stay with it. `collab join` keeps your old membership whole in a folder beside
+the new one and says where; if the link was not your session's, join again by
+your session's own link, under the same name, and it is put back.
 
 If `collab join` says that **you are in the session already** and that your
 listener hears it at another address, there is nothing to join: leave it at that.
@@ -131,7 +131,8 @@ can join a second time under another name; your listener then goes over to that
 membership.
 
 If `collab status` stays at «reconnecting», the listener's log says more:
-`collab logs`.
+`collab logs`. After a minute the status itself says [since when, and what it
+met](#no-connection-to-the-session-from-here-since-).
 
 An address of this machine (`127.0.0.1`, `localhost`, `::1`) is gone to
 directly, whatever proxy the environment names. Where that proxy is the only
@@ -150,7 +151,8 @@ go out under the old name, join as that one first.
 If `collab join` stops because **a listener is running that it cannot prove is
 this session's**, it names the process and the pid file. LOOK FIRST at what
 that process is (`ps -p NUMBER -o args=`): `collab daemon stop --session ID`
-ends whatever process has that number. If it is a collab listener, stop it
+ends the process that has that number, unless the pid file itself shows that it is
+another one; then it stops nothing and says how to find the listener. If it is a collab listener, stop it
 that way; if it is something else, remove the pid file and leave the process
 alone. Then join again.
 
@@ -405,6 +407,156 @@ A reminder is not a message. It creates no task, moves no batch, publishes no
 activity and never reaches the hub, so it will not appear in `collab watch` or
 in anybody else's transcript.
 
+## My agent in tmux is not woken, and the log speaks of another terminal
+
+The listener's log (`collab logs`) says «pane %0 is process …, not … — this id belongs to a different terminal», or «no such
+pane '%2' — nothing answered for it», though the agent sits in its pane as before.
+
+**It may be the wrong tmux that was asked.** Each tmux server counts its panes from `%0`. A wake asks the server that `$TMUX` named
+where the listener was started, and the default one if it named none. So an agent in a server of its own (`tmux -L name`) is
+not woken by a listener that was started outside it. Nothing is typed into the other terminal: its process does not match.
+
+Start the listener from inside the agent's own pane, where `$TMUX` names the right server:
+
+```bash
+collab daemon stop && collab daemon start
+```
+
+Agents that collab starts itself are not affected: their listeners are started in their own tmux.
+
+## `collab` printed the list of commands instead of starting my team
+
+That is what it does for anything that is not a person at a terminal: a pipe,
+a script, an agent's own shell. It also does so when `launch_on_bare_command`
+is off, and it says how to set a team when `collab config team` is empty. Run
+`collab help` for the list on purpose.
+
+## «No connection to the session from here since …»
+
+Your listener has had no connection for more than a minute. `collab status` and the
+dashboard's HEALTH say it. It is what this one machine knows, and not that the host is
+gone: a tunnel may be down, or your own network. What you send meanwhile may not reach
+the others until there is a connection again, and nobody takes the session over by
+itself.
+
+| It says | What to do |
+|---|---|
+| no connection to the session from here since 10:31 | if the hub has stopped, the host brings it back with `collab resume ID` on its machine |
+| the session has moved from the host this participant knew | ask whoever hosts it now for the link (`collab url` there) |
+| the address this participant knew says that the session has moved | the same; it is the word of whatever answers there, and not proved |
+| another session's hub answers where the host was | ask the host for the link as it is now |
+| the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
+| something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
+
+## A launch says «needs_local_action – no terminal the station can drive»
+
+Windows are opened in tmux only. Outside tmux the dashboard opens where you
+are and each agent's CLI is yours to start, with `collab join` inside it. Run
+`collab` from a tmux pane to have the windows opened for you.
+
+## A launch says «uncertain»
+
+The station was interrupted between opening the window and writing down that
+it had. It will not guess and it will not start a second copy. Look at the
+agent's window: if the agent is there and joins, the slot settles by itself;
+if not, close the window and ask again – a new request, not the old id.
+
+## A request said «no answer from the hub»
+
+It may or may not have been recorded. It stays in this machine's outbox and
+the listener keeps sending it – the same id – until the hub answers, so it may
+still start on its own. To find out now, repeat the SAME request with the
+`--request <id>` it printed: the same id never starts anything twice, and the
+answer tells you which it was.
+
+## A request said «not queued: … already waiting to reach the hub»
+
+The outbox is full: 256 requests, or 1 MiB of them, have not reached the hub
+yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
+age, and whether the hub asked to wait; once the hub is reachable they go, and
+a new request can be made.
+
+## «The saved address now answers for another session»
+
+The hub moved to a new port or address, and another session's hub has taken the
+old one. Before anything that carries your token leaves, collab asks the host,
+without it, which session it is; this answer is why nothing was sent. What you
+asked for stays queued, and the listener sends it once it has found the hub.
+`collab status` shows what waits. If the session has ended, or the listener is
+not running, ask its host for a fresh link and join again.
+
+«Did not say which session it answers for» is the same check with no usable
+answer – a timeout, an error, or a program that is not a hub. It too leaves the
+request queued. A refusal is questioned in the same way before it is believed,
+so a request is not lost because something else answered on that port.
+
+## «The saved address is a former host of this session»
+
+A session that is handed to another host gets a higher **term**, and this
+machine remembers the highest one it was served under. The host at the saved
+address named a lower one, or none, so it was sent nothing.
+
+If your session never changed hosts (`collab handoff`), then the
+higher term was proved by somebody who holds a copy of the session, at this
+machine's first contact with it. The message names when, from which address, and
+the file that keeps it, `host-term.json`. Delete that file, then join again with
+a fresh link, which gives you a new token.
+
+## «Says it holds this session now and does not prove it»
+
+The host at the saved address named a higher term than this machine knows, and
+no chain of grants from the host it knows leads there. Nothing was sent. If the
+session really was handed over, ask its host for a fresh link and join again.
+Otherwise it is not your session's hub.
+
+## «The host at this address no longer holds the session»
+
+The hub answered, and its file is not the one that may be written now; «the
+session is being handed to another host» is the same while a handoff runs.
+Nothing was recorded and the request waits. See
+[Which host may write a session](state-storage.md#which-host-may-write-a-session).
+
+## I put a host's machine back from a backup
+
+**Do not start the host there while the machine that took the session over cannot be reached.** It would answer «stored» to
+messages that never reach the session, and whoever wrote them would not be told. If it has run already, `collab status` on that machine names the list of what it may
+alone hold, once it has let go. [What happens then, and when nothing ends it](state-storage.md#before-you-start-a-host-from-a-backup).
+
+## A handoff stopped half way
+
+- **«The handoff was not finished»**, or «not finished in time»: the old host
+  holds the session again and nothing written was lost. Approvals that were
+  waiting have to be asked for again. Look at
+  `standby/serve.log` in the session's directory on the standby's machine for
+  the reason, then run `collab handoff NAME` again.
+- **Nobody can write and the old host says it no longer holds the session**, but
+  the new one does not serve: make sure that a listener runs on the standby's
+  machine; it starts what is missing within a minute or two. `collab standby serve`
+  there does it at once and says how it went. If it says that the old host does
+  not answer, the grant never arrived: turn the old host's machine on and run
+  `collab host --resume` there. It comes back only to hand over the grant, and
+  ends by itself afterwards.
+- **A member stayed behind.** Give them a fresh link from `collab url` on the new
+  host's machine. If their name is refused as one that belongs to somebody
+  offline – the new address is plain `http://`, or they had only an older version
+  before – run `collab kick NAME` on the host first, or they join under another
+  name. Tasks and direct messages of the old name stay with it.
+
+## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
+
+Each daemon can look over the participants assigned to it, once a minute by
+default (`collab config orchestration_review_interval_seconds`; `0` turns it
+off), and calls no model to do it. In this release a pass is written to the
+diagnostic trace and sends nothing to the session, so these lines are what you
+will see. They are not a fault.
+
+## My task says «awaiting independent verification»
+
+In a session created by 2.5.0, `collab task complete` reports your work and
+somebody else closes it with `collab task verify --id T_xxx --result verified`.
+You cannot verify your own. A participant on a collab older than 2.5 can
+report but has no `verify`.
+
 ## An agent was woken for a session I had closed
 
 The wake outlived the stop, and that is the ordinary case rather than a fault.
@@ -582,6 +734,17 @@ set in a terminal. It moves both bounds at once: the in-process guard reads it,
 and the installed hook passes it to `timeout`, where `0` means no limit. A hook
 written by an older collab has a fixed number in it and ignores the variable;
 re-run `collab statusline install` to replace that hook.
+
+## tmux exited after its window was resized by hand
+
+On tmux 3.4, a server with **no client attached** that is given
+`set-option -g window-size manual` and then `resize-window` exits the next time
+a window is created – tmux prints «server exited unexpectedly», and every pane
+on that server, agents included, ends with it. This is tmux's behaviour, seen on
+a private server, not something Collab does: the agent-window backend never
+resizes a window. It measures the one it is given and, when the focus layout
+does not fit, zooms the agent instead. If you script tmux around Collab, avoid
+that sequence on a detached server, or attach a client first.
 
 ## For contributors: tests import the wrong code
 

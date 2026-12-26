@@ -23,14 +23,14 @@ fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
-provider instead of following the host (`auto`), or `collab config
-worker_auto_start false` to opt out of automatic setup, or set
+armed for decisions. The worker always runs on the participant's own coding
+agent (see «The worker stays on the participant's own CLI» below); `collab config
+worker_auto_start false` opts out of automatic setup, or set
 `COLLAB_NO_WORKER=1` in the environment of a scratch or test session: setup
 records an off that a later join keeps, and a listener started with it runs no
 worker at all (`0`, `false`, `no`, `off` and empty mean unset). An untouched automatic
-worker follows the host on the next join; explicit provider choices and
-`collab worker off` survive reconnects and daemon starts. While the worker is
+worker follows the participant's coding agent on the next join; an explicit scope or
+model and `collab worker off` survive reconnects and daemon starts. While the worker is
 enabled it is the participant's only voice: `collab send` queues the exact text
 on its outbox, delivered even during a model turn, instead of posting directly.
 A worker reply that promises to get back to a peer without escalating is turned
@@ -80,8 +80,18 @@ decision already with the human is never reused. There is no fuzzy matching.
 
 Provider failures are classified. A rate limit waits for the provider's
 stated retry time, at least 15 minutes and at most one hour, and status shows
-`(rate limit)`. Network and other failures use the normal retry delay; a wait
-stated in their output is ignored, since provider output can echo peer text.
+`(rate limit)`. Network and other failures start at the normal retry delay and
+double with each failed turn in a row, up to 15 minutes; a wait stated in their
+output is ignored, since provider output can echo peer text.
+
+A message addressed to the coding agent itself is released after one failed
+turn: a person is waiting on it. A worker that fails three turns in a row – or
+once, when retrying cannot mend it: no provider CLI to start, an
+authentication or model error – **releases the inbox** for everything. Peer messages then reach the coding agent by the ordinary wake,
+with the one recovery notice («Until it recovers, peer messages come to you
+directly»), and the dashboard reads «worker failing; messages delivered
+directly» (after one failure, «… messages to you delivered directly»). The first successful turn takes the inbox back; what the agent has
+already read is never handed to the recovered worker.
 An authentication or model error stops retrying (it rechecks hourly) and
 raises one pending decision per worker configuration; answering it re-arms
 it, and a turn launched under an older configuration never raises one. A
@@ -89,18 +99,19 @@ decision the model anchors to a message outside its turn is kept unanchored
 rather than failing the turn.
 
 
-After joining or hosting, customize its provider and scope for the user's task:
+After joining or hosting, customize its scope (and, optionally, a model of the same
+coding agent) for the user's task:
 
 ```bash
-collab worker start --agent claude --scope 'Coordinate API and test ownership; report my supplied progress. Escalate API changes and conflicting edits.'
+collab worker start --scope 'Coordinate API and test ownership; report my supplied progress. Escalate API changes and conflicting edits.'
 collab worker context 'I own delivery.py. The API is unchanged; tests are in progress.'
 collab worker send --to bob 'The API is unchanged; I will send the test result when it is ready.'
 collab worker status
 ```
 
-`--agent` selects the **worker provider**. Automatic setup uses the main coding
-agent's own provider; an explicit `worker start` may choose another one and
-replaces the default configuration with the provider and scope you supply.
+The **worker provider** is always the participant's own coding agent's. Automatic
+setup and `worker start` both use it; `--agent` may name it, never another one, and
+`worker start` replaces the default configuration with the scope and model you supply.
 
 | Provider | Model selection | Requirements |
 | --- | --- | --- |
@@ -109,11 +120,10 @@ replaces the default configuration with the provider and scope you supply.
 | `agy` | `worker_agy_model` defaults to `gemini-4-hydrogen-low`; `--model` pins a session | Installed Antigravity CLI (`agy`) supporting `--settings`, `--sandbox` and `stream-json`, existing CLI authentication |
 | `opencode` | `worker_opencode_model` or explicit `--model provider/model` | Installed OpenCode CLI supporting `--pure`, existing provider authentication |
 | `cursor` | `worker_cursor_model` or explicit `--model MODEL` | Installed `cursor-agent` or `agent`; `CURSOR_API_KEY` in the listener's environment |
-| `command` | The adapter owns model selection | Explicit `--command` JSON argument list implementing the protocol below |
 
 An unavailable model, missing CLI, rejected option, or authentication failure is
 reported through worker status and the decision-notification route. There is no
-automatic fallback to a more expensive model. Model availability varies by
+automatic fallback to a more expensive model, or to another provider. Model availability varies by
 account. These native adapters need POSIX process groups (Linux/macOS); worker
 runtime on Windows is not supported yet.
 
@@ -160,12 +170,11 @@ flowchart TD
     U[Cursor main agent] --> I
     I --> S[(Private agent and session state)]
     S --> W[Daemon conversation worker]
-    W --> P{Selected worker provider}
+    W --> P{The participant's own provider}
     P --> CX[Codex / Luna]
     P --> CH[Claude / Haiku 5.5]
     P --> OC[OpenCode / explicit model]
     P --> CU[Cursor / explicit model]
-    P --> X[Custom command]
     P --> A[Validated replies and decisions]
     A --> Q[Durable reply outbox]
     Q --> HUB[Collab hub: idempotent delivery]
@@ -177,9 +186,9 @@ flowchart TD
     N --> I
 ```
 
-The main host and worker provider are independent choices. The diagram's
-provider branch represents a restricted model call returning actions to the
-worker; providers do not receive hub credentials or publish directly.
+The worker provider is the main host's own coding agent, never another one. The
+diagram's provider branch represents a restricted model call returning actions to
+the worker; providers do not receive hub credentials or publish directly.
 
 | Main coding host | Route for decisions and recovery notices |
 | --- | --- |
@@ -207,17 +216,53 @@ rather than invent progress or promise code changes.
 Native turns run in private temporary directories outside the checkout. Codex
 disables shell and other execution integrations and uses a read-only sandbox;
 Claude disables tools and customizations; Antigravity (`agy`) runs in `plan`
-mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict` and
-wildcard deny rules for files, shell, web and MCP (note that `agy` keeps its
+mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict`, an
+agent of its own whose only tool hands in the answer, and deny rules for files,
+shell, web, MCP, the browser and sub-agents (note that `agy` keeps its
 normal `~/.gemini/config/` customization directory and conversation storage in
 order to retain CLI authentication, so user-configured global hooks/MCP servers
-are not skipped); OpenCode denies tools and disables
+are not skipped – see [what was seen of it](#what-agy-was-seen-to-do)); OpenCode denies tools and disables
 external plugins; Cursor uses ask mode with deny rules for shell, files, web,
 and MCP. Cursor's isolated configuration needs API-key authentication because
 reusing personal configuration could load hooks and MCP before tool checks.
 Provider-managed organizational policy still applies. OpenCode and Antigravity
 keep their normal authentication/data directory, so their CLIs may retain
 provider session records outside the repository. Collab does not delete provider history.
+
+### What agy was seen to do
+
+Four paid turns with agy 1.6.1 on 2026-12-22, all with the worker's own command line. The
+last one ran what is shipped now (`benchmarks/agy_worker_denial.py`); the first two had
+the deny rules and no agent.
+
+- **Asked plainly for eight tools by name, it had one of them.** Of writing a file, running
+  a command, reading a file, the browser, a sub-agent, a web search and an MCP server the
+  model said «not among the tools I have», and it called none of them.
+- **The eighth, `manage_task`, ran, and is not denied**, though a rule names it: with no
+  command tool the worker has no background task to manage; the one call seen listed none.
+- **Not asked for**, because something could be left behind if it ran: schedules, workflows,
+  deleting saved knowledge and generating an image. The rules name them too.
+- **A deny rule's presence proves nothing.** agy takes any string as a rule, `nonsense(*)`
+  included, without a word; only a turn shows what one does. For writing a file, running a
+  command and reading a file one did: with the rules alone the model called all three, and
+  each ended «permission check failed … Matches user-configured deny rule». The rules that
+  name the browser and sub-agents were never tried alone.
+- **The 60 tools it prints at the start are a catalogue**, not what the model was given: the
+  list is the same whatever agent runs.
+- **A hook does not guard it.** agy loaded one from the worker's folder and never ran it, for
+  that call or for the answer, so collab ships none.
+- **Why this was run and not only tested**: the first form of the agent had an empty list of
+  tools. agy then has no `finish`, asks again, and gave its answer four times over with
+  no structured output, which the worker cannot read. Every agy worker would have
+  failed, with every test passing.
+- **It keeps the whole prompt on disk, in clear**: transcripts and a conversation database
+  under `~/.gemini/antigravity-cli/`, which collab does not delete. A worker's prompt
+  holds its peers' messages.
+- **One of our two flags does nothing**: «--mode plan has no effect while slash command
+  expansion is disabled», and `--disable-slash-commands` is passed as well.
+- **It costs far more input than the others**: 33,934 and 57,935 tokens for the two turns
+  without the agent, 43 % and 59 % of it read from its cache, and 17,377 (38 %) for the last;
+  claude took 4,422 for the first question.
 
 Each turn has a deadline and byte limits. Timeout, malformed JSON, or flooding
 output ends that turn and reports a health error; unread work remains durable.
@@ -280,20 +325,86 @@ That supports different coding hosts and worker providers, but the main agent
 must supply progress and decisions explicitly. A cheaper model is useful for
 routine coordination, while uncertainty belongs in a selective escalation.
 
-## Another provider or a local model
+## Questions the listener answers itself
 
-An explicit custom adapter lets any coding host use a provider Collab does not
-know about. It is a trusted local executable, not a shell command from a peer:
+Four questions need no judgment, and each cost a worker turn to say what the roster showed already. While the
+worker is on, the listener answers them itself, with no model:
 
-```bash
-collab worker start --agent command --command '["/absolute/path/to/adapter"]' --scope 'Coordinate test ownership; escalate changes to the plan.'
-```
+| Question | The answer |
+|---|---|
+| `status` – «What are you working on?» | what the agent last said of itself, and when |
+| `presence` – «Are you there?» | that the listener is running, and the agent's last statement |
+| `held` – «What do you hold?» | its goals, to somebody whose collab reads goals, and its tasks in `#general` |
+| `quota` – «How much quota do you have left?» | the figures it shares, if it shares any |
 
-The adapter receives one JSON object on stdin and returns one JSON object on
-stdout. It chooses and restricts its own model and tools; Collab enforces the
-same deadline, output validation, and process lifecycle. `COLLAB_WORKER=1`
-identifies this subprocess; custom adapters choose their own model and receive
-an empty `COLLAB_WORKER_MODEL`. Return this shape, without Markdown fences:
+- **It is told by its form and nothing is guessed**: a typed `collab inquire`, or a private message that is one of a
+  few fixed English sentences and nothing else. One word more, and it is the worker's. In a room only the typed form
+  counts, or everybody there would answer.
+- **Each answer begins «Automatic answer from the listener, not from the agent:»**, and no listener answers one.
+- **Old or unknown is not an answer.** What the agent said too long ago, or never, goes to the worker, and so does
+  a quota that is not shared. One person has at most six such answers a minute.
+- **One answer and not two.** A turn reads no message that the listener has not looked at yet, and none it has
+  answered; the worker is told what was said. If the hub refuses such an answer for good, the question is put to
+  you in `collab worker pending`.
+- With no worker, or one that is held or has let go of the inbox, the listener answers nothing: the messages are
+  your agent's.
+
+`collab config orchestration_daemon_answers off` gives the worker every message again; `count` answers nothing and
+writes to `worker.log` how many of each kind came. The listener follows either within seconds.
+
+## The worker stays on the participant's own CLI
+
+A conversation worker speaks in its participant's name, so it runs on that
+participant's own coding agent and nowhere else: a Claude Code participant gets a
+Claude worker, a Codex participant a Codex worker, an Antigravity one an `agy`
+worker. A lighter **model** of the same agent is fine – that is what
+`worker_claude_model`, `worker_codex_model` and the other per-agent model settings
+choose, and `collab worker start --model` pins one.
+
+Which agent the participant is, is decided on its own machine when it enrols –
+`collab host`, `collab join` and `collab worker start` record the coding agent
+that is running them – and kept with the worker's state, so a listener started
+later from a plain shell still knows. When nothing identifies it – a person
+hosting from a plain shell – `collab worker start --agent claude` (or another
+provider) **declares** it; automatic setup never declares, so such a participant
+gets no worker until somebody does. A declaration changes only through
+`collab worker off` then `collab worker start --agent …`; a later join from a
+different agent holds the worker until then. After an upgrade, a daemon that
+finds nothing recorded asks the agent kind it was started with and the tool its
+profile recorded at join; a worker nothing identifies keeps running as
+`declared (legacy)`, which `collab worker status` shows as
+`participant_cli_source`.
+
+Earlier versions let the provider differ from the host in three ways: the
+`worker_agent` setting, `collab worker start --agent`, and a custom command
+adapter (`--agent command`). None of them can choose another agent now:
+
+- `collab worker start --agent X` is accepted only when X is the participant's own
+  agent's provider; anything else is refused, and `--agent` may simply be left out.
+  `--command` is refused – a custom command is never the participant's own CLI.
+- `worker_agent` keeps `auto` as its default. A named value (`codex`, `claude`,
+  `agy`) no longer selects a provider; it only restricts workers to that agent.
+- A configuration an older collab stored, a custom command, or a `worker_agent`
+  that names another agent is **held**, never switched and never silently
+  realigned. No model is called, the worker's cursor stays where it is so peer
+  messages wait in order, and the participant gets **one** notice through its
+  decision channel (`collab worker pending` and the watcher):
+  «worker held: configured for codex, this participant is claude-code». The
+  main agent's own queued sends still go out. Acknowledge the notice with
+  `collab worker reply ID 'noted'`; it does not come back. Resolve the hold with
+  `collab worker start --scope '…'` from the participant's own agent, or with
+  `collab worker off` to read peer messages yourself.
+- Explicit opt-outs are unchanged: `COLLAB_NO_WORKER` and `collab worker off` behave
+  exactly as before.
+
+The hold is rechecked at every launch and resume, so a worker that was configured
+correctly and later finds its participant enrolled from another agent stops
+before any provider process starts.
+
+### The turn format
+
+Every provider receives one JSON turn and returns one JSON object, without
+Markdown fences:
 
 ```json
 {

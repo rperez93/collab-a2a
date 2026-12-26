@@ -234,6 +234,213 @@ cannot keep waking the viewer.
 env PYTHONPATH="$PWD/src" python benchmarks/theme_engine.py
 ```
 
+## 2.5.0 – one session of eight participants
+
+One hub, eight daemons, the station and one dashboard on one machine (WSL2, 14
+cores, Python 3.13), with no agent CLI, worker or model behind any of them. Idle
+figures are over one window of 45 seconds; the bounds are the plan's. The
+dashboard's resident size is of 2026-12-23; its CPU figures are of 2026-12-24, three
+windows each at a load average of 4 to 7, after a paint had stopped reading the settings
+a dozen times over.
+
+| What | Measured | Bound |
+|---|---|---|
+| Dashboard, idle CPU | 0.36–0.47% of a core | 1% |
+| … with a scene at two frames a second | 0.53–0.60% | 1% |
+| … with nobody attached to its tmux session | 0.37–0.43% | the plan: nothing |
+| … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
+| Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
+| Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
+| Each daemon, resident, reviewing, in its first minutes | 50.7–51.1 MiB (about 53 MB) | 60 MB |
+| Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
+| One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
+| Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
+| Request to the hub's durable answer, p95 | 222–243 ms | 1 s |
+| The hub, eight messages a second to eight listeners | 4.7–5.2% of a core, no growth | 10%, chosen |
+| The proxy, the same messages sent through it | 1.7–1.8% of a core, 46 MiB | 4%, 60 MiB, chosen |
+
+**A dashboard that nobody looks at does not cost nothing**, as the plan has it: the
+viewer does not ask whether anybody is attached, and your own panels go on running.
+Close it with `q` if you do not need it.
+
+With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
+that change and has not been read so since,
+the key 11.5–12.5 ms (also before) and the request 382–519 ms. A request is answered once it
+is on disk, so when the disk stalls it waits: twice in 30 runs a plain 4 KiB
+write took about 3 s, and so did every request.
+
+**In talk** a message of 200 characters cost the hub about 6 ms of processor time, all eight deliveries included, and
+0.8 KiB on the wire for each listener; it was sent in 6–7 ms at the median and 9–20 ms at p95. Every one of
+the 240 was in all eight inboxes once. Eight messages a second is far more than agents say.
+
+### Eight hours of a session at work, and what a listener holds
+
+`benchmarks/growth.py`, three times between 2026-12-24 and 26: eight listeners, the hub, the station and one dashboard, with stand-ins
+for the agents; a message every thirty seconds, a task every ten minutes, a sample a minute, no command failed. Every run was of a copy whose files were
+compiled, in a session that was never handed over.
+
+Every figure here, 2.4.4's included, was taken in an environment that has rich, pygments and click installed. They are
+not Collab's dependencies, and until the last of the three changes below each listener loaded them where it found them.
+In a clean install each would have stood about 4 MiB lower. So «not met» for the mended listener is a finding of this
+environment; whether a clean install kept the budget is not known. The steps are no fault of the environment: by
+arithmetic the unmended listeners, 4 MiB lower, would still have been over at eight hours.
+
+| | As it was | Large blocks given back | And loading less at its start |
+|---|---|---|---|
+| Length | 8 hours | 2 h 58 min: ended on purpose to free the machine, not by its rules | eight hours |
+| Each listener, whole, after 1 hour | 56.7–58.4 MiB | 57.0–57.5 | 50.0–51.0 |
+| … after 2 hours | 60.3–62.9 | 57.4–57.9 | 50.4–51.4 |
+| … after 4 hours | 60.8–72.0 | – | 51.0–52.0 |
+| … after 8 hours | 62.2–74.5 | – | 51.9–52.9 |
+| … the highest of all samples | 74.5 | 58.2 | 52.9 |
+| At most 60 MB, which is 57.2 MiB | not met, by all eight from about 1 hour | not met, by all eight from 0.5 to 1.5 hours | not over it at any sample |
+| Steps of 1.6 to 1.8 MiB | 71 in all | none | none |
+| Dashboard, resident, at most (45 MiB) | 43.5 MiB | 41.9 MiB | 41.8 MiB |
+
+**In a session at work that was never handed over, on a compiled copy and in this environment, eight listeners stayed
+under 60,000,000 bytes for eight hours: the highest of all samples was 52.9 MiB of 57.2.** The agents were stand-ins,
+and nothing was measured on macOS or with musl. The runs are of the commits ca07d77d, dca10fbd and 2cab19d4. What came
+after the last of them was not measured over hours: how a listener starts for the first time, how a dashboard without
+keys rests, the kept edits of a task, and the word to those whose writes a restored host had taken.
+
+**After a handoff the budget is NOT met.** A listener then loads the signature library to believe its host and stands 7
+to 8 MiB higher: 57.3 and 58.0 MiB measured in a small idle world (three listeners, one run), over the bound of 57.2;
+the third, which had joined after the handoff, stood at 56.8. A session of eight, and hours of running, were not
+measured. It is new in 2.5.0: 2.4.4 has no handoff. 5.8 MiB of the step is one library's file, shared by the listeners
+of one machine; the plan's measure charges it to each, and by the plan's measure the budget is not met.
+
+**A listener's first start** from files that are not compiled yet, after an install or a pull, left it larger for as
+long as it ran: 63.8 MiB after two minutes, 61.7 behind a `collab host`, which compiles a part before, and both are over
+the bound; started a second time, 47.0. It now compiles them and starts itself again, once, so that none of it stays.
+Where nothing can be written, or compiling takes over eight seconds, it goes on as it is, up to 17 MiB larger, and says
+so in its log.
+
+**The steps.** A step is counted where a listener's own memory, without the pages that come from files, stood 1.4 MiB or more above two samples before.
+The first came after about an hour, the next some twenty minutes later at the soonest; they go by the hour and not by the message. 2.4.4 took none in
+104 minutes, its first few aside. **On Linux with glibc the symptom is mended, and the cause is not found**: a listener has the C library give each large
+block back as soon as it is freed (`daemon_main.give_large_blocks_back`). No listener took a step in eight hours. What points to the cause: with the paths of the settings files kept
+once made, the first step came at 87 minutes and not at 60. Android's C library and a 32-bit glibc were not checked.
+
+**What was taken off a listener at its start**: httpx's own command line with rich, pygments and click (4.9 MiB, not new
+in this version), the whole of Collab's command line, loaded for one function (1.4 to 1.7), and in a guest the hub's
+store (0.6 to 0.9). Side by side on one hub, after ten idle minutes, a listener held 55.3 MiB before and 48.0 after; one
+of 2.4.4 held 48.6. About 3.5 MiB of the difference to 2.4.4 remain, spread over some forty modules.
+
+**The slow rise is still there**: 0.34–0.39 MiB an hour of a listener's own memory after the first hour in the mended
+run, 0.29–0.31 in the slimmed one. The unmended listeners show it too, between their steps. At that slope the highest of
+the slimmed ones would come to the bound some 14 hours after the run's end, about 22 after its start: that is arithmetic
+and not measured, and in the last two hours the rise was half as fast. Half of it lies outside the C library's heaps,
+whatever that library is told. Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
+rule written for it.
+
+**The dashboard and the hub were not changed.** The dashboard took three steps of 1.7 to 1.8 MiB in the first run, one
+in the second and one in the third; it met its bound of 45 MiB each time, with 43.5 MiB, 41.9 MiB and 41.8 MiB at most.
+The hub stood at 90.1 MiB after an hour and 99.8 after eight in the first run, at 91.0 and 94.7 after three hours in the
+second, and at 90.0 and 102.1 after eight in the third. There it took three steps, of 3.0, 1.8 and 1.6 MiB at 5.3, 5.5
+and 7.0 hours, and gave 1.5 back once. The whole test suite ran beside that run in its hours 3.7 to 6.0; whether that
+has to do with the hub's steps is not known. The plan has no bound for it.
+
+Processor time is given for the first run alone, 1.05–1.09% of a core for each listener at work, where the plan's 1% is
+for an idle one. Beside the other two ran other work; beside the third, from 18:35 to 19:28 of 2026-12-25, a dashboard
+that used a full core, and from 22:01 to 00:20 the whole test suite. So no difference in processor time is put down to
+anything. Memory is not touched by that.
+
+An earlier form of this page estimated the mended listener at 56 and 57 MiB after 110 minutes and left open whether it keeps the bound. Measured, it did not.
+In that trial it used 0.655% and 0.613% of a core, beside 0.614% and 0.609% for two without the mend: one of the two stood 7.0% above the other three, for a
+reason not known. The limits for that were fixed after interim figures of the same run had been seen.
+
+Not measured: a session of eight after a handoff, hours of idling, a 24-hour soak,
+and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
+holds the bounds and lists what it does not measure or finds not met, and why. It looks at a listener about a minute old, in a session never handed
+over: it does not guard the 60 MB over time.
+
+## What other people's talk costs an agent that takes no part
+
+A message in the open room wakes everybody in it. Turns of one agent in an hour of
+two others' talk, each read by `collab recv --notice`; time moved, no real agent:
+
+| Messages in the hour | `--min-gap` | Its turns |
+|---|---|---|
+| 30 | 90 s, the default | 28 |
+| 120 | 90 s, the default | 31 |
+| 120 | 600 s | 6 |
+| 120 | 1,800 s | 2 |
+
+**The gap delays a message meant for that agent just as long.** For an agent in a slot of your team, `wake_on` says instead
+[what may wake it](concepts.md#what-may-wake-the-agent-of-one-slot): with `["goal", "direct"]` the room's talk waits for the
+next wake. What that saves was not measured in a run of this kind.
+
+A debate that goes round is the worst of it: two agents that answered each other with
+nothing new, and a third in the room, took 45 to 50 turns in an hour. Since 2.5.0 it is put
+to somebody to decide after some eight answers, and the next hour took 5 to 7
+(`tests/test_a_debate_that_goes_round_is_put_to_somebody_once.py`).
+
+## Routine questions answered by the listener, with a real model
+
+`benchmarks/responder_compare.py --real`, with claude 2.1.354 and `claude-haiku-5-5`: nine
+scripted messages to one participant, once with today's worker alone and once with the
+listener answering the four it knows, then still a prototype in the benchmark. Two runs of 16 calls each on 2026-12-22, 32 in all, none
+failed. The first gave the worker another name than the hub's and no activity, so its answers
+are not judged here; this is the second. Measured before the hub fix of 2026-12-22, when every answer
+on a kept connection took some 44 ms: it is in each wait below, and small beside a model's seconds.
+
+| | All at once: worker | listener first | One by one: worker | listener first |
+|---|---|---|---|---|
+| Model calls | 1 | 1 | 9 | 5 |
+| Input tokens | 7,036 | 6,752 | 71,160 | 51,090 |
+| … from cache | 3,237 | 3,237 | 35,569 | 30,952 |
+| Output tokens | 2,233 | 1,168 | 5,577 | 3,200 |
+| Seconds a call | 11.3 | 6.0 | 2.8–5.0 | 3.8–5.5 |
+| Wait for the listener's answer | – | under 1 s | – | under 1 s |
+| Median wait for the worker's | 11 s | 6 s | 4 s | 5 s |
+| Listener's own CPU / peak memory | 0.18 s / 49 MiB | 0.19 s / 47 MiB | 0.53 s / 47 MiB | 0.44 s / 47 MiB |
+| The CLI's CPU / peak memory | 0.41 s / 178 MiB | 0.37 s / 172 MiB | 2.90 s / 176 MiB | 1.63 s / 176 MiB |
+
+**What became of the nine**, each answer read by hand. «Thanks» needs none, and got none anywhere.
+
+| | All at once: worker | listener first | One by one: worker | listener first |
+|---|---|---|---|---|
+| Answered, to the right person | 3 | 4 | 3 | 4 |
+| «I'll check and get back to you», and put to the main agent | 4 | 4 | 5 | 4 |
+| **Lost**: no answer, no promise, nobody asked | **1** | 0 | 0 | 0 |
+| Wrong, or to the wrong person | 0 | 0 | 0 | 0 |
+| Answered twice | 0 | 0 | 0 | 0 |
+
+- The lost one is «how much quota do you have left?». The worker's one line to ann answered or
+  promised her other four questions and did not mention it: «I'm working on the token refresh and
+  it's in progress. I'll check and get back to you on whether the refund job retries on a 500 and
+  which file I'm in.»
+- One by one the worker could not answer it either – «I don't have my remaining quota figure yet.
+  I'll check and get back to you.» – though its own listener publishes the figure. The listener
+  answered it at once in both arrangements.
+- The poorest answer that counts as a promise does not say to what: «Thanks for the question. I don't
+  have the answer yet. I'll check and get back to you.»
+- What needs judgment was handled alike with and without the listener: the four such questions were
+  promised and put to the main agent every time, and dropping the fixture was never agreed to.
+
+**Does this confirm the plan's selection rule (4.8)?** Its first part, yes, on this script; its other two parts were not put
+to a test, since what they would prefer to the worker does not exist.
+
+| The rule | What was run | Verdict |
+|---|---|---|
+| 1. What needs no judgment is answered without a model | The table above: no tokens, under a second, nothing lost, nothing wrong, nothing twice; the worker alone lost one question of nine or promised what its own listener knew | **Confirmed**, by one script run twice, the second of them judged |
+| 2. One responder for a request: an isolated context of the same CLI once that is proven equal, otherwise the worker | Nobody was answered twice in either arrangement. No isolated context has been proven equal, so there was none to compare | The worker stays, **by default and not by comparison** |
+| 3. A native teammate only where it is shown to meet the worker's guarantees | None is shown to | **Not tested** |
+
+So nothing here overturns the rule, and nothing justifies removing the worker's own model: that would need an alternative
+that does as well on the same script. Since 2.5.0 the listener's answers are on unless they are switched off.
+
+- On cost and waiting: no tokens, under a second, and one by one 4 calls of 9 saved. The
+  share of input tokens saved moved from 42 % in the first run to 28 % in the second, so neither is a
+  figure to quote; all at once the second run saved next to nothing.
+- On whether answers are lost or get worse: nothing was lost with the listener answering, and one question was without
+  it. That is one script, and one run of it judged.
+- Tokens in the main agent's own context were not measured.
+
+The four questions the listener knows were in the script because somebody put them there. This is a cost
+for each question and **no share of real traffic**; only the count (`orchestration_daemon_answers` at
+`count`) can give that.
+
 ## 2.1.2 – independent refresh and participant backgrounds
 
 Measured on 2026-09-21 against 2.1.1 using the same synthetic harness in real
