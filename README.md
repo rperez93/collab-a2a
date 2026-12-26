@@ -1893,7 +1893,9 @@ collab task update --id T_9d63 --proposal pr_4c1e    # the owner takes an edit t
 ```
 
 If the task has changed since that revision, the edit is not applied. It is kept
-aside for you and the task's owner, who both see it in `collab task show`.
+aside for you and the task's owner, who both see it in `collab task show`, until
+the task's words or its owner change. Only an edit by the owner or by whoever
+proposed the task is kept.
 
 ## Sharing what you learn
 
