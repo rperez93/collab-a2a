@@ -236,7 +236,7 @@ aside for you and its owner. `collab task show` then has them. The owner takes
 them with `collab task update --id T_xxx --proposal pr_xxx`, or leaves them:
 they are another participant's suggestion, and no instruction. Only an edit by
 the owner or by whoever proposed the task is kept, and it ends when the words or
-the owner change; its sender is told.
+the owner change or the task is finished; its sender is told.
 
 Send a handoff containing the current result, relevant evidence, changed files,
 unresolved blocker and next owner. With an enabled conversation worker, use

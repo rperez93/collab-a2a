@@ -273,68 +273,86 @@ write took about 3 s, and so did every request.
 0.8 KiB on the wire for each listener; it was sent in 6–7 ms at the median and 9–20 ms at p95. Every one of
 the 240 was in all eight inboxes once. Eight messages a second is far more than agents say.
 
-### Eight hours of a session at work
+### Eight hours of a session at work, and what a listener holds
 
-`benchmarks/growth.py`, in the night to 2026-12-25: eight listeners, the hub, the station and one dashboard, with stand-ins
-for the agents. 1,150 commands, none failed, and a sample a minute.
-**These figures are of the listener before its memory was mended.**
+`benchmarks/growth.py`, three times between 2026-12-24 and 26: eight listeners, the hub, the station and one dashboard, with stand-ins
+for the agents; a message every thirty seconds, a task every ten minutes, a sample a minute, no command failed. Every run was of a copy whose files were
+compiled, in a session that was never handed over.
 
-| What | Measured over the eight hours | Bound |
-|---|---|---|
-| Dashboard, CPU | 0.66% of a core | 1% |
-| Dashboard, resident, at most | 43.5 MiB: met, by little | 45 MiB |
-| Dashboard, growth | 0.67 MiB an hour | 1 MiB an hour |
-| **Each listener, resident, at most** | **63.9–74.5 MiB (67–78 MB): not met** | 60 MB, which is 57.2 MiB |
-| Each listener, CPU, at work | 1.05–1.09% of a core | 1%, for an idle one |
-| The hub, resident | 90 MiB after an hour, 100 MiB after eight | none in the plan |
-| Station | 0.02% of a core, 27.8 MiB, no growth | 0.2%, 40 MB |
+Every figure here, 2.4.4's included, was taken in an environment that has rich, pygments and click installed. They are
+not Collab's dependencies, and until the last of the three changes below each listener loaded them where it found them.
+In a clean install each would have stood about 4 MiB lower. So «not met» for the mended listener is a finding of this
+environment; whether a clean install kept the budget is not known. The steps are no fault of the environment: by
+arithmetic the unmended listeners, 4 MiB lower, would still have been over at eight hours.
 
-**A listener grew in steps** of 1.6 to 1.8 MiB (counted where its own memory stood 1.4 MiB or more above two samples before), some twenty minutes apart at the soonest. The first came after about an hour
-and took all eight over 60 MB. There were 71 in the eight hours, and 16 falls of 2.3 to 5.2 MiB between them. They had not
-stopped: four listeners took one a quarter of an hour before the end. In 104 minutes the listener of 2.4.4 took none after
-its first minutes, and ten times the messages brought no more of them: they go by the hour.
+| | As it was | Large blocks given back | And loading less at its start |
+|---|---|---|---|
+| Length | 8 hours | 2 h 58 min: ended on purpose to free the machine, not by its rules | eight hours |
+| Each listener, whole, after 1 hour | 56.7–58.4 MiB | 57.0–57.5 | 50.0–51.0 |
+| … after 2 hours | 60.3–62.9 | 57.4–57.9 | 50.4–51.4 |
+| … after 4 hours | 60.8–72.0 | – | 51.0–52.0 |
+| … after 8 hours | 62.2–74.5 | – | 51.9–52.9 |
+| … the highest of all samples | 74.5 | 58.2 | 52.9 |
+| At most 60 MB, which is 57.2 MiB | not met, by all eight from about 1 hour | not met, by all eight from 0.5 to 1.5 hours | not over it at any sample |
+| Steps of 1.6 to 1.8 MiB | 71 in all | none | none |
+| Dashboard, resident, at most (45 MiB) | 43.5 MiB | 41.9 MiB | 41.8 MiB |
 
-**On Linux with glibc the symptom is mended, and the cause is not found.** A listener now has the C library give
-each large block back as soon as it is freed (`daemon_main.give_large_blocks_back`). With the same size set from outside,
-two listeners took no step in 174 minutes (40.8 and 40.9 MiB of their own at minute ten, 41.7 and 41.9 at the end), where
-two unchanged ones beside them took four each and ended at 46.3 and 48.2.
+**In a session at work that was never handed over, on a compiled copy and in this environment, eight listeners stayed
+under 60,000,000 bytes for eight hours: the highest of all samples was 52.9 MiB of 57.2.** The agents were stand-ins,
+and nothing was measured on macOS or with musl. The runs are of the commits ca07d77d, dca10fbd and 2cab19d4. What came
+after the last of them was not measured over hours: how a listener starts for the first time, how a dashboard without
+keys rests, the kept edits of a task, and the word to those whose writes a restored host had taken.
 
-The mend itself was run for 110 minutes, two listeners with it beside two without. The two without it took one step (at
-57.5 minutes) and three (at 57.5, 76 and 94.5), and the two with it none. Of its own, which is its anonymous memory and
-swap without the pages that come from files, each held 42.5 and 46.2 MiB at the end without it, and 41.1 and 42.3 with
-it. The main heap grew by 3.5 and 3.4 MiB after minute 20 without it, and by 0.04 and 0.00 with it. A witness, added
-after the rules were fixed, counts the larger mappings too: 1.68 and 5.86 MiB more without it, 0.04 and 0.00 with it.
-Processor time over the whole run was 0.614% and 0.609% of a core without it, 0.655% and 0.613% with it; over the last
-thirty minutes 0.609% and 0.626%, 0.664% and 0.627%. One of the two with it stood 7.0% above the other three, for a
-reason not known, and the pair 3.6% above the other pair. The limits were 0.76% for each and 10% for the pair. The rules
-for steps and heap were fixed in writing before any of these four had taken a step. The limits for its processor time
-were fixed after those who fixed them had seen interim figures of this same run.
+**After a handoff the budget is NOT met.** A listener then loads the signature library to believe its host and stands 7
+to 8 MiB higher: 57.3 and 58.0 MiB measured in a small idle world (three listeners, one run), over the bound of 57.2;
+the third, which had joined after the handoff, stood at 56.8. A session of eight, and hours of running, were not
+measured. It is new in 2.5.0: 2.4.4 has no handoff. 5.8 MiB of the step is one library's file, shared by the listeners
+of one machine; the plan's measure charges it to each, and by the plan's measure the budget is not met.
 
-**The mend ends the steps: that is shown. Whether the mended listener stays within «at most 60 MB» (57.2 MiB) past its
-first minute is NOT shown:** its whole memory, which that bound is about, was not recorded. By estimate, with the 14.8
-to 15.1 MiB that the eight hours show between the two measures, the two stood at about 56 and 57 MiB after 110 minutes,
-one of them on the bound, and both still crept by a little under 0.1 MiB in the last thirty minutes. At first their own
-memory was held against the bound and the condition was called met; that is withdrawn. So the conditions for taking the
-mend in were changed three times after they were written: how many steps the unchanged two had to take, the limits for
-processor time, and this one, which was not shown and did not keep the mend out.
+**A listener's first start** from files that are not compiled yet, after an install or a pull, left it larger for as
+long as it ran: 63.8 MiB after two minutes, 61.7 behind a `collab host`, which compiles a part before, and both are over
+the bound; started a second time, 47.0. It now compiles them and starts itself again, once, so that none of it stays.
+Where nothing can be written, or compiling takes over eight seconds, it goes on as it is, up to 17 MiB larger, and says
+so in its log.
 
-**The steps were not the whole of the difference to 2.4.4.** In the same measure, a listener's own memory, three
-listeners of 2.4.4 ended at 34.3 to 34.9 MiB after 104 minutes, in a run of their own. The mended one stands some 7 MiB
-above that, and was already 6 to 7 MiB above it after ten minutes, before any step. What those are has not been looked
-into.
+**The steps.** A step is counted where a listener's own memory, without the pages that come from files, stood 1.4 MiB or more above two samples before.
+The first came after about an hour, the next some twenty minutes later at the soonest; they go by the hour and not by the message. 2.4.4 took none in
+104 minutes, its first few aside. **On Linux with glibc the symptom is mended, and the cause is not found**: a listener has the C library give each large
+block back as soon as it is freed (`daemon_main.give_large_blocks_back`). No listener took a step in eight hours. What points to the cause: with the paths of the settings files kept
+once made, the first step came at 87 minutes and not at 60. Android's C library and a 32-bit glibc were not checked.
 
-What points to the cause: with the paths of the settings files kept once made, the first step came at 87 minutes and not
-at 60. macOS and musl are unmeasured, and nothing is done there; Android's C library and a 32-bit glibc
-were not checked. **The mended listener has not been measured for eight hours**: 110 minutes are what there is, and 174 with
-the size set from outside.
+**What was taken off a listener at its start**: httpx's own command line with rich, pygments and click (4.9 MiB, not new
+in this version), the whole of Collab's command line, loaded for one function (1.4 to 1.7), and in a guest the hub's
+store (0.6 to 0.9). Side by side on one hub, after ten idle minutes, a listener held 55.3 MiB before and 48.0 after; one
+of 2.4.4 held 48.6. About 3.5 MiB of the difference to 2.4.4 remain, spread over some forty modules.
 
-**The dashboard and the hub took steps of that size too**, three and two in the eight hours. The dashboard met its
-bound for memory by little: 43.5 MiB of 45, with room for less than one step more. Whether theirs have the same cause was not
-looked into, and the mend is the listener's alone.
+**The slow rise is still there**: 0.34–0.39 MiB an hour of a listener's own memory after the first hour in the mended
+run, 0.29–0.31 in the slimmed one. The unmended listeners show it too, between their steps. At that slope the highest of
+the slimmed ones would come to the bound some 14 hours after the run's end, about 22 after its start: that is arithmetic
+and not measured, and in the last two hours the rise was half as fast. Half of it lies outside the C library's heaps,
+whatever that library is told. Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
+rule written for it.
 
-Not measured: eight hours of the mended listener, hours of idling, a 24-hour soak,
+**The dashboard and the hub were not changed.** The dashboard took three steps of 1.7 to 1.8 MiB in the first run, one
+in the second and one in the third; it met its bound of 45 MiB each time, with 43.5 MiB, 41.9 MiB and 41.8 MiB at most.
+The hub stood at 90.1 MiB after an hour and 99.8 after eight in the first run, at 91.0 and 94.7 after three hours in the
+second, and at 90.0 and 102.1 after eight in the third. There it took three steps, of 3.0, 1.8 and 1.6 MiB at 5.3, 5.5
+and 7.0 hours, and gave 1.5 back once. The whole test suite ran beside that run in its hours 3.7 to 6.0; whether that
+has to do with the hub's steps is not known. The plan has no bound for it.
+
+Processor time is given for the first run alone, 1.05–1.09% of a core for each listener at work, where the plan's 1% is
+for an idle one. Beside the other two ran other work; beside the third, from 18:35 to 19:28 of 2026-12-25, a dashboard
+that used a full core, and from 22:01 to 00:20 the whole test suite. So no difference in processor time is put down to
+anything. Memory is not touched by that.
+
+An earlier form of this page estimated the mended listener at 56 and 57 MiB after 110 minutes and left open whether it keeps the bound. Measured, it did not.
+In that trial it used 0.655% and 0.613% of a core, beside 0.614% and 0.609% for two without the mend: one of the two stood 7.0% above the other three, for a
+reason not known. The limits for that were fixed after interim figures of the same run had been seen.
+
+Not measured: a session of eight after a handoff, hours of idling, a 24-hour soak,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
-holds the bounds and lists what it does not measure or finds not met, and why.
+holds the bounds and lists what it does not measure or finds not met, and why. It looks at a listener about a minute old, in a session never handed
+over: it does not guard the 60 MB over time.
 
 ## What other people's talk costs an agent that takes no part
 

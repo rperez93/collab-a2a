@@ -856,18 +856,17 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
 
 NOT_MEASURED = {
     "eight agents for eight hours":
-        "no test may run for hours; benchmarks/growth.py does, and did in the night to 2026-12-25 (docs/performance.md): "
-        "the dashboard met its three bounds, memory by little (43.5 MiB of 45), and each of eight listeners, before their memory was mended, passed 60 MB after about an "
-        "hour; the mended one has not been measured for so long",
+        "no test may run for hours; benchmarks/growth.py does, and did three times (docs/performance.md). As it was each of eight listeners passed 60 MB "
+        "after about an hour; as it is now eight listeners stayed under it for eight hours, at most 52.9 MiB of 57.2. "
+        "The dashboard met its bounds, memory by little (43.5 MiB of 45)",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
 }
 
 #: Measured, and NOT what the plan asks, or not shown to be.
 NOT_MET = {
     "daemon RSS, at most 60 MB, the review loop on":
-        "not shown past a listener's first minute, which is all that the tests here look at: before its memory was mended it passed 60 MB after "
-        "about an hour; since then it takes no steps, but its whole memory was not recorded, and by estimate it stands on or near the bound "
-        "after 110 minutes (docs/performance.md)",
+        "not met after a handoff: a listener then loads a library to check who answers, and two of three stood over it. In a session never handed "
+        "over see the eight hours below. The tests here look at a listener a minute old in such a session, and guard neither (docs/performance.md)",
     "a detached dashboard costs nothing":
         "about 0.4% of a core, as one in view: nothing in the viewer asks tmux whether anybody is attached, and panels of one's own "
         "go on running too",

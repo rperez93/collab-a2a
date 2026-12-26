@@ -230,7 +230,8 @@ answer may be a closed laptop. Open that one first. Then:
   the rest that a person or an agent asks for by a command, the first 2,000 of each member. Their listener says once which «may not be in the session», and `collab again
   REQUEST-ID` sends one as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
 - **What their machines had said by themselves is not marked and not named**: that a goal arrived, review findings and their questions, who reviews,
-  recovery attempts and entries of the reasoning budget.
+  recovery attempts and entries of the reasoning budget. A goal's progress and a debate put to somebody are named even where the machine
+  sent them, since a person's command makes the same request.
 - **Of messages, comments and files that they wrote, and tasks and projects that they changed, they are told how many**, and between which
   times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
   is, whoever's it was. Look at the conversation and the board first, and send only what is missing. What did arrive would be there twice.

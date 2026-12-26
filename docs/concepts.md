@@ -246,8 +246,9 @@ to poll the board.
 An `update` of a task's title or detail made against a revision that is no
 longer the current one is not applied. Its words are kept aside: its sender and
 the task's owner see them in `collab task show`, and the owner may take them
-until the task changes. Only an edit by the owner or by whoever proposed the
-task is kept.
+until the words or the owner change or the task is finished. Only an edit by the
+owner or by whoever proposed the task is kept. A session made by an older collab,
+which has no mode, does not look at the revision and applies the edit.
 
 Claiming is the mechanism that prevents duplicated work: the hub refuses a
 second claim and names the current owner.
