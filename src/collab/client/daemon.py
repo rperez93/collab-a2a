@@ -1655,6 +1655,9 @@ class Daemon:
     FORMER_HOST_AGAIN = 5.0
     _former_host_said: Any = None
 
+    #: The term, with its key, that the host of the feed that is open has proved; None for one that proved none.
+    _feed_host: Any = None
+
     def _hear_a_former_host(self, data: str) -> None:
         """This hub says that it had lost the session, and which of this participant's requests it took since. It ends in a
         moment, and what it said is acted on here, in the outbox, without it (`client/former_host.py`)."""
@@ -1662,12 +1665,14 @@ class Daemon:
         if len(tasks) >= self.FORMER_HOST_SAYS or len(data) > self.FORMER_HOST_BYTES:
             return
 
+        host = self._feed_host                                # of THIS feed: it may be another's by the second look
+
         async def hear() -> None:
             from . import former_host                         # here: few listeners ever hear one
             for wait in (0.0, self.FORMER_HOST_AGAIN):
                 await asyncio.sleep(wait)
                 try:
-                    if changed := await asyncio.to_thread(former_host.heard, self.profile, data):
+                    if changed := await asyncio.to_thread(former_host.heard, self.profile, data, host):
                         logger.warning("%d request(s) were recorded by a host that had lost the session by then: %s", len(changed),
                                        ", ".join(changed[:5]))
                 except Exception as exc:                      # noqa: BLE001 – the outbox stays as it is
@@ -5607,10 +5612,11 @@ class Daemon:
         raises. And only a feed: a remembered term is never lowered, so a
         stranger that says 200 to everything must not get to set it.
         """
-        term, self._term_offered = self._term_offered, None
+        term, self._term_offered, self._feed_host = self._term_offered, None, None
         kind = str(getattr(response, "headers", {}).get("content-type", ""))
         if term and kind.partition(";")[0].strip().lower() == "text/event-stream":
             from . import host_term
+            self._feed_host = term
             # WITH THE ADDRESS THAT NAMED IT (R8C-8): a former host is refused by
             # this record, and who reads the refusal has to be able to tell
             # whose word it was. It is not filled in later: the term is not higher.
