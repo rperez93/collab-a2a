@@ -1148,8 +1148,6 @@ def create_app(
                 # One of spaces alone changes no title, as in the write itself.
                 changed["title"] = clip(changed["title"], MAX_TITLE)
                 changed = {k: v for k, v in changed.items() if k != "title" or v}
-            if "detail" in changed:
-                _content(changed["detail"], "detail")
             kept = await asyncio.to_thread(task_proposals.keep, store, task_id, based_on=based_on,
                                            said=changed, issuer_id=user.id)
         except Refused:
@@ -1159,30 +1157,54 @@ def create_app(
                 "already kept aside unresolved; withdraw some (proposal_cap)")})
         if kept is None:
             return JSONResponse(status_code=409, content={"detail": said})
-        other = kept["against"]
-        if kept["new"] and other != user.id:
-            who = store.participant_by_id(other)
-            task = store.get_task(task_id)
-            # ONCE, to the one it concerns, and not to a client that could make
-            # nothing of it. IDS ONLY: the words are read from the board, which
-            # asks for the room each time; an event would keep them for ever.
-            if (who is not None and not who.revoked and task is not None
-                    and store._sees_operations(other)
-                    and store.may_read_room(task.get("room"), other)):
-                await hub.publish(Envelope(
-                    kind=KIND_TASK, sender=user.name, sender_id=user.id, to_id=other, to=who.name,
-                    text=(f"an edit of {task_id}'s words was kept aside as {kept['id']}: "
-                          f"collab task show --id {task_id}"),
-                    body={"action": "proposal", "id": task_id, "proposal": kept["id"],
-                          "state": task["state"]}))
+        if kept["new"]:
+            await _of_a_kept_edit(user, kept["against"], task_id, "proposal", [kept["id"]],
+                                  f"an edit of {task_id}'s words was kept aside as {kept['id']}: "
+                                  f"collab task show --id {task_id}")
         # WHO CAN TAKE IT UP, by name: «kept» alone leaves its sender waiting
         # for nobody in particular, or sending it again.
         taker = store.participant_by_id(kept["taker"])
         may = "you" if kept["taker"] == user.id else plainly(taker.name) if taker is not None else "its owner"
+        can = f"{may} can take it up (`collab task show --id {task_id}` has it)"
+        if kept["taker"] != user.id and _reads_kept_edits(kept["taker"], store.get_task(task_id)) is None:
+            # Out of the room, gone, or on a client from before this: named as
+            # who will take it, they would be waited for.
+            can = f"only {may} could take it up, and cannot see it now"
         return JSONResponse(status_code=409, content={
             "code": "stale_revision", "proposal_id": kept["id"],
             "detail": f"{said}. Your edit was not applied, and it was KEPT as proposal {kept['id']}: "
-                      f"{may} can take it up (`collab task show --id {task_id}` has it)"})
+                      f"{can}"})
+
+    def _reads_kept_edits(who_id: str, task: dict[str, Any] | None):
+        """The participant, if they are here, their client knows of kept edits and they are in the task's room."""
+        who = store.participant_by_id(who_id) if who_id else None
+        return who if (who is not None and not who.revoked and task is not None
+                       and store._sees_operations(who_id)
+                       and store.may_read_room(task.get("room"), who_id)) else None
+
+    async def _of_a_kept_edit(user, to_id: str, task_id: str, action: str, ids: list[str], text: str) -> None:
+        """One notice of an edit kept aside, to the one it concerns. IDS ONLY:
+        the words are read from the board, which asks for the room each time; an
+        event would keep them for ever."""
+        task = store.get_task(task_id)
+        who = _reads_kept_edits(to_id, task) if to_id != user.id else None
+        if who is not None:
+            await hub.publish(Envelope(
+                kind=KIND_TASK, sender=user.name, sender_id=user.id, to_id=to_id, to=who.name, text=text,
+                body={"action": action, "id": task_id, "proposal": ids[0], "state": task["state"],
+                      **({"proposals": ids} if len(ids) > 1 else {})}))
+
+    async def _say_ended(user, task_id: str, ended: list[tuple[str, str]]) -> None:
+        """To each sender whose kept edit this change put an end to: ONE notice,
+        however many of theirs there were. They were told that it was kept and
+        who could take it, and would wait."""
+        for sender in dict.fromkeys(one for _, one in ended):
+            ids = [pid for pid, one in ended if one == sender]
+            await _of_a_kept_edit(user, sender, task_id, "proposal-ended", ids, (
+                f"your edit of {task_id}'s words kept aside as {ids[0]}"
+                + (f", and {len(ids) - 1} more," if len(ids) > 1 else "")
+                + " ended without being applied: the task's words, its owner or its state changed. Read "
+                  "it and send your words again if they still hold"))
 
     async def _report(user, existing: dict[str, Any], body: dict[str, Any],
                       policy) -> dict[str, Any]:
@@ -1255,10 +1277,11 @@ def create_app(
             with store._lock:
                 return {"same_machine": True} if within_the_host(store._db, user.id, of) else {}
         label = await asyncio.to_thread(labelled)
+        ended: list[tuple[str, str]] = []
         try:
             record = await asyncio.to_thread(
                 store.verify_task, task_id, by_id=user.id, verified=result == "verified",
-                revision=float(revision), note=note, expected_policy=policy.revision)
+                revision=float(revision), note=note, expected_policy=policy.revision, ended=ended)
         except PolicyChanged as exc:
             raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
@@ -1270,6 +1293,7 @@ def create_app(
                   "title": existing["title"], "state": record["state"],
                   "owner": record["owner"], "project": record.get("project"),
                   **label, **({"note": note} if note else {})}))
+        await _say_ended(user, task_id, ended)
         if result == "verified":
             await asyncio.to_thread(hub.follow_task, record, "complete", "")
         return {"task": record, **label}
@@ -1534,6 +1558,7 @@ def create_app(
         # Nor does an edit that is TAKEN UP: words were kept, and not that
         # somebody had begun.
         state = str(existing["state"]) if taking else TASK_STATES[action] or str(existing["state"])
+        ended: list[tuple[str, str]] = []
         try:
             record = await asyncio.to_thread(
                 store.upsert_task, task_id,
@@ -1555,7 +1580,7 @@ def create_app(
                 project=(project or None) if action == "propose" else project,
                 expected_policy=policy.revision,
                 depends_on=(body.get("depends_on") or None) if action == "propose" else None,
-                taking=taking,
+                taking=taking, ended=ended,
             )
         except PolicyChanged as exc:
             raise _policy_changed(exc) from None
@@ -1605,6 +1630,7 @@ def create_app(
                   "project": record["project"], **change,
                   **({"proposal": taking} if taking else {})},
         ))
+        await _say_ended(user, task_id, ended)
         # T_fec283bc8922: the roster follows the board, whoever moved it.
         await asyncio.to_thread(hub.follow_task, record, "accept" if accepting else action,
                                 previous_id or "")

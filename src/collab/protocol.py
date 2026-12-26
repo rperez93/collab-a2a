@@ -146,6 +146,8 @@ def task_line(body: dict[str, Any]) -> str:
         return f"{verb} {num} on {ident}"
     if action == "proposal":
         return f"an edit of {ident} is kept aside as {body.get('proposal', '')}"
+    if action == "proposal-ended":
+        return f"the edit of {ident} kept aside as {body.get('proposal', '')} ended, not applied"
     state = short_state(body.get("state", ""))
     owner = f" · {body['owner']}" if body.get("owner") else ""
     of = f" · {body['project']}" if body.get("project") else ""
@@ -885,7 +887,7 @@ class Envelope:
                     from collab.pr_review import status
                     suffix = " — " + status(b["evidence"])
                 return f"[task {b.get('id', '?')}] {who_said} {verb} {num}{suffix}"
-            if action == "proposal":
+            if action in ("proposal", "proposal-ended"):
                 return f"[task {b.get('id', '?')}] from {who_said}: {self.text}"
             state = short_state(b.get("state", ""))
             owner = f" ({label(b['owner'])})" if b.get("owner") else ""

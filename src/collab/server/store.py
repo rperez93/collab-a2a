@@ -2216,12 +2216,14 @@ class Store:
                     project: str | None = None,
                     expected_policy: int | None = None,
                     depends_on: list[str] | None = None,
-                    taking: str | None = None) -> dict[str, Any]:
+                    taking: str | None = None,
+                    ended: list[tuple[str, str]] | None = None) -> dict[str, Any]:
         """Create or update one task.
 
         `taking` names the edit kept aside whose words these are
         (`task_proposals`): it must still be there, HERE, under the lock that
-        ends it, so of two who take it at once one does.
+        ends it, so of two who take it at once one does. `ended` is filled with
+        the (id, sender) of the others that this write put an end to.
 
         `join_open_batch` resolves the open batch HERE, inside the same lock as
         the insert, rather than being handed an id the caller read earlier. The
@@ -2344,20 +2346,31 @@ class Store:
                     taking is not None
                     or (title or existing["title"]) != existing["title"]
                     or (detail is not None and detail != existing["detail"])
+                    or (owner_id or "") != (existing["owner_id"] or "")
                     or state in (COMPLETED_STATE, "TASK_STATE_CANCELED")):
-                self._end_task_proposals(task_id)
+                self._end_task_proposals(task_id, ended, but=taking)
             self._task_rev += 1
             self._db.commit()
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row)
 
-    def _end_task_proposals(self, task_id: str) -> None:
+    def _end_task_proposals(self, task_id: str, ended: list[tuple[str, str]] | None,
+                            but: str | None = None) -> None:
         """Inside a held lock: the edits kept aside on this task end. They were
         written against words that stand no more, or of a task that is over;
         kept, they would count against their authors' bound for ever, as a
-        goal's did (`goals._commit`, review G-a). NOT at a claim, a report or a
-        filing: those move a task's revision and leave its words."""
+        goal's did (`goals._commit`, review G-a).
+
+        ALSO WHEN IT CHANGES HANDS, as a goal's do: giving a goal on is a
+        revision of it. Kept, such an edit stayed with the owner who had let the
+        task go, who could read it and not take it, while the next one, whom the
+        hub named to its sender, was told there was no such thing. NOT at a
+        report or a filing, which move a task's revision and nothing else."""
         from .goals import TASK
+        if ended is not None:
+            ended += [(r["id"], r["issuer_id"]) for r in self._db.execute(
+                "SELECT id, issuer_id FROM proposals WHERE subject=? AND id IS NOT ? ORDER BY created_at",
+                (TASK + task_id, but))]
         self._db.execute("DELETE FROM proposals WHERE subject=?", (TASK + task_id,))
 
     # --- report and verify (S2.2) -------------------------------------------------
@@ -2392,7 +2405,8 @@ class Store:
         return self.get_task(task_id)
 
     def verify_task(self, task_id: str, *, by_id: str, verified: bool, revision: float,
-                    note: str = "", expected_policy: int | None = None) -> dict[str, Any]:
+                    note: str = "", expected_policy: int | None = None,
+                    ended: list[tuple[str, str]] | None = None) -> dict[str, Any]:
         """Settle a report: VERIFIED completes the task, REJECTED sends it back
         to WORKING with the note and clears the report.
 
@@ -2429,7 +2443,7 @@ class Store:
             if verified or detail != row["detail"]:
                 # A REJECTION'S NOTE IS WORDS: taken after it, an edit of the
                 # detail would have wiped the note its author never saw.
-                self._end_task_proposals(task_id)
+                self._end_task_proposals(task_id, ended)
             self._task_rev += 1
             self._db.commit()
         return self.get_task(task_id)

@@ -52,7 +52,10 @@ refused too, and its words are kept aside: the answer carries `proposal_id`.
   (`GET /ext/collab/v1/tasks`, `proposals`); the other one is told once, by a notice that carries ids and no words.
 - **Who ends it:** either of the two withdraws it, as with a goal's. One of them who may change the words now takes
   it with `update` and `proposal: ID` and no words of their own. It is applied once and changes the words only,
-  not the state; taken again it is `404` (`unknown_proposal`). It ends by itself when the words change or the task is finished.
+  not the state; taken again it is `404` (`unknown_proposal`). Its sender may withdraw it from outside the task's
+  room too, and has its id, and no more, in the snapshot's `proposals`.
+- **When it ends by itself:** when the words change, the task changes hands or it is finished. Its sender is told so
+  once, by ids. An edit of the detail that lacks a rejection's note which the detail has now is not kept.
 - **How many:** they count towards the same hundred as edits of goals.
 
 A client that reads no operations is refused as before; nothing of its own is kept and it is told of nobody's.
@@ -220,7 +223,7 @@ while the body streams, and waits at most 5 seconds for it.
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
-| 409 `proposal_cap` | A hundred of this participant's edits, of goals and of tasks' words together, are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against, or the task's words change |
+| 409 `proposal_cap` | A hundred of this participant's edits, of goals and of tasks' words together, are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against, or the task's words or owner change |
 | 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
 | 5xx, or no readable answer | No answer | Sends the **same** operation again |
 
