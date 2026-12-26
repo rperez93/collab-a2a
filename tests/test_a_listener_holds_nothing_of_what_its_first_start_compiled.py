@@ -264,6 +264,115 @@ def test_a_compiling_that_hangs_is_given_up(live_server, package, tmp_path):
         assert listener.end() == "nobody"
 
 
+@linux
+def test_a_disk_that_does_not_answer_is_given_up_under_the_real_compileall(live_server, package, tmp_path):
+    """THE READING OF EVERY FILE that is compiled ahead takes half a minute. `compileall` stays as it is, for it was `compileall` that
+    took the limit's own word for a file that failed, and read the next one: with the one above, which sleeps outside of all that,
+    the limit had seemed to hold."""
+    source = package / "collab" / "first_start.py"
+    source.write_text(source.read_text().replace("LIMIT = 8.0", "LIMIT = 2.0"))
+    with (package / "collab" / "__init__.py").open("a") as ours:
+        ours.write("""
+import importlib.machinery as _m, time as _t
+_read = _m.SourceFileLoader.get_data
+def _slow(self, path):
+    if self.name == "<py_compile>":                          # the name that `py_compile` reads under, and nobody who imports
+        _t.sleep(30)
+    return _read(self, path)
+_m.SourceFileLoader.get_data = _slow
+""")
+    listener = Listener(live_server, package, tmp_path / "one", "bob")
+    try:
+        assert 2.0 < listener.lives() < IN_TIME
+        assert listener.says().count("given up after 2 s") == 1 and listener.was_started_again()
+        assert _all_whole(package) > 0, "what it had imported is kept"
+    finally:
+        assert listener.end() == "nobody"
+
+
+def test_the_limit_holds_among_many_files_that_are_each_quick(package, tmp_path):
+    """Nothing hangs here: a hundred files and more, each a few milliseconds. A limit of 0.2 s took 0.75, all of them."""
+    done = subprocess.run([sys.executable, "-c", """
+import signal, time
+from collab import first_start
+first_start.LIMIT = 0.1
+began = time.monotonic()
+print(first_start._the_rest(), time.monotonic() - began, signal.getitimer(signal.ITIMER_REAL), signal.getsignal(signal.SIGALRM) == signal.SIG_DFL)
+"""], env=_env(package, tmp_path), capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    finished, took, *after = done.stdout.split(maxsplit=2)
+    assert finished == "False" and 0.1 <= float(took) < 0.4 and after == ["(0.0, 0.0) True\n"], done.stdout
+    assert _all_whole(package) < 200
+
+
+@pytest.fixture
+def alarms(monkeypatch):
+    """`compile(does)`: what stands for the compiling; and whoever had the signal before has it again after."""
+    import compileall
+    mine = signal.signal(signal.SIGALRM, signal.SIG_IGN)
+    monkeypatch.setattr(first_start, "LATER", ())
+    yield lambda does: monkeypatch.setattr(compileall, "compile_dir", lambda *a, **kw: does())
+    left, after = signal.getitimer(signal.ITIMER_REAL), signal.signal(signal.SIGALRM, mine)
+    assert left == (0.0, 0.0) and after == signal.SIG_IGN
+
+
+def test_a_limit_that_comes_after_the_last_file_ends_nothing(alarms, monkeypatch):
+    """In the moment between the last file and the timer's end. It left `_the_rest` as an exception; one that is no `Exception` would
+    have ended the listener."""
+    alarms(lambda: None)
+    real, sent = signal.setitimer, []
+
+    def as_it_is_ended(which, seconds, *more):
+        if not seconds:
+            os.kill(os.getpid(), signal.SIGALRM)
+            sent.append(1)
+        return real(which, seconds, *more)
+    monkeypatch.setattr(signal, "setitimer", as_it_is_ended)
+    assert first_start._the_rest() is True and sent == [1]
+
+
+def test_a_limit_that_somebody_swallows_comes_again(alarms, monkeypatch):
+    """As one is that is raised inside a finalizer: Python prints it and goes on."""
+    swallowed = []
+
+    def compiling():
+        try:
+            time.sleep(20)
+        except BaseException as exc:                         # noqa: BLE001
+            swallowed.append(type(exc))
+        time.sleep(20)
+    alarms(compiling)
+    monkeypatch.setattr(first_start, "LIMIT", 0.1)
+    began = time.monotonic()
+    assert first_start._the_rest() is False and time.monotonic() - began < 5 and len(swallowed) == 1
+
+
+def test_whatever_the_limit_lets_out_the_listener_starts(monkeypatch):
+    """By the code none gets out of `_the_rest`. It would be no `Exception`, and end the listener, so it is caught here too."""
+    def out():
+        raise first_start._GivenUp
+    monkeypatch.setattr(first_start, "_compiled", lambda: (1, 0))
+    monkeypatch.setattr(first_start, "_the_rest", out)
+    monkeypatch.setattr(os, "execv", lambda *a: pytest.fail("started again"))
+    first_start.again()
+    assert first_start.MARK not in os.environ
+
+
+def test_a_module_that_came_without_its_source_was_compiled_by_nobody(tmp_path, monkeypatch):
+    """Its compiled file is all there is. Every start said that one file had to be compiled and could not be kept, or began again."""
+    import importlib.util
+    import py_compile
+    (tmp_path / "bare.py").write_text("x = 1\n")
+    compiled = py_compile.compile(str(tmp_path / "bare.py"), cfile=str(tmp_path / "bare.pyc"))
+    spec = importlib.util.spec_from_file_location("bare", compiled)
+    assert spec.cached == spec.origin == compiled, "this no longer asks what it is here to ask"
+    before = first_start._compiled()
+    monkeypatch.setitem(sys.modules, "bare", importlib.util.module_from_spec(spec))
+    assert first_start._compiled() == before
+    os.utime(compiled, (1, 1))
+    assert first_start._compiled() == before
+
+
 #: A program that ends where a listener would begin. Each time it gets there it says who it is.
 PROGRAM = """
 import os, subprocess, sys

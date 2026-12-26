@@ -57,7 +57,9 @@ def _compiled() -> tuple[int, int]:
     for module in list(sys.modules.values()):
         spec = getattr(module, "__spec__", None)
         path = getattr(spec, "cached", None)
-        if not isinstance(path, str):
+        # INSTALLED WITHOUT ITS SOURCE, a compiled file is all there is, and nobody compiles it: held against itself as its own
+        # source, it was said at every start to have been compiled and not kept.
+        if not isinstance(path, str) or path == getattr(spec, "origin", None):
             continue
         try:
             with open(path, "rb") as file:
@@ -73,26 +75,44 @@ def _compiled() -> tuple[int, int]:
     return kept, lost
 
 
-def _late(*_: object) -> None:
-    raise TimeoutError
+class _GivenUp(BaseException):
+    """The time is over. OF OUR OWN, and no `Exception`: it was a TimeoutError, which is an OSError, and `compileall` takes one of
+    those for a file that failed and goes on to the next. A limit of 0.2 s took 0.75 and said that all was done, and with a
+    disk that did not answer the listener had not begun after 45."""
 
 
 def _the_rest() -> bool:
     """Compile what the listener imports only once it is at work, and the rest of our package: 0.7 s for all of it, and only what
     is not compiled yet. False if that was not done within `LIMIT`: a file on a disk that does not answer would keep a listener
-    from starting that never needed it. BY A SIGNAL, which ends a wait that can be ended at all; nobody has made a thread yet."""
+    from starting that never needed it. BY A SIGNAL, which ends a wait that can be ended at all; nobody has made a thread yet.
+
+    ONCE IT IS OVER THE SIGNAL SAYS NOTHING MORE (`over`): one that came between the last file and the timer's end would leave here as
+    an exception, and end a listener that had just compiled everything. UNTIL THEN IT SAYS SO AGAIN AND AGAIN: raised
+    inside a finalizer an exception is printed and dropped, and a single one would have been the limit's end.
+
+    A FILE THAT WAS BEING WRITTEN is none yet: each is written beside, under a name that nobody reads, and renamed. That one may stay
+    behind, a few KiB, once for each time that this gives up."""
     import compileall
     import importlib
     import signal
-    before = signal.signal(signal.SIGALRM, _late)
-    signal.setitimer(signal.ITIMER_REAL, LIMIT)
+    over = False
+
+    def late(*_: object) -> None:
+        if not over:
+            raise _GivenUp
+    before = signal.signal(signal.SIGALRM, late)
     try:
-        for name in LATER:
-            with contextlib.suppress(ImportError):
-                importlib.import_module(name)
-        compileall.compile_dir(os.path.dirname(os.path.abspath(__file__)), quiet=2)      # one that does not compile is passed over
+        try:
+            signal.setitimer(signal.ITIMER_REAL, LIMIT, 0.25)
+            for name in LATER:
+                with contextlib.suppress(ImportError):
+                    importlib.import_module(name)
+            compileall.compile_dir(os.path.dirname(os.path.abspath(__file__)), quiet=2)      # one that does not compile is passed over
+        finally:
+            over = True
         return True
-    except TimeoutError:
+    except _GivenUp:
+        over = True
         return False
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)             # `exec` would hand it on
@@ -115,5 +135,5 @@ def again() -> None:
             return
         os.environ[MARK] = "1" if _the_rest() else UNFINISHED
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
-    except Exception:                                        # noqa: BLE001 – it starts as it always did
+    except (Exception, _GivenUp):                            # noqa: BLE001 – it starts as it always did, whatever `_the_rest` lets out
         os.environ.pop(MARK, None)
