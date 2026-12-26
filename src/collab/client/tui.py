@@ -3842,21 +3842,58 @@ class KeyWait:
     def came(self) -> None:
         self._early = 0
 
-    def none_came(self) -> None:
-        """After a wait that brought no key: the rest of it, where it ended early."""
+    def none_came(self) -> bool:
+        """After a wait that brought no key: the rest of it, where it ended early. TRUE WHERE NO KEY CAN EVER COME AGAIN, and never for
+        early answers alone: see `_at_an_end`."""
         import select
         left = self.seconds - (time.monotonic() - self._asked)
         if left < self.seconds / 2:
             self._early = 0
-            return
+            return False
         try:
             ready = bool(select.select([self.fd], [], [], left)[0])
         except (OSError, ValueError):                       # it is closed
             ready = True
         self._early = self._early + 1 if ready else 0
         if self._early < self.TIMES:
-            return
+            return False
+        if self._at_an_end():
+            return True
         time.sleep(max(0.0, self.seconds - (time.monotonic() - self._asked)))
+        return False
+
+    def _at_an_end(self) -> bool:
+        """TWO WITNESSES, AND BOTH: the system says that this is no terminal, and a read of it gives the end or its error and not a letter.
+        A terminal that somebody could still use fails the first, whatever its reads answer – suspended, in the background, in a tmux
+        that nobody is attached to – and is never read here. With only one of the two, or where asking fails otherwise, the screen stays."""
+        try:
+            if os.isatty(self.fd):
+                return False
+            letter = os.read(self.fd, 1)
+        except BlockingIOError:
+            return False
+        except OSError as exc:
+            import errno
+            return exc.errno in (errno.EIO, errno.EBADF, errno.ENXIO)
+        except ValueError:                                  # it was closed, and has no number
+            return True
+        if letter:
+            curses.ungetch(letter[0])                       # somebody's after all: `getch` has it next
+        return not letter
+
+
+#: What a loop answers when it ends because its input has, and not by a key.
+GONE = 1
+
+
+def say_input_gone(what: str) -> int:
+    """Where the screen was, for whoever can still read it."""
+    import sys
+    try:
+        print(f"{what} closed: its input has ended, so no key could reach it any more", file=sys.stderr, flush=True)
+    except (OSError, ValueError):                           # the terminal went with it
+        pass
+    return GONE
 
 
 def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
@@ -3944,7 +3981,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             keys.ask()
             key = win.getch()
             if key == -1:
-                keys.none_came()
+                if keys.none_came():
+                    return GONE
                 continue
             keys.came()
             win.timeout(0)
@@ -3974,7 +4012,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
 
     _THEME_POLLING[0] = True
     try:
-        return curses.wrapper(loop)
+        ended = curses.wrapper(loop)
+        return say_input_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
         _THEME_POLLING[0] = False
         if tui.composer is not None:

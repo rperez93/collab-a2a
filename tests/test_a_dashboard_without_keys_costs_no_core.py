@@ -282,9 +282,11 @@ def test_a_closed_window_ends_it_as_before(screen):
     assert until(lambda: one.proc.poll() is not None, 5) and one.proc.returncode == -signal.SIGHUP
 
 
-def test_a_key_between_two_early_answers_begins_the_count_again():
+def test_a_key_between_two_early_answers_begins_the_count_again(monkeypatch):
     """Of the wait alone: the fourth early answer in a row is waited out, and none before it, so that no key has to wait for it."""
+    from collab.client import tui
     from collab.client.tui import KeyWait
+    monkeypatch.setattr(tui.curses, "ungetch", lambda letter: os.write(writing, bytes([letter])))       # there is no screen here
     reading, writing = os.pipe()
     try:
         keys, took = KeyWait(0.2, reading), []
