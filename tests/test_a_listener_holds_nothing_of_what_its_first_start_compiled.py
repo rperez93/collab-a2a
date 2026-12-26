@@ -284,8 +284,44 @@ _m.SourceFileLoader.get_data = _slow
     listener = Listener(live_server, package, tmp_path / "one", "bob")
     try:
         assert 2.0 < listener.lives() < IN_TIME
-        assert listener.says().count("given up after 2 s") == 1 and listener.was_started_again()
+        assert listener.says().count("given up after 2 s") == 1 and not listener.was_started_again()
         assert _all_whole(package) > 0, "what it had imported is kept"
+    finally:
+        assert listener.end() == "nobody"
+
+
+@linux
+def test_a_disk_that_stays_silent_does_not_keep_it_from_starting(live_server, package, tmp_path):
+    """FOR WHOEVER READS, from the moment that the compiling ahead begins until this program is past its start. The two above are
+    silent for the compiling alone. Started again after giving up, a listener had to read everything from that disk, and never began: what
+    it needed had been in its memory."""
+    source = package / "collab" / "first_start.py"
+    source.write_text(source.read_text().replace("LIMIT = 8.0", "LIMIT = 2.0"))
+    silent = tmp_path / "silent"
+    with (package / "collab" / "__init__.py").open("a") as ours:
+        ours.write(f"""
+import importlib.machinery as _m, os as _o, time as _t
+_read = _m.SourceFileLoader.get_data
+def _slow(self, path):
+    if self.name == "<py_compile>":
+        open({str(silent)!r}, "w").close()
+    while _o.path.exists({str(silent)!r}) and path.startswith({str(package)!r}):
+        _t.sleep(0.02)
+    return _read(self, path)
+_m.SourceFileLoader.get_data = _slow
+""")
+    listener = Listener(live_server, package, tmp_path / "one", "bob")
+    try:
+        # PAST ITS START, with the disk silent still: that is where its log is made. What it imports only at work every listener waits
+        # for, on such a disk, and always did: so the disk answers again before it is asked to be live.
+        log = Path(listener.profile.dir) / "daemon.log"
+        while not (log.exists() and "given up after 2 s" in log.read_text()):
+            assert time.monotonic() - listener.began < IN_TIME, "it waits for the disk"
+            time.sleep(0.05)
+        assert silent.exists()
+        silent.unlink()
+        assert listener.lives() < IN_TIME and not listener.was_started_again()
+        assert listener.says().count("given up after 2 s") == 1
     finally:
         assert listener.end() == "nobody"
 
