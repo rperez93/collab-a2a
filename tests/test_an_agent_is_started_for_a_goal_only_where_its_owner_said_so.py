@@ -1079,6 +1079,24 @@ def test_what_a_whole_revision_of_ours_leaves_out_is_gone_and_not_as_before(worl
     assert _starts(world) is starts
 
 
+@pytest.mark.parametrize("marked", [False, True])
+@pytest.mark.parametrize("goal, ours", [("g_1", True), ("g_7", False)])
+def test_a_split_recorded_by_a_former_host_vouches_for_its_own_part_and_for_no_other_goal(world, told, marked, goal, ours):
+    """THE GATE ITSELF (`own_side.gave`), on an entry that a former host's word has marked. The mark had written over what the hub
+    answered, and a split with no parts in its answer is judged by its words alone: any goal with the same words was ours."""
+    from collab import succession
+    from collab.client import own_side
+    op_id = world.sends(world.hal, "goal.split", {"goal_id": "g_0", "parts": [{"part": "a", "objective": "x", "acceptance": [], "to": "p_builder"}]},
+                        made={"goal_id": "g_0", "revision": 2, "parts": [{"goal_id": "g_1", "revision": 1, "to": "p_builder"}]})
+    if marked:
+        box = Outbox(world.hal.dir)
+        with box._db() as db:
+            db.execute("UPDATE ops SET host=? WHERE op_id=?", (f"1 {succession.new_signing_key()[1]}", op_id))
+        assert box.of_a_former_host([op_id], 1, lambda key: True) == [op_id]
+    box = world.goal(goal, op_id=op_id, part={"of": "g_0", "did": "made"})
+    assert own_side.gave(world.profile, box.latest(goal), by_revision=box.brought_by(goal), sent=own_side.Sent(world.profile)) is ours
+
+
 def test_a_split_whose_long_answer_was_not_kept_is_judged_by_its_words(world, told):
     op_id = world.sends(world.hal, "goal.split", {"goal_id": "g_0", "parts": [{"part": "a", "objective": "x", "acceptance": [], "to": "p_builder"}]},
                         made={"goal_id": "g_0", "revision": 2})
