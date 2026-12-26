@@ -363,6 +363,62 @@ def test_the_same_private_request_typed_again_is_the_same_request_sent_again(cal
     assert second["id"] == first["id"] and _times(cal.store, op_id)[0] == 1 and cal.box.get(op_id)["state"] == "recorded"
 
 
+def _long_ago(store, op_id):
+    """The hub has had it for longer than it answers a retry."""
+    with store._lock:
+        store._db.execute("UPDATE operations SET created_at=created_at-8000, expires_at=expires_at-8000 WHERE op_id=?", (op_id,))
+        store._db.commit()
+
+
+def test_the_same_words_typed_again_long_after_make_no_second_request(cal):
+    """The hub said 410 and it read as «refused»; the same words once more were then taken for new ones, and it had two requests."""
+    first = intake.create(cal.profile, WORDS)
+    op_id = intake.known(cal.profile)[first["id"]]["op_id"]
+    cal.taken(op_id)
+    _long_ago(cal.store, op_id)
+    before = cal.store.max_seq()
+    for _ in range(3):
+        again = intake.create(cal.profile, WORDS)
+        assert (again["id"], again["result"]) == (first["id"], "already_sent")
+    with cal.store._lock:
+        assert cal.store._db.execute("SELECT COUNT(*) FROM intakes").fetchone()[0] == 1
+    assert cal.store.max_seq() == before
+
+
+def test_one_that_the_listener_sent_again_long_after_is_not_said_to_have_not_run(cal):
+    """`collab again` found no host, so the entry waited and the listener sent it: «was answered «expired» by the hub and was not run»."""
+    op = _op("s_test")
+    assert operations.submit(cal.profile, op)["state"] == "recorded"
+    cal.taken(op["op_id"])
+    _long_ago(cal.store, op["op_id"])
+    here, cal.profile.url = cal.profile.url, "http://127.0.0.1:9"
+    assert cal.run("again", op["op_id"]) == 1
+    cal.profile.url = here
+    assert cal.box.get(op["op_id"])["state"] == "queued"
+    with HubClient(here, cal.profile.token, session="s_test", state_dir=cal.profile.dir) as hub:
+        assert operations.send(cal.box, op["op_id"], hub, background=True)["state"] == "expired"
+    [row] = cal.box.untold()
+    line = operations.describe_untold(row)
+    assert operations.HAD_IT in line and "not run" not in line and not line.endswith("– ")
+
+
+def test_a_launch_asked_about_long_after_is_not_said_to_be_refused(cal, monkeypatch):
+    op = _op("s_test")
+    assert operations.submit(cal.profile, op)["state"] == "recorded"
+    cal.taken(op["op_id"])
+    _long_ago(cal.store, op["op_id"])
+    monkeypatch.setattr(launch_cli, "_not_negotiated", lambda *a: "")
+    state, line = launch_cli.request(cal.profile, op)
+    assert state == "uncertain" and operations.HAD_IT in line
+
+
+@pytest.mark.parametrize("kind, answer, had", [
+    ("goal.set", {"status": 410, "code": "expired"}, True), ("launch.status", {"status": 410, "code": "expired"}, False),
+    ("goal.set", {"status": 409, "code": "expired"}, False), ("goal.set", {"code": "expired_unsent"}, False), ("goal.set", {}, False)])
+def test_what_is_read_as_the_session_having_had_it(kind, answer, had):
+    assert operations.had_it(kind, answer) is had
+
+
 # --- 4: the host ends whatever the telling does ------------------------------------------------------------
 
 @pytest.mark.parametrize("fault", ["it raises", "it hangs"])

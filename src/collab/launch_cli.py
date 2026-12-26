@@ -940,6 +940,9 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         return "uncertain", (f"unknown – {str(outcome.get('detail') or '')[:200]}; it is not sent "
                              f"again on its own. `--request {op['op_id']}` asks the hub, and has it "
                              f"recorded now if it never arrived   {tag}")
+    elif outcome["state"] == "expired" and operations.had_it(op.get("kind"), outcome):
+        submitted(op, began, "uncertain", error_class="network")
+        return "uncertain", f"{operations.HAD_IT}   {tag}"
     elif outcome["state"] in ("refused", "expired"):
         submitted(op, began, "failed", error_class="denied")
         code = str(outcome.get("code") or outcome["state"])

@@ -45,6 +45,10 @@ class IntakeError(RuntimeError):
     """A sentence for the person; nothing was sent."""
 
 
+class HadIt(IntakeError):
+    """The hub knows this id, from too long ago to say how it ended (`operations.had_it`)."""
+
+
 def new_id() -> str:
     return "in_" + secrets.token_hex(12)
 
@@ -162,7 +166,7 @@ def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
 
 def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     """Send through the outbox; the hub's outcome, or `IntakeError` saying why not."""
-    from .operations import Backpressure, submit
+    from .operations import HAD_IT, Backpressure, had_it, submit
     try:
         outcome = submit(profile, op)
     except Backpressure as full:
@@ -174,6 +178,8 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
         # Sent, never answered, past its lifetime (F4): unknown, not refused.
         raise IntakeError(f"{str(outcome.get('detail') or '')[:200]}; it is not sent again – "
                           "`collab intake show` says whether it landed")
+    if state == "expired" and had_it(op.get("kind"), outcome):
+        raise HadIt(HAD_IT)
     if state in ("refused", "expired"):
         raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
                           f"{str(outcome.get('detail') or '')[:200]})")
@@ -217,7 +223,7 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
     # second request. Kept here by a digest of what was asked — never the
     # words — and the queued op itself is sent again.
     import hashlib
-    from .operations import FORMER_HOST, Backpressure, Outbox
+    from .operations import FORMER_HOST, Backpressure, Outbox, had_it
     asked = hashlib.sha256(json.dumps([text, to, supersedes, reply_room]).encode()).hexdigest()[:24]
     # LOOKED FOR AND WRITTEN DOWN IN ONE: typed twice at one moment, each found none and made its own.
     with _alone(profile):
@@ -231,7 +237,8 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
         queued = Outbox(profile.dir).get(rows[same]["op_id"]) if same and rows[same].get("op_id") else None
         if same and queued is not None and queued["state"] in ("refused", "withdrawn") or (
                 same and queued is not None and queued["state"] == "expired"
-                and queued["answer"].get("code") != "expired_unanswered"):
+                and queued["answer"].get("code") != "expired_unanswered"
+                and not had_it("intake.create", queued["answer"])):
             # NEVER RECORDED: over. The same words now are a new request.
             remember(profile, same, state="refused")
             same = None
@@ -267,6 +274,13 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
                  op_id=op["op_id"])
     try:
         outcome = _submitted(profile, op)
+    except HadIt:
+        # IT IS THERE, and the words typed again are that request, as they were before its host was known for a former one. Taken
+        # for a refusal, the same words once more made a second one.
+        row = known(profile).get(intake_id) or {}
+        state = "received" if row.get("state") in (None, "", "queued") else str(row["state"])
+        remember(profile, intake_id, state=state)
+        return {"id": intake_id, "revision": int(row.get("revision") or 1), "result": "already_sent", "state": state}
     except IntakeError as exc:
         raise IntakeError(f"{exc} – request {intake_id}; the same command again sends the same "
                           "request, not a second one") from None
