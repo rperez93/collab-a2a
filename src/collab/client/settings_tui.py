@@ -480,14 +480,19 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
             curses.set_escdelay(25)
         except (AttributeError, curses.error):
             pass
+        there = tui.InputWatch(0.25)
         while True:
             editor.draw(win)
+            there.ask()
             try:
                 key = win.get_wch()
             except curses.error:
+                if there.gone():
+                    return tui.GONE
                 continue
+            there.came()
             if not editor.handle(key):
-                return
+                return 0
             if editor.mode == "external":
                 # Hand the real terminal back to vim/nano, then restore curses
                 # even when launching or reading the editor fails. Keeping raw
@@ -504,8 +509,9 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
 
     from . import tui
     tui._THEME_POLLING[0] = True
+    ended = 0
     try:
-        curses.wrapper(loop)
+        ended = curses.wrapper(loop)
     except KeyboardInterrupt:
         pass
     finally:
@@ -513,4 +519,4 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
     if on_change:
         for name in sorted(editor.changed):
             on_change(name)
-    return 0
+    return tui.say_input_gone("the settings editor was") if ended == tui.GONE else 0

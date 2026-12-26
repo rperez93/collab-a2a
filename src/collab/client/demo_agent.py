@@ -356,17 +356,22 @@ def run(*, now: _dt.datetime | None = None) -> int:
 
     def loop(win) -> int:
         _prepare(win)
+        there = tui.InputWatch(tui.POLL_SECONDS)
         while True:
             panel.draw(win)
+            there.ask()
             key = win.getch()
             if key == -1:
+                if there.gone():
+                    return tui.GONE
                 continue
+            there.came()
             if key == curses.KEY_RESIZE:
                 tui._on_resize(win)
             elif not panel.handle(key):
                 return 0
 
-    return curses.wrapper(loop)
+    return tui.say_input_gone("the demo was") if curses.wrapper(loop) == tui.GONE else 0
 
 
 def split_windows(win) -> tuple[Any, Any]:
@@ -403,6 +408,7 @@ def run_together(*, now: _dt.datetime | None = None,
         _prepare(win)
         left, right = split_windows(win)
         last_side = 0.0
+        there = tui.InputWatch(tui.POLL_SECONDS)
         while True:
             # Once a second, as the shipped viewer's own loop does: the foot's
             # figures carry stamps, and a model refreshed only at start lets
@@ -419,13 +425,17 @@ def run_together(*, now: _dt.datetime | None = None,
                 pass
             panel.draw(left)
             viewer.draw(right)
+            there.ask()
             key = win.getch()
             if key == -1:
+                if there.gone():
+                    return tui.GONE
                 continue
+            there.came()
             if key == curses.KEY_RESIZE:
                 tui._on_resize(win)
                 left, right = split_windows(win)
             elif not panel.handle(key) or not viewer.handle(key):
                 return 0
 
-    return curses.wrapper(loop)
+    return tui.say_input_gone("the demo was") if curses.wrapper(loop) == tui.GONE else 0

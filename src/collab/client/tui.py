@@ -3818,6 +3818,71 @@ def _apply_theme_palette(win=None) -> None:
             pass
 
 
+class InputWatch:
+    """Whether there is still anybody who could press a key.
+
+    `getch` answers −1 for «no key came in time», and the same −1, AT ONCE, where its input is at an end. Taken for the first, that was
+    asked again without a pause: a dashboard whose terminal had gone and that no hangup reached (under `nohup`, or a terminal that is
+    not its controlling one) used a full core until somebody found it, 0.4 % before and 99.8 % after, and with its input from /dev/null it did from
+    the start (2026-12-25). A closed window was never such a case: there the kernel's hangup ends it.
+
+    ONLY A TERMINAL THAT IS NO TERMINAL ANY MORE IS GONE, or an input that never was one and has ended. An early −1 on a living one is
+    nothing: ncurses eats a mouse report it cannot use and answers so, a signal does it, and a process put into the background
+    gets it for every read. There the rest of the time is waited out, which no key has to wait for, so that no cause of an early
+    −1, known here or not, costs a core."""
+
+    #: That many in a row: one can be a key that came between the two questions.
+    TIMES = 4
+    #: Between two questions to a terminal that lives and goes on answering so. Short, as a key may be behind it.
+    BREATH = 0.05
+
+    def __init__(self, seconds: float, fd: int = 0) -> None:
+        self.seconds, self.fd, self._ended, self._asked = seconds, fd, 0, 0.0
+
+    def ask(self) -> None:
+        """Before each wait for a key."""
+        self._asked = time.monotonic()
+
+    def came(self) -> None:
+        self._ended = 0
+
+    def gone(self) -> bool:
+        """After a wait that brought no key. True: nobody can press one here again."""
+        import select
+        left = self.seconds - (time.monotonic() - self._asked)
+        if left < self.seconds / 2:
+            self._ended = 0
+            return False
+        try:
+            ready = bool(select.select([self.fd], [], [], left)[0])
+        except (OSError, ValueError):                       # it is closed
+            ready = True
+        self._ended = self._ended + 1 if ready else 0
+        if self._ended < self.TIMES:
+            return False
+        # READY WITH NOTHING TO READ is an end. A terminal that lives is never at one, whatever it answers: words can lie in it that a
+        # process in the background may not read, and then there is only waiting.
+        if not os.isatty(self.fd):
+            return True
+        time.sleep(self.BREATH)
+        return False
+
+
+#: What a loop answers when it ends for that reason, and not by a key.
+GONE = 1
+#: Said where the screen was, for whoever can still read it.
+INPUT_GONE = "closed: its input has ended, so no key could reach it any more"
+
+
+def say_input_gone(what: str) -> int:
+    import sys
+    try:
+        print(f"{what} {INPUT_GONE}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):                           # the terminal went with it
+        pass
+    return 1
+
+
 def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         model: "Model | None" = None, follow_layout: bool = False) -> int:
     """The viewer. ``model`` is for the simulated session: hand one in and the
@@ -3885,6 +3950,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
         last_side = 0.0
+        there = InputWatch(POLL_SECONDS)
         while True:
             now = time.time()
             if now - last_side > 1.0:
@@ -3899,9 +3965,13 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             # is what made a fast scroll lag behind the hand and then carry on
             # travelling after it stopped. Drained in one go, a spin moves the
             # pane once, by the whole distance.
+            there.ask()
             key = win.getch()
             if key == -1:
+                if there.gone():
+                    return GONE
                 continue
+            there.came()
             win.timeout(0)
             try:
                 while key != -1:
@@ -3929,7 +3999,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
 
     _THEME_POLLING[0] = True
     try:
-        return curses.wrapper(loop)
+        ended = curses.wrapper(loop)
+        return say_input_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
         _THEME_POLLING[0] = False
         if tui.composer is not None:
