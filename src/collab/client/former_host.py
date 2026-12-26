@@ -5,7 +5,7 @@ answered is «recorded» in the outbox here, so it was never sent again, and nob
 
 WHO IS BELIEVED: the host that recorded the request, and nobody else. Its telling is signed with its signing key, which is in
 no copy of the session's database (`collab.succession`); and the outbox keeps, beside each request, the term and the key that
-whoever recorded it had PROVED on that connection. So a telling changes only entries of THIS outbox, still «recorded», of that
+whoever recorded it had PROVED to that client, seconds before at the most. So a telling changes only entries of THIS outbox, still «recorded», of that
 term and of a key that verifies it. The feed it came by proves nothing and need not: anybody else's signature fits no entry.
 
 WHAT IT DOES: the entry is `former_host` from then on, and its person or agent is told once, by the way of every request that

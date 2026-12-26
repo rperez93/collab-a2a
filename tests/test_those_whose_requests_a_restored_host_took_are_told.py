@@ -161,8 +161,9 @@ def test_a_telling_from_anybody_else_or_about_anything_else_changes_nothing(outb
 def test_only_what_that_host_had_recorded_and_somebody_had_asked_for_changes(outbox):
     """A loop's own requests stay as they are: finding one unrecorded, it would send it again by itself."""
     o = outbox
+    assert {"goal.ack", "followup.sent"} < set(operations.NOBODY_ASKED) and not {"goal.progress", "dispute.open"} & set(operations.NOBODY_ASKED)
     unproved, by_another = o.recorded(host=None), o.recorded(host=succession.Term(3, ANOTHER[1]))
-    loops = [o.recorded(kind=kind) for kind in operations.OUR_LOOPS]
+    loops = [o.recorded(kind=kind) for kind in operations.NOBODY_ASKED]
     from collab.client.review_sender import _known
     asked = o.recorded(kind="goal.revise")                     # a person's kind too, so it is told; to the loop it is recorded
     assert o.hear(o.says([asked])) == [asked] and _known(o.box, asked) == {"state": "recorded"}
@@ -190,6 +191,20 @@ def test_it_is_said_once_though_the_listener_was_started_anew_before_and_after(o
     for lines in (1, 0, 0):                                    # each opens the file as a new process does
         cli._print_requests_not_run(outbox.profile, False)
         assert capsys.readouterr().out.count(outbox.mine) == 2 * lines, "its id, and once more in the command"
+
+
+def test_one_line_says_all_that_wait_and_names_each_so_that_it_can_be_sent_again(outbox, capsys):
+    """Each was a line of its own, and typed by the wake each is a turn of the agent's: thirty requests were thirty turns."""
+    ids = [outbox.mine, *(outbox.recorded(kind="goal.revise") for _ in range(11))]
+    assert outbox.hear(outbox.says(ids)) == ids
+    first, second = outbox.box.untold()
+    lines = [operations.describe_untold(row) for row in (first, second)]
+    assert lines[0].startswith("Collab request: 10 of your requests") and lines[1].startswith("Collab request: 2 of your requests")
+    assert [one for line in lines for one in ids if f"{one} (" in line] == ids and all("`collab again ID`" in line for line in lines)
+    outbox.box.told(first["op_id"])
+    assert [row["op_id"] for row in outbox.box.untold()] == [second["op_id"]], "and the ten are said"
+    cli._print_requests_not_run(outbox.profile, True)
+    assert len(capsys.readouterr().out.splitlines()) == 1 and outbox.box.untold() == []
 
 
 def test_the_201st_request_is_in_a_second_telling_and_changes_too(outbox, tmp_path):
@@ -292,6 +307,38 @@ def test_again_refuses_every_request_that_no_such_telling_named_and_says_why(cal
     assert before == {one: cal.box.get(one) for one in before}
 
 
+def test_one_that_the_session_had_too_long_ago_to_say_is_not_to_be_made_anew(cal, capsys):
+    """The hub answers `replayed` for an hour past a request's time and 410 after that; the mark stands for a day. It said «not taken …
+    a new request needs a new op_id», and then «make the request anew»: whoever did as told did it twice."""
+    op = _op("s_test")
+    assert operations.submit(cal.profile, op)["state"] == "recorded"
+    cal.taken(op["op_id"])
+    with cal.store._lock:
+        cal.store._db.execute("UPDATE operations SET created_at=created_at-8000, expires_at=expires_at-8000 WHERE op_id=?", (op["op_id"],))
+        cal.store._db.commit()
+    before = cal.store.max_seq()
+    for _ in range(2):
+        assert cal.run("again", op["op_id"]) == 1
+        said = capsys.readouterr()
+        said = " ".join((said.out + said.err).split())
+        assert "the session had it already" in said and "Do NOT make the request anew" in said and "not taken" not in said, said
+    assert cal.store.max_seq() == before
+
+
+@pytest.mark.parametrize("result, code", [("conflict", 1), ("dispute", 1), ("committed", 0)])
+@pytest.mark.parametrize("replayed", [True, False])
+def test_an_edit_that_was_kept_aside_is_not_said_to_have_gone_through(cal, monkeypatch, capsys, result, code, replayed):
+    op = _op("s_test", "goal.revise", body={"goal_id": "g_1", "objective": "x"})
+    cal.box.enqueue(op)
+    cal.box.settle(op["op_id"], "recorded", {}, host=succession.Term(int(cal.store.term), succession.host_key(Path(cal.store.path).parent)[1]))
+    cal.taken(op["op_id"])
+    monkeypatch.setattr(launch_cli, "_send_from_outbox", lambda *a: {"state": "recorded", "replayed": replayed, "operation": {
+        "result": result, "goal_id": "g_1", "proposal_id": "pr_1"}})
+    assert cal.run("again", op["op_id"]) == code
+    said = capsys.readouterr()
+    assert ("not applied" in said.out + said.err) is bool(code)
+
+
 def test_two_at_once_send_it_once(cal):
     op = _op("s_test")
     assert operations.submit(cal.profile, op)["state"] == "recorded"
@@ -360,6 +407,36 @@ def test_the_telling_has_an_end_of_its_own(tmp_path, monkeypatch, feeds):
         assert time.monotonic() - began < 2
     finally:
         loop.call_soon_threadsafe(loop.stop)
+
+
+def test_a_member_whose_machine_reads_nothing_does_not_hold_the_host(cal):
+    """A real socket: a feed that was opened and is never read from, with more waiting in it than the two machines' buffers take."""
+    import asyncio
+    import socket
+    from urllib.parse import urlparse
+    succession.host_key(Path(cal.store.path).parent)
+    at, me, hub, loops = urlparse(cal.profile.url), cal.profile.participant_id, cal.app.state.hub, []
+    real = hub.ask
+
+    async def noting(*a, **k):
+        loops.append(asyncio.get_running_loop())
+        return await real(*a, **k)
+    hub.ask = noting
+    with socket.socket() as deaf:
+        deaf.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        deaf.connect((at.hostname, at.port))
+        deaf.sendall(b"GET /ext/collab/v1/events HTTP/1.1\r\nHost: x\r\n" + "".join(
+            f"{k}: {v}\r\n" for k, v in request_headers("cal-token").items()).encode() + b"\r\n")
+        until(lambda: me in hub.connected(), "the feed", 10)
+        cal.app.state.tell_authors([{"id": "op_" + "a" * 32, "author_id": me}])       # which gives us the hub's loop
+        for _ in range(200):
+            asyncio.run_coroutine_threadsafe(real(me, {"what": "nothing", "fill": "x" * 100_000}), loops[0]).result(5)
+        time.sleep(0.5)
+        assert hub.waiting([me]), "it reads after all"
+        began = time.monotonic()
+        cal.app.state.tell_authors([{"id": "op_" + "b" * 32, "author_id": me}])
+        took = time.monotonic() - began
+    assert tell_authors.WITHIN - 0.2 < took < tell_authors.WITHIN + 0.6
 
 
 def test_each_member_hears_of_its_own_requests_by_their_ids_and_of_nothing_else(tmp_path):

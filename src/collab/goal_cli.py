@@ -191,6 +191,17 @@ def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     again.set_defaults(func=func, pause_action="again")
 
 
+#: The hub answers a retry for an hour past the request's own time, two hours in all at most, and a mark here stands for a day.
+_HAD_IT = ("the session had it already, too long ago to say how it ended. Do NOT make the request anew before you have looked there: it "
+           "would be done twice")
+
+
+def _had_it(op: dict[str, Any], answer: dict[str, Any]) -> bool:
+    """Is this the hub's 410 for an id that it knows? One it never saw is new to it however old it is (C14). A STATUS has the same
+    code where what it is about is too old, and says nothing of itself by it."""
+    return answer.get("status") == 410 and answer.get("code") == "expired" and not str(op.get("kind", "")).endswith(".status")
+
+
 def run_again(args: Any, profile: Any) -> int:
     """`collab again op_…` (H6.6): the request as it was, under its own id, to the host that has the session. ONLY one that a
     former host had taken: of any other entry this machine knows nothing that would call for sending it twice, and says what it
@@ -210,17 +221,25 @@ def run_again(args: Any, profile: Any) -> int:
                "withdrawn": "it was withdrawn by a later one"}.get(state, "")
         if state == operations.FORMER_HOST:
             why = "somebody else has just sent it"
+        elif state == "expired" and _had_it(row["op"], row["answer"]):
+            why = f"{_HAD_IT}, as it said when this was sent again"
         elif state in ("refused", "expired"):
             why = f"it ended as «{state}»; make the request anew if it is still wanted"
         fail(f"not sent: {why}. `collab again` is only for a request that a notice names   {tag}")
         return 1
     outcome = _send_from_outbox(profile, box, args.request)
     if outcome["state"] == "recorded":
-        ok((f"the session had it already: nothing was done twice   {tag}") if outcome.get("replayed")
-           else f"recorded by the session's host   {tag}")
-        return 0
+        done = outcome.get("operation") or {}
+        # RECORDED IS NOT APPLIED, as in `_submit`: an edit made against what the former host had, and sent to one that has
+        # moved on since, is the likely one to be kept aside.
+        applied = done.get("result") not in NOT_APPLIED
+        had = "the session had it already: nothing was done twice" if outcome.get("replayed") else "recorded by the session's host"
+        (ok if applied else fail)(had + ("" if applied else f" – {_said(row['op'], done)}") + f"   {tag}")
+        return 0 if applied else 1
     if outcome["state"] == "queued":
         fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
+    elif outcome["state"] == "expired" and _had_it(row["op"], outcome):
+        fail(f"{_HAD_IT}   {tag}")
     else:
         fail(f"not taken ({outcome.get('code') or outcome['state']}: {str(outcome.get('detail') or '')[:200]})   {tag}")
     return 1
