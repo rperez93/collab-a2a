@@ -597,6 +597,18 @@ def _bounded_answer(answer: dict[str, Any]) -> str:
                                                       if k in small})
 
 
+#: The hub answers a retry for an hour past the request's own time, two hours in all at most, and a former host's mark stands for a day.
+HAD_IT = ("the session had it already, too long ago to say how it ended. Do NOT make the request anew before you have looked there: it "
+          "would be done twice")
+
+
+def had_it(kind: Any, answer: dict[str, Any]) -> bool:
+    """Is this the hub's 410 for an id that it knows? One it never saw is new to it however old it is (C14). A STATUS has the same
+    code where what it is about is too old, and says nothing of itself by it. ONE TEST FOR EVERY WAY that a request is sent again:
+    `collab again`, the listener after it, `--request`, and the same words typed once more."""
+    return answer.get("status") == 410 and answer.get("code") == "expired" and not str(kind or "").endswith(".status")
+
+
 def describe_untold(row: dict[str, Any]) -> str:
     """One line for a person: which request, what became of it, and why."""
     from ..protocol import scrub
@@ -623,13 +635,16 @@ def describe_untold(row: dict[str, Any]) -> str:
         what = "expired before it was ever sent and was not run"
     elif code == "expired_unanswered":
         what = "may or may not have run"
+    elif had_it(row.get("kind"), answer):
+        what = f"was answered «expired» by the hub: {HAD_IT}"
+        why = ""
     else:
         what = "was answered «expired» by the hub and was not run"
     # «Collab request: » is the line's KIND (`wake.notice_kind`): typed through
     # the wake it gets its own notice file and its own reason on the typed
     # line, never «messages arrived» (F5).
     return (f"Collab request: your {scrub(str(row.get('kind') or 'request'))} request "
-            f"{row['op_id']} {what} – {why}")
+            f"{row['op_id']} {what}" + (f" – {why}" if why else ""))
 
 
 def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> dict[str, Any]:

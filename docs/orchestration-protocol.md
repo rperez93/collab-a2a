@@ -196,7 +196,7 @@ signature}`, at most 200 ids of the reader's own requests, signed with that host
 passes over it. collab's client acts on it only for a request that its outbox has as recorded by a host that had proved that term and
 that key. Its entry is then `former_host` and no longer `recorded`, its person is told once, and `collab again ID` sends the same
 operation. If the session's host has it, it answers `replayed` until an hour past the operation's expiry, and `410 expired` after that; either way
-nothing is done twice, and the command says that the session had it already.
+nothing is done twice, and collab says that the session had it already, whichever way the operation was sent again.
 
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
