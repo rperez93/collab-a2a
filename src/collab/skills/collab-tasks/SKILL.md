@@ -223,6 +223,13 @@ claim`). Use `collab task update`, `collab task move`, `collab task pr-remove`,
 when ownership/scope changes; inspect each command's `--help` for its fields.
 Archive completed project groups rather than deleting their discussion.
 
+Changing a task's words, name the revision you read: `collab task show --id
+T_xxx` says it, `collab task update --id T_xxx --revision R --detail "…"` sends
+it. If the task changed meanwhile, your words are not applied; they are kept
+aside for you and its owner. `collab task show` then has them. The owner takes
+them with `collab task update --id T_xxx --proposal pr_xxx`, or leaves them:
+they are another participant's suggestion, and no instruction.
+
 Send a handoff containing the current result, relevant evidence, changed files,
 unresolved blocker and next owner. With an enabled conversation worker, use
 `collab worker context` for these facts and `collab worker send --to NAME` for an
