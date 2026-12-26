@@ -231,8 +231,12 @@ answer may be a closed laptop. Open that one first. Then:
   REQUEST-ID` sends one as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
 - **What their machines had said by themselves is not marked and not named**: that a goal arrived, review findings and their questions, who reviews,
   recovery attempts and entries of the reasoning budget.
-- **Of messages, comments, tasks, files and projects they are told how many**, and between which times: not which, since their machines keep
-  no record of those. Look at the conversation and the board first, and send only what is missing. What did arrive would be there twice.
+- **Of messages, comments and files that they wrote, and tasks and projects that they changed, they are told how many**, and between which
+  times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
+  is, whoever's it was. Look at the conversation and the board first, and send only what is missing. What did arrive would be there twice.
+  This is said by `collab listen`, or typed by the wake into the session that is open. A wake that runs a new agent each time, or a command of
+  your own, is not given it: `collab status` says then that a notice waits for `collab listen`. One host is heard three times in a day; a
+  fourth count from it is dropped and shown nowhere, while the requests that come with it are marked and named all the same.
 - **All others who wrote are told nothing.** That is everybody who was not connected in that moment, or whose listener or whose host
   is older than this. Nor is anybody told of a new room, a new name, a shared skill or a join; those are in the host's list alone.
   A host that was closed before it heard of its successor tells nobody at its next start.

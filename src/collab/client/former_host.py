@@ -23,10 +23,12 @@ Nothing is heard by a listener that is not connected in that moment.
 from __future__ import annotations
 
 import json
-import math
+import logging
 import re
 import time
 from typing import Any
+
+logger = logging.getLogger("collab.daemon")
 
 #: Ids in one telling, as the host sends them (`server/tell_authors.py`).
 MOST = 200
@@ -44,7 +46,8 @@ def counted(others: Any, now: float) -> dict[str, Any] | None:
     if not isinstance(others, dict) or not isinstance(others.get("kinds"), dict):
         return None
     first, last = others.get("first"), others.get("last")
-    if any(type(at) not in (int, float) or not math.isfinite(at) for at in (first, last)) or not (
+    # COMPARED AS IT IS and made no float of: a whole number of 400 figures is one that has none, and raises.
+    if any(type(at) not in (int, float) or at != at for at in (first, last)) or not (
             now - PAST <= first <= last <= now + AHEAD):
         return None
     kinds = {kind: n for kind in KINDS if type(n := others["kinds"].get(kind)) is int and 0 < n <= COUNT}
@@ -69,12 +72,16 @@ def heard(profile: Any, data: str, host: Any = None) -> list[str]:
             or not all(isinstance(one, str) and _ID.fullmatch(one) for one in ids)):
         return []
     box = Outbox(profile.dir)
-    others, key = counted(said.get("others"), time.time()), getattr(host, "key", "")
-    if others and key and int(host) == term and succession.signed_by(key, "former-host", said, signature):
-        box.others_of_a_former_host(signature, f"{term} {key}", others)
-    if not ids or not box.path.exists():
-        return []
-    return box.of_a_former_host(ids, term, lambda key: succession.signed_by(key, "former-host", said, signature))
+    # THE REQUESTS FIRST, and the rest by itself: whatever is wrong with a count takes nothing from them.
+    changed = box.of_a_former_host(ids, term, lambda key: succession.signed_by(key, "former-host", said, signature)) if (
+        ids and box.path.exists()) else []
+    try:
+        others, key = counted(said.get("others"), time.time()), getattr(host, "key", "")
+        if others and key and int(host) == term and succession.signed_by(key, "former-host", said, signature):
+            box.others_of_a_former_host(signature, f"{term} {key}", others)
+    except Exception as exc:                                  # noqa: BLE001 – it is a notice, and is left out
+        logger.warning("what else a former host had taken could not be noted (%s)", type(exc).__name__)
+    return changed
 
 
 __all__ = ["COUNT", "KINDS", "MOST", "counted", "heard"]

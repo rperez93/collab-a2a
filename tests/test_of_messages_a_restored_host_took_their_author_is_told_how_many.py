@@ -8,7 +8,10 @@ does not say which, because the host cannot say which of them the session has.""
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,9 +22,10 @@ import pytest
 from collab import cli, succession, wake
 from collab.client import former_host, operations
 from collab.compatibility import request_headers
+from collab.config import SessionProfile
 from collab.server import held_here, tell_authors
 from older import Older
-from test_a_restored_host_lists_what_it_alone_holds import V1, _op, ask, hub, member, silent_successor  # noqa: F401
+from test_a_restored_host_lists_what_it_alone_holds import CLI, V1, _id, _op, ask, hub, member, silent_successor  # noqa: F401
 from test_a_returning_host_does_not_republish import machine  # noqa: F401 – the fixture
 from test_an_agent_is_started_for_a_goal_only_where_its_owner_said_so import station, world  # noqa: F401 – fixtures
 from test_an_operation_waits_in_the_outbox_until_the_hub_answers import woken  # noqa: F401 – the fixture
@@ -31,8 +35,9 @@ from whole_daemon import World, until
 
 #: The whole of the sentence. Nothing that is not in it can have been said.
 AT = r"\d{4}-\d\d-\d\d \d\d:\d\d"
-PART = r"\d{1,6} (?:message|comment|task|file|project)s?"
-SAID = re.compile(rf"Collab request: {PART}(?:, {PART})*(?: and {PART})? that you wrote between {AT} and {AT} may not be in the session – the host "
+WROTE, CHANGED = (rf"{one}(?:, {one})*(?: and {one})? that you {did}" for one, did in (
+    (r"\d{1,6} (?:message|comment|file)s?", "wrote"), (r"\d{1,6} (?:task|project)s?", "changed")))
+SAID = re.compile(rf"Collab request: (?:{WROTE}|{CHANGED}|{WROTE} and {CHANGED}) between {AT} and {AT} may not be in the session – the host "
                   r"that took them had lost the session to another one by then, and says so\. It does not say which\. Nothing was sent again\. "
                   r"Look at the conversation and the board first and send only what is missing: what did arrive would be there twice")
 
@@ -81,7 +86,7 @@ def test_a_member_with_no_outbox_is_told_once_how_much_a_restored_host_took_and_
         said = capsys.readouterr().out
         assert said.count("Collab request: ") == lines
         if lines:
-            assert SAID.fullmatch(said.strip()) and "2 messages, 1 comment and 1 task that you wrote" in said, said
+            assert SAID.fullmatch(said.strip()) and "2 messages and 1 comment that you wrote and 1 task that you changed between" in said, said
     assert box.due() == [] and box.figures()["queued"] == 0 and box.figures()[operations.FORMER_HOST] == []
     assert not any(b"POST" in r.split(b"\r\n")[0] for r in new.raw)
 
@@ -168,7 +173,27 @@ def test_what_is_no_known_kind_or_no_sane_number_is_dropped_and_none_of_its_word
         assert SAID.fullmatch(operations.describe_untold(row)) and EVIL not in json.dumps(row, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("first, last", [(EVIL, None), (None, None), (True, True), (0, 60), (-1e308, 0), (60, 0), ("now", "now"), ([], {}), (0, 10 ** 30)])
+@pytest.mark.parametrize("others", [
+    EVIL, None, [], {"kinds": {EVIL: EVIL}}, {"kinds": {"messages": 1}, "first": 10 ** 400, "last": 10 ** 400},
+    {"kinds": {"messages": 1}, "first": 1, "last": -(10 ** 400)}, {"kinds": {"messages": 10 ** 400}, "first": 1, "last": 2}])
+def test_whatever_is_wrong_with_the_count_the_requests_in_the_same_event_are_marked(ann, others):
+    """A time of 400 figures raised, and the ids beside it were never looked at."""
+    op = _op("goal.set", body={})
+    ann.box.enqueue(op)
+    ann.box.settle(op["op_id"], "recorded", {}, host=ann.host)
+    assert ann.hear(_telling(others, ids=[op["op_id"]])) == [op["op_id"]]
+    assert [row.get("others") for row in ann.box.untold()] == [None]
+
+
+def test_a_count_that_cannot_be_written_down_takes_nothing_from_the_requests(ann, monkeypatch):
+    op = _op("goal.set", body={})
+    ann.box.enqueue(op)
+    ann.box.settle(op["op_id"], "recorded", {}, host=ann.host)
+    monkeypatch.setattr(operations.Outbox, "others_of_a_former_host", lambda *a: 1 / 0)
+    assert ann.hear(_telling(_good(), ids=[op["op_id"]])) == [op["op_id"]]
+
+
+@pytest.mark.parametrize("first, last", [(10 ** 400, 10 ** 400), (EVIL, None), (None, None), (True, True), (0, 60), (-1e308, 0), (60, 0), ("now", "now"), ([], {}), (0, 10 ** 30)])
 def test_a_time_that_is_none_drops_the_notice(ann, first, last):
     """`0` stands for a minute from the epoch: a year back is as far as one is believed."""
     ann.hear(_telling({"kinds": {"messages": 1}, "first": first, "last": last}))
@@ -183,11 +208,51 @@ async def test_the_line_typed_to_the_agent_is_ours_to_the_last_character(woken):
     said = _telling({"kinds": {"messages": 2, EVIL: 3, "files": EVIL}, "first": time.time() - 9, "last": time.time(), "text": EVIL},
                     session="s_req")
     former_host.heard(woken.profile, said, succession.Term(3, OLD[1]))
+    _woken_by(woken, wake.recipe("tmux").command(target="%1", pid="1", running="codex"))
     assert await woken._maybe_request_notice()
     await woken._waking
     [line] = woken.typed
     assert SAID.fullmatch(line) and wake.notice_kind(line) == "request" and "2 messages that you wrote" in line
     assert not await woken._maybe_request_notice(), "said twice"
+
+
+def _woken_by(dm, command):
+    from collab.client.daemon_files import DaemonPaths
+    wake.write_config(DaemonPaths(dm.profile.dir).root, wake.WakeConfig(command=command, delivery="full", settle=0, min_gap=0))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [r.agent for r in wake.RECIPES if r.delivers == wake.FRESH_RUN] + ["a command of one's own"])
+async def test_where_each_wake_runs_a_new_agent_the_notice_waits_for_listen_and_a_request_does_not(woken, monkeypatch, capsys, agent):  # noqa: F811
+    """`codex exec` for every line: a host's count was a run of this member's agent."""
+    _woken_by(woken, wake.recipe(agent).command(cwd="/tmp") if wake.recipe(agent) else ["my-own-agent", "--run"])
+    host = succession.Term(3, OLD[1])
+    former_host.heard(woken.profile, _telling(_good(), session="s_req"), host)
+    assert not await woken._maybe_request_notice() and woken.typed == [] and woken._waking is None
+    box = operations.Outbox(woken.profile.dir)
+    assert box.figures()["notices"] == 1, "`collab status` has it"
+    op = _op("goal.set", body={})
+    box.enqueue(op)
+    box.settle(op["op_id"], "recorded", {}, host=host)
+    former_host.heard(woken.profile, _telling(None, session="s_req", ids=[op["op_id"]]), host)
+    assert await woken._maybe_request_notice()
+    await woken._waking
+    assert len(woken.typed) == 1 and op["op_id"] in woken.typed[0], "a request's line goes as it always did"
+    cli._print_requests_not_run(woken.profile, False)
+    assert SAID.fullmatch(capsys.readouterr().out.strip()) and box.figures()["notices"] == 0
+
+
+def test_status_says_that_a_notice_waits(ann, tmp_path):
+    """Read from the file alone, with no listener, and it is not said by that."""
+    ann.hear(_telling(_good()))
+    home = tmp_path / "home"
+    profile = SessionProfile(session_id="s_x", url="http://127.0.0.1:9", name="ann", host_name="h", token="t", home=str(home), participant_id="p_ann")
+    profile.save(make_current=True)
+    (profile.dir / "operations.db").write_bytes(ann.box.path.read_bytes())
+    run = subprocess.run([sys.executable, "-c", CLI, "status"], cwd=tmp_path, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                         env={**os.environ, "NO_COLOR": "1", "COLLAB_HOME": str(home)})
+    assert "a notice waits of what else such a host had taken" in " ".join(run.stdout.split()), run.stdout + run.stderr
+    assert len(operations.Outbox(profile.dir).untold()) == 1
 
 
 def test_a_notice_is_no_reason_to_start_an_agent(world):  # noqa: F811
@@ -211,12 +276,24 @@ def test_the_host_counts_what_each_member_wrote_itself_and_says_no_word_of_it(hu
     def post(who, path, body):
         answer = hub.client.post(V1 + path, headers=who, json=body)
         assert answer.status_code == 200, answer.text
+    def share(who, name):
+        answer = hub.client.post(V1 + "/files", headers=who, files={"file": (name, b"x")}, data={"note": "x"})
+        assert answer.status_code == 200, answer.text
+        return _id(answer.json())
     post(hub.bob, "/messages", {"text": "before", "room": "general"})
+    post(hub.host, "/tasks", {"action": "propose", "id": "T_hers", "title": "her task"})
+    old = share(hub.host, "from-before.txt")
     begun = {"seq": hub.store.max_seq(), "at": time.time()}
     post(hub.bob, "/messages", {"text": "one", "room": "general"})
     post(hub.bob, "/messages", {"text": "two", "to": "alice"})
     post(hub.bob, "/tasks", {"action": "propose", "id": "T_bobs", "title": "his task"})
     post(hub.bob, "/tasks", {"action": "claim", "id": "T_bobs"})
+    post(hub.bob, "/tasks", {"action": "claim", "id": "T_hers"})                # hers, and his act
+    post(hub.host, "/comments", {"subject": "task", "id": "T_bobs", "text": "hers, on his"})
+    post(hub.host, "/projects", {"action": "propose", "id": "P_hers", "title": "her project"})
+    post(hub.bob, "/comments", {"subject": "project", "id": "P_hers", "text": "his, on hers"})
+    share(hub.bob, "his.txt")
+    post(hub.bob, f"/files/{old}/ack", {})                                      # fetched, and written by her
     post(hub.bob, "/comments", {"subject": "task", "id": "T_bobs", "text": "about it"})
     post(hub.bob, "/ops", _op("intake.create", body={"text": "x"}))
     post(hub.host, "/messages", {"text": "alice's own", "room": "general"})
@@ -224,7 +301,8 @@ def test_the_host_counts_what_each_member_wrote_itself_and_says_no_word_of_it(hu
     found = tell_authors.others(rows)
     who = {p.name: p.id for p in hub.store.participants()}
     assert {name: found[who[name]]["kinds"] for name in ("alice", "bob")} == {
-        "alice": {"messages": 1}, "bob": {"messages": 2, "tasks": 1, "comments": 1}} and len(found) == 2
+        "alice": {"messages": 1, "comments": 1, "projects": 1}, "bob": {"messages": 2, "tasks": 2, "comments": 2, "files": 1}} and len(found) == 2
+    assert [(r["kind"], r.verb) for r in rows if r["kind"] == "file"] == [("file", "shared"), ("file", "received")], "and both are in the list"
     for said in found.values():
         assert set(said) == {"kinds", "first", "last"} and type(said["first"]) is type(said["last"]) is int
         assert former_host.counted(said, time.time()) == said, "and its own listener takes all of it"

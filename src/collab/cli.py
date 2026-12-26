@@ -6566,7 +6566,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         # expired. The person who asked was not in front of that attempt, so
         # until this line a request could be refused an hour later and the
         # only trace was a row in a file (the review's C5).
-        if waiting["queued"] or waiting["full"] or waiting.get("not_run") or waiting.get("former_host"):
+        if waiting["queued"] or waiting["full"] or waiting.get("not_run") or waiting.get("former_host") or waiting.get("notices"):
             payload["operations"] = waiting
     # GOALS HELD ON THIS MACHINE that somebody must act on. A goal whose
     # delivery may or may not have typed something is held as «uncertain» and
@@ -6734,6 +6734,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if taken := waiting.get("former_host"):
             op_line += (f" · MAY NOT BE IN THE SESSION: {len(taken)}, recorded by a host that had lost it – `collab again ID` "
                         f"sends one again: {', '.join(taken[:3])}" + (" …" if len(taken) > 3 else ""))
+        if waiting.get("notices"):
+            op_line += " · a notice waits of what else such a host had taken: `collab listen` says it"
         if waiting.get("deferred_until"):
             op_line += (" · hub asked to wait until "
                         + time.strftime("%H:%M:%S", time.localtime(float(waiting["deferred_until"]))))

@@ -476,7 +476,7 @@ class Outbox:
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False, "not_run": [], FORMER_HOST: []}
+                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
@@ -488,6 +488,7 @@ class Outbox:
             return empty
         not_run: list[dict[str, Any]] = []
         former: list[str] = []
+        notices = 0
         try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
@@ -498,6 +499,8 @@ class Outbox:
                     " ('refused','expired') ORDER BY finished_at LIMIT 10")]
             # UNTIL IT IS SENT AGAIN OR ITS DAY IS OVER, told or not: said once in passing, it has to be found again.
             former = [r[0] for r in db.execute("SELECT op_id FROM ops WHERE state=? ORDER BY finished_at LIMIT 10", (FORMER_HOST,))]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
+                notices = db.execute("SELECT COUNT(*) FROM former_host_others WHERE told=0").fetchone()[0]
         except sqlite3.Error:
             return empty
         finally:
@@ -507,7 +510,9 @@ class Outbox:
                 "deferred_until": deferred if deferred and deferred > now else None,
                 "full": count >= MAX_QUEUED or size >= MAX_QUEUED_BYTES - 16_384,
                 # C5: requests the daemon settled as not run, not yet said.
-                "not_run": not_run, FORMER_HOST: former}
+                "not_run": not_run, FORMER_HOST: former,
+                # What else a former host had taken, not said yet: where the wake starts a new agent each time it waits for `listen`.
+                "notices": notices}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:
@@ -643,9 +648,14 @@ def describe_untold(row: dict[str, Any]) -> str:
     if others := row.get("others"):
         from .former_host import KINDS
         # OURS, WORD FOR WORD: what is put in are names from our own list, numbers and two times (`former_host.counted`).
-        many = [f"{n} {kind if n > 1 else kind[:-1]}" for kind in KINDS if (n := others["kinds"].get(kind))]
+        def many(*kinds: str) -> str:
+            each = [f"{n} {kind if n > 1 else kind[:-1]}" for kind in KINDS if kind in kinds and (n := others["kinds"].get(kind))]
+            return " and ".join(filter(None, [", ".join(each[:-1]), *each[-1:]]))
+        # A TASK AND A PROJECT ARE «CHANGED»: somebody else's that one has claimed is nothing that one wrote.
+        wrote, changed = many("messages", "comments", "files"), many("tasks", "projects")
+        what = " and ".join(filter(None, [wrote and f"{wrote} that you wrote", changed and f"{changed} that you changed"]))
         first, last = (time.strftime("%Y-%m-%d %H:%M", time.localtime(others[at])) for at in ("first", "last"))
-        return (f"Collab request: {' and '.join(filter(None, [', '.join(many[:-1]), many[-1]]))} that you wrote between {first} and {last} "
+        return (f"Collab request: {what} between {first} and {last} "
                 f"may not be in the session – the host that took them had lost the session to another one by then, and says so. It does not "
                 f"say which. Nothing was sent again. Look at the conversation and the board first and send only what is missing: what did "
                 f"arrive would be there twice")
