@@ -137,7 +137,10 @@ class Viewer:
         fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         self.proc = subprocess.Popen([sys.executable, "-c", VIEWER, session], cwd=world.repo, start_new_session=True,
                                      env={**world.env, "COLLAB_HOME": str(home)},
-                                     stdin=theirs, stdout=theirs, stderr=theirs)
+                                     stdin=theirs, stdout=theirs, stderr=theirs,
+                                     # ITS OWN TERMINAL, as a person's is: then the kernel sends a hangup when the other end closes. Without
+                                     # that a run of this file that was cut off left its dashboard at a full core for 52 minutes (2026-12-25).
+                                     preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
         os.close(theirs)
         self.seen: list[tuple[float, bytes]] = []
         self.alive = True
