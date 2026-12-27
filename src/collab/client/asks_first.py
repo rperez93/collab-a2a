@@ -22,7 +22,8 @@ an answer, and is not asked about again.
 WHAT IT DOES NOT ASK is the term and the proof (`compatibility.HostProof`): those are asked by a request, before the first
 that carries the token and again as they age. A former host of the same session on the port passes here, and not there.
 EXCEPT AT A PLAIN ADDRESS OF THE NETWORK (`compatibility.in_the_open`), for a client that keeps the host's key: there the connection
-itself has to answer with that key's signature. The host can go, and another machine take its address, while a listener's
+itself has to answer with that key's signature, which shows that the real host answered for it in that moment, and not that this IS the host
+(`HostProof` says what is left open). The host can go, and another machine take its address, while a listener's
 stream has not noticed yet, and the connections it opened meanwhile carried the token.
 
 httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the

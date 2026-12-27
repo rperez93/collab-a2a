@@ -95,7 +95,7 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
                  'no token was sent – if the session was handed over, ask its host for a fresh link')
 
 
-#: Said when a plain address of the network is answered by somebody who does not show the key that this session's host has (`HostProof`).
+#: Said when a plain address of the network is answered by somebody who cannot get the key that this session's host has to sign for it now (`HostProof`).
 #: NOT «ask for a fresh link» FIRST: the host is off or its link is down, as a rule, and a new link would be a plain one again.
 NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, does not prove to be the host of this session, so nothing '
              'was sent. The host may be off or out of reach, and something else be answering in its place; this is tried again by itself. '
@@ -201,7 +201,13 @@ class HostProof:
     A member whose host was gone sent its token sixteen times in 75 seconds, and the words of a message, to another machine that had taken
     the address and knew nothing but the session's id, which every hub tells to anybody (run between hosts, 2.5.0). Every host that
     gave us a key signs this answer, so an honest one loses nothing. NOT ASKED FOR ELSEWHERE: a certificate vouches for the others, and a host of
-    2.5.0 answers sixty such questions a minute to one address. Whoever READS along on that network is not stopped by it.
+    2.5.0 answers sixty such questions a minute to one address.
+
+    WHAT IT SHOWS, AND NO MORE: that whoever answers could get the real host to answer for it IN THAT MOMENT. A machine that has taken the host's old address
+    and can still reach the host at its new one, for which a changed lease is enough, passes this one question on, is believed, and is sent
+    the token and the words (run between networks, 2026-12-27, within 45 seconds). The address that was asked is not in what is signed: a host behind a forwarded
+    port does not know by which address it is reached, and would refuse its own members. Nor is anybody stopped who READS along on that
+    network. Both are the work of TLS: at the https entrance, whose certificate is pinned, neither gets anything.
     """
 
     def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None, base: str = '') -> None:

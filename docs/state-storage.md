@@ -289,12 +289,19 @@ token leaves:
   hashes the first proof is made from. A member who has never met a host could
   believe them; one who has, cannot be made to.
 - **A relay** that passes the question to the real hub and hands back its
-  answer, at an address the member already has for the session. Keeping one out
-  is the work of TLS. At a new address, by a fresh link, it gets nothing: the
+  answer, at an address the member already has for the session. What the signature
+  shows is that whoever answers could get the real host to answer for it in that
+  moment, and no more. A machine that has taken the host's plain `http://` address,
+  and can still reach the host where it is now, passes that one question on, is
+  believed, and is then sent the member's token and words. Keeping one out
+  is the work of TLS: at the `https://` entrance it gets nothing. At a new address, by a fresh link, it gets nothing: the
   host also signs the `https://` address it is published at, and a member that
   comes back sends its token only there ([security](security.md)).
-- **Term 1.** Every session starts there, and older hubs prove nothing, so a hub
-  at term 1 is served without proof. Somebody who answers at its address is sent
+- **Term 1, elsewhere than at a plain address.** Every session starts there, and
+  older hubs prove nothing. At a plain `http://` address on a network a member that
+  keeps its host's key asks for the signature at term 1 too, and sends nothing
+  without it. At an `https://` address and on this machine it does not ask: there a hub at
+  term 1 is served without proof. Somebody who answers there in its place is sent
   a member's token, and can tell a standby that it is not the standby any more:
   the standby then stops keeping its address open, deletes neither copy nor key,
   and starts again with `collab standby serve`. That another machine was given

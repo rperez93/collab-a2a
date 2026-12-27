@@ -641,14 +641,20 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
   `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
   per address – and for a question that names a member, 60 for that member at that
-  address and 600 for all members there. A member that sends a random number gets proof of whose host it
-  is, too; a stranger that sends one gets an answer of the same shape that
+  address and 600 for all members there. A member that sends a random number gets the host's signature over it,
+  too; a stranger that sends one gets an answer of the same shape that
   proves nothing to it (`docs/state-storage.md`,
   «How a member knows the host»). The hub asks it of its own public address – with no
   credentials, no invite and no redirect followed – to learn whether that
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer
   is a routing check, never a reason to trust the address.
+- **What a plain `http://` address on a network is worth.** A member that keeps its host's key sends nothing to one before the
+  host has signed for that very question; so a machine that has merely taken the address gets no token, no invite and no word.
+  It does NOT stop a machine that has taken the address and can still reach the host: that one passes the question on, brings the
+  answer back, and is believed. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
+  no key to ask for. The `https://` entrance, whose certificate is pinned, is open to none of the three once a member is on it. On a
+  network that is not yours, host with an `https://` address and give out that link.
 - **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
   asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
   computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 60 there for as long as they go on.

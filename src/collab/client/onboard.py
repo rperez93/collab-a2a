@@ -796,7 +796,7 @@ def _nothing_joined(client: HubClient, held: str):
 
 def _held_to_its_key(client: HubClient, named: str) -> None:
     """A SESSION THAT WE WERE IN BEFORE, WHATEVER THE NAME WE JOIN IT BY NOW, is one whose host's key is kept here: at a plain address of the
-    network it has to be shown before the invite goes, which is good at the real hub, and what one says of oneself. Under another
+    network the host has to sign for this very question before the invite goes, which is good at the real hub, and what one says of oneself. Under another
     name than the saved one nothing was asked, and both went to whoever had the host's address and named the session.
 
     The client is given the session and the folder with the key; `join` asks for the proof with them, and so does every connection
