@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab import goal_cli, orchestration_schema as schema, protocol, wake
-from collab.client import followup_notices, goal_delivery, hub_client, kept_reports, operations
+from collab.client import followup_notices, goal_delivery, hub_client, intake, kept, kept_reports, operations
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from older import Older
@@ -283,7 +283,15 @@ def test_where_the_goal_moved_on_nothing_is_reported_and_the_agent_hears_why(cut
 def test_everything_else_typed_during_a_cut_is_refused_as_before(cut, action, capsys):
     cut.away()
     assert cut.run(action) == 1
-    assert "nothing was sent" in " ".join(capsys.readouterr()) and cut.waits() == [] and cut.box.figures()["queued"] == 0
+    said = " ".join(capsys.readouterr()).strip().lower()
+    # WHICHEVER OF ITS ENDINGS: the client's own reason says it for a host that nobody can reach, and it is not said twice.
+    assert sum(said.count(ending) for ending in intake.UNSENT) == 1 and said.endswith(intake.UNSENT), said
+    assert cut.waits() == [] and cut.box.figures()["queued"] == 0
+
+
+def test_a_refused_message_and_a_refused_request_know_the_same_endings():
+    """Two lists of one thing: an ending that only one of them knew was said twice by the other."""
+    assert kept.UNSENT == intake.UNSENT
 
 
 def test_a_refusal_is_an_answer_and_nothing_is_kept(cut):
