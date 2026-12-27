@@ -589,6 +589,37 @@ def test_what_health_says_is_read_within_bounds(tmp_path, member, who, silent, s
     assert took < seconds + (5.0 if who == "join" and silent else 0) and used < 1.0 and most[0] - before < 16, (took, used, most[0] - before)
 
 
+@pytest.mark.parametrize("silent", [False, True], ids=["without an end", "silent"])
+def test_the_person_reads_it_in_a_sentence(tmp_path, member, capsys, silent):  # noqa: F811
+    """The command itself, at an address that is on no record here: taken for a host that names no session, it was given the invite."""
+    somebody = Endless("host")
+    somebody.silent = silent
+    member("http://192.0.2.9:7700")
+    SessionProfile(session_id=MINE, url="http://192.0.2.9:7700", name="me", host_name="h", token=TOKEN, home=str(session_dir(MINE).parent.parent)).save()
+    try:
+        assert _typed(somebody, "another") == 1
+    finally:
+        somebody.close()
+    said = "".join(capsys.readouterr())
+    assert "nothing was joined" in said and "did not say which session it answers for" in said and "Traceback" not in said
+    assert silent or "exceeded the 256 KiB response limit" in said
+    assert _carried(somebody) == []
+
+
+@pytest.mark.parametrize("answer", [{"session_id": OTHER}, {"session_id": OTHER, "name": "x"}, {"session_id": OTHER, "name": "x", "token": 5}, {"session_id": OTHER, "name": None, "token": "t"}])
+def test_an_answer_to_the_join_that_cannot_be_used_is_a_sentence_too(caller, capsys, answer):
+    """It ended in a KeyError and a traceback, after the host had been told who we are."""
+    somebody = caller(OTHER)
+
+    class Odd(type(somebody)):
+        def answer(self, conn, data):
+            _said(self, conn, answer) if data.split(b" ")[1].endswith(b"/join") else super().answer(conn, data)
+    somebody.__class__ = Odd
+    assert _typed(somebody, "me", "--another-session", OTHER) == 1
+    said = "".join(capsys.readouterr())
+    assert "nothing was saved" in said and "Traceback" not in said and not (session_dir(OTHER) / "profile.json").exists()
+
+
 # -- the file with the key (M3) --------------------------------------------------------------------------
 
 DAMAGED = {"empty": "", "cut off": "{", "nothing in it": "{}", "a list": "[]", "no usable key": '{"term": 1, "key": "x"}', "no term": '{"key": "x"}'}

@@ -857,10 +857,15 @@ def _before_joining(client: HubClient, wanted: str, held: str = "") -> None:
     the join's answer is looked at again."""
     if not _saved() and not any(_kept_in(where) or _keyed(where) for where in _folders()):
         return
+    from ..compatibility import in_the_open
     try:
         said = client.health()
         named = check_session_id(said.get("session_id") if isinstance(said, dict) else None)
-    except (HubError, ValueError):
+    except (HubError, ValueError) as exc:
+        if isinstance(exc, HubError) and not isinstance(exc, WrongSession) and in_the_open(client.base_url):
+            # EVERY HOST SINCE 2.0.0 SAYS IT. One whose answer had no end was taken for one that names no session, and was sent the invite.
+            raise HubError(f"nothing was joined, and nothing of yours was sent: {client.base_url} did not say which session it answers for ({exc}). Try "
+                           "again; if it stays so, ask the host's person, by another way than that address, whether it runs there") from exc
         _held_to_its_key(client, "")
         return
     if held and named != held:
@@ -1001,6 +1006,8 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
             raise HubError("the join response belongs to a different session")
         try:
             session = check_session_id(result.get("session_id"))
+            if not all(isinstance(result.get(one), str) and result[one] for one in ("name", "token")):
+                raise ValueError("the host's answer to the join names nobody, or gives nothing to come back by")
         except ValueError as exc:
             raise HubError(f"{exc}; nothing was saved") from exc
         _not_over_a_host(session, "saved")
