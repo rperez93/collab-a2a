@@ -473,6 +473,10 @@ def _print_status(done: dict[str, Any], ok: Any, also: Any) -> None:
            + (f" – {found['why']}" if found.get("why") else ""))
         if route := found.get("route"):
             also(f"members would look for the session at {route['url']} (until {when(route['until'])})")
+        if found.get("behind") and found.get("state") != "behind":
+            # A FILE THAT THE HOST HAS LOST STAYS MISSING, and so «incomplete» was all that was ever said: how far the
+            # copy had fallen behind meanwhile was on no screen.
+            also(f"{found['behind']} events since its copy")
         if found.get("copied_at"):
             also(f"last copied {when(found['copied_at'])}")
         also(NOT_YET)

@@ -279,3 +279,15 @@ def test_two_rounds_at_once_are_one_round(tmp_path):
     with pytest.raises(ReplicaError) as refusal:
         round_(second, Slow())
     assert refusal.value.code == "unreachable"
+
+
+@pytest.mark.parametrize("state, why, behind, says", [
+    ("behind", "7 events since its copy", 7, 1), ("incomplete", "1 shared files are missing", 7, 1), ("incomplete", "1 shared files are missing", 0, 0)])
+def test_how_far_behind_the_copy_is_is_said_whatever_else_is_wrong_with_it(capsys, state, why, behind, says):
+    """One file that the host has lost keeps a copy «incomplete» for good, and that word took the place of how far it had
+    fallen behind: neither that nor anything else said it. And when it was last brought up is said in each case."""
+    from collab import standby_cli
+    standby_cli._print("status", {"standby": {"name": "bob", "state": state, "why": why, "behind": behind, "copied_at": 1_800_020_000.0}},
+                       print, print)
+    said = capsys.readouterr().out
+    assert said.count("events since its copy") == says and "last copied 2027-01-15" in said, said
