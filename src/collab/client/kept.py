@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
+from ..protocol import Envelope, surroundings_refusal
 
 #: Not a kind of the protocol: it is never sent to `/ops`. In the outbox it stands beside those that are.
 KIND = "chat.when_back"
@@ -77,6 +78,8 @@ def message(text: str, *, to: str = "", to_id: str = "", room: str = "", thread:
     from ..remote_requests import OFFER_PREFIX
     if text.startswith(OFFER_PREFIX):
         raise CannotKeep(f"a request that needs their approval has a life of its own and is not kept; {NOTHING_SENT}")
+    if reason := surroundings_refusal(Envelope(kind="chat", room=room, thread=thread)):
+        raise CannotKeep(f"{reason}; {NOTHING_SENT}")
     if to and not to_id:
         raise CannotKeep(f"nobody called {to!r} was in the roster when it was last seen here; {NOTHING_SENT} and nothing is kept")
     return {"op_id": new_op_id(), "kind": KIND, "text": text, "to": to, "to_id": to_id, "room": "" if to_id else room,

@@ -142,3 +142,11 @@ def test_a_queued_message_with_too_long_a_name_is_refused_with_the_same_words(bo
     with pytest.raises(ValueError, match=SAYS.format("thread")):
         store.send(WORDS, to="alice", to_id="p_a", thread="t" * 230)
     assert store.outbox() == []
+
+
+def test_a_message_that_would_wait_for_the_host_is_refused_too():
+    """Kept, it was refused an hour later, when nobody looked any more."""
+    from collab.client import kept
+    with pytest.raises(kept.CannotKeep, match=SAYS.format("thread") + "; nothing was sent"):
+        kept.message(WORDS, room="general", thread="t" * 230)
+    assert kept.message(WORDS, room="general", thread="t" * 200)["thread"] == "t" * 200
