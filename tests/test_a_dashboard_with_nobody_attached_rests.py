@@ -305,11 +305,11 @@ def test_a_panel_added_while_it_rests_runs_once(monkeypatch):
 class Loop:
     """`tui.run` with a window that gives the keys of a script, one wait each, and everything beside it a stand-in."""
 
-    def __init__(self, monkeypatch, keys, *, view="dashboard", told=False, news_at=0):
+    def __init__(self, monkeypatch, keys, *, view="dashboard", told=False, news_at=0, open_there=False):
         import curses
         from collab.client import tui
         from collab.client.panels import since
-        self.said, self.worked, loop = [], 0, self
+        self.said, self.worked, self.handled, loop = [], 0, [], self
         self.scripts = SimpleNamespace(revision=0, stop=lambda: None)
 
         def rest(yes) -> None:
@@ -338,9 +338,11 @@ class Loop:
         class Screen:
             def __init__(self, *_a, **_k):
                 self.chat, self.composer = SimpleNamespace(follow=True), None
-                self.dash = SimpleNamespace(scripts=loop.scripts, recap=None) if view == "dashboard" else None
+                self.dash = SimpleNamespace(scripts=loop.scripts, recap=None, has_open=lambda: open_there) if view == "dashboard" else None
             def draw(self, _win): loop.worked += 1
-            def handle(self, key): return key != ord("q")
+            def handle(self, key):
+                loop.handled.append(key)
+                return key != ord("q")
         window = Window()
         monkeypatch.setattr(tui, "Tui", Screen)
         monkeypatch.setattr(looked_at, "Looked", Watcher)
@@ -380,6 +382,16 @@ def test_the_terminals_word_on_the_focus_is_no_key(monkeypatch):
     assert loop.said[-1] == ("terminal", b"\x1b[?1004l") and loop.times("terminal", b"\x1b[?1004h") == 1
     mixed = Loop(monkeypatch, [NONE, [*OUT, ord("j")], [27]], told=True)
     assert mixed.times("focused", False) == 1 and mixed.times("touched") == 3, "a key behind it, and a bare Esc, are a person's"
+
+
+def test_a_report_of_the_focus_closes_nothing_and_a_bare_esc_does(monkeypatch):
+    """BOTH BEGIN WITH THE SAME BYTE. Esc closes what the dashboard has open (`State.has_open`), and a report taken for one would throw a
+    line half written away with each change of window."""
+    there = Loop(monkeypatch, [NONE, OUT, IN, [*OUT, *IN]], told=True, open_there=True)
+    assert there.handled == [ord("q")] and there.times("focused", False) == there.times("focused", True) == 2
+    assert Loop(monkeypatch, [NONE, OUT, [27], IN], told=True, open_there=True).handled == [27, ord("q")], "the key alone"
+    assert Loop(monkeypatch, [NONE, [27]], told=True).handled == [ord("q")], "with nothing open there is nothing to close"
+    assert Loop(monkeypatch, [NONE, OUT, [27]], open_there=True).handled == [27, ord("q")], "and where no report was asked for, none is an Esc"
 
 
 def test_the_loop_tells_the_panels_to_rest_and_draws_what_came_of_a_first_run(monkeypatch):
@@ -591,15 +603,44 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
             assert "[I" not in (left := tmux("capture-pane", "-p", "-t", dash)) and "[O" not in left, left
             tmux("send-keys", "-t", dash, "C-c")
             assert shown("ready$", 5) is not None           # typed before it, the next words are lost, one time in sixty
-        tmux("send-keys", "-t", dash, "C-z")
-        assert shown("Stopped", 5) is not None
+        for _ in range(5):
+            # PRESSED AGAIN WHERE IT WAS LOST, as a person would: ncurses ignores the signal while it writes the screen, four times a
+            # second and for longest just after a resize, and closing the pane beside was one. Once in some 200 presses.
+            tmux("send-keys", "-t", dash, "C-z")
+            if shown("Stopped", 2) is not None:
+                break
+        else:
+            raise AssertionError(tmux("capture-pane", "-p", "-t", dash))
         quiet()
         tmux("send-keys", "-t", dash, "fg", "Enter")
         assert shown("NEEDS YOU", 5) is not None, tmux("capture-pane", "-p", "-t", dash)
         rename("zq-resumed")
         assert shown("zq-resumed", 5) is not None
+        # SOMETHING OPEN, and a line half written in it: it stays through the reports, the news comes, and Esc alone closes it.
+        for opened, words, still in (([":"], "hide ", ":hide ▏"), (["m", "Tab"], "a draft", "a draft▏")):
+            for key in opened:
+                tmux("send-keys", "-t", dash, key)
+                time.sleep(0.3)
+            tmux("send-keys", "-t", dash, "-l", words)
+            assert shown(still, 5) is not None, tmux("capture-pane", "-p", "-t", dash)
+            for _ in range(2):
+                tmux("select-window", "-t", ":1")
+                time.sleep(0.3)
+                tmux("select-window", "-t", ":0")
+                time.sleep(0.3)
+            rename(f"zq-open-{len(opened)}")
+            assert shown(f"zq-open-{len(opened)}", 5) is not None, "in view, and it stands still"
+            left = tmux("capture-pane", "-p", "-t", dash)
+            assert still in left and "[I" not in left and "[O" not in left, left
+            tmux("send-keys", "-t", dash, "Escape")
+            end = time.monotonic() + 5
+            while still in tmux("capture-pane", "-p", "-t", dash) and time.monotonic() < end:
+                time.sleep(0.05)
+            assert still not in tmux("capture-pane", "-p", "-t", dash), "Esc closes it no more"
         tmux("send-keys", "-t", dash, "q")
-        assert shown("ready$", 10) is not None
+        assert shown("press q again", 5) is not None, "the draft was thrown away by a report"
+        tmux("send-keys", "-t", dash, "q")
+        assert shown("ready$", 10) is not None, tmux("capture-pane", "-p", "-t", dash)
         quiet()
     finally:
         tmux("kill-server")
