@@ -2525,9 +2525,11 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/identity", tags=["collab"])
     async def identity(request: Request) -> dict[str, Any]:
         """WHICH SESSION ANSWERS HERE, and nothing else (M5.5): what the route
-        probe asks of the public address. /health answers too, but it carries
-        the connected roster and the log's length; this carries the session
-        id — which the public agent card already names — and the host's term.
+        probe asks of the public address. /health answers a caller without a
+        token too, with the session's id and whether this host still holds it
+        (the roster and the log's length it gives only to a participant); this
+        carries the session id — which the public agent card already names —
+        and the host's term.
         No token is read, so none is asked for. Rate-bounded per address like
         /join: a probe asks once a minute, a scanner may not ask forever. A member
         that names itself has a count of its own there (`identity_limit`).
