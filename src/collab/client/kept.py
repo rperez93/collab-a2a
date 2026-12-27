@@ -114,6 +114,20 @@ def send(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     return submit(profile, op)
 
 
+def tell_the_worker(root: Path, op: dict[str, Any]) -> None:
+    """The conversation worker answers peers in this participant's name. One that did not know what its own agent had said
+    would answer as though it had not. NEVER at the price of the message: it is in the session by now."""
+    import sqlite3
+    from ..worker import Store
+    try:
+        store = Store(root)
+        if store.enabled():
+            store.said_directly(op["op_id"], op["text"], to=op.get("to") or "", to_id=op.get("to_id") or "", room=op.get("room") or "")
+    except (OSError, ValueError, sqlite3.Error):
+        import logging
+        logging.getLogger(__name__).warning("the worker was not told of the kept message %s", op["op_id"])
+
+
 def take_back(profile: Any, op_id: str) -> tuple[bool, str]:
     """(taken back?, what is so now)."""
     from .operations import Outbox

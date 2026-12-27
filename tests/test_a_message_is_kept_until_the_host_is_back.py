@@ -21,6 +21,8 @@ from collab.client import kept, operations
 from collab.client.hub_client import HubClient, HubError
 from collab.protocol import Envelope
 from collab.server.tokens import new_secret
+from older import Older
+from test_older_clients_meet_this_hub import released  # noqa: F401 – a fixture
 
 WORDS = "the build is green, go on"
 
@@ -375,3 +377,79 @@ def _composer(world):
     composer.destination = C.Destination("direct", world.ann.id, "ann")
     composer.text, composer.cursor = WORDS, len(WORDS)
     return composer
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claude_code_participant")
+async def test_the_worker_knows_what_was_said_when_the_host_was_back(world, monkeypatch):
+    """It goes out beside the worker's own outbox. ann then asks about it, and a worker that had not heard of it answered in
+    bob's name as though bob had said nothing. A stand-in answers for the model here, and what it is given is looked at."""
+    from collab import worker
+    from collab.client.inbox import Inbox
+    from collab.client.worker_service import Conversation
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    world.send(WORDS, to="ann", when_back=True)
+    assert "main_sent" not in store.snapshot(), "nobody has heard it yet, and it may be taken back"
+    world.back()
+    assert world.round()[0]["state"] == "recorded"
+    given = []
+
+    async def stand_in(*args, **by_name):
+        given.append(json.dumps([args, by_name], default=str))
+        return {"summary": "", "replies": [], "escalations": []}
+
+    monkeypatch.setattr("collab.worker_runtime.run_turn", stand_in)
+    inbox = Inbox(world.root)
+    try:
+        inbox.record(Envelope(seq=90, kind="chat", sender="ann", sender_id=world.ann.id, to="bob", to_id=world.bob.id, text="go on with what?"))
+        await Conversation(SimpleNamespace(profile=world.profile, inbox=inbox, _http=None, snapshot={
+            "participants": [{"name": "ann", "id": world.ann.id}]})).turn()
+    finally:
+        inbox.close()
+    assert len(given) == 1 and WORDS in given[0]
+    (noted,) = store.snapshot()["main_sent"]
+    assert (noted["status"], noted["to_id"], noted["private"]) == ("delivered", world.ann.id, True)
+    # Sent once more, its answer lost: noted once.
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET state='queued', finished_at=0")
+    world.round()
+    assert len(store.snapshot()["main_sent"]) == 1
+
+
+# -- taken back to collab 2.5 ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.usefixtures("claude_code_participant")
+def test_collab_2_5_reads_what_this_one_leaves(world, monkeypatch, tmp_path, released):  # noqa: F811
+    """A person may take a session back to 2.5.0, and this branch writes rows that it has never seen: a kind in `operations.db`,
+    keys in the worker's records, a field on an event, a column of an offer's answer. RUN BY THE RELEASED CODE ITSELF. It knows no
+    kept messages: it sends one to the operations' route, is refused, and tells its person so. It is not lost in silence."""
+    from collab import remote_requests, worker
+    from collab.client.inbox import Inbox
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.defer(store.send("typed", to="ann", to_id=world.ann.id), retry_at=0, error="ReadTimeout", unsure=True)
+    world.send(WORDS, to="ann", when_back=True)
+    (op_id,) = world.ids()
+    inbox = Inbox(world.root)
+    inbox.record(Envelope(seq=1, kind="chat", sender="ann", sender_id=world.ann.id, text="late", held_s=1325))
+    inbox.close()
+    with remote_requests.Inbox(world.root)._db() as db:
+        db.execute("INSERT INTO replies(id,key,answer,sha256,sent,updated,kept_at) VALUES('r1','k','pass','s',0,1,'{}')")
+
+    old = Older(released("v2.5.0"), tmp_path / "older")
+    try:
+        old("from collab import worker, remote_requests\nfrom collab.client import operations\nfrom collab.client.inbox import Inbox")
+        old(f"ROOT = Path({str(world.root)!r}); box = operations.Outbox(ROOT)")
+        assert old("[(r['text'], r['to_id']) for r in worker.Store(ROOT).outbox()]") == [["typed", world.ann.id]]
+        assert old("[e.text for e in Inbox(ROOT, readonly=True).after(0)]") == ["late"]
+        assert old("[r['answer'] for r in remote_requests.Inbox(ROOT).owed()[1]]") == ["pass"]
+        assert old("box.figures()['queued']") == 1
+        old("from collab.client.hub_client import OpRefused\nclass Hub:\n    def submit_op(self, op):\n        raise OpRefused(400, 'unknown_kind', 'no such kind')")
+        assert old(f"operations.send(box, {op_id!r}, Hub(), background=True)['state']") == "refused"
+        (told,) = old("[operations.describe_untold(r) for r in box.untold()]")
+        assert op_id in told and "was not run" in told
+    finally:
+        old.close()

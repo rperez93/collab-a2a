@@ -886,6 +886,8 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         outbox.unanswered(op_id)
         raise
     if message:
+        # BEFORE it is settled: a process that dies between the two sends it again and says it again, both under its one id.
+        kept.tell_the_worker(outbox.path.parent, row["op"])
         outbox.settle(op_id, "recorded", {"seq": answer["seq"]})
         return {"state": "recorded", "seq": answer["seq"]}
     said = {"operation": answer.get("operation"), "replayed": bool(answer.get("replayed"))}

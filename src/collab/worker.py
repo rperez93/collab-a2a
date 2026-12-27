@@ -803,6 +803,13 @@ class Store:
             self._save(db, state)
             return record_id
 
+    def said_directly(self, record_id: str, text: str, *, to: str, to_id: str, room: str) -> None:
+        """What the main agent said by another way than this outbox (`client/kept.py`), for the worker to know."""
+        with self._db() as db:
+            state = self._state(db)
+            self._note_sent(state, record_id, to=to, to_id=to_id, room=room, text=text, status="delivered")
+            self._save(db, state)
+
     def queue_file(self, path: Path, *, to: str = "", to_id: str = "", room: str = "",
                    keep: bool | None = None, source: str = "") -> str:
         """A file the main agent shares, delivered by the worker in order (R3).
