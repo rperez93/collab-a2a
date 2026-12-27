@@ -51,9 +51,11 @@ def main() -> int:
     ask.add_argument("--src", required=True, type=Path)
     ask.add_argument("--head", required=True)
     ask.add_argument("--into", type=Path, default=Path("/mnt/wsl/external/workspace/docker/tmp"))
-    ask.add_argument("--hosts", type=Path, help="benchmarks/hosts of that tree: with it the handoff between three machines is made too")
+    ask.add_argument("--hosts", type=Path, help="where the handoff's three machines come from; by itself benchmarks/hosts of that tree, if it has it")
     ask.add_argument("--dry-run", action="store_true", help="say what would be made, and of what; starts nothing")
     args = ask.parse_args()
+    if args.hosts is None and (there := args.src.resolve().parent / "benchmarks" / "hosts").is_dir():
+        args.hosts = there
     stories, pages = made(), shown()
     if args.hosts:
         stories["handoff"] = ["handoff.png", "handoff-back.png", "handoff.gif", "handoff.cast"]

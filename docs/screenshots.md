@@ -11,8 +11,8 @@ docs/media/make/make.sh /tmp/collab-pictures start   # one story
 ```
 
 For a release, `docs/media/make/all.py --src TREE/src --head SHA` makes them all into a new dated folder, goes on where one
-fails, and says which did, which picture no page shows, and which page shows one that no story makes. With `--hosts TREE/benchmarks/hosts`
-it makes the handoff between three machines too.
+fails, and says which did, which picture no page shows, and which page shows one that no story makes. Where that tree has [`benchmarks/hosts`](two-hosts.md)
+it makes the handoff between three machines too; `--hosts` names another folder with it.
 
 **Each clip is there twice**: as a GIF, which GitHub shows in a page, and as a cast beside it, which is text and a tenth or less of the size.
 `asciinema play docs/media/start.cast` plays it in your own terminal, where its words can be selected. Both come from one recording.
@@ -45,7 +45,7 @@ show what its page says?
   rest. So the conversation workers run, and there is no tunnel because there is no ngrok. Three things are set that a person would
   not set: where the stand-ins' programs lie, that no picture asks GitHub for a newer release, and a tmux bar in quiet colours. Until 3.0
   the tunnel and the workers were switched off beforehand, and the pictures hid what a new person met on the first screen.
-- **In the handoff three containers stand for three machines**, on one computer and one private network, and **the approval is a stand-in's**:
+- **In the handoff three containers stand for three machines**, on one computer and one private network ([what they are](two-hosts.md)), and **the approval is a stand-in's**:
   no window opens and nobody touches a key. The key's enrolment and the first copy are done before the recording begins. The session that moves, what the
   third member sends meanwhile and what is refused of it are real.
 - **Nothing is retouched.** A screen that looks wrong is a fault to mend in
