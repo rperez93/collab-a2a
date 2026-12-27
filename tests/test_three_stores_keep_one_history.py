@@ -3,7 +3,8 @@
 that is asked for again under its id is there once.
 
 A `Store` in each of THREE PROCESSES on real files, over sockets of this machine, on seeded schedules: processes killed at
-any moment, inside a commit too, and started again; machines cut off, one at a time or all; anybody standing at any time.
+any moment, inside a commit too, and started again; frozen for a while and let go on; put back from an older copy of their
+files, one at a time; cut off, one or all; anybody standing at any time.
 
 NOT SHOWN: three computers, their disks and clocks, a tunnel, a power cut – SIGKILL loses nothing the system was given to
 write. No hub is in front, so what a person or an agent would be told is not tested. The driver here decides who stands
@@ -70,7 +71,7 @@ if sys.argv[4] == "alone":
                 return self.voter.write(body)
             return self._ask(write)
 
-record = Record(folder / (me + "-votes.db"), me, send, wait=float(sys.argv[3]))
+record = Record(folder / (me + "-votes.db"), me, send, wait=float(sys.argv[3]), beat=0.1, patience=0.5)
 
 class Heard(socketserver.StreamRequestHandler):
     def handle(self):
@@ -92,6 +93,7 @@ def tell(**said):
     with out: print(json.dumps(said), flush=True)
 
 def operation(op_id, text):
+    if sys.argv[4] == "no ids": op_id += os.urandom(4).hex()     # A RULE TAKEN OUT: asked for again, it is another one
     env = Envelope(kind="op", sender="ann", sender_id="p_ann", room="general", text=text)
     return store.append_operation(env, op={"op_id": op_id, "kind": "launch.request"}, issuer_id="p_ann", digest=text, expires_at=time.time() + 3600,
                                   check=lambda db: "", apply=lambda db: {"ran": text})
@@ -103,9 +105,9 @@ def run(n, what, args):
         elif what == "op":
             tell(n=n, ok=operation(*args)[1])
         elif what == "stand":
-            tell(n=n, ok=record.stand() and record.ready(2.0))
+            tell(n=n, ok=record.stand() and record.ready(max(2.0, 2 * float(sys.argv[3]))))
         elif what == "state":
-            tell(n=n, ok=[record.applied, record.why, record._waiting is not None])
+            tell(n=n, ok=[record.applied, record.why, record._waiting is not None, bool(record.voter.unheard)])
     except (NotKnown, Paused, Refused) as exc:
         tell(n=n, no=type(exc).__name__, said=str(exc))
     except Exception as exc:
@@ -149,9 +151,32 @@ class Machine:
             time.sleep(0.005)
         return self.answers.get(n, {})
 
+    def frozen(self, seconds):
+        self.p.send_signal(signal.SIGSTOP)
+        threading.Timer(seconds, lambda: self.p.poll() is None and self.p.send_signal(signal.SIGCONT)).start()
+
     def kill(self):
         self.p.send_signal(signal.SIGKILL)
         self.p.wait(10)
+
+
+def files(folder, me):
+    return [folder / f"{me}{which}.db{end}" for which in ("", "-votes") for end in ("", "-wal", "-shm")]
+
+
+def keep_copy(folder, me):
+    (copy := folder / "copy").mkdir(exist_ok=True)
+    for file in files(folder, me):
+        (copy / file.name).unlink(missing_ok=True)
+        if file.exists():
+            shutil.copy(file, copy)
+
+
+def put_back(folder, me):
+    for file in files(folder, me):
+        file.unlink(missing_ok=True)
+        if (copy := folder / "copy" / file.name).exists():
+            shutil.copy(copy, file)
 
 
 def told(folder, me):
@@ -173,7 +198,8 @@ def everything(path):
 
 
 def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
-    """One run. Raises AssertionError with what was broken; returns (stored, not known, refused, kills, leaders)."""
+    """One run. Raises AssertionError with what was broken; returns (stored, not known, refused, kills, leaders,
+    put back from a copy, operations that a second leader was asked for after a first had stored them)."""
     chance = random.Random(seed)
     first = Store(folder / "first.db")
     first.add_participant("alice", "h" * 40, is_host=True, meta={})
@@ -185,7 +211,7 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
         Voter.enrol(folder / f"{me}-votes.db", me, WHO).close()
     machines = {me: Machine(folder, me, wait, rule) for me in WHO}
     asked: list[tuple[Machine, int, str]] = []
-    ops, seen, kills, leaders, n, led = [], [], 0, 0, 0, "a"
+    ops, seen, kills, leaders, n, led, backs = [], [], 0, 0, 0, "a", 0
 
     def look():
         """What a reader of a file saw at any moment has to be the beginning of what all have in the end."""
@@ -205,8 +231,14 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
                 n += 1
                 asked.append((machines[who], machines[who].ask("say", f"m {n}"), f"m {n}"))
                 machines[who].wait(asked[-1][1], wait + 10)
+            elif does == "asks":
+                asked.append((machines[who], machines[who].ask("op", "op_1", "op 1"), "op 1"))
+                assert "ok" in machines[who].wait(asked[-1][1], wait + 10)
             elif does == "stands":
-                assert machines[who].wait(machines[who].ask("stand"), 5).get("ok") is True
+                until = time.monotonic() + 30           # the one before may be heard for a moment yet
+                while machines[who].wait(machines[who].ask("stand"), 20).get("ok") is not True:
+                    assert time.monotonic() < until
+                    time.sleep(0.05)
             else:
                 cut(*([does] if who == "cut" else []))
         for _ in range(0 if script else steps):
@@ -225,14 +257,26 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
             elif what < 0.74:
                 if m.wait(m.ask("stand"), 4).get("ok") is True:
                     leaders, led = leaders + 1, m.me
+                    # WHOEVER HAD NO ANSWER ASKS THE NEW ONE, and so does whoever had one and did not hear it.
+                    for op in ops[-3:]:
+                        asked.append((m, m.ask("op", *op), op[1]))
             elif what < 0.82:
                 cut(*chance.sample(WHO, chance.choice((1, 1, 2, 3))))
-            elif what < 0.93:
+            elif what < 0.90:
                 cut()
+            elif what < 0.93:
+                m.frozen(chance.random() * 1.2)         # past the time in which it is believed, at times
             else:
                 time.sleep(chance.random() * 0.03)      # somewhere in what it is doing
+                states = [x.wait(x.ask("state"), 2).get("ok") for x in machines.values() if x is not m]
                 m.kill()
                 kills += 1
+                # FROM A COPY ONLY WHERE THE OTHER TWO KNOW THEMSELVES: of two forgetful ones at once nobody promises anything.
+                if (folder / "copy" / f"{m.me}.db").exists() and all(s and not s[3] for s in states) and chance.random() < 0.6:
+                    put_back(folder, m.me)
+                    backs += 1
+                elif chance.random() < 0.6:
+                    keep_copy(folder, m.me)
                 machines[m.me] = Machine(folder, m.me, wait, rule)
                 machines[m.me].up.wait(30)
             time.sleep(chance.random() * 0.06)
@@ -246,12 +290,13 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
                 machines[me].up.wait(30)
         until, level = time.monotonic() + end, False
         while not level and time.monotonic() < until:
+            time.sleep(0.05)
             m = machines[chance.choice(WHO)]
             if m.wait(m.ask("stand"), 5).get("ok") is True:
                 settled = time.monotonic() + 5
                 while not level and time.monotonic() < settled:
-                    states = [x.wait(x.ask("state"), 5).get("ok") or [me, "", True] for me, x in machines.items()]
-                    level = len({s[0] for s in states}) == 1 and not any(s[2] for s in states)
+                    states = [x.wait(x.ask("state"), 5).get("ok") or [me, "", True, True] for me, x in machines.items()]
+                    level = len({s[0] for s in states}) == 1 and not any(s[2] or s[3] for s in states)
         if not level:
             # ON ONE MACHINE ALONE is lost with it, whatever that machine says.
             held = [{t for _, t in told(folder, me)} for me in WHO]
@@ -271,23 +316,31 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
         # «Paused» is a promise as well: written nowhere. Of an operation somebody else may have been told otherwise.
         assert not (there := [t for a, t in said if a.get("no") == "Paused" and t.startswith("m ") and t in texts]), f"SAID TO BE NOWHERE, AND THERE: {there}"
         assert len(texts) == len(set(texts)), f"TWICE: {sorted(t for t in set(texts) if texts.count(t) > 1)}"
-        return len(stored), sum(a.get("no") == "NotKnown" for a, _ in said), sum(a.get("no") == "Paused" for a, _ in said), kills, leaders
+        by: dict[str, list[str]] = {}
+        for m, k, text in asked:
+            if text.startswith("op ") and "ok" in m.answers.get(k, {}):
+                by.setdefault(text, []).append(m.me)
+        return (len(stored), sum(a.get("no") == "NotKnown" for a, _ in said), sum(a.get("no") == "Paused" for a, _ in said), kills, leaders,
+                backs, sum(len(set(who)) > 1 for who in by.values()))
     finally:
         for m in machines.values():
             if m.p.poll() is None:
-                m.kill()
+                m.kill()                                # a frozen one too
+
+
+WORDS = "%d stored, %d not known, %d refused, %d killed, %d led, %d put back from a copy, %d operations asked of a second leader"
 
 
 def test_one_history_nothing_acknowledged_lost_and_no_operation_twice(tmp_path):
-    total = [0] * 5
+    total = [0] * 7
     for seed in range(8):
         (tmp_path / str(seed)).mkdir()
         print(f"\nseed {seed} begins", end="", flush=True)   # so that one that fails is known by its number
         said = schedule(tmp_path / str(seed), seed)
-        print("\nseed %d: %d stored, %d not known, %d refused, %d killed, %d led" % (seed, *said), end="")
+        print(("\nseed %d: " + WORDS) % (seed, *said), end="")
         total = [a + b for a, b in zip(total, said)]
-    print("\nin all: %d stored, %d not known, %d refused, %d killed, %d led" % tuple(total))
-    assert total[0] > 80 and total[1] > 10 and total[3] > 10 and total[4] > 10, "too little happened to say anything"
+    print(("\nin all: " + WORDS) % tuple(total))
+    assert total[0] > 80 and total[1] > 10 and min(total[3:5]) > 10 and total[5] > 0 and total[6] > 0, "too little happened to say anything"
 
 
 def test_a_leader_that_takes_its_own_disk_for_enough_is_seen(tmp_path):
@@ -301,3 +354,62 @@ def test_a_leader_that_takes_its_own_disk_for_enough_is_seen(tmp_path):
     # Six seconds for a majority: this asks for exact numbers, and one fsync behind another program's took 2.7.
     stored, not_known, *_ = schedule(tmp_path / "again", 0, script=steps, wait=6.0)
     assert (stored, not_known) == (1, 1)
+
+
+def test_an_operation_asked_of_the_next_leader_is_there_once(tmp_path):
+    """Written down too, with its control: with the id not looked up it is there twice, and the check says so."""
+    steps = ("a asks", "cut a", "b stands", "b asks", "mend")
+    with pytest.raises(AssertionError, match="TWICE"):
+        schedule(tmp_path, 0, rule="no ids", script=steps, wait=6.0)
+    (tmp_path / "again").mkdir()
+    *_, second = schedule(tmp_path / "again", 0, script=steps, wait=6.0)
+    assert second == 1
+
+
+def test_the_drill_for_real_machines_runs_and_its_check_sees_a_loss(tmp_path):
+    """`benchmarks/three_voters.py`, for whoever has three machines: here in three processes, one of them killed and one put
+    back from a copy, over TCP. Handed to somebody without ever having run, it would be a guess."""
+    drill, env = str(SRC.parent / "benchmarks" / "three_voters.py"), {**os.environ, "PYTHONPATH": str(SRC)}
+    ports = []
+    for _ in WHO:
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            ports.append(s.getsockname()[1])
+
+    def do(*argv):
+        return subprocess.run([sys.executable, "-W", "ignore", drill, *argv], env=env, capture_output=True, text=True, timeout=120)
+
+    def start(me, seconds):
+        return subprocess.Popen([sys.executable, "-W", "ignore", drill, "run", str(tmp_path / "d" / me), "--seconds", str(seconds)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    done = do("begin", str(tmp_path / "d"), *(f"{me}=127.0.0.1:{port}" for me, port in zip(WHO, ports)))
+    assert done.returncode == 0, done.stderr
+    began = time.monotonic()
+    running = {me: start(me, 45) for me in WHO}
+    try:
+        time.sleep(8)
+        running["a"].kill()
+        running["a"].wait(10)
+        shutil.copytree(tmp_path / "d" / "a", tmp_path / "older")
+        running["a"] = start("a", 30)
+        time.sleep(8)
+        running["a"].kill()
+        running["a"].wait(10)
+        for file in [*(tmp_path / "d" / "a").glob("votes.db*"), *(tmp_path / "d" / "a").glob("session.db*")]:
+            file.unlink()
+        for file in [*(tmp_path / "older").glob("votes.db*"), *(tmp_path / "older").glob("session.db*")]:
+            shutil.copy(file, tmp_path / "d" / "a")
+        running["a"] = start("a", 45 - (time.monotonic() - began))
+        said = {me: one.communicate(timeout=90)[0] for me, one in running.items()}
+    finally:
+        for one in running.values():
+            if one.poll() is None:
+                one.kill()
+                one.wait()
+    done = do("check", str(tmp_path / "d"))
+    print(done.stdout, *said.values(), sep="\n")
+    assert done.returncode == 0 and "one history; all" in done.stdout, done.stdout + done.stderr
+    assert sum(len((tmp_path / "d" / me / "told.txt").read_text().splitlines()) for me in WHO) > 20, said
+    with open(tmp_path / "d" / "b" / "told.txt", "a") as told:
+        told.write("never written\n")
+    done = do("check", str(tmp_path / "d"))
+    assert done.returncode == 1 and "CALLED STORED, AND LOST: 1" in done.stdout

@@ -6,7 +6,8 @@ code: one history, nothing acknowledged is lost, no action twice. On seeded sche
 write and between a write and its answer, restarts, candidates at any moment, and messages that arrive again later.
 
 IN THREE PROCESSES that are killed, for some schedules; in this one, with files that wait for no disk, for many more.
-Two controls take one rule out each and must fail, or the checks see nothing.
+AMONG THE STEPS a machine that died comes back with an older copy of its file, as from a backup, one machine at a time.
+Three controls take one rule out each and must fail, or the checks see nothing.
 
 NOT SHOWN: three computers, their disks and clocks, a tunnel, a power cut. And nothing here is switched on.
 """
@@ -16,6 +17,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -58,11 +60,13 @@ def voter(path, me, members, rule="", dies=lambda: None):
         def _goes_as_far(self, last_term, last_n):
             return rule == "blind" or super()._goes_as_far(last_term, last_n)
     # A FILE THAT IS THERE IS OPENED; one that is not is made once, by whoever set the machines up.
-    one = One(path, me) if Path(path).exists() else One.enrol(path, me, members)
+    if not Path(path).exists():
+        One.enrol(path, me, members).close()
+    one = One(path, me, vouched=rule in ("vouches", "forgets"))
     if rule == "forgets":
         # IF IT IS THERE: the file is made once, and one opened again after a crash has no such trigger any more.
         one.db.executescript("DROP TRIGGER IF EXISTS vote_is_given_once; UPDATE vote SET voted=''")
-    if rule == "blind":
+    if rule in ("blind", "vouches", "forgets"):
         # THE FILE'S OWN GUARD AS WELL: it stopped such a voter with an error before the checks had anything to see.
         one.db.executescript("DROP TRIGGER IF EXISTS settled_is_kept")
     return one
@@ -86,7 +90,7 @@ for line in sys.stdin:
 
 def call(one, do, args):
     if do == "look":
-        return {"role": one.role, "term": one.term, "settled": one.settled, "entries": one.entries(0, one.settled)}
+        return {"role": one.role, "unheard": sorted(one.unheard), "term": one.term, "settled": one.settled, "entries": one.entries(0, one.settled)}
     try:
         return {"said": getattr(one, do)(**args)}
     except Refused as no:
@@ -164,7 +168,9 @@ class World:
         self.nodes = {n: kind(tmp_path / f"{n}.db", n, list(vote or names), rule) for n in self.names}
         self.group = dict.fromkeys(self.names, 0)
         self.late = []                          # messages that will arrive once more: (to, do, args)
+        self.folder, self.copies = tmp_path, {}
         self.at, self.acked, self.effects, self.broken, self.count = {}, {}, {}, set(), 0
+        self.hear()
 
     def close(self):
         for node in self.nodes.values():
@@ -193,7 +199,29 @@ class World:
     def leaders(self):
         return [n for n in self.names if self.state(n)["role"] == LEADS]
 
+    def hear(self):
+        """Whoever opened its file asks those in reach what they know (`Voter.back`)."""
+        for name in self.names:
+            if self.nodes[name].one is None or (question := self.ask(name, "back")) is None:
+                continue
+            for other in self.names:
+                if other != name and self.reach(name, other) and (answer := self.ask(other, "told", **question)):
+                    self.late.append((name, "heard_of", {"answer": answer}))
+                    self.ask(name, "heard_of", answer=answer)
+
+    def could(self, name):
+        """Whether it would win: what is asked before a term is raised."""
+        if (question := self.ask(name, "would_ask")) is None:
+            return False
+        said = [self.ask(m, "would", **question, hears=self.hears(m)) for m in self.names if m != name and self.reach(name, m)]
+        return bool(self.ask(name, "enough", answers=[a for a in said if a]))
+
+    def hears(self, name):
+        """A machine that leads, and that it can reach, with the newest term there is among those."""
+        return any(self.reach(name, m) and self.state(m)["term"] >= self.state(name)["term"] for m in self.leaders())
+
     def stand(self, name, crash=""):
+        self.hear()
         asked = self.ask(name, "stand", crash)
         for other in self.names if asked else ():
             if other != name and self.reach(name, other):
@@ -240,9 +268,30 @@ class World:
                 if self.ask(name, "may_run", action=body["claim"]):
                     self.effects[body["claim"]] = self.effects.get(body["claim"], 0) + 1
 
-    def restart(self, name):
+    def restart(self, name, older=False):
         if self.nodes[name].one is None:
+            if older and name in self.copies:
+                self.put_back(name)
             self.nodes[name].start()
+            self.hear()
+
+    def files(self, name, folder):
+        return [folder / f"{name}.db{end}" for end in ("", "-wal", "-shm")]
+
+    def keep_copy(self, name):
+        """Of a machine that is dead: its votes file as it is, for `put_back`."""
+        (folder := self.folder / f"copy-{name}").mkdir(exist_ok=True)
+        for file, copy in zip(self.files(name, self.folder), self.files(name, folder)):
+            copy.unlink(missing_ok=True)
+            if file.exists():
+                shutil.copy(file, copy)
+        self.copies[name] = folder
+
+    def put_back(self, name):
+        for file, copy in zip(self.files(name, self.folder), self.files(name, self.copies[name])):
+            file.unlink(missing_ok=True)
+            if copy.exists():
+                shutil.copy(copy, file)
 
     def step(self):
         rng, some = self.rng, self.rng.choice(self.names)
@@ -259,8 +308,21 @@ class World:
                 self.write(rng.choice(leads), rng.random() < .4, some if rng.random() < .2 else None, crash)
         elif what < .82:
             self.nodes[some].kill()
-        elif what < .92:
+            if some not in self.copies or rng.random() < .3:
+                self.keep_copy(some)
+        elif what < .88:
             self.restart(some)
+        elif what < .94:
+            # A MACHINE COMES BACK FORGETFUL, AND SOMEBODY ELSE IS OUT OF REACH just then: drawn apart, the two came together
+            # in none of 800 schedules. ONE AT A TIME: of two forgetful ones at once nobody promises anything.
+            if some in self.copies and all(self.nodes[m].one is not None and not self.state(m)["unheard"] for m in self.names if m != some):
+                self.nodes[some].kill()
+                away = rng.choice([m for m in self.names if m != some])
+                self.group = {n: int(n == away) for n in self.names}
+                self.restart(some, older=True)
+                self.stand(rng.choice([m for m in self.names if m != away]))
+        elif what < .96:
+            self.hear()
         elif self.late:
             to, do, args = rng.choice(self.late[-60:])
             self.ask(to, do, **args)
@@ -271,6 +333,7 @@ class World:
         for name in self.names:
             self.restart(name)
         self.group = dict.fromkeys(self.names, 0)
+        self.hear()
         for _ in range(4 * len(self.names)):
             leads = self.leaders()
             top = max(leads, key=lambda n: self.state(n)["term"], default=None)
@@ -355,10 +418,10 @@ def test_a_stale_standby_is_not_elected(tmp_path):
     world = World(tmp_path)
     try:
         assert world.stand("a") and world.write("a")
-        world.nodes["c"].kill()
+        world.group["c"] = 1
         assert world.write("a") and world.write("a")
         world.nodes["a"].kill()
-        world.restart("c")
+        world.group["c"] = 0
         assert not any(world.stand("c") for _ in range(5)), "b has what it lacks"
         assert world.stand("b") and world.write("b")
         world.settle()
@@ -385,14 +448,22 @@ def test_of_candidates_at_one_moment_one_term_has_one_leader_at_most(tmp_path):
 def test_a_vote_is_on_the_disk_before_it_is_told(tmp_path):
     """Killed once it has voted, before anybody was told, and started again: it gives that term's vote to nobody else."""
     one = Apart(tmp_path / "c.db", "c", list("abc"))
+
+    def hears_the_others():
+        for m in "ab":
+            one.ask("heard_of", answer={"from": m, "opening": one.ask("back")["said"]["opening"], "term": 0, "settled_term": 0, "settled": 0,
+                                        "members": list("abc"), "had": 0})
     try:
+        hears_the_others()
         assert one.ask("asked", "after", term=1, candidate="a", last_term=0, last_n=0) is None
         one.start()
+        hears_the_others()
         assert one.ask("asked", term=1, candidate="b", last_term=0, last_n=0)["said"]["given"] is False
         assert one.ask("asked", term=1, candidate="a", last_term=0, last_n=0)["said"]["given"] is True
         # INSIDE ITS WRITE, it has not voted.
         assert one.ask("asked", "inside", term=2, candidate="a", last_term=0, last_n=0) is None
         one.start()
+        hears_the_others()
         assert one.ask("asked", term=2, candidate="b", last_term=0, last_n=0)["said"]["given"] is True
     finally:
         one.kill()
@@ -400,7 +471,7 @@ def test_a_vote_is_on_the_disk_before_it_is_told(tmp_path):
 
 def test_an_entry_of_an_earlier_term_is_not_settled_by_its_number(tmp_path):
     """Raft's own example (its figure 8): a majority has it, and a later leader without it can still win."""
-    a, b = (voter(tmp_path / f"{n}.db", n, "abc") for n in "ab")
+    a, b = (voter(tmp_path / f"{n}.db", n, "abc", "vouches") for n in "ab")
     try:
         a.stand()
         a.answered({"term": 1, "from": "b", "given": True})
@@ -471,7 +542,8 @@ def test_one_process_has_a_voters_file(tmp_path):
 
 def test_a_voter_whose_file_is_gone_does_not_vote_again(tmp_path):
     path = tmp_path / "c.db"
-    one = Voter.enrol(path, "c", "abc")
+    Voter.enrol(path, "c", "abc").close()
+    one = Voter(path, "c", vouched=True)
     assert one.asked(5, "a", 0, 0)["given"]
     one.close()
     with pytest.raises(Refused) as no:
@@ -490,6 +562,140 @@ def test_a_voter_whose_file_is_gone_does_not_vote_again(tmp_path):
         assert no.value.code == "no_record" and (path.exists() is empty), "and asking made none"
 
 
+# --- a healthy leader, and a file from a backup -----------------------------------------------
+
+
+def test_whoever_keeps_standing_ends_no_healthy_leaders_term(tmp_path):
+    """A standby that is behind, or one that was taken out, raised the term each time, and the leader gave way: the session
+    was paused for as long as it went on standing."""
+    world = World(tmp_path)
+    try:
+        assert world.stand("a") and world.write("a")
+        world.group["c"] = 1
+        assert world.write("a")
+        world.group["c"] = 0
+        term = world.state("a")["term"]
+        assert not any(world.could(m) for m in "bc" for _ in range(5)), "b could win, and hears a leader"
+        # AND ONE THAT DOES NOT ASK FIRST gets no vote and takes nobody along.
+        rude = world.ask("c", "stand")
+        for m in "ab":
+            assert world.ask(m, "asked", **rude, hears=True) == {"term": term, "from": m, "given": False}
+        world.group["c"] = 1                    # for its term is higher now, and its answer to an entry would say so
+        assert world.state("a")["term"] == term and world.write("a") and world.leaders() == ["a"]
+        # WITHOUT THAT RULE the same request ends it: what it is against.
+        world.ask("a", "asked", **rude)
+        assert world.leaders() == []
+        world.group["c"] = 0
+        world.nodes["a"].kill()
+        assert world.could("b") and any(world.stand("b") for _ in range(2)), "and with the leader gone the one that has everything can"
+    finally:
+        world.close()
+
+
+def _acknowledged_by_a_and_c_and_then_a_is_put_back(tmp_path, rule=""):
+    world = World(tmp_path, rule=rule)
+    assert world.stand("c") and world.write("c")
+    world.nodes["a"].kill()
+    world.keep_copy("a")
+    world.restart("a")
+    world.group["b"] = 1
+    assert world.write("c"), "by a and c"
+    world.nodes["a"].kill()
+    return world
+
+
+def test_an_older_copy_of_a_voters_file_elects_nobody_who_lacks_what_it_forgot(tmp_path):
+    """a had the row on its disk, and that was half of what made it stored. Put back from a copy it no longer knew, and gave
+    its vote to b, which never had the row."""
+    world = _acknowledged_by_a_and_c_and_then_a_is_put_back(tmp_path)
+    try:
+        world.group = {"a": 0, "b": 0, "c": 1}
+        world.restart("a", older=True)
+        assert world.state("a")["unheard"] == ["c"]
+        assert not world.stand("b") and not world.stand("a"), "c has not been heard"
+        world.group = dict.fromkeys("abc", 0)
+        world.hear()
+        assert world.state("a")["unheard"] == [] and not world.stand("b"), "a knows what is settled, though it does not have it"
+        world.settle()
+        assert world.broken == set()
+    finally:
+        world.close()
+
+
+def test_with_the_older_copy_believed_the_row_is_lost(tmp_path):
+    """The control of the test above."""
+    world = _acknowledged_by_a_and_c_and_then_a_is_put_back(tmp_path, "vouches")
+    try:
+        world.group = {"a": 0, "b": 0, "c": 1}
+        world.restart("a", older=True)
+        assert world.stand("b") and world.write("b")
+        world.settle()
+        assert "nothing lost" in world.broken or "one history" in world.broken
+    finally:
+        world.close()
+
+
+def test_a_vote_that_a_file_has_forgotten_is_not_given_again(tmp_path):
+    """c voted for a in a term, and its file was put back from before that. In the same term it has voted, whoever asks."""
+    paths = {n: tmp_path / f"{n}.db" for n in "abc"}
+    for n, path in paths.items():
+        Voter.enrol(path, n, "abc").close()
+    shutil.copy(paths["c"], tmp_path / "copy.db")
+    a, b, c = (Voter(paths[n], n, vouched=True) for n in "abc")
+    try:
+        a.answered(c.asked(**a.stand()))
+        assert a.role == LEADS and a.term == 1
+        c.close()
+        for left in tmp_path.glob("c.db*"):
+            left.unlink()
+        shutil.copy(tmp_path / "copy.db", paths["c"])
+        c = Voter(paths["c"], "c")
+        early = a.told(**c.back())
+        assert not c.heard_of(b.told(**c.back())), "a has not been heard"
+        asked = b.stand()
+        assert asked["term"] == 1 and not c.asked(**asked)["given"]
+        assert c.heard_of(early) and not c.asked(**asked)["given"], "two leaders of one term"
+        c.close()
+        c = Voter(paths["c"], "c")
+        assert not c.heard_of(early) and c.unheard == {"a", "b"}, "an answer to an earlier opening says nothing of this one"
+    finally:
+        for one in (a, b, c):
+            one.close()
+
+
+def test_the_price_with_one_machine_lost_another_that_starts_again_stops_the_session(tmp_path):
+    """Said in the page and meant: until the lost one is back, or a person says that nothing was put back."""
+    world = World(tmp_path)
+    try:
+        assert world.stand("a") and world.write("a")
+        world.nodes["b"].kill()
+        assert world.write("a"), "one lost, and the two others go on"
+        world.nodes["c"].kill()
+        world.restart("c")
+        assert not world.write("a") and world.state("c")["unheard"] == ["b"]
+        world.nodes["c"].kill()
+        c = Voter(tmp_path / "c.db", "c", vouched=True)
+        assert not c.unheard
+        c.close()
+        world.restart("b")
+        world.restart("c")
+        assert world.write("a")
+        world.settle()
+        assert world.broken == set()
+    finally:
+        world.close()
+
+
+def test_what_a_voter_answers_is_on_the_disk_and_not_on_its_way(tmp_path):
+    """No kill of a process can show it: with this taken out every other test here still passed (second read, S3)."""
+    Voter.enrol(tmp_path / "a.db", "a", "a").close()
+    one = Voter(tmp_path / "a.db", "a")
+    try:
+        assert [one.db.execute(f"PRAGMA {what}").fetchone()[0] for what in ("synchronous", "fullfsync", "journal_mode")] == [2, 1, "wal"]
+    finally:
+        one.close()
+
+
 # --- X0.7's three properties ----------------------------------------------------------------
 
 
@@ -505,9 +711,10 @@ def test_nor_with_three_processes_that_are_killed(tmp_path):
     assert sum(acked for _, acked, _ in seen) > 10
 
 
-@pytest.mark.parametrize("rule", ["blind", "forgets"])
+@pytest.mark.parametrize("rule", ["blind", "forgets", "vouches"])
 def test_with_one_rule_taken_out_the_checks_see_it(tmp_path, rule):
-    """`blind`: a voter does not ask how far a candidate's record goes. `forgets`: a vote does not outlive a restart."""
+    """`blind`: a voter does not ask how far a candidate's record goes. `forgets`: a vote does not outlive a restart.
+    `vouches`: a file that was put back from a copy is believed as it stands."""
     for seed in range(400):
         broken, *_ = run(tmp_path, seed, rule=rule)
         if broken - {"nobody can write"}:
@@ -523,27 +730,28 @@ def test_nothing_in_collab_reaches_it_and_nothing_switches_it_on():
     with pytest.raises(Refused) as no:
         quorum.promote("s_test")
     assert no.value.code == "quorum_unproven"
-    names = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if re.search(
-        r"^\s*(from|import)\s[^\n]*\bquorum\b|import_module\([^\n]*quorum|no_quorum|COLLAB_\w*(QUORUM|PROMOT)", p.read_text(encoding="utf-8"), re.M)}
-    assert names == {"server/quorum.py", "server/ordered.py"}, names
     # THE RECORD BESIDE IT is reached by nothing either: a store is given one by its caller, and nobody gives it.
     # Read as Python and not line by line: an import over several lines is in use here, and so is a call.
     import ast
 
-    def reaches(tree):
+    def reaches(tree, module="ordered"):
         for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and "ordered" in {
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and module in {
                     part for name in [getattr(node, "module", None) or "", *(a.name for a in node.names)] for part in name.split(".")}:
                 return True
             if isinstance(node, ast.Call):
                 called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-                if called == "import_module" and any("ordered" in str(getattr(a, "value", "")) for a in node.args):
+                if called == "import_module" and any(module in str(getattr(a, "value", "")) for a in node.args):
                     return True
                 if called == "Store" and (len(node.args) > 1 or any(k.arg in ("record", None) for k in node.keywords)):
                     return True
         return False
     for walked_past in ("from . import (\n    a,\n    ordered,\n)", "Store(\n    p,\n    record=r)", "module.Store(p, r)", "import collab.server.ordered as o"):
         assert reaches(ast.parse(walked_past)), walked_past
+    assert reaches(ast.parse("from .quorum import (\n    LEADS,\n)"), "quorum")
+    sources = {str(p.relative_to(SRC)): p.read_text(encoding="utf-8") for p in SRC.rglob("*.py")}
+    names = {name for name, text in sources.items() if reaches(ast.parse(text), "quorum") or re.search(r"no_quorum|COLLAB_\w*(QUORUM|PROMOT)", text)}
+    assert names == {"server/quorum.py", "server/ordered.py"}, names
     reach = {str(p.relative_to(SRC)) for p in SRC.rglob("*.py") if reaches(ast.parse(p.read_text(encoding="utf-8")))}
     assert reach == set(), reach
     from collab.server.permissions import MATRIX

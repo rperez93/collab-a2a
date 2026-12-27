@@ -99,8 +99,15 @@ def figures(where: str | None) -> None:
             Voter.enrol(folder / f"{me}-votes.db", me, who).close()
             records[me] = ordered.Record(folder / f"{me}-votes.db", me, lambda m, message: records[m].receive(message) if m in records else None)
             stores[me] = Store(folder / f"{me}.db", record=records[me])
-        assert records["a"].stand() and records["a"].ready(10)
+        until = time.monotonic() + 30                   # each has to have heard the two others first
+        while not (records["a"].stand() and records["a"].ready(10)):
+            assert time.monotonic() < until, records["a"].why
+            time.sleep(0.05)
         print("one append,", appends(stores["a"]), "– settled by two of three, no line between them")
+        began, used = time.monotonic(), time.process_time()
+        time.sleep(20)
+        print(f"at rest, a sign of life every {ordered.BEAT:g} s: {(time.process_time() - used) / (time.monotonic() - began) * 100:.2f} % of"
+              " a core for all three machines together")
         size = (folder / "a-votes.db").stat().st_size + sum(f.stat().st_size for f in folder.glob("a-votes.db-wal"))
         print(f"the record: {size / 200 / 1024:.1f} KiB on disk for each")
         for me in who:

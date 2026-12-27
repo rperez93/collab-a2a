@@ -35,6 +35,7 @@ import logging
 import queue
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 from concurrent.futures import Future
@@ -53,6 +54,14 @@ VOTERS = "voters"
 #: How long a commit waits for a majority. The hub's own slowest fsync, behind another program's, was 2.7 s.
 WAIT = 3.0
 
+#: Seconds between two signs of life of a leader that has nothing to send, and how long one is believed without any: more
+#: than that slowest fsync. WHO IS RIGHT NEVER HANGS ON THEM: too short, and a healthy leader is replaced for nothing.
+BEAT, PATIENCE = 1.0, 4.0
+
+#: The form of an entry. One of another form is refused: with its rows under a name that this version does not look at, it
+#: was put in as an empty one, and the files were no longer the same.
+FORM = 1
+
 #: The largest entry, as it travels. A voter holds one in memory. Known before anything is written.
 MOST = 8 * 1024 * 1024
 
@@ -66,13 +75,20 @@ PAUSES = 0.05, 1.0
 #: Tables that are this module's and the fence's own, and no row of the session.
 _OURS = ("authority", "record_applied")
 
+#: REFUSED, in this cut. A later one puts in what is settled first, and only then changes the tables.
+OTHER_TABLES = "this build's tables are not those the voters began with; a session of voters does not take a new version yet"
+
+LEFT = "it is not known yet whether an earlier write is stored"
+
 _READS = re.compile(r"\s*(SELECT|PRAGMA|EXPLAIN|ROLLBACK)\b", re.I)
 _BEGINS = re.compile(r"\s*BEGIN\b", re.I)
 _NOT_HERE = re.compile(r"\s*(CREATE|ALTER|DROP|COMMIT|END|SAVEPOINT|RELEASE|ATTACH|DETACH|VACUUM|REINDEX)\b|\s*UPDATE\s+authority\b", re.I)
 
 
 class Paused(Exception):
-    """Not written, and written nowhere: this machine does not lead, or an earlier write is still to be settled."""
+    """Not written, and written nowhere: this machine does not lead, or an earlier write is still to be settled. SAID OF
+    THIS ATTEMPT ALONE: an operation that is asked for again may be on a record from its first one. Whoever answers a
+    request that carries an id has to say «not known» here (a condition for the hub, section 13 of the design)."""
 
 
 class NotKnown(Exception):
@@ -128,6 +144,7 @@ def watch(db: sqlite3.Connection) -> dict[str, tuple[list[str], list[str]]]:
     """Have this connection write down each row it changes, in a table of its own. After the file's tables are as they are
     to stay: SQLite refuses to drop a column that a trigger names."""
     tables = shape(db)
+    db.execute("PRAGMA recursive_triggers=ON")          # or a REPLACE takes a row away and no trigger says so
     db.execute("CREATE TEMP TABLE taken (i INTEGER PRIMARY KEY, verb TEXT, tab TEXT, old TEXT, new TEXT, row TEXT)")
     for name, (columns, key) in tables.items():
         def text(who: str, names: Iterable[str]) -> str:
@@ -160,7 +177,8 @@ def take(db: sqlite3.Connection) -> list[list[Any]]:
 def put(db: sqlite3.Connection, tables: dict[str, tuple[list[str], list[str]]], rows: Any) -> None:
     """The same changes, in this file: inside the caller's transaction, on a file that is open for it.
 
-    A row that another one's constraint had replaced needs no entry: the same constraint replaces it here."""
+    A ROW TOO MANY IS NOT WRITTEN OVER. One that the leader's statement replaced comes as a deletion of its own
+    (`recursive_triggers`), so an insert that meets a row here meets one that the leader did not have."""
     if not isinstance(rows, list):
         raise Refused("bad_entry", "an entry without a list of rows")
     for each in rows:
@@ -183,7 +201,7 @@ def put(db: sqlite3.Connection, tables: dict[str, tuple[list[str], list[str]]], 
             raise Refused("diverged", f"an entry changes a row of {tab} that this file does not have")
         if row is not None:
             into, values = ([_q(c) for c in columns], row) if key else (["rowid", *(_q(c) for c in columns)], [new[0], *row])
-            db.execute(f"INSERT OR REPLACE INTO main.{_q(tab)} ({','.join(into)}) VALUES ({','.join('?' * len(values))})", values)
+            db.execute(f"INSERT INTO main.{_q(tab)} ({','.join(into)}) VALUES ({','.join('?' * len(values))})", values)
 
 
 # --- the file ------------------------------------------------------------------------------
@@ -212,6 +230,34 @@ def for_voters(path: Path | str) -> None:
             db.execute("ROLLBACK")
             raise
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")       # all of it in the one file that is about to be copied
+
+
+def _tables_after(path: Path | str) -> tuple[str, str]:
+    """(what the entries of this file are made under, what its tables would be once this build's store had opened it).
+    LOOKED AT BESIDE IT: opened first and looked at then, a newer build had changed the tables already, refused the file, and
+    so did the older one from then on – all three machines, if they were updated together. A store on a file with the same
+    tables and no rows does what it would do here."""
+    with contextlib.closing(sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True)) as db:
+        if not is_voters(authority.read(db)):
+            raise Refused("not_voters", "this file is not one that a majority writes")
+        made_under = db.execute("SELECT schema FROM record_applied").fetchone()[0]
+        parts = [sql for (sql,) in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'"
+                                              " ORDER BY type='trigger', type='index', rowid")]
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    from .store import Store
+    with tempfile.TemporaryDirectory(prefix="collab-tables-") as folder:
+        beside = Path(folder) / "tables.db"
+        with contextlib.closing(sqlite3.connect(beside)) as db:
+            db.execute("BEGIN")                         # or each of 300 is a commit, and a start took five seconds
+            for sql in parts:
+                db.execute(sql)
+            db.execute(f"PRAGMA user_version={int(version)}")
+            db.commit()
+        store = Store(beside)
+        try:
+            return made_under, schema(store._db)
+        finally:
+            store.close()
 
 
 def is_voters(held: dict[str, Any]) -> bool:
@@ -247,10 +293,8 @@ class Recording(sqlite3.Connection):
             raise Refused("not_voters", "this file is not one that a majority writes")
         n, made_under = super().execute("SELECT n, schema FROM record_applied").fetchone()
         self.digest = schema(self)
-        if self.digest != made_under:
-            # REFUSED, in this cut. A later one applies what is settled first, and only then changes the tables.
-            raise Refused("other_schema", "this build's tables are not those the voters began with; a session of voters does not "
-                                          "take a new version yet")
+        if self.digest != made_under:                   # `Record.connect` has looked before anything was changed
+            raise Refused("other_schema", OTHER_TABLES)
         self.tables = watch(self)
         super().commit()
         self.record = record
@@ -303,9 +347,10 @@ class Recording(sqlite3.Connection):
             rows = take(super())
             if not rows:
                 return super().rollback()               # opened for it, and nothing was changed
-            n = self.record.settle({"rows": rows, "schema": self.digest})
-        except BaseException:
+            n = self.record.settle({"form": FORM, "rows": rows, "schema": self.digest})
+        except BaseException as exc:
             super().rollback()
+            self.record.let_go(not isinstance(exc, Exception))
             raise
         try:
             _close(super(), n)
@@ -314,9 +359,15 @@ class Recording(sqlite3.Connection):
             # SETTLED, AND NOT IN THIS FILE: a full disk. The callers roll back and go on, and the next write would have been
             # made on a file without it. Nothing is written here until it is in.
             super().rollback()
-            self.record.owed(n)
+            self.record.let_go()
+            if not isinstance(exc, Exception):          # an interrupt is its caller's, and no answer
+                raise
             raise NotKnown(f"settled, and not in this machine's file yet ({type(exc).__name__})") from exc
-        self.record.done(n)
+        try:
+            self.record.done(n)
+        except BaseException:                           # an interrupt, just here: `put_in` finds that the file has it
+            self.record.let_go()
+            raise
         return None
 
     def __exit__(self, kind: Any, value: Any, trace: Any) -> bool:
@@ -330,6 +381,10 @@ class Recording(sqlite3.Connection):
 
     def put_in(self, n: int, body: dict[str, Any]) -> None:
         """An entry that this file does not have yet, on whichever machine."""
+        if super().execute("SELECT n FROM record_applied").fetchone()[0] >= n:
+            return                                      # its writer was interrupted between its commit and saying so
+        if set(body) - {"form", "rows", "schema", "members"} or "rows" in body and body.get("form") != FORM:
+            raise Refused("other_form", "an entry of a form that this version does not know")
         if body.get("rows") and body.get("schema") != self.digest:
             raise Refused("other_schema", "an entry of another version's tables")
         super().execute("BEGIN IMMEDIATE")
@@ -358,12 +413,17 @@ class Record:
     """One machine's voter and its store, and the threads between them and the other machines.
 
     `send(machine, message)` gives the other's answer, or None for silence; it may take as long as it likes, each machine
-    has a thread of its own. What arrives from another machine goes to `receive`. WHO STANDS AND WHEN is the caller's: no
-    clock is read here but to give up waiting."""
+    has a thread of its own. What arrives from another machine goes to `receive`. WHO STANDS AND WHEN is the caller's; `stand`
+    asks first, and does nothing where a leader is heard or this machine cannot win.
+
+    A LEADER THAT HEARS NO MAJORITY takes no writes and tells its followers so, that they may choose another; it goes on by
+    itself once it is heard again. Else one whose words arrive and whose answers do not would keep everybody waiting."""
 
     def __init__(self, votes: Path | str, me: str, send: Callable[[str, dict[str, Any]], dict[str, Any] | None],
-                 *, wait: float = WAIT, voter: Callable[..., Voter] = Voter) -> None:
-        self.me, self.send, self.wait = me, send, wait
+                 *, wait: float = WAIT, voter: Callable[..., Voter] = Voter, beat: float = BEAT, patience: float = PATIENCE) -> None:
+        self.me, self.send, self.wait, self.beat, self.patience = me, send, wait, beat, patience
+        self._led_at = -patience                        # when a leader was last heard; steady time, and in memory
+        self._answers: dict[str, float] = {}            # machine → when this machine, leading, last had its answer
         self.store: Any = None
         self.applied = 0
         self.why = "this machine does not lead"         # why nothing may be written, "" where it may
@@ -395,7 +455,10 @@ class Record:
             return
         opened.set_result(others)
         while not self.ended.is_set():
-            asked = self._asked.get()
+            try:
+                asked = self._asked.get(timeout=self.beat)
+            except queue.Empty:
+                asked = (lambda: None, Future())        # time has passed, which `_look` has to see
             if asked is None:
                 break
             what, answer = asked
@@ -428,6 +491,17 @@ class Record:
             if not self._owner.is_alive() and not answer.done():
                 raise Paused("the record is closed")
 
+    def _heard_enough(self) -> bool:
+        """Leading: has a majority answered lately? On the voter's thread."""
+        since = time.monotonic() - self.patience
+        return self.voter._enough({self.me, *(m for m, at in self._answers.items() if at > since)})
+
+    def _hears(self) -> bool:
+        """Is a leader heard here, this machine itself or another? On the voter's thread."""
+        if self.voter.role == LEADS:
+            return self._heard_enough() and not self.shut
+        return time.monotonic() - self._led_at < self.patience
+
     def _look(self) -> None:
         """After anything that may have settled an entry, or taken the lead away."""
         voter, mine = self.voter, self._waiting
@@ -450,9 +524,11 @@ class Record:
         if self.shut:
             self.why = self.shut
         elif mine is not None and mine.left:
-            self.why = "it is not known yet whether an earlier write is stored"
+            self.why = LEFT
         elif not leads:
             self.why = "this machine does not lead"
+        elif not self._heard_enough():
+            self.why = "this machine leads, and has not heard a majority of the machines lately"
         elif mine is None and (settled != last or self.applied != last):
             self.why = "this machine does not have all of the record in its file yet"
         else:
@@ -466,7 +542,7 @@ class Record:
     def may_write(self) -> None:
         mine = self._waiting                            # once: the voter's thread may let go of it meanwhile
         if mine is not None and mine.left:
-            raise NotKnown(self.why or "it is not known yet whether an earlier write is stored")
+            raise NotKnown(self.why or LEFT)
         if self.why:
             raise Paused(self.why)
 
@@ -481,9 +557,13 @@ class Record:
             term, last = voter.term, voter.last()[1]
             try:
                 self._waiting = _Waiting(voter.write(body), term)
+            except Refused as exc:
+                raise Paused(exc.detail) from exc       # by a rule, before anything was written
             except Exception as exc:
-                if voter.last()[1] == last:             # the disk of this machine's own votes: it is nowhere
-                    raise Paused(f"this machine's own record could not take it ({type(exc).__name__})") from exc
+                if voter.last()[1] == last:
+                    # NOT «NOWHERE»: where it is the sync that fails, the entry was written before it. It is not in the
+                    # record of this process, and may be in that of the next one that opens the file (second read, M1).
+                    raise NotKnown(f"this machine's own record could not take it for sure ({type(exc).__name__})") from exc
                 self._waiting = _Waiting(last + 1, term)
                 self._waiting.left = True
                 raise NotKnown(f"written here, and then something failed ({type(exc).__name__})") from exc
@@ -506,10 +586,6 @@ class Record:
                 return mine.n
         except Paused as exc:
             raise NotKnown("the record was closed before it was known") from exc
-        except BaseException:                           # an interrupt: whoever comes next must not wait for this one
-            with contextlib.suppress(Exception):
-                self._ask(leave)
-            raise
         raise NotKnown("no majority of the machines was heard to have it")
 
     def done(self, n: int) -> None:
@@ -518,12 +594,20 @@ class Record:
         with contextlib.suppress(Paused):               # closed meanwhile, and it is stored all the same
             self._ask(put)
 
-    def owed(self, n: int) -> None:
+    def let_go(self, interrupted: bool = False) -> None:
+        """The committer goes, with an error or an interrupt, WHEREVER IT WAS: what it had written, settled or not, is nobody's
+        now and comes into the file by `_put_late`. NOT WAITED FOR: a second interrupt would lose this too. An interrupt
+        while the entry was being synced left it there as if somebody still waited, and every later write was «not known»
+        until a restart, by a record that called itself ready (second read, S1). Behind whatever it had asked for, since the
+        voter's thread takes one after the other; and before anybody else's, who has the store's lock only after this."""
         def leave() -> None:
-            if self._waiting is not None:
-                self._waiting.left = True
-        with contextlib.suppress(Paused):               # its caller says `NotKnown`
-            self._ask(leave)
+            if (mine := self._waiting) is not None:
+                mine.left = True
+                if mine.lost:
+                    self._waiting = None
+        if self._waiting is not None or interrupted:
+            self.why = LEFT                             # at once, for whoever asks `ready` before that thread has come to it
+        self._asked.put((leave, Future()))
 
     def broken(self, why: str) -> None:
         self.why = why
@@ -537,11 +621,23 @@ class Record:
     def attach(self, store: Any) -> None:
         """From here on the store's commits are entries, and settled ones come into its file."""
         with store._lock:
-            self.applied = store._db.begin(self)
+            try:
+                self.applied = store._db.begin(self)
+            except Refused as exc:
+                self._shut(exc.detail)
+                raise
         self.store = store
         self._others.append(threading.Thread(target=self._put_late, daemon=True, name=f"late-{self.me}"))
         self._others[-1].start()
         self._ask(lambda: None)
+
+    def _shut(self, why: str) -> None:
+        """This machine's file takes nothing more. Its votes still count, and it leads nobody: a machine whose store had been
+        refused could be elected, and then took no write."""
+        self.shut = why
+        logger.error("%s", why)
+        with contextlib.suppress(Paused):
+            self._ask(lambda: None)
 
     def _put_late(self) -> None:
         """Entries that are settled and not in this file: another machine's, or one of ours whose writer has gone. A thread
@@ -564,10 +660,7 @@ class Record:
             except (Refused, sqlite3.IntegrityError) as exc:
                 # FOR GOOD, and kept: it was written over by the next thing heard, and a machine that could not take an entry
                 # was then only one that «does not lead».
-                self.shut = f"an entry cannot come into this machine's file: {getattr(exc, 'detail', exc)}"
-                logger.error("%s", self.shut)
-                with contextlib.suppress(Paused):
-                    self._ask(lambda: None)
+                self._shut(f"an entry cannot come into this machine's file: {getattr(exc, 'detail', exc)}")
                 return
             except Exception as exc:                    # noqa: BLE001 – a full disk: tried again
                 if self.ended.is_set():
@@ -597,70 +690,144 @@ class Record:
 
     def receive(self, message: dict[str, Any]) -> dict[str, Any]:
         """Another machine's question. The answer, once what it says is on this machine's disk."""
-        what, said = message.get("do"), {k: v for k, v in message.items() if k != "do"}
-        if what not in ("vote", "take"):
-            raise Refused("bad_message", "neither a vote nor entries")
-        return self._ask(lambda: self.voter.asked(**said) if what == "vote" else self.voter.take(**said))
+        what, said = message.get("do"), {k: v for k, v in message.items() if k not in ("do", "heard")}
+        if what not in ("back", "would", "vote", "take"):
+            raise Refused("bad_message", "no question that one machine asks another")
 
-    def stand(self) -> bool:
-        """Ask the others to be led by this machine. Whether it leads now."""
-        if self.shut:
-            raise Refused("shut", self.shut)            # it could be elected, and would take no write
-        asked = self._ask(lambda: self.voter.stand())
+        def answer() -> dict[str, Any]:
+            if what == "back":
+                return self.voter.told(**said)
+            if what == "would":
+                return self.voter.would(**said, hears=self._hears())
+            if what == "vote":
+                return self.voter.asked(**said, hears=self._hears())
+            taken = self.voter.take(**said)
+            # A LEADER THAT IS ITSELF HEARD BY NOBODY keeps nobody from choosing another.
+            if taken["term"] == said["term"] and message.get("heard"):
+                self._led_at = time.monotonic()
+            return taken
+        return self._ask(answer)
 
+    def _of_all(self, message: dict[str, Any], heard: Callable[[dict[str, Any]], Any]) -> None:
+        """The same question to every other machine at once, and each answer to the voter as it comes."""
         def ask(machine: str) -> None:
             with contextlib.suppress(Exception):
-                if (answer := self.send(machine, {"do": "vote", **asked})) is not None:
-                    self._ask(lambda: self.voter.answered(answer))
+                if (answer := self.send(machine, message)) is not None:
+                    self._ask(lambda: heard(answer))
         threads = [threading.Thread(target=ask, args=(m,), daemon=True) for m in self._more]
         for t in threads:
             t.start()
+        until = time.monotonic() + self.wait            # for all of them, and not for each
         for t in threads:
-            t.join(self.wait)
+            t.join(max(0.0, until - time.monotonic()))
+
+    def stand(self) -> bool:
+        """Ask the others to be led by this machine. Whether it leads now. WHERE A LEADER IS HEARD, or this machine cannot
+        win, nothing comes of it, no term either: whoever kept standing ended a healthy leader's each time."""
+        if self.shut:
+            raise Refused("shut", self.shut)            # it could be elected, and would take no write
+        if self.store is None:
+            raise Refused("no_store", "this machine has no file to write in")
+
+        def first() -> dict[str, Any] | bool:
+            if self._hears():
+                return self.voter.role == LEADS
+            return self.voter.would_ask()
+        try:
+            if isinstance(question := self._ask(first), bool):
+                return question
+            said: list[dict[str, Any]] = []
+            self._of_all({"do": "would", **question}, said.append)
+            if not self._ask(lambda: self.voter.enough(said)):
+                return False
+            asked = self._ask(lambda: self.voter.stand())
+        except Refused as no:
+            if no.code not in ("behind", "not_heard"):
+                raise
+            logger.info("%s does not stand: %s", self.me, no.detail)
+            return False
+        won = self._ask(lambda: self._won(None))
+        if not won:
+            self._of_all({"do": "vote", **asked}, self._won)
         return self._ask(lambda: self.voter.role == LEADS)
 
+    def _won(self, answer: dict[str, Any] | None) -> bool:
+        """On the voter's thread. WHOEVER GAVE ITS VOTE IS HEARD: a new leader has had no other answer yet."""
+        if self.voter.role == LEADS:
+            return True
+        if answer is not None:
+            if answer["given"]:
+                self._answers[answer["from"]] = time.monotonic()
+            return self.voter.answered(answer)
+        self._answers.clear()
+        return False
+
     def _keep_up(self, machine: str) -> None:
-        """What this machine leads with, to one other, until it has all of it and knows how far it is settled."""
+        """What this machine leads with, to one other, until it has all of it and knows how far it is settled; and a sign of
+        life where there is nothing to send. Before all that, on a file just opened: what the other knows of it."""
         def next_of_it() -> dict[str, Any] | None:
             voter = self.voter
+            if machine in voter.unheard:
+                return {"do": "back", **voter.back()}
             if voter.role != LEADS:
                 return None
             before = voter.held.get(machine, voter.settled)     # as `Voter.for_machine`, and not all of it at once
-            return {"term": voter.term, "leader": self.me, "before_n": before, "before_term": voter._term_at(before) or 0,
-                    "entries": self._some(before, voter.last()[1]), "settled": voter.settled}
+            return {"do": "take", "term": voter.term, "leader": self.me, "before_n": before, "before_term": voter._term_at(before) or 0,
+                    "entries": self._some(before, voter.last()[1]), "settled": voter.settled, "heard": self._hears()}
+        self._more[machine].set()                       # at once: until all have answered this machine counts for nothing
         pause = PAUSES[0]
+
+        def rest() -> None:
+            nonlocal pause
+            self.ended.wait(pause)
+            pause = min(pause * 2, PAUSES[1])
+            self._more[machine].set()
         while not self.ended.is_set():
-            if not self._more[machine].wait(0.5):
-                continue
+            self._more[machine].wait(self.beat)
             self._more[machine].clear()
             try:
-                message = self._ask(next_of_it)
-                if message is None:
+                if (message := self._ask(next_of_it)) is None:
                     continue
-                answer = self.send(machine, {"do": "take", **message})
+                answer = self.send(machine, message)
                 if answer is None:
-                    self.ended.wait(pause)
-                    pause = min(pause * 2, PAUSES[1])
-                    self._more[machine].set()
+                    rest()
                     continue
-                pause = PAUSES[0]
 
-                def heard() -> None:
+                def heard() -> bool:
+                    """Did it bring the two any nearer?"""
+                    if message["do"] == "back":
+                        self.voter.heard_of(answer)
+                        older, self.voter.older = self.voter.older, ""
+                        if older:
+                            logger.warning("this machine's votes file is OLDER than what it has told %s: it was put back from a copy."
+                                           " It counts again once all the others have been heard", older)
+                        return True
+                    if self.voter.role == LEADS and answer["term"] == self.voter.term:
+                        self._answers[machine] = time.monotonic()
                     if answer.get("took"):
                         self._told[machine] = (message["term"], min(message["settled"], answer["has"]))
                     self.voter.taken(answer)
-                self._ask(heard)
+                    return answer.get("took") or answer["has"] != message["before_n"]
+                if self._ask(heard):
+                    pause = PAUSES[0]
+                else:
+                    rest()                              # refused from the same place: again, and not at once for ever
             except Exception as exc:                    # noqa: BLE001 – a line that breaks is silence
                 if not self.ended.is_set():
                     logger.debug("%s was not reached: %s", machine, type(exc).__name__)
-                    self.ended.wait(pause)
-                    pause = min(pause * 2, PAUSES[1])
-                    self._more[machine].set()
+                    rest()
 
     # --- the ends ------------------------------------------------------------------------------------------
 
     def connect(self, path: str) -> Recording:
         """The connection of a `Store` that is given this record."""
+        try:
+            made_under, after = _tables_after(path)
+            if made_under != after:
+                raise Refused("other_schema", OTHER_TABLES)
+        except Refused as exc:
+            self._shut(exc.detail)
+            raise
         return sqlite3.connect(path, check_same_thread=False, factory=Recording)
 
     def ready(self, seconds: float) -> bool:
@@ -671,6 +838,13 @@ class Record:
         return not self.why
 
     def close(self) -> None:
+        def wake() -> None:
+            if self._waiting is not None:
+                self._waiting.known.set()               # else its writer holds the store's lock to the end of its wait
+        self._asked.put((wake, Future()))
+        self._asked.put(None)                           # after it, and after all that was asked before
+        if self._owner is not threading.current_thread():
+            self._owner.join(1.0)
         self.ended.set()
         self._asked.put(None)
         for more in self._more.values():

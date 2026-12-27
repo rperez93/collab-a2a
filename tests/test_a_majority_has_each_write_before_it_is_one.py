@@ -23,6 +23,9 @@ from collab.server.store import Store
 
 WHO = ("a", "b", "c")
 
+#: How long a leader is believed here without a sign of life. The product's own is 4 s (`ordered.PATIENCE`).
+PATIENCE = 0.6
+
 
 def rows(path):
     """Everything in the file, types and rowids too."""
@@ -43,6 +46,7 @@ class Three:
     def __init__(self, folder, wait=1.0, voter=Voter):
         self.folder, self.wait, self.voter = folder, wait, voter
         self.cut: set[str] = set()                      # machines that nobody reaches
+        self.deaf: set[str] = set()                     # that others hear, and that hear no answer
         first = Store(folder / "first.db")
         first.add_participant("alice", "h" * 40, is_host=True, meta={})
         self.ann = first.add_participant("ann", "a" * 40, meta={}).id
@@ -64,12 +68,13 @@ class Three:
             if me in self.cut or machine in self.cut or machine not in self.records:
                 return None
             answer = self.records[machine].receive(json.loads(json.dumps(message)))
-            return None if me in self.cut or machine in self.cut else json.loads(json.dumps(answer))
-        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter)
+            return None if me in self.cut | self.deaf or machine in self.cut else json.loads(json.dumps(answer))
+        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter, beat=0.1, patience=PATIENCE)
         self.stores[me] = Store(self.file(me), record=self.records[me])
 
     def lead(self, me):
-        for _ in range(20):
+        until = time.monotonic() + 15                   # the others may hear the last leader for a moment yet
+        while time.monotonic() < until:
             if self.records[me].stand() and self.records[me].ready(5):
                 return self.stores[me]
             time.sleep(0.05)
@@ -313,11 +318,11 @@ def test_a_record_closed_under_a_write_does_not_say_that_it_is_nowhere(three, mo
         with pytest.raises(NotKnown):
             say(a, "in flight")
         return
-    real = getattr(Record, name := "done" if when == "between settled and noted" else "owed")
+    real = getattr(Record, name := "done" if when == "between settled and noted" else "let_go")
 
-    def closed(self, n):
+    def closed(self, *n):
         self.close()
-        return real(self, n)
+        return real(self, *n)
     monkeypatch.setattr(Record, name, closed)
     if name == "done":
         assert say(a, "stored") == before + 1, "it is in the file and on two disks"
@@ -362,6 +367,174 @@ def test_an_interrupted_writer_does_not_stop_the_next(three, monkeypatch):
     assert t.records["a"].ready(10)
     say(a, "the next")
     assert t.level()[0]
+
+
+@pytest.mark.parametrize("where", ["as it is being written", "as it is noted", "after its commit"])
+def test_an_interrupt_anywhere_in_a_write_leaves_the_next_one_free(three, monkeypatch, where):
+    """Only the wait for the others was guarded. Interrupted while the entry was being synced, the record went on as if
+    somebody still waited: every later write was «not known» until a restart, and `ready` said yes (second read, S1)."""
+    t = three()
+    a = t.lead("a")
+    record, once = t.records["a"], []
+
+    def interrupts(real):
+        def does(*args):
+            if not once and threading.current_thread() is threading.main_thread():
+                once.append(True)
+                found = real(*args) if where != "as it is being written" else None
+                if where == "as it is being written":       # asked for, and its asker gone before the answer
+                    record._asked.put((args[0], ordered.Future()))
+                raise KeyboardInterrupt
+            return real(*args)
+        return does
+    if where == "as it is being written":
+        monkeypatch.setattr(record, "_ask", interrupts(record._ask))
+    elif where == "as it is noted":
+        monkeypatch.setattr(ordered, "_close", interrupts(ordered._close))
+    else:
+        monkeypatch.setattr(record, "done", interrupts(lambda n: None))
+    with pytest.raises(KeyboardInterrupt):
+        say(a, "interrupted")
+    assert once and record.ready(10), record.why
+    say(a, "the next")
+    assert t.level()[0]
+    assert [e.text for e in a.history(limit=5)] == ["interrupted", "the next"], "it was on the record, and is there once"
+
+
+def test_a_sync_that_fails_is_not_known_and_never_nowhere(three, monkeypatch):
+    """What was written before the sync that failed is in the file's log, and the next process that opens it may find it
+    there. Told «nowhere», its writer sends it again, and it is there twice (second read, M1)."""
+    t = three()
+    a = t.lead("a")
+    voter, real = t.records["a"].voter, Voter._disk
+    failed = []
+
+    @contextlib.contextmanager
+    def disk(self):
+        with real(self):
+            yield
+            if self is voter and not failed and self.last()[1] > t.records["a"].applied:
+                failed.append(True)
+                raise sqlite3.OperationalError("disk I/O error")        # where COMMIT would raise it
+    monkeypatch.setattr(Voter, "_disk", disk)
+    with pytest.raises(NotKnown, match="for sure"):
+        say(a, "x")
+    assert failed and t.records["a"].ready(5)
+    say(a, "y")
+    assert t.level()[0]
+
+
+@pytest.mark.parametrize("body", [{"form": 2, "changes": []}, {"form": 2, "rows": [], "schema": ""}, {"rows": [], "schema": ""}, {"what": 1}])
+def test_an_entry_of_a_form_that_is_not_known_is_not_taken_for_an_empty_one(three, body):
+    """It changed nothing, and the number moved on: the files were not the same, and nobody was told (second read, S5)."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    t.records["a"]._ask(lambda: t.records["a"].voter.write(body))
+    until = time.monotonic() + 10
+    while not all(t.records[m].shut for m in WHO) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert all("form" in t.records[m].shut for m in WHO), "and each says why it takes nothing more"
+
+
+def test_a_newer_version_leaves_a_voters_file_as_it_is(three, monkeypatch):
+    """It changed the tables as it opened the file, and refused it then; and from then on so did the version before it
+    (second read, S6)."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    t.records["c"].close()
+    t.stores["c"].close()
+    held, real = rows(t.file("c")), Store._migrate
+
+    def migrate(self):
+        real(self)
+        self._db.execute("ALTER TABLE rooms ADD COLUMN of_a_later_version TEXT")
+    with monkeypatch.context() as newer:
+        newer.setattr(Store, "_migrate", migrate)
+        with pytest.raises(Refused) as no:
+            t.start("c")
+        assert no.value.code == "other_schema"
+        with pytest.raises(Refused) as no:
+            t.records["c"].stand()
+        assert no.value.code == "shut", "elected, it would take no write (S8)"
+        t.records["c"].close()
+    assert rows(t.file("c")) == held
+    t.start("c")
+    say(a, "and the version before goes on")
+    assert t.level()[0]
+
+
+def test_a_leader_that_hears_no_majority_says_so_before_anybody_writes(three):
+    """It found out at its next write, and called itself ready until then. Heard again, it goes on by itself, in its own term."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    term = t.records["a"]._ask(lambda: t.records["a"].voter.term)
+    t.cut |= {"b", "c"}
+    until = time.monotonic() + 10
+    while not t.records["a"].why and time.monotonic() < until:
+        time.sleep(0.02)
+    with pytest.raises(Paused, match="has not heard a majority"):
+        say(a, "nowhere, and at once")
+    t.cut.clear()
+    assert t.records["a"].ready(10) and say(a, "after")
+    assert t.records["a"]._ask(lambda: t.records["a"].voter.term) == term and t.level()[0]
+
+
+def test_a_leader_whose_words_arrive_and_whose_answers_do_not_keeps_nobody_waiting(three):
+    """A line that is cut one way. The two others hear the leader, so neither would let the other lead; and it hears nobody,
+    so it settles nothing. It tells them so, and they go on without it."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    t.deaf.add("a")
+    say(t.lead("b"), "without a")
+    t.deaf.clear()
+    assert t.level()[0] and t.records["a"].why == "this machine does not lead"
+
+
+def test_whoever_stands_all_the_time_ends_no_healthy_leaders_term(three):
+    """Twenty times in two seconds, one of them a machine that lacks what the others have."""
+    t = three()
+    a = t.lead("a")
+    t.cut.add("c")
+    say(a, "c does not have this")
+    t.cut.clear()
+    term = t.records["a"]._ask(lambda: t.records["a"].voter.term)
+    for n in range(20):
+        assert not t.records["b"].stand() and not t.records["c"].stand()
+        say(a, f"m{n}")
+    assert t.records["a"].stand() and t.records["a"]._ask(lambda: t.records["a"].voter.term) == term
+    assert t.level()[0]
+
+
+def test_a_machine_put_back_from_a_copy_says_so_and_comes_back(three, tmp_path, caplog):
+    """Its votes and its session both, from before the last writes."""
+    t = three()
+    a = t.lead("a")
+    say(a, "in the copy")
+    assert t.level()[0]
+    for again in (False, True):
+        t.records["c"].close()
+        t.stores["c"].close()
+        for file in ("c.db", "c-votes.db"):
+            for left in tmp_path.glob(file + "-*"):
+                left.unlink()
+            shutil.copy(*((tmp_path / f"copy-{file}", tmp_path / file) if again else (tmp_path / file, tmp_path / f"copy-{file}")))
+        t.start("c")
+        for n in range(3):
+            say(a, f"{again} {n}")
+        assert t.level()[0]
+    assert "OLDER than what it has told a" in caplog.text
+    until = time.monotonic() + 10
+    while t.records["c"].voter.unheard and time.monotonic() < until:
+        time.sleep(0.02)
+    t.cut.add("a")
+    say(t.lead("b"), "by b and c")
 
 
 def test_a_machine_that_was_away_is_brought_up_a_little_at_a_time(three, monkeypatch):
@@ -630,10 +803,10 @@ def test_without_the_type_and_the_bytes_a_text_is_cut(monkeypatch):
     assert carried() == "ab"
 
 
-def test_gone_on_after_a_failed_commit_a_settled_write_is_gone(three, monkeypatch):
+def test_gone_on_after_a_failed_commit_the_other_files_refuse_the_next_write(three, monkeypatch):
     """BOTH rules out, since each guards against it alone: the store that waits for what it owes, and the number that moves
-    from n - 1 only. The three files are even the same then: the next event took the number of the one that was missing, and
-    replaced it on the machines that had it."""
+    from n - 1 only. The next event then took the number of the one that was missing here, and REPLACED it on the machines
+    that had it: three files the same, and a settled write gone. They refuse a row too many now, and stop."""
     t = three()
     a = t.lead("a")
     full = [True]
@@ -644,10 +817,13 @@ def test_gone_on_after_a_failed_commit_a_settled_write_is_gone(three, monkeypatc
         db.execute("UPDATE record_applied SET n=?", (n,))
         db.execute("UPDATE authority SET state='standby' WHERE reason='voters'")
     monkeypatch.setattr(ordered, "_close", close)
-    monkeypatch.setattr(Record, "owed", lambda self, n: self.done(n))
+    monkeypatch.setattr(Record, "let_go", lambda self: self.done(self._waiting.n))
     with pytest.raises(NotKnown):
         say(a, "settled, and not here")
     full[0] = False
     say(a, "the next")
-    t.level()
-    assert not any("settled, and not here" in [e.text for e in t.stores[m].history(limit=9)] for m in WHO)
+    until = time.monotonic() + 10
+    while not (t.records["b"].shut and t.records["c"].shut) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert "UNIQUE constraint" in t.records["b"].shut and "UNIQUE constraint" in t.records["c"].shut
+    assert all("settled, and not here" in [e.text for e in t.stores[m].history(limit=9)] for m in "bc")

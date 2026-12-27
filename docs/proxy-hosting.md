@@ -201,8 +201,18 @@ them. The way from a session's file to such a record is written too
 machines have it on disk. It is held to the same three properties with a store
 in each of three processes, and no hub uses it. It costs more than a round trip:
 with all three voters on ONE disk and no line between them a message took 12.4 ms
-against 1.84, and on a slow disk 179 against 24.4. What the rules still lack is listed in `server/quorum.py`: a
-machine that keeps standing for election can end a healthy leader's term.
+against 1.84, and on a slow disk 179 against 24.4. A machine that keeps standing
+for election ends no healthy leader's term: it asks first whether it could win,
+and whoever hears a leader says no. A machine that starts again may have an
+older copy of its votes, put back from a backup, and cannot tell. So it gives no
+vote and counts for no majority until it has heard both others. The price is
+that with one machine lost, a second that only starts again stops such a session
+until the lost one is back, or a person says that nothing was put back.
+`benchmarks/three_voters.py` is a drill on throwaway sessions for whoever has
+three machines; we have run it on one computer. What is missing before a hub
+could use any of it: the hub's own writes do not pass through the record, no
+network between the machines is part of collab, and members have no way to
+believe a new host that the lost one did not sign for.
 
 **What a member sees when it has no connection.** After a minute its
 dashboard (HEALTH) says «no connection to the session from here since 10:31»,

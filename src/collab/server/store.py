@@ -514,6 +514,7 @@ class Store:
     def __init__(self, path: Path | str, record: Any = None) -> None:
         """`record`: an `ordered.Record`, whose machines then have each write before it is one. Nothing in collab gives it
         (H6.5); without it the connection is SQLite's own, as ever."""
+        self._record = record
         self.path = str(path)
         if self.path != ":memory:":
             private_folder(Path(self.path).parent)
@@ -968,6 +969,8 @@ class Store:
         return bool(removed)
 
     def close(self) -> None:
+        if self._record is not None:
+            self._record.close()                # it writes in this file by threads of its own
         with self._lock:
             self._db.close()
 
