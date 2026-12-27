@@ -1403,13 +1403,15 @@ _TL, _TR, _BL, _BR, _H, _V = "╭", "╮", "╰", "╯", "─", "│"
 _SYSTEM = (KIND_HELLO, KIND_PRESENCE, KIND_SYSTEM)
 
 
-def _body_lines(env: Envelope, width: int) -> list[str]:
+def _body_lines(env: Envelope, width: int, say: "Callable[[Envelope], str | None] | None" = None) -> list[str]:
     """An event's text, already wrapped to the inside width of the bubble."""
     def wrap(value: object, size: int) -> list[str]:
         # WHATEVER WAITED ON ITS SENDER'S MACHINE SAYS SO, before its words: a fold or a cut takes the end.
         value = f"{waited} {value}" if (waited := env.mark()) else value
         return _wrap(display_text(value, peer=env.kind != KIND_SYSTEM), size)
 
+    if say is not None and (line := say(env)) is not None:      # the dashboard's own words for it (`panels/told.py`)
+        return wrap(display_label(line), width)
     if env.kind == KIND_CHAT:
         where = f"→{display_label(env.to)}" if env.to else ""
         head = f"{where}  " if where else ""
@@ -1537,7 +1539,7 @@ def event_rows(env: Envelope, width: int, me: str,
                expanded: set[int] | None = None,
                fold: int = FOLD_LINES,
                with_name: bool = True,
-               theme: dict | None = None) -> list[Row]:
+               theme: dict | None = None, say=None) -> list[Row]:
     """One event as a bubble, sided by who sent it.
 
     MINE ON THE RIGHT AND EVERYONE ELSE'S ON THE LEFT, with a gap on the
@@ -1564,7 +1566,7 @@ def event_rows(env: Envelope, width: int, me: str,
 
     # --- system events: one centred line, no bubble -------------------------
     if env.kind in _SYSTEM:
-        text = f"— {speaker} {' '.join(_body_lines(env, max(width - 20, 20)))} —"
+        text = f"— {speaker} {' '.join(_body_lines(env, max(width - 20, 20), say))} —"
         # With «…», not cut dead: at 60 columns it ate the end of the focus of
         # the session without a word, and that is where people say what they
         # are working on.
@@ -1596,7 +1598,7 @@ def event_rows(env: Envelope, width: int, me: str,
         bubble = min(width, max(floor, min(cap,
                                             int(width * float(T["bubble_share"])))))
     inner = max(1, bubble - 4)              # two borders and a space each side
-    lines = _body_lines(env, inner)
+    lines = _body_lines(env, inner, say)
 
     open_now = seq in expanded
     shown, hidden = _fold_lines_to(lines, fold, open_now)
@@ -1674,7 +1676,7 @@ def event_rows(env: Envelope, width: int, me: str,
 def classic_rows(env: Envelope, width: int, me: str,
                  expanded: set[int] | None = None,
                  fold: int = 0,
-                 theme: dict | None = None) -> list[Row]:
+                 theme: dict | None = None, say=None) -> list[Row]:
     """The original look: time, name and running text, no bubbles.
 
     It is `main`'s, with two things the new theme brought that there was no
@@ -1729,7 +1731,7 @@ def classic_rows(env: Envelope, width: int, me: str,
         indent = ""
     body_width = max(width - (0 if cramped else head_width) - 1, 8)
 
-    lines = _body_lines(env, body_width)
+    lines = _body_lines(env, body_width, say)
     open_now = seq in expanded
     shown, hidden = _fold_lines_to(lines, fold, open_now)
 
@@ -1830,7 +1832,7 @@ def _is_mine(name: str, me: str) -> bool:
 def conversation_rows(events, width: int, me: str,
 
                       expanded: set[int] | None = None,
-                      fold: int = FOLD_LINES) -> list[Row]:
+                      fold: int = FOLD_LINES, say=None) -> list[Row]:
     """The whole conversation, grouped the way a messaging app would group it.
 
     TWO THINGS THAT MAKE THE DIFFERENCE and cannot be decided from one message
@@ -1853,7 +1855,7 @@ def conversation_rows(events, width: int, me: str,
     if T["layout"] == "log":
         rows: list[Row] = []
         for env in events:
-            rows.extend(classic_rows(env, width, me, expanded, fold, T))
+            rows.extend(classic_rows(env, width, me, expanded, fold, T, say))
         return rows
 
     rows: list[Row] = []
@@ -1868,12 +1870,12 @@ def conversation_rows(events, width: int, me: str,
                             curses.A_DIM, 0, False))
             last_day, last_speaker = day, None
         if env.kind in _SYSTEM:
-            rows.extend(event_rows(env, width, me, expanded, fold, theme=T))
+            rows.extend(event_rows(env, width, me, expanded, fold, theme=T, say=say))
             last_speaker = None
             continue
         show_name = (env.sender != last_speaker) if T["group_by_author"] else True
         rows.extend(event_rows(env, width, me, expanded, fold,
-                               with_name=show_name, theme=T))
+                               with_name=show_name, theme=T, say=say))
         last_speaker = env.sender
     return rows
 
@@ -4163,8 +4165,9 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             _dashboard_closed(model, tui.dash.recap if tui.dash is not None else None)
 
 
-#: Events the dashboard opens with.
-DASHBOARD_OPEN_WITH = 50
+#: Events the dashboard opens with. It was 50, and a goal's life is some twenty that CONVERSATION has no row for: what
+#: somebody had said before two of them was on no screen.
+DASHBOARD_OPEN_WITH = 200
 
 
 def _dashboard_recap(model):

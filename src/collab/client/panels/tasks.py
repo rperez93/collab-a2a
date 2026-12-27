@@ -68,7 +68,7 @@ def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
     known = goals(ctx).get(str(goal.get("id") or ""))
     holder = next((str(p.get("name")) for p in ctx.snapshot.get("participants") or []
                    if known and known.holder and isinstance(p, dict) and p.get("id") == known.holder and p.get("name")), "")
-    out: list[Line] = [("no tasks – the goal is worked on as one piece:", "dim"),
+    out: list[Line] = [("no tasks – the goal, as one piece:", "dim"),
                        (" · ".join(filter(None, (f"goal {goal.get('id') or '?'}", holder, word))), "text" if tone == "accent" else tone)]
     out += [(f"  [{'x' if check.get('passed') else ' '}] {check.get('text', '')}", "text")
             for check in goal.get("checks") or [] if isinstance(check, dict)]

@@ -102,7 +102,7 @@ def test_a_goal_that_changed_hands_is_said_of_whoever_has_it():
 
 
 def test_a_report_between_two_others_is_not_told_to_a_third():
-    """The hub sends a report to the holder and to whoever set the goal. Were one ever here, no panel may say so."""
+    """An event addressed to one of two others is not this viewer's. Were one ever here, no panel may say so."""
     ctx = context([given(), progress("blocked", to="p_cla")], me="p_ann")
     assert "given, not begun" in doing(ctx)[1]
     assert "BLOCKED" in doing(context([given(), progress("blocked", to="p_cla")], me="p_cla"))[1]

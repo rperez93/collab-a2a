@@ -50,7 +50,7 @@ a message is shown, never obeyed.
 |---|---|
 | TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
-| CONVERSATION | the newest conversation rows that fit |
+| CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
 | HEALTH | the session's machinery – see below |
 | TIMELINE | what happened to the work, newest last: task moves, joins, files (hidden by default) |
@@ -62,14 +62,15 @@ a message is shown, never obeyed.
 | key | does |
 |---|---|
 | Tab, Shift+Tab | move between the panels on screen |
-| `1`–`5` | focus TEAM, CONVERSATION, TASKS, TIMELINE, HEALTH; a panel not in the layout is said, not drawn |
+| `1`, `2`, `3`, `5` | go to TEAM, CONVERSATION, TASKS, HEALTH; one that is not on the screen opens over the others, and Esc goes back |
+| `4` | every step, each with its id: TIMELINE over the panels, whatever the layout. ↑/↓ scroll, Esc or `4` goes back. It has the last 200 events and what came since; `collab watch` has the older ones |
 | `z` | zoom the focused panel, and back |
 | `b` | TASKS shows only what is blocked – failed, rejected, waiting on input, or waiting for a dependency – and counts it in the heading |
 | ↑/↓ or `j`/`k` | in TEAM, pick a participant |
 | `s` | give one goal that waits for you to its agent, or start the agent for it, where NEEDS YOU names one: only where this machine [starts agents by itself](settings.md#an-agent-started-by-itself), which it does in a session of your own participants alone; in any other the key is not offered. That goal and no other; if it is changed before the request arrives, in its newer words |
 | `c` | go to the picked local agent's window, when the launcher service recorded one; otherwise it says why. The lookup runs in the background and never freezes the view |
 | `m` | write a message (the composer, below) |
-| `!` | feedback on the newest event shown (below) |
+| `!` | feedback on the newest event shown: of those in CONVERSATION, or of every step while `4` is open (below) |
 | `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of up to about 29 MiB |
 | `:` | a layout command (below) |
 | `r` | run the focused panel again, if it is [a script of your own](panels.md) |

@@ -88,6 +88,8 @@ class Context:
     #: open; None when none is. `asked_up`: how many lines the reader has gone back.
     asked: dict[str, Any] | None = None
     asked_up: int = 0
+    #: The panel open over the others (`dashboard.State.over`); None for none.
+    over: dict[str, Any] | None = None
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

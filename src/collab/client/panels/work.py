@@ -4,8 +4,7 @@ TEAM said «activity unknown» of an agent that had just reported progress on a 
 another that was working on one: a goal's own events were read for the goal's panel alone.
 
 NOTHING IS INFERRED. Each word here is one event's, with the time of it, and a viewer who was not shown the event is told
-nothing: a report goes to the goal's holder and to whoever set it (`operations`, audience «target»), and it is no panel's
-business to say on a third screen that there was one.
+nothing: what a private room or a direct event holds is not said on a third screen (`panels.private_to_others`).
 """
 from __future__ import annotations
 

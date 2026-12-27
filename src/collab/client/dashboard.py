@@ -11,7 +11,8 @@ the key line. The composer (``m``) draws over the foot as in the two-pane
 view. Everything here runs inside the viewer's existing 4 Hz loop.
 
 Keys (outside text entry): Tab / Shift-Tab cycle the focused panel; ``1``
-team, ``2`` conversation, ``3`` tasks, ``4`` timeline, ``5`` health; ``z``
+team, ``2`` conversation, ``3`` tasks, ``5`` health, each over the others where
+it is not on the screen, and ``4`` the timeline over them always (Esc back); ``z``
 zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
 the station; ``p`` names the pause command; ``m`` writes; ``?`` asks the
@@ -27,7 +28,7 @@ import time
 from typing import Any
 
 from . import layout, panels
-from .panels import needs_you, since, tasks as tasks_panel, goal as goal_panel
+from .panels import needs_you, since, tasks as tasks_panel, goal as goal_panel, told
 
 #: Used when no ``dashboard_layout`` is stored. The watch settings describe a
 #: two-pane viewer and would leave the dashboard without tasks or a recap,
@@ -50,8 +51,10 @@ HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab panel · 1-5 focus · m message · ? ask · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
-KEYS_SHORT = "m msg · ? ask · : layout · b blocked · z zoom · Tab panel · q quit"
+KEYS = "Tab next · 1-5 open · 4 every step · m message · ? ask · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
+#: The foot while a panel is open over the others.
+OVER = {"timeline": "every step with its id · ↑/↓ scroll · Esc back · older: collab watch · q quit"}
+KEYS_SHORT = "m msg · ? ask · 4 steps · : layout · b blocked · z zoom · Tab panel · q quit"
 
 
 def needs_rows(height: int) -> int:
@@ -88,6 +91,10 @@ class State:
         #: The `:` line while it is open (text), else None; and the layout
         #: commands behind it, made on first use (client/layout_commands.py).
         self.prompt: str | None = None
+        #: A panel opened over the others by its number, `{"name", "up", "above"}` as `asked`; None for none.
+        self.over: dict[str, Any] | None = None
+        #: What the last frame of the panels had on the screen, of `placed`; not of one that lies over them.
+        self.on_screen: list[str] = []
         #: Which line is open: ":" for layout commands, "!" for feedback, "?" for a question.
         self.prompt_kind = ":"
         #: The event `!` marks: the newest visible one when the line opened.
@@ -143,7 +150,7 @@ class State:
 
     def has_open(self) -> bool:
         """Is there something that Esc closes?"""
-        return self.prompt is not None or self.asked is not None
+        return self.prompt is not None or self.asked is not None or self.over is not None
 
 
 _RECORD: dict[str, Any] = {}
@@ -547,12 +554,16 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         # Built from the PRIVACY-FILTERED events, not the two-pane view's
         # cache of everything loaded: the panel rule applies here too.
         from .tui import conversation_rows
-        shown = panels.visible(probe)
-        key = (width, shown[-1].seq if shown else None, len(shown))
+        events = panels.visible(probe)
+        key = (width, events[-1].seq if events else None, len(events),
+               tuple(p.get("name") for p in snapshot.get("participants") or [] if isinstance(p, dict)))
         if dash.conversation_key != key:
-            dash.conversation_rows = conversation_rows(shown, width, profile.name)
+            shown, words = told.shown(probe)
+            wanted = {env.seq for env in shown if told.loud(words.get(id(env)))}
+            dash.conversation_rows = [(row.text, "warn" if row.seq in wanted else "text") for row in conversation_rows(
+                shown, width, profile.name, say=lambda env: words.get(id(env)))]
             dash.conversation_key = key
-        return [(row.text, "text") for row in dash.conversation_rows[-height:]]
+        return dash.conversation_rows[-height:]
 
     try:
         from ..runtime_settings import get
@@ -585,7 +596,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals, own_names=dash.own_names,
         own_agents=dash.own_agents,
         offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes,
-        asked=dash.asked, asked_up=dash.asked_up)
+        asked=dash.asked, asked_up=dash.asked_up, over=dash.over)
 
 
 def _own_panels(tui, placements: Any) -> Any:
@@ -653,10 +664,14 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         # THE WHOLE BODY, whatever the layout: TIMELINE is not in the default one, and an
         # answer in a panel that is not there would be no answer.
         placements = (layout.Placement("timeline", 0, 0, width, body_h),)
+    elif dash.over is not None:
+        placements = (layout.Placement(dash.over["name"], 0, 0, width, body_h),)
     elif dash.zoom and dash.focus in dash.placed:
         placements = (layout.Placement(dash.focus, 0, 0, width, body_h),)
     else:
         placements = layout.arrange(current, width, body_h).placements
+    if dash.over is None and dash.asked is None and not dash.zoom:
+        dash.on_screen = [place.panel for place in placements if place.height > 0 and place.width > 1]
     own = _own_panels(tui, placements) if dash.scripts is not None or any(":" in p.panel for p in placements) else None
     for place in placements:
         if place.height <= 0 or place.width <= 1:
@@ -665,7 +680,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         mine = own is not None and ":" in name
         heading = (own.heading(name) if mine else
                    tasks_panel.title(ctx) if name == "tasks" else panels.TITLES.get(name, name.upper()))
-        marker = "▶ " if name == dash.focus or dash.asked is not None else "─ "
+        marker = "▶ " if name == dash.focus or dash.asked is not None or dash.over is not None else "─ "
         rule = clip(marker + heading + " ", place.width - 1)
         rule += "─" * max(place.width - 1 - len(rule), 0)
         cells.append((body_top + place.y, place.x, rule, "accent" if name == dash.focus else "dim"))
@@ -691,6 +706,8 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         foot = f":{dash.prompt}▏"
     elif dash.asked is not None:
         foot = dash.notice or "↑/↓ scroll · ? ask another · Esc back to the panels · q quit"
+    elif dash.over is not None:
+        foot = dash.notice or OVER.get(dash.over["name"], "Esc back to the panels · q quit")
     else:
         foot = dash.notice or keys
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
@@ -803,7 +820,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
-            _Same(dash.asked), dash.asked_up, dash.scripts.revision if dash.scripts is not None else 0,
+            _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             still, str(config.get("dashboard_scene")) if scene else "",
             frame_tick(time.monotonic(), 2, dash.started) if scene and not still else 0)
@@ -889,22 +906,39 @@ def handle(tui, key: int) -> bool:
         # this viewer may see, fixed when the line opens so an event arriving
         # while they type does not take the mark.
         from . import panels
-        shown = [e for e in panels.visible(context(tui)) if getattr(e, "seq", None)]
+        ctx = context(tui)
+        # OF THOSE THAT ARE ON THE SCREEN: CONVERSATION leaves out what only carries another along, and a mark on a
+        # step nobody was shown says nothing of what the person means.
+        steps = "timeline" in dash.on_screen or dash.over is not None and dash.over["name"] == "timeline"
+        shown = [e for e in (panels.visible(ctx) if steps else told.shown(ctx)[0]) if getattr(e, "seq", None)]
         if not shown:
             dash.notice = "no event to give feedback on yet – `collab feedback --missing \"…\"` marks a gap"
             return True
         dash.prompt, dash.prompt_kind, dash.feedback_seq = "", "!", shown[-1].seq
         return True
+    if dash.over is not None:
+        step = {curses.KEY_UP: 1, ord("k"): 1, curses.KEY_DOWN: -1, ord("j"): -1, curses.KEY_PPAGE: 10, curses.KEY_NPAGE: -10}.get(key)
+        if key == 27 or FOCUS_KEYS.get(key) == dash.over["name"]:
+            dash.over = None
+            return True
+        if step is not None:
+            dash.over["up"] = max(0, min(dash.over["up"] + step, dash.over.get("above", 0)))
+            return True
+        if key in (9, curses.KEY_BTAB, ord("z")) or key in FOCUS_KEYS:
+            dash.over = None                            # and then does what it does
+            if key == ord("z"):
+                return True
     placed = dash.placed or ["team"]
     if key in (9, curses.KEY_BTAB):
         index = placed.index(dash.focus) if dash.focus in placed else 0
         dash.focus = placed[(index + (1 if key == 9 else -1)) % len(placed)]
     elif key in FOCUS_KEYS:
         wanted = FOCUS_KEYS[key]
-        if wanted in placed:
+        if wanted in dash.on_screen and wanted != "timeline":
             dash.focus = wanted
         else:
-            dash.notice = f"{panels.TITLES.get(wanted, wanted)} is not in this layout"
+            # OVER THE OTHERS, whatever the layout and the size: «not in this layout» was no answer to who wanted to see it.
+            dash.over = {"name": wanted, "up": 0, "above": 0}
     elif key == ord("z"):
         dash.zoom = not dash.zoom
     elif key == ord("b"):
