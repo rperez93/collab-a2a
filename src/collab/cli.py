@@ -682,6 +682,17 @@ def _wake_clock_lines(told: dict[str, Any]) -> list[str]:
 
 # --- commands -----------------------------------------------------------------
 
+def _said_of_no_tunnel(args: argparse.Namespace, cfg: Any) -> list[str]:
+    """Why a session that might have been public is not. NO WARNING where there is no ngrok and the plan of a bare `collab` has
+    just said «Public access: none»: «no public tunnel» under it read as something that had failed, which nobody had asked for."""
+    from .server.tunnel import ngrok_path
+    installed = ngrok_path() is not None
+    if installed or not _a_person_at_the_plan(args):
+        return tunnel_report(cfg, installed=installed)
+    return ["  " + dim("Public access: none, as the plan said – this machine has no ngrok. For an address that others can reach: "
+                       "https://ngrok.com/download, then `collab` again")]
+
+
 def tunnel_report(cfg: Any, *, installed: bool) -> list[str]:
     """What `collab host` says when a session came up with no public tunnel.
 
@@ -900,7 +911,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                                  hosted_sessions, hub_listens, join_line,
                                  resume_session, save_keeping_invite, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
-    from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
+    from .server.tunnel import free_port, local_ip, ngrok_version
 
     _warn_outside_venv()
     _preflight_update(args)
@@ -1180,13 +1191,8 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     elif args.no_tunnel:
         warn("tunnel disabled (--no-tunnel)")
     else:
-        installed = ngrok_path() is not None
-        if installed or not _a_person_at_the_plan(args):
-            for line in tunnel_report(cfg, installed=installed):
-                print(line)
-        else:                                           # the plan has just said so: nothing went wrong that wants a remedy
-            warn("no public tunnel: ngrok was not found, so this session is on this machine only "
-                 "(https://ngrok.com/download, then `collab` again)")
+        for line in _said_of_no_tunnel(args, cfg):
+            print(line)
     if cfg.tunnel == "proxy":
         from . import proxy
         from .proxy_host import newer_than_this, why_an_older_one_stayed

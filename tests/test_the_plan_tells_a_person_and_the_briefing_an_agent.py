@@ -73,6 +73,22 @@ def test_only_enter_on_the_plan_says_it(hosting, monkeypatch):  # noqa: F811
     assert came == [True, False]
 
 
+def test_what_the_plan_said_of_public_access_is_no_warning_afterwards(monkeypatch, tmp_path):
+    """«Public access: none», Enter, «[warn] no public tunnel»: as if something had gone wrong."""
+    from types import SimpleNamespace
+
+    from collab.server import tunnel
+    cfg = SimpleNamespace(port=9000, dir=tmp_path, tunnel_error="", tunnel="none", public_url="", bind="127.0.0.1")
+    monkeypatch.setattr(tunnel, "ngrok_path", lambda: None)
+    person, script = cli.build_parser().parse_args(["host"]), cli.build_parser().parse_args(["host"])
+    person.at_the_plan = True
+    [said] = cli._said_of_no_tunnel(person, cfg)
+    assert "Public access: none, as the plan said" in said and "ngrok.com/download" in said and "[warn]" not in said
+    assert "no public tunnel" in cli._said_of_no_tunnel(script, cfg)[0], "whoever saw no plan is told as ever"
+    monkeypatch.setattr(tunnel, "ngrok_path", lambda: "/usr/bin/ngrok")
+    assert "no public tunnel" in cli._said_of_no_tunnel(person, cfg)[0], "and with an ngrok it is one that failed"
+
+
 def test_the_host_is_told_the_same_as_ever_where_it_is_no_person_at_the_plan(monkeypatch, capsys):
     profile = SimpleNamespace(home="/x/.collab", bridge_port=1)
     cli._arrival(profile, {}, person=False, hosting=True)
