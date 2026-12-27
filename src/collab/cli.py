@@ -78,7 +78,7 @@ from .config import (
 from .client.context import gather as ctx_gather
 from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        Envelope, KIND_CHAT, KIND_HELLO, file_outcome, scrub,
-                       scrub_block, short_state, surroundings_refusal)
+                       scrub_block, no_such_room, short_state, surroundings_refusal)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
 from . import private_dirs
@@ -2047,8 +2047,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             known = None
             unreachable = exc if kept.unreached(client, exc) else None
         if known is not None and args.room not in known:
-            fail(f"no room called {args.room!r} that you are in; nothing was sent")
-            print(dim("  `collab rooms` names them"))
+            fail(no_such_room(args.room, "nothing was sent"))
             return 1
     # While a worker is enabled it is this participant's only voice in the
     # session: a direct post would race its replies and say things it does not
@@ -5424,8 +5423,7 @@ def cmd_file(args: argparse.Namespace) -> int:
                     return 1
                 # AS `send` LOOKS FIRST, and for the worker's queue above all: it would be refused where nobody sees it.
                 if args.room and not args.to and room not in client.rooms():
-                    fail(f"no room called {room!r} that you are in; nothing was sent")
-                    print(dim("  `collab rooms` names them"))
+                    fail(no_such_room(room, "nothing was sent"))
                     return 1
                 from .worker import Store
                 if getattr(profile, "dir", None) and Store(profile.dir).enabled():

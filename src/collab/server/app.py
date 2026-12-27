@@ -70,6 +70,7 @@ from ..protocol import (
     clip,
     is_sound,
     new_id,
+    no_such_room,
     short_state,
     sound,
     surroundings_refusal,
@@ -1474,7 +1475,7 @@ def create_app(
             # in, as for a file: a private room's name with one letter wrong put
             # the task on everybody's board, and into everybody's conversation.
             if proposed_room not in {DEFAULT_ROOM, *store.rooms(user.id)}:
-                raise HTTPException(status_code=403, detail=f"no room called {proposed_room!r} that you are in; nothing was proposed")
+                raise HTTPException(status_code=403, detail=no_such_room(proposed_room, "nothing was proposed"))
             if body.get("id") and proposed_room in store.private_rooms():
                 # THE HUB NAMES IT, by chance. A name somebody thought of can be
                 # guessed, and whoever proposes the same one is refused, which
@@ -2398,7 +2399,7 @@ def create_app(
         # made was taken for an open one, so a private room's name with one
         # letter wrong gave the file to everybody.
         if not to_id and target_room not in {DEFAULT_ROOM, *await asyncio.to_thread(store.rooms, user.id)}:
-            raise HTTPException(status_code=403, detail=f"no room called {target_room!r} that you are in; nothing was stored")
+            raise HTTPException(status_code=403, detail=no_such_room(target_room, "nothing was stored"))
 
         digest = hashlib.sha256()
         size = 0

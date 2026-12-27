@@ -9,6 +9,7 @@ from test_what_travels_with_the_words_has_a_limit_as_they_have import bob  # noq
 
 from collab import cli, worker
 from collab.compatibility import request_headers
+from collab.protocol import no_such_room
 
 EXT = "/ext/collab/v1"
 LONG = "r" * 230
@@ -20,8 +21,8 @@ def _upload(client, token, **params):
 
 
 @pytest.mark.parametrize("room, status, says", [
-    (LONG, 413, SAYS + "; nothing was stored"), ("secert", 403, "no room called 'secert' that you are in; nothing was stored"),
-    ("secret", 403, "no room called 'secret' that you are in; nothing was stored")], ids=["too long", "not there", "not theirs"])
+    (LONG, 413, SAYS + "; nothing was stored"), ("secert", 403, no_such_room("secert", "nothing was stored")),
+    ("secret", 403, no_such_room("secret", "nothing was stored"))], ids=["too long", "not there", "not theirs"])
 def test_the_hub_takes_none_and_stores_nothing(client, session, tmp_path, room, status, says):
     store = session["store"]
     store.add_room("secret", "alice", private=True, members=[store.participants()[0].id])
@@ -50,7 +51,7 @@ def test_one_file_more_of_a_delivery_that_arrived_is_no_refusal(client, session)
     assert again.status_code == 200 and again.json()["duplicate"] is True and again.json()["id"] == first["id"]
 
 
-@pytest.mark.parametrize("room, says", [(LONG, SAYS + "; nothing was sent"), ("secert", "no room called 'secert' that you are in; nothing was sent")])
+@pytest.mark.parametrize("room, says", [(LONG, SAYS + "; nothing was sent"), ("secert", no_such_room("secert", "nothing was sent"))])
 @pytest.mark.parametrize("working", [False, True], ids=["by itself", "through the worker"])
 def test_the_command_refuses_it_before_anything_leaves(bob, live_server, tmp_path, capsys, monkeypatch, room, says, working):  # noqa: F811
     profile, posted = bob

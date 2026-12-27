@@ -7,6 +7,7 @@ import pytest
 from test_hub import _join
 
 from collab.compatibility import request_headers
+from collab.protocol import no_such_room
 
 EXT = "/ext/collab/v1"
 
@@ -25,7 +26,7 @@ def test_it_is_refused_in_the_same_words_and_nobody_is_told(client, session, roo
     inside = [session["store"].participant_for_token(tokens[name]).id for name in ("ann", "cat")]
     session["store"].add_room("plans", "ann", private=True, members=inside)
     answer = _propose(client, tokens[who], room=room)
-    assert (answer.status_code, answer.json()["detail"]) == (403, f"no room called {room!r} that you are in; nothing was proposed")
+    assert (answer.status_code, answer.json()["detail"]) == (403, no_such_room(room, "nothing was proposed"))
     assert _board(client, tokens["bob"]) == _board(client, tokens["ann"]) == []
     assert not [e for e in session["store"].history(limit=50) if "sell the house" in (e.text or "")]
     assert _propose(client, tokens["ann"], room="plans").status_code == 200

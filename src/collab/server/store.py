@@ -284,6 +284,14 @@ CREATE TABLE IF NOT EXISTS invites (
     uses       INTEGER NOT NULL DEFAULT 0
 );
 
+-- Up to which row the rooms were made that a hub before 2.5.2 took words, tasks
+-- and files for without there being one (`_make_the_rooms_in_use`).
+CREATE TABLE IF NOT EXISTS rooms_in_use (
+    one    INTEGER PRIMARY KEY CHECK (one = 1),
+    events INTEGER NOT NULL,
+    tasks  INTEGER NOT NULL,
+    files  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rooms (
     name       TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
@@ -654,6 +662,7 @@ class Store:
         # here and not where it is read: a dozen readers and the answers to those who
         # work on it carry the row. No room has such a name, so none is lost.
         self._db.execute("UPDATE tasks SET room=substr(room,1,?) WHERE length(room)>?", (LABEL_MOST, LABEL_MOST))
+        self._make_the_rooms_in_use()
         # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
         # from before capabilities has participants and no rows, and a
         # late arrival paging from 0 would see nobody — so the missing
@@ -670,6 +679,45 @@ class Store:
         self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
         self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
         self._db.commit()
+
+    def _make_the_rooms_in_use(self) -> None:
+        """An open room for each name that something stands in and that nobody made.
+
+        UP TO 2.5.1 A ROOM WAS THERE BY BEING NAMED, and everybody read it. None is
+        any more, so a kept session's own «adhoc» would have been refused as one
+        that there is not, with its tasks and files still on the board.
+
+        EACH ROW IS LOOKED AT ONCE: the marks say how far. They are marks and no
+        flag, for a session may go back to an older hub, which takes such names
+        again, and come here once more.
+
+        NOT MADE: a name longer than one may be, and one that differs from a PRIVATE
+        room's in nothing but its case or the spaces around it. That one is a
+        mistyped name, and stood from then on in everybody's list looking like the
+        private room. And never by a message to one member: a name beside it was
+        nobody's business but theirs."""
+        row = self._db.execute("SELECT events, tasks, files FROM rooms_in_use").fetchone()
+        seen = tuple(row) if row is not None else (0, 0, 0)
+        now = tuple(self._db.execute(f"SELECT COALESCE(MAX({key}), 0) FROM {table}").fetchone()[0]
+                    for table, key in (("events", "seq"), ("tasks", "rowid"), ("files", "rowid")))
+        if seen == now:
+            return
+        found = False
+        made = {r[0] for r in self._db.execute("SELECT name FROM rooms")}
+        private = {r[0].strip().casefold() for r in self._db.execute("SELECT name FROM rooms WHERE private=1")}
+        to_all = "recipient IS NULL AND recipient_id IS NULL"
+        for table, key, after, only in (("events", "seq", seen[0], to_all), ("tasks", "rowid", seen[1], "1"), ("files", "rowid", seen[2], to_all)):
+            # The names first, off the index where there is one, and only of a new one whether it was said to all.
+            for (name,) in self._db.execute(f"SELECT DISTINCT room FROM {table} WHERE {key} > ?", (after,)).fetchall():
+                if (not isinstance(name, str) or not name or name in made or len(name) > LABEL_MOST or name.strip().casefold() in private
+                        or self._db.execute(f"SELECT 1 FROM {table} WHERE room=? AND {key} > ? AND {only} LIMIT 1", (name, after)).fetchone() is None):
+                    continue
+                self._db.execute("INSERT OR IGNORE INTO rooms (name, created_at, created_by, private, creator_id) VALUES (?,?,'',0,'')", (name, time.time()))
+                made.add(name)
+                found = True
+        # WRITTEN WHERE IT SAVES A LOOK, and not at each open: `collab url` opens this file beside a running hub, and only read it.
+        if found or row is None or now[0] - seen[0] > 10_000:
+            self._db.execute("INSERT OR REPLACE INTO rooms_in_use (one, events, tasks, files) VALUES (1,?,?,?)", now)
 
     def _columns(self, table: str) -> set[str]:
         return {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}

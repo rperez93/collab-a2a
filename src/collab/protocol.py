@@ -13,6 +13,7 @@ from .terminal_text import HUB_LABEL, display_text
 
 import json
 import math
+import shlex
 import time
 import unicodedata
 import re
@@ -709,6 +710,15 @@ MESSAGE_BODY_MOST = 80 * 1024
 #: The longest name of a room or a thread, in characters. No room is made with more
 #: than `MAX_ROOM`; a thread is named by whoever opens it, so there is some to spare.
 LABEL_MOST = 200
+
+
+def no_such_room(room: str, what: str) -> str:
+    """Why nothing goes into `room`, and what to do. ONE ANSWER for a room that there is not and for one that they are not in: that there is a
+    private one of that name is its members' to know. `what` was not done.
+
+    THAT EVERYBODY READS THE ONE THAT IS MADE stands beside the command, for whoever had only mistyped the name of a private one."""
+    make = f", and `collab rooms --create {shlex.quote(room)}` makes one that everybody reads" if len(room) <= MAX_ROOM else ""
+    return f"no room called {room!r} that you are in; {what}. `collab rooms` names them{make}"
 
 
 def surroundings_refusal(env: Envelope) -> str:

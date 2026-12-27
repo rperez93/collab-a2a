@@ -23,7 +23,7 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
                         public_stats, shown_color, shown_machine_id,
-                        sound, supports_orchestration, surroundings_refusal)
+                        no_such_room, sound, supports_orchestration, surroundings_refusal)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
@@ -277,13 +277,13 @@ class Hub:
         # their KIND. Known by the missing id, words from nobody passed as one.
         if env.room and (env.sender_id or env.kind in CLIENT_KINDS) and not await asyncio.to_thread(
                 self.store.may_read_room, env.room, env.sender_id or ""):
-            raise RoomRefused(f"no room called {env.room!r} that you are in; nothing was sent" if env.kind in CLIENT_KINDS
+            raise RoomRefused(no_such_room(env.room, "nothing was sent") if env.kind in CLIENT_KINDS
                               else f"you are not in #{env.room}")
         # NOR INTO A ROOM THAT NOBODY MADE, which was read by everybody: a private
         # room's name with one letter wrong told them all. `collab send` looks for
         # the room itself, but went on where the list of them did not come.
         if env.kind in CLIENT_KINDS and env.room and not env.to_id and not await asyncio.to_thread(self.store.has_room, env.room):
-            raise RoomRefused(f"no room called {env.room!r} that you are in; nothing was sent")
+            raise RoomRefused(no_such_room(env.room, "nothing was sent"))
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):
             recipient = self.store.participant_by_id(env.to_id) if env.to_id else None
