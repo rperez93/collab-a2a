@@ -181,6 +181,8 @@ the panels about, and a script of yours can be one of them.
 
 ![Writing to one agent from the dashboard, then hiding a panel and moving another](docs/media/steer.gif)
 
+![The dashboard's keys: from panel to panel, every step with its id, an agent chosen, its window, and back](docs/media/keys.gif)
+
 ### A session that remembers
 
 `collab resume yesterday billing` finds a session by its words and its day.

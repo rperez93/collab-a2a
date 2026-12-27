@@ -100,7 +100,7 @@ Rejected, it goes back to its holder with the reason. If nobody else is there to
 goal that was given for you, it waits for you under NEEDS YOU: look at it first, then say which. Later, `collab ask "what was
 verified?"` gives both the report and the verdict from the record:
 
-![The dashboard when it is done: the goal is VERIFIED, both of its checks are ticked, and the conversation says by whom](media/goal-verified.png)
+![The same goal, VERIFIED: both checks are ticked, and the conversation says who reported and who verified it](media/goal-verified.png)
 
 ![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
 

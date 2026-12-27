@@ -53,11 +53,13 @@ collab dispute open --thread rounding --question "Where is the invoice total rou
   --option "in export.py" --option "in the query"
 ```
 
-![NEEDS YOU says that a disagreement between codex-1 and claude-1 is ann's to decide](media/dispute-waiting.png)
-
 The hub picks who decides, from those who have not taken part and are there. Nobody
 chooses their own judge. In a session with one orchestrator it is the orchestrator.
-Whoever it is finds it under NEEDS YOU, and in:
+Whoever it is finds it under NEEDS YOU:
+
+![The dashboard: NEEDS YOU says that a dispute between claude-1 and codex-1 is yours to decide](media/dispute-waiting.png)
+
+And in:
 
 ```text
 $ collab dispute list
@@ -101,7 +103,7 @@ collab unpause
 
 On the dashboard it is one key, `p`. It shows your reason back first, and only Ctrl-X says yes:
 
-![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause-asked.png)
+![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause.png)
 
 ```text
 alice$ collab pause "release freeze"

@@ -9,7 +9,7 @@ does, and types what it finds there or what a command answers.
   {"at": 28}                  not before this many seconds: the start that the clip leaves out
   {"tmux": ["…"]}             a command of tmux's own, off screen: a second pane, say
   {"in": "work:0.1"}          the pane that this step and those after it are typed into and read from
-  {"picture": "name"}         this is one of the story's pictures; hold still for it
+  {"picture": "name"}         this is one of the story's pictures; hold still for it. With "rows": 5, its last five rows alone
 """
 import json
 import os
@@ -45,10 +45,11 @@ def main() -> None:
     env = {**os.environ, "TMUX_PANE": tmux("display-message", "-p", "-t", PANE, "#{pane_id}").strip(),
            "TMUX": tmux("display-message", "-p", "#{socket_path},#{pid},0").strip()}
     assert home, "the first window is not there"
-    began, pictures = time.monotonic(), {}
+    began, pictures, rows = time.monotonic(), {}, {}
     for step in json.loads((Path.home() / "story.json").read_text()).get("person", []):
         for name, value in CAUGHT.items():
-            step = {k: v.replace("{%s}" % name, value) if isinstance(v, str) else v for k, v in step.items()}
+            step = {k: [one.replace("{%s}" % name, value) for one in v] if isinstance(v, list) else
+                    v.replace("{%s}" % name, value) if isinstance(v, str) else v for k, v in step.items()}
         if "tmux" in step:
             tmux(*step["tmux"])
         pane = step.get("in", pane)
@@ -61,6 +62,8 @@ def main() -> None:
             time.sleep(max(0.0, began + step["at"] - time.monotonic()))
         if "picture" in step:
             pictures[step["picture"]] = time.monotonic() - began
+            if "rows" in step:
+                rows[step["picture"]] = step["rows"]
             time.sleep(4)
         if "pause" in step:
             time.sleep(step["pause"])
@@ -69,7 +72,7 @@ def main() -> None:
             time.sleep(0.04)
         if "key" in step:
             tmux("send-keys", "-t", pane, step["key"])
-    (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "ended": time.monotonic() - began}))
+    (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "rows": rows, "ended": time.monotonic() - began}))
 
 
 if __name__ == "__main__":

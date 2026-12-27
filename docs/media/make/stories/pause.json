@@ -34,7 +34,7 @@
    "see": "why\\?"
   },
   {
-   "type": "release freeze until the totals are right"
+   "type": "release freeze"
   },
   {
    "pause": 1
@@ -46,7 +46,7 @@
    "see": "Ctrl-X: yes"
   },
   {
-   "picture": "pause-asked"
+   "picture": "pause"
   },
   {
    "key": "C-x"

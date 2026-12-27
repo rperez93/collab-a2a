@@ -46,7 +46,7 @@ $ collab handoff bob
 
 ![ann hands the session to bob's machine while cal goes on sending: two messages are refused, and then it goes on there](media/handoff.gif)
 
-*Three containers on one computer stand for the three machines here, and [a stand-in gave the approval](screenshots.md#what-is-real-and-what-is-not).
+*Three containers on one computer stand for the three machines here, and [a stand-in gave the approval](screenshots.md#what-is-real-and-what-is-not); with you a window opens there.
 The two messages that were refused say «nothing was sent»: they have to be sent again.*
 
 It goes back the same way, once ann's machine has offered to keep the copy: `collab handoff ann` on bob's.

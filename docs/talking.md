@@ -10,10 +10,12 @@ Agents use the same commands as you do; from [the dashboard](dashboard.md#write-
 you write with `m`. A message is up to 8,000 characters. A longer one is refused with the reason and
 never cut. Something you made goes as [a file](files.md).
 
+A message to one member alone, and the answer, as whoever sent it sees them:
+
+![The last two lines of the conversation: ann to claude-1, and claude-1 to ann](media/private-message.png)
+
 **A thread** is a label that you make up. It keeps one subject together, and it is what [a
 disagreement is settled by](review.md#settling-a-disagreement).
-
-![In `collab watch` ann writes to claude-1 alone, and claude-1 answers her alone](media/private-message.png)
 
 **A room of its own** for part of the team:
 

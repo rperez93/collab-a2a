@@ -86,7 +86,11 @@ def main(name: str) -> None:
         taken = next((path for one in (shot, shot + 1, shot - 1) if (path := Path(f"shot-{one:03d}.png")).exists()), None)
         if taken is None:
             raise SystemExit(f"the recorder took no picture of {picture}, {at:.0f} s in")
-        shutil.copy(taken, f"{picture}.png")
+        if picture in marks["rows"]:
+            high = int(marks["rows"][picture] * CELL[1]) + MARGIN[1] // 2
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", taken, "-vf", f"crop=iw:{high}:0:ih-{high}", f"{picture}.png"], check=True)
+        else:
+            shutil.copy(taken, f"{picture}.png")
     if marks["ended"] > story["hide"] + story["show"]:
         raise SystemExit(f"the story ended {marks['ended']:.0f} s in, after the clip")
     if story.get("clip", True):

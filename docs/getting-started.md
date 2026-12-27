@@ -205,8 +205,6 @@ others.
 
 ## Host a session
 
-![The host prints the line, an agent in another window is given it and joins, and a message to it wakes it](media/first.gif)
-
 The host runs the hub.
 
 1. Start a session, and state what you are working on:
@@ -241,6 +239,10 @@ collab host --domain your-name.ngrok-free.app
 ```
 
 or set it once as the default for every `collab host`: `collab config ngrok_domain your-name.ngrok-free.app`.
+
+This is what the two steps look like, with an agent as the one who joins: the link, `join` typed to the agent, a message that wakes it, and its answer.
+
+![Left ann with the link and her message; right an agent that joins, is woken and answers](media/first.gif)
 
 ## Join a session
 
