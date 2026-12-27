@@ -22,10 +22,34 @@ import contextlib
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
 #: What was put right by this process, so that a file written on every beat costs one lookup and no walk.
 _DONE: set[str] = set()
+
+
+#: Set for a command that draws in another program many times a minute, the status line: it closes what it finds, and says nothing.
+quiet = False
+_said: list[Path] = []
+
+
+def _chmod(path: Path | str, mode: int) -> bool:
+    """EVERY chmod of this module. ONE THAT IS REFUSED ENDS NO COMMAND: a Windows drive under WSL and some network mounts take none, and `collab skills
+    install` ended there with no skill installed. It is said once on a machine, by a mark in the state folder, and the command goes on."""
+    try:
+        os.chmod(path, mode)
+        return True
+    except OSError as exc:
+        from .config import state_root
+        mark = state_root() / "not-closed"
+        if not (quiet or _said or mark.exists()):
+            _said.append(Path(path))
+            print(f"collab could not make {path} private to you ({exc.strerror or exc}): the disk it is on may not know modes. Others of this machine may be able to "
+                  "write there. This is said once", file=sys.stderr)
+            with contextlib.suppress(OSError):
+                mark.write_text(f"{path}\n", encoding="utf-8")
+        return False
 
 
 _REPOSITORY, _SESSION = re.compile(r"[0-9a-f]{64}"), re.compile(r"s_[0-9a-f]{8}")
@@ -62,9 +86,7 @@ def tighten(path: Path | str) -> bool:
         info = os.lstat(path)
         if not stat.S_ISDIR(info.st_mode) or hasattr(os, "getuid") and info.st_uid != os.getuid() or not is_ours(Path(os.path.abspath(path))):
             return False
-        if info.st_mode & 0o077:
-            os.chmod(path, 0o700)
-        return True
+        return not info.st_mode & 0o077 or _chmod(path, 0o700)
     except OSError:
         return False
 
@@ -74,24 +96,40 @@ _NAMES = frozenset({"repositories", "kinds", "learnings", "pane-locks", "panels"
 
 
 def whose(path: Path | str) -> bool:
-    """Is what is there another user's? Not where it is root's, who can do as they like in any case and makes the one folder of many a container; nor for
-    root, who looks after other people's. False where there is nothing."""
+    """Is what is there another user's? Not where it is root's, who can do as they like in any case and makes the one folder of many a container; nor for a
+    root who may write anywhere, and looks after other people's. False where there is nothing."""
     try:
-        return hasattr(os, "getuid") and os.getuid() != 0 and os.lstat(path).st_uid not in (0, os.getuid())
+        return hasattr(os, "getuid") and os.lstat(path).st_uid not in (0, os.getuid()) and not _writes_anywhere()
     except OSError:
         return False
 
 
-def put_right_from_before() -> list[Path]:
-    """The two folders that all of ours lies in, once at the start of a command; which of them stood open. A release up to 2.5.0 made them 0775 under the umask 0002,
-    and `config.json` there can name a command that collab runs: an update alone left that as it was until something new was written."""
+def _writes_anywhere() -> bool:
+    """Root, and with the right to pass by a file's mode: a uid 0 of a namespace may have none of root's rights."""
+    if os.getuid() != 0:
+        return False
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="replace") as fh:
+            return any(line.startswith("CapEff:") and int(line.split()[1], 16) & 2 for line in fh)
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def put_right_from_before() -> list[str]:
+    """The two folders that all of ours lies in, by their own names, at the start of each command; a line for each that stood open. A release up to 2.5.0 made them 0775 under
+    the umask 0002, and `config.json` there can name a command that collab runs: an update alone left that so until something new was written.
+    Where the name is a link, the folder it leads to is what holds our things: that one is closed, and named, and nothing above it."""
     from .config import global_config_path, state_root
-    stood_open = []
+    said = []
     for path in (state_root(), global_config_path().parent):
         with contextlib.suppress(OSError):
-            if is_ours(path) and os.lstat(path).st_mode & 0o022 and tighten(path):
-                stood_open.append(path)
-    return stood_open
+            if not is_ours(path):
+                continue
+            real = Path(os.path.realpath(path))
+            info = os.lstat(real)
+            if stat.S_ISDIR(info.st_mode) and info.st_mode & 0o077 and (not hasattr(os, "getuid") or info.st_uid == os.getuid()) and _chmod(real, 0o700):
+                said.append(f"{path}{f', which is {real},' if real != path else ''} was open to others of this machine ({stat.S_IMODE(info.st_mode):04o}); it is for you alone now (0700)")
+    return said
 
 
 def _first(path: Path) -> Path | None:
@@ -157,11 +195,10 @@ def write_as_owner(path: Path, text: str, **how: str) -> None:
 
 
 def _for_no_other_to_write(path: Path | str) -> None:
-    """ONLY WHERE THERE IS A BIT TO TAKE AWAY, and never at the cost of what was asked for: a Windows drive under WSL and some network mounts refuse
-    every `chmod`, and `collab skills install` ended there with no skill installed."""
+    """Only where there is a bit to take away."""
     with contextlib.suppress(OSError):
         if (mode := stat.S_IMODE(os.stat(path).st_mode)) & 0o022:
-            os.chmod(path, mode & ~0o022)
+            _chmod(path, mode & ~0o022)
 
 
 def folder_for_another(path: Path | str) -> Path:

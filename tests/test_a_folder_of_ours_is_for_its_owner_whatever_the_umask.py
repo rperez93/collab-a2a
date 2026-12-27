@@ -257,7 +257,7 @@ def test_an_installation_from_before_is_closed_by_the_next_command_which_says_so
         one.mkdir(parents=True)
         one.chmod(0o775)
     said = person(0o002, "who").stderr
-    assert {stat.S_IMODE(p.stat().st_mode) for p in ours} == {0o700} and all(str(p) in said and "for you alone now" in said for p in ours)
+    assert {stat.S_IMODE(p.stat().st_mode) for p in ours} == {0o700} and all(f"{p} was open to others of this machine (0775); it is for you alone now (0700)" in said for p in ours)
     assert "for you alone" not in person(0o002, "who").stderr
     ours[0].chmod(0o775)
     drawn = person(0o002, "statusline", "render")
@@ -278,7 +278,7 @@ def test_a_home_that_somebody_else_put_there_is_nobodys_session(state, monkeypat
     with pytest.raises(PermissionError, match="nothing of yours is put there"):
         private_dirs._DONE.clear()
         private_dirs.private_folder(home / "sessions" / "s_0123abcd")
-    monkeypatch.setattr(os, "getuid", lambda: 0)
+    monkeypatch.setattr(private_dirs, "_writes_anywhere", lambda: True)
     assert config.collab_home() == home, "root looks after other people's"
 
 
@@ -326,6 +326,34 @@ def test_a_folder_that_was_removed_meanwhile_is_made_again(state):
     one = private_dirs.private_folder(home / "sessions" / "s_0123abcd")
     one.rmdir()
     assert stat.S_IMODE(private_dirs.private_folder(one).stat().st_mode) == 0o700
+
+
+def test_a_link_in_the_place_of_the_config_folder_is_followed_to_that_folder_alone(person):
+    """People keep `~/.config/collab` on another disk. What it leads to holds the same things; the folder above that is theirs."""
+    there = person.home / "disk" / "mine" / "collab"
+    there.mkdir(parents=True)
+    for one in (there, there.parent, there.parent.parent):
+        one.chmod(0o775)
+    (person.home / ".config").mkdir()
+    (person.home / ".config" / "collab").symlink_to(there)
+    said = person(0o002, "who").stderr
+    assert f"which is {there}, was open to others" in said
+    assert [stat.S_IMODE(p.stat().st_mode) for p in (there, there.parent, there.parent.parent)] == [0o700, 0o775, 0o775]
+
+
+def test_the_skills_are_installed_where_no_mode_can_be_changed_and_it_is_said_once(person):
+    """A Windows drive under WSL without `metadata`: `chmod` is refused below the agent's folder. Twelve skills were linked by 2.5.0, and none by the first form of this."""
+    refusing = ("import errno, os, sys\nreal = os.chmod\n"
+                "def chmod(path, mode, **k):\n"
+                "    if '/.claude' in str(path): raise PermissionError(errno.EPERM, 'Operation not permitted', str(path))\n"
+                "    return real(path, mode, **k)\n"
+                "os.chmod = chmod\nfrom collab.cli import main\nsys.exit(main())")
+    done = person(0o002, "skills", "install", "--agent", "claude-code", program=refusing)
+    linked = list((person.home / ".claude" / "skills").glob("collab-*"))
+    assert done.returncode == 0 and len(linked) == 12 and "linked 12 skills" in done.stdout, done.stdout + done.stderr
+    assert done.stderr.count("could not make") == 1
+    again = person(0o002, "skills", "install", "--agent", "claude-code", "--copy", "--force", program=refusing)
+    assert again.returncode == 0 and "could not make" not in again.stderr
 
 
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):

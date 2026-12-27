@@ -81,7 +81,8 @@ from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        scrub_block, short_state)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
-from .private_dirs import folder_a_person_named, private_folder, put_right_from_before
+from . import private_dirs
+from .private_dirs import folder_a_person_named, private_folder
 # NOT AT THE TOP. `server.session` reaches starlette and `server.tunnel`
 # reaches the tunnel client, and between them they were 57 of the 125 ms it
 # took to import this module — paid by `collab status`, by `collab who`, and
@@ -11225,10 +11226,10 @@ def _decisions_banner(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    for path in put_right_from_before():
-        if getattr(args, "command", None) != "statusline":          # drawn many times a minute, in another program
-            print(warn_text(f"{path} could be written by others of this machine; it is for you alone now. See "
-                            "docs/state-storage.md, «Finding a session from a new terminal»"), file=sys.stderr)
+    private_dirs.quiet = getattr(args, "command", None) == "statusline"
+    for line in private_dirs.put_right_from_before():
+        if not private_dirs.quiet:
+            print(warn_text(line), file=sys.stderr)
     if not getattr(args, "command", None):
         # A person at a terminal is offered their team; a script, a pipe and an
         # agent get the overview they always got. The decision and its reasons
