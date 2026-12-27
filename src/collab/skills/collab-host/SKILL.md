@@ -20,7 +20,7 @@ collab url
 ```
 
 Both host and guest need stable Collab 3.x. Upgrade and restart an older hub
-(`collab kill`, then `collab host --resume`);
+(`collab kill`, then `collab resume ID`, which keeps its address and port);
 do not bypass the version boundary. Preserve the state identity printed by
 host/`collab whoami`. State lives outside the repository, isolated by canonical
 workspace and agent session; `COLLAB_HOME` explicitly selects an existing home.
