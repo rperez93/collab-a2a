@@ -92,7 +92,7 @@ REASONS: dict[str, str] = {
     "absent": CANNOT, "not_in_room": CANNOT, "not_allowed": CANNOT,
     "no_skill": CANNOT, "skill_withdrawn": CANNOT, "no_thread": CANNOT, "other_repo": CANNOT,
     "busy": CANNOT, "context_full": CANNOT, "quota_exhausted": CANNOT, "account_committed": CANNOT,
-    "presence_unknown": NOT_KNOWN, "skills_unknown": NOT_KNOWN, "thread_unknown": NOT_KNOWN,
+    "presence_unknown": NOT_KNOWN, "not_heard_from": NOT_KNOWN, "skills_unknown": NOT_KNOWN, "thread_unknown": NOT_KNOWN,
     "context_unknown": NOT_KNOWN, "quota_unknown": NOT_KNOWN,
     "skills_private": WITHHELD, "skills_stale": WITHHELD, "context_stale": WITHHELD, "quota_stale": WITHHELD,
 }
@@ -128,6 +128,7 @@ class Candidate:
 
     id: str
     present: bool | None = None
+    unheard: str = ""               # «not heard from for 75 s» (`unheard`), "" for one that was: passed over for new work
     machine: str = ""
     cli: str = ""
     in_room: bool = True
@@ -372,6 +373,7 @@ def _others(person: Candidate, need: Need, policy: Policy, now: float) -> list[R
     """Everything but the quota, in the order a person would ask."""
     found = [
         None if person.present else Reason("absent" if person.present is False else "presence_unknown"),
+        Reason("not_heard_from", person.unheard) if person.unheard and person.present else None,
         None if person.in_room else Reason("not_in_room"),
         None if policy.targets is None or person.id in policy.targets else Reason("not_allowed"),
         _skill(person, need),

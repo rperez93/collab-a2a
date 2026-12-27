@@ -263,6 +263,10 @@ class Hub:
         may have, and nobody loses what they hold for having been quiet for a minute."""
         return self.last_heard.not_since(participant) if self.is_connected(participant) else None
 
+    def reachable(self, participant: str) -> bool | None:
+        """`presence`, and False for one that was not heard from: for what BEGINS now, and for nothing that is held."""
+        return False if self.not_heard_since(participant) is not None else self.presence(participant)
+
     # --- publishing -----------------------------------------------------------
 
     async def publish(self, env: Envelope, *, connection_goal: bool = False) -> Envelope:

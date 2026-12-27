@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import unheard
 from .cli_reasoner import CliReasoner, prompt
 from .followup import Person
 from .paid_turn import AGAIN, AGAIN_AUTH, AGAIN_RATE, START_WITHIN, Paid, Result, Settings, settings
@@ -60,7 +61,7 @@ def read_state(hub: Any, cases: Iterable[Case]) -> State:
             if (found := hub.task(missing)) is not None:
                 tasks[missing] = found
     return State(goals, tasks,
-                 {p["id"]: Person(_present(p)) for p in snapshot.get("participants") or []
+                 {p["id"]: Person(_present(p), unheard=unheard.since(p) is not None) for p in snapshot.get("participants") or []
                   if isinstance(p, dict) and isinstance(p.get("id"), str)})
 
 

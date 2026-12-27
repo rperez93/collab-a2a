@@ -28,7 +28,10 @@ THE EXECUTOR, decided inside the commit:
   a moment ago, and only where this hub has seen none of its feeds, it re-sent
   its capabilities within `capabilities.FRESH_SECONDS`. Fresh capabilities
   alone were enough once, so that a machine whose listener was stopped was
-  given launches for a quarter of an hour, while the roster showed it offline;
+  given launches for a quarter of an hour, while the roster showed it offline.
+  AND IT WAS HEARD FROM LATELY (`last_heard`): behind a tunnel the feed of one
+  that was cut off stays open, and two launches were taken for such a machine
+  and lay there until they ended `unavailable`;
 * the machine is that participant's: its key was the first to claim that id
   (`remote_launch_grants.owner_of`). A machine id is what a member says of
   itself, so who else names it is neither asked nor in the way. Nobody
@@ -92,7 +95,7 @@ SWEEP_SECONDS = 10.0
 def executor(db: sqlite3.Connection, machine: str, now: float,
              presence: Callable[[str], bool | None] | None = None) -> str:
     """The one participant that carries out a launch on `machine`, or a
-    `Refused` saying why there is none to choose. `presence`: `Hub.presence`."""
+    `Refused` saying why there is none to choose. `presence`: `Hub.reachable`."""
     from .operations import Refused
     from .review import is_present
     found = []

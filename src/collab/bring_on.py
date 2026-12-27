@@ -25,6 +25,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from . import unheard
 from .client.station_forward import TAKEN_BACK, sentence
 
 #: Seconds between two looks at the feed. A launch takes some ten seconds and a person's yes minutes; a look is one read
@@ -109,7 +110,7 @@ def _roster(hub: Any) -> dict[str, Any]:
         raise HubError("the hub's roster is malformed")
     return {"rows": [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
                      and isinstance(row.get("name"), str)],
-            "orchestrator": said.get("orchestrator_id"), "mode": said.get("mode")}
+            "orchestrator": said.get("orchestrator_id"), "mode": said.get("mode"), "hub_time": unheard.hub_now(said)}
 
 
 def _entry(hub: Any, row: dict[str, Any]) -> dict[str, Any]:
@@ -226,7 +227,7 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
     op: dict[str, Any] | None = None
     try:
         with launch_cli._hub(profile) as hub:
-            found: dict[str, Any] = {"rows": [], "orchestrator": None}
+            found: dict[str, Any] = {"rows": [], "orchestrator": None, "hub_time": 0.0}
             there = kept is not None and kept.get("kind") == "launch.request" and bool((kept.get("target") or {}).get("machine"))
             try:
                 found = _roster(hub)
@@ -252,6 +253,10 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
                     raise NotSent(f"{request_id} is another request, for this machine. For a new one leave `--request` out")
                 if rows[0].get("present") is not True:
                     raise NotSent(f"{name} is not here now, and only their machine could start it")
+                if quiet := unheard.said(rows[0], found["hub_time"]):
+                    raise NotSent(f"{name}'s machine was {quiet}, though its connection is open: it may be asleep or cut off, and what is "
+                                  f"asked of it now would lie there. Wait a minute and type this again; if it stays so, ask {name} to look at "
+                                  "that machine")
                 machine, mode = _aim(hub, rows[0], found["rows"])
                 op = _operation(profile, name, machine, body, request_id, asks=mode == "ask")
                 say(f"asking {name}'s machine for {_what(op)}{', with your brief' if op['body'].get('brief') else ''}: their station "

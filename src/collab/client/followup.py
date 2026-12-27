@@ -166,6 +166,9 @@ class Person:
     asked: tuple[str, ...] = ()
     #: Whom it is drawn with where that is not its party (`review_rule.Member.counted`).
     counted: str = ""
+    #: Here, and nothing has come from it for a while (`unheard`). NEVER A REASON TO TAKE ANYTHING FROM IT: only for whom
+    #: something is put to next, where somebody else could as well be asked.
+    unheard: bool = False
 
 
 @dataclass(frozen=True)
@@ -351,9 +354,11 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
         # AND SOMEBODY WHO MAY: one of the holder's own party would be refused.
         held = people.get(about.holder, Person())
         others = [pid for pid, one in people.items()
-                  if pid != about.holder and one.present is True and one.reviews and not one.removed
+                  if pid != about.holder and one.present is True and not one.unheard and one.reviews and not one.removed
                   and apart(pid, (one.party or pid, one.asked), about.holder, (held.party or about.holder, held.asked))]
         return lowest_by_party(others, lambda pid: people[pid].party or people[pid].counted, finding.subject) or ""
+    # THE HOLDER IS ASKED ALL THE SAME where nothing was heard from it. Passed over, the next step would be to give its goal
+    # to somebody else, for having been quiet for a minute; the question waits in its feed.
     to = about.waiting_for if finding.subject_kind == "thread" else about.holder
     one = people.get(to, Person())
     return "" if one.removed or one.present is False else to

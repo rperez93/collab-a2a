@@ -28,7 +28,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import review_rule
+from .. import review_rule, unheard
 from ..protocol import KIND_CHAT, KIND_OP
 from ..rendezvous import lowest_by_party
 from . import capabilities, checkpoints, debate, review_loop
@@ -391,7 +391,7 @@ class ReviewWiring:
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
-                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted)
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted, unheard.since(p) is not None)
                           for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]

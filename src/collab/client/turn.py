@@ -56,7 +56,7 @@ BLOCKERS = ("holder_blocked", "holder_stopped", "holder_unreachable", "goal_unhe
 
 #: Why an action is worth nothing now. CLOSED: it is what the log says.
 CODES = ("ok", "not_allowed", "subject_gone", "revision_moved", "evidence_moved", "stage_changed", "promised",
-         "holder_changed", "target_gone", "not_a_candidate")
+         "holder_changed", "target_gone", "target_not_heard_from", "not_a_candidate")
 
 Key = tuple[str, str, int]
 
@@ -235,7 +235,10 @@ def revalidate(action: Mapping[str, Any], cases: Iterable[Case], after: State) -
     if to not in named:
         return "not_a_candidate"
     person = after.people.get(to)
-    return "ok" if person is not None and not person.removed and person.present is not False else "target_gone"
+    if person is None or person.removed or person.present is False:
+        return "target_gone"
+    # ITS HOLDER IS STILL ASKED (`followup._whom`); somebody new is not given it while nothing comes from them.
+    return "target_not_heard_from" if person.unheard and to != case.goal.get("holder") else "ok"
 
 
 class Queue:

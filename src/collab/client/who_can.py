@@ -15,6 +15,7 @@ import json
 import time
 from typing import Any, Iterable, Mapping
 
+from .. import unheard
 from ..capacity import _stamp
 from . import scheduler
 from .scheduler import Candidate, Choice, Need, Policy, Row
@@ -30,7 +31,7 @@ WORDS = {
     "no_skill": "does not have the skill", "skill_withdrawn": "left the session", "no_thread": "has no bound thread",
     "other_repo": "another repository", "busy": "busy", "context_full": "context too full",
     "quota_exhausted": "not enough quota", "account_committed": "its account is spoken for",
-    "presence_unknown": "not known whether it is here", "skills_unknown": "has not said what it can do",
+    "presence_unknown": "not known whether it is here", "not_heard_from": "may not be reached now", "skills_unknown": "has not said what it can do",
     "thread_unknown": "not known whether it has a thread", "context_unknown": "context not known",
     "quota_unknown": "quota not known", "skills_private": "keeps its skills private",
     "skills_stale": "its skills were said long ago", "context_stale": "context too old to go by",
@@ -98,6 +99,7 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
         present = person.get("present")
         out.append(Candidate(
             id=pid, present=present if isinstance(present, bool) else None,
+            unheard=unheard.said(person, time.time()),
             machine=_text(person.get("machine_id")), cli="" if cli in ("unknown", "nested") else cli,
             skills_state=_text(listed.get("state")) or _text(person.get("skills_state")) or "unknown",
             skills=tuple(s["name"] for s in listed.get("skills") or [] if isinstance(s, dict) and _text(s.get("name")))
@@ -122,7 +124,7 @@ def read(hub: Any, *, page: int = 200, pages: int = 100) -> tuple[Any, list[Any]
     daemon keeps, nor written to it: this asks once, for one answer. A hub that
     has no list of goals answers without one, and a note says what is missing."""
     from .hub_client import OpRefused
-    roster = hub.participants().get("participants")
+    roster = unheard.by_our_clock(hub.participants())
     capabilities, since = [], 0
     for _ in range(pages):
         answer = hub.capabilities(since=since, limit=page)
