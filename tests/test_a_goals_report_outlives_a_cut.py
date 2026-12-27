@@ -443,6 +443,37 @@ def test_what_the_hub_refuses_after_the_look_is_told_too(cut, monkeypatch, does,
     assert "NOT made" in line and says in line and cut.waits() == [] and cut.goal()["state"] != "reported" and cut.line() == ""
 
 
+@pytest.mark.parametrize("ends", ["sent", "let go"])
+def test_one_typed_while_the_older_one_is_looked_at_stays(cut, monkeypatch, ends):
+    """WHERE NOTHING HOLDS THE TWO APART, as on Windows, the row does: the newer one was sent under the older's id, or went with it."""
+    cut.away()
+    assert cut.run("complete", commit=["aaaaaa1"]) == 1
+    cut.back()
+    newer = {"goal_id": cut.id, "revision": 1, "evidence": [{"id": "bbbbbb2", "kind": "commit", "sha": "bbbbbb2"}]}
+    if ends == "sent":
+        _between(monkeypatch, lambda: kept_reports.keep(cut.profile, "goal.complete", newer))
+    else:
+        real = kept_reports.judged
+
+        def judged(*args):
+            monkeypatch.setattr(kept_reports, "judged", real)
+            kept_reports.keep(cut.profile, "goal.complete", newer)
+            return kept_reports.LATER
+        monkeypatch.setattr(kept_reports, "judged", judged)
+    kept_reports.make(cut.profile, back=True)
+    assert cut.events("goal.complete") == [] and len(cut.waits()) == 1
+    cut.look()
+    assert [e["op"]["body"]["evidence"][0]["id"] for e in cut.events("goal.complete")] == ["bbbbbb2"]
+
+
+def test_a_revision_that_is_over_by_what_is_known_here_is_refused_at_once(cut, capsys):
+    """This machine had heard of the cancel before the cut: kept, it would only be told hours later that it was not made."""
+    goal_delivery.Deliveries(cut.profile.dir).cancel(cut.id)
+    cut.away()
+    assert cut.run("complete") == 1
+    assert "is over by what is known here" in " ".join(capsys.readouterr()) and cut.waits() == []
+
+
 def test_the_whole_with_parts_open_is_told_what_to_do(cut):
     cut.away()
     assert cut.run("complete") == 1
@@ -569,6 +600,9 @@ def test_while_the_hub_is_away_it_is_not_asked_at_every_look(cut):
     with cut.box._db() as db:
         (next_at,) = db.execute("SELECT next_at FROM kept_reports").fetchone()
     assert 50 < next_at - time.time() <= kept_reports.PAUSE
+    cut.back()
+    assert kept_reports.make(cut.profile) == 0 and cut.events("goal.complete") == []
+    assert kept_reports.make(cut.profile, now=next_at + 1) == 1
 
 
 def test_its_agent_can_take_it_back(cut, capsys):
