@@ -204,7 +204,8 @@ class World:
         return [n for n in self.names if self.state(n)["role"] == LEADS]
 
     def hear(self):
-        """Whoever opened its file asks those in reach what they know (`Voter.back`)."""
+        """Whoever opened its file asks those in reach what they know (`Voter.back`). Everybody here asks each time, which is
+        also what one does that a leader knows by an earlier opening."""
         for name in self.names:
             if self.nodes[name].one is None or (question := self.ask(name, "back")) is None:
                 continue
@@ -811,6 +812,28 @@ def test_an_answer_from_before_a_machine_was_put_back_counts_no_more(tmp_path):
         assert world.state("a")["settled"] < n, "it is on one disk"
         world.settle()
         assert world.broken == set() and world.state("c")["settled"] >= n, "and stored once c has it again"
+    finally:
+        world.close()
+
+
+def test_an_earlier_question_that_arrives_late_does_not_shut_a_machine_out(tmp_path):
+    """c was started twice while a was held up, and a took its two questions in the wrong order. It counted no answer of c's
+    from then on: with b lost, two healthy machines stored nothing until one of them was started again (fourth read)."""
+    world = World(tmp_path)
+    try:
+        assert world.stand("a") and world.write("a")
+        early = world.ask("c", "back")
+        world.nodes["c"].kill()
+        world.restart("c")
+        world.ask("a", "told", **early)
+        world.group["b"] = 1
+        assert not world.write("a"), "a knows c by its earlier opening"
+        world.ask("a", "told", **world.ask("c", "back"))
+        assert world.nodes["c"].one.asks_again == {"a"}, "and c was told so by what a sent"
+        world.send("a")
+        assert world.state("a")["settled"] == world.state("a")["last"][1]
+        world.settle()
+        assert world.broken == set()
     finally:
         world.close()
 

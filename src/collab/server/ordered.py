@@ -430,6 +430,7 @@ class Record:
         self.me, self.send, self.wait, self.beat, self.patience = me, send, wait, beat, patience
         self.vouched = vouched                          # `quorum.Voter`: a person's word, and never an agent's
         self._led_at = -patience                        # when a leader was last heard; steady time, and in memory
+        self._beyond = ""                               # after standing in vain: who has heard of more than this machine has
         self._answers: dict[str, float] = {}            # machine → when this machine, leading, last had its answer
         self.store: Any = None
         self.applied = 0
@@ -536,8 +537,11 @@ class Record:
             self.why = (f"this machine opened its votes file again and has not heard {' and '.join(sorted(voter.unheard))} since: it counts"
                         " for nothing until then, or until a person says that nothing was put back from a copy")
         elif not leads:
+            # WHAT IT WAITS FOR, on each of them: the one that heard of nothing said only that it does not lead.
+            behind = voter.last() < voter.floor
             self.why = "this machine does not lead" + (
-                ", and cannot: another had entries that it lacks, and only one that has them can" if voter.last() < voter.floor else "")
+                f", and cannot: {'another had entries that it lacks' if behind else self._beyond}, and only one that has them can. If no"
+                " machine has them any more, nothing ends this yet" if behind or self._beyond else "")
         elif not self._heard_enough():
             self.why = "this machine leads, and has not heard a majority of the machines lately"
         elif mine is None and (settled != last or self.applied != last):
@@ -719,7 +723,9 @@ class Record:
             taken = self.voter.take(**said)
             # A LEADER THAT IS ITSELF HEARD BY NOBODY keeps nobody from choosing another.
             if taken["term"] == said["term"] and message.get("heard"):
-                self._led_at = time.monotonic()
+                self._led_at, self._beyond = time.monotonic(), ""
+            if (leader := said["leader"]) in self.voter.asks_again and leader in self._more:
+                self._more[leader].set()
             return taken
         return self._ask(answer)
 
@@ -753,7 +759,14 @@ class Record:
                 return question
             said: list[dict[str, Any]] = []
             self._of_all({"do": "would", **question}, said.append)
-            if not self._ask(lambda: self.voter.enough(said)):
+
+            def could() -> bool:
+                won, mine = self.voter.enough(said), self.voter.last()
+                more = sorted(a["from"] for a in said if tuple(a["goes"]) > mine)
+                self._beyond = "" if won or not more or any(a["hears"] for a in said) else (
+                    f"{' and '.join(more)} had or heard of entries that it lacks")
+                return won
+            if not self._ask(could):
                 return False
             asked = self._ask(lambda: self.voter.stand())
         except Refused as no:
@@ -782,13 +795,14 @@ class Record:
         life where there is nothing to send. Before all that, on a file just opened: what the other knows of it."""
         def next_of_it() -> dict[str, Any] | None:
             voter = self.voter
-            if machine in voter.unheard:
+            if machine in voter.unheard or machine in voter.asks_again:
                 return {"do": "back", **voter.back()}
             if voter.role != LEADS:
                 return None
             before = voter.held.get(machine, voter.settled)     # as `Voter.for_machine`, and not all of it at once
             return {"do": "take", "term": voter.term, "leader": self.me, "before_n": before, "before_term": voter._term_at(before) or 0,
-                    "entries": self._some(before, voter.last()[1]), "settled": voter.settled, "heard": self._hears()}
+                    "entries": self._some(before, voter.last()[1]), "settled": voter.settled, "heard": self._hears(),
+                    "knows": voter.openings.get(machine, "")}
         self._more[machine].set()                       # at once: until all have answered this machine counts for nothing
         pause = PAUSES[0]
 
@@ -817,6 +831,10 @@ class Record:
                             logger.warning("this machine's votes file is OLDER than what it has told %s: it was put back from a copy."
                                            " It counts again once all the others have been heard", older)
                         return True
+                    if not self.voter.known(answer):
+                        # AS GOOD AS SILENCE, with its growing pause. Sent again at once, with nothing ever counted, it was
+                        # 7,798 messages in five seconds and half a core on each of the two (fourth read). It asks again.
+                        return False
                     if self.voter.role == LEADS and answer["term"] == self.voter.term:
                         self._answers[machine] = time.monotonic()
                     if answer.get("took"):

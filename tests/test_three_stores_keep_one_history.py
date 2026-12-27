@@ -45,6 +45,7 @@ from collab.server.ordered import NotKnown, Paused, Record
 from collab.server.quorum import Refused
 from collab.server.store import Store
 folder, me = Path(sys.argv[1]), sys.argv[2]
+os.chdir(folder)                                        # the name of a UNIX socket holds a hundred letters, and macOS's own folder most of them
 cut = folder / "cut"                                    # names of machines that nobody reaches, as the driver writes them
 
 def away(*who):
@@ -55,7 +56,7 @@ def send(machine, message):
     if away(me, machine): return None
     try:
         with socket.socket(socket.AF_UNIX) as s:
-            s.settimeout(1.0); s.connect(str(folder / (machine + ".sock")))
+            s.settimeout(1.0); s.connect(machine + ".sock")
             s.sendall(json.dumps(message).encode() + b"\\n")
             answer = s.makefile("rb").readline()
         return None if away(me, machine) or not answer else json.loads(answer)
@@ -84,7 +85,7 @@ class Listens(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     def handle_error(self, *a): pass
 
-at = folder / (me + ".sock"); at.unlink(missing_ok=True)
+at = Path(me + ".sock"); at.unlink(missing_ok=True)
 threading.Thread(target=Listens(str(at), Heard).serve_forever, daemon=True).start()
 store = Store(folder / (me + ".db"), record=record)
 out = threading.Lock()

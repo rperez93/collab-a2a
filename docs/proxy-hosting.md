@@ -204,12 +204,15 @@ collab uses either.
   last entry and the second heard of it, only the lost one ends it. **Safe only
   while one machine at a time has been put back from an older copy, and the next
   only after the first has the whole record again.** With two, a stored write can
-  be lost and nothing notices; or the session waits for good.
+  be lost and nothing notices. Even with one machine put back, the session can wait
+  for good for an entry that no machine has any more, also one that was never stored.
+  Nothing here ends that yet; the machines say that this is what they wait for.
 - **The way from a session's file to a record that such a majority has on disk
   before a write is one** (`server/ordered.py`). It costs more than a round trip:
   with all three voters on one disk and no line between them a message took
-  12.4 ms against 1.84, and on a slow disk 179 against 24.4 (taken on an earlier
-  form of it).
+  8.6 ms against 0.64, and on a slow disk 179 against 25 (medians of 200, on a
+  machine at rest). The signs of life of the three cost about a third of a percent
+  of a core together.
 
 *What was shown, in what.* With a store in each of three processes of one computer,
 on drawn schedules: one history, nothing acknowledged lost and no operation twice,

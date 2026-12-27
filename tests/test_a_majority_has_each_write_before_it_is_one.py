@@ -60,6 +60,15 @@ class Three:
             Voter.enrol(folder / f"{me}-votes.db", me, WHO).close()
         for me in WHO:
             self.start(me)
+        self.all_heard()
+
+    def all_heard(self):
+        """Until each has heard every other. One that is cut off before counts for nothing for as long as it is, and then no
+        wait for a majority is long enough: a test here failed so, by chance and not for want of seconds (fourth read)."""
+        until = time.monotonic() + 30
+        while any(r.voter.unheard for r in self.records.values()):
+            assert time.monotonic() < until, {me: r.voter.unheard for me, r in self.records.items()}
+            time.sleep(0.02)
 
     def file(self, me):
         return self.folder / f"{me}.db"
@@ -83,7 +92,9 @@ class Three:
         raise AssertionError(f"{me} does not lead: {self.records[me].why}")
 
     def level(self, *who):
-        """Wait until these machines' files have all that is settled."""
+        """Wait until these machines' files have all that is settled, and each has heard every other if nobody is cut off."""
+        if not self.cut | self.deaf and len(self.records) == len(WHO):
+            self.all_heard()
         until = time.monotonic() + 10
         while time.monotonic() < until:
             if len({self.records[m].applied for m in who or WHO}) == 1 and not any(self.records[m]._waiting for m in who or WHO):
@@ -485,6 +496,81 @@ def test_a_newer_version_leaves_a_voters_file_as_it_is(three, monkeypatch):
     t.start("c")
     say(a, "and the version before goes on")
     assert t.level()[0]
+
+
+@pytest.mark.parametrize("asks", [True, False], ids=["it asks again", "it never does"])
+def test_a_machine_known_by_an_earlier_opening_is_counted_again_and_burns_no_core(three, monkeypatch, asks):
+    """The leader sent the same entry again the moment its answer was not counted: 7,798 messages in five seconds, and half a
+    core on each of the two (fourth read). It asks again and is counted; and were it never to ask, there are pauses:
+    3 messages in three seconds and 0.03 s of processor time for both together, where it was 4,439 messages."""
+    t = three(wait=1.0)
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    if not asks:
+        monkeypatch.setattr(ordered.Voter, "asks_again", property(lambda self: set(), lambda self, value: None), raising=False)
+    came, real = [], t.records["c"].receive
+    monkeypatch.setattr(t.records["c"], "receive", lambda m: (came.append(m["do"]), real(m))[1])
+    t.cut.add("b")
+    t.records["a"]._ask(lambda: t.records["a"].voter.told("c", "an earlier opening"))
+    if asks:
+        say(a, "stored by the two")
+        return
+    with pytest.raises((NotKnown, Paused)):
+        say(a, "not counted")
+    came.clear()
+    began, used = time.monotonic(), time.process_time()
+    time.sleep(3)
+    print(f"\n{len(came)} messages in {time.monotonic() - began:.1f} s, {time.process_time() - used:.2f} s of processor time")
+    assert len(came) < 40 and time.process_time() - used < 1.0
+
+
+def test_where_no_machine_has_what_two_have_heard_of_each_says_what_it_waits_for(three, tmp_path, monkeypatch):
+    """Fourth read, shown by it with these stores. a leads and writes with nobody in reach; c is started again and hears how
+    far a goes, and not the entry; a is put back from a copy. Nobody can lead, nothing that was stored is gone, and b said
+    only that it does not lead."""
+    t = three(wait=0.5)
+    a = t.lead("a")
+    say(a, "stored")
+    assert t.level()[0]
+    names = {me: [f"{me}{which}.db{end}" for which in ("", "-votes") for end in ("", "-wal", "-shm")] for me in "ac"}
+
+    def stop(me):
+        t.records[me].close()
+        t.stores[me].close()
+    stop("a")
+    (copy := tmp_path / "copy").mkdir()
+    for name in names["a"]:
+        if (tmp_path / name).exists():
+            shutil.copy(tmp_path / name, copy)
+    t.start("a")
+    a = t.lead("a")
+    assert t.level()[0]
+    t.cut |= {"b", "c"}
+    with pytest.raises((NotKnown, Paused)):
+        say(a, "nobody has it")
+    stop("c")
+    monkeypatch.setattr(ordered.Record, "_some", lambda self, *_: [])       # its line breaks before the entry comes
+    t.cut.clear()
+    t.start("c")
+    t.all_heard()
+    assert t.records["c"]._ask(lambda: t.records["c"].voter.floor > t.records["c"].voter.last())
+    stop("a")
+    monkeypatch.undo()
+    for name in names["a"]:
+        (tmp_path / name).unlink(missing_ok=True)
+        if (copy / name).exists():
+            shutil.copy(copy / name, tmp_path)
+    t.start("a")
+    t.all_heard()
+    time.sleep(2 * PATIENCE)
+    for me in WHO:
+        assert not t.records[me].stand()
+    time.sleep(0.3)
+    for me in WHO:
+        assert "nothing ends this yet" in t.records[me].why, (me, t.records[me].why)
+    assert "a and c had or heard of" in t.records["b"].why
+    assert all([e.text for e in t.stores[me].history(limit=9)] == ["stored"] for me in WHO)
 
 
 def test_a_leader_that_hears_no_majority_says_so_before_anybody_writes(three):

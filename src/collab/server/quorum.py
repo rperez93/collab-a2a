@@ -54,8 +54,13 @@ agent's word. And where the one that is lost had the last entry alone, those tha
 for that machine, whoever vouches: nobody here can know that it was not stored.
 
 ONE MACHINE AT A TIME, and the next only once the first has the whole record again. Two that were put back, neither having
-heard the other before, can lose a stored write, and NOTHING NOTICES. One after the other, the second before the first was
-brought up, ends in a pause for good where the entry was on those two alone.
+heard the other before, can lose a stored write, and NOTHING NOTICES.
+
+AND ONE MACHINE PUT BACK IS ENOUGH FOR A PAUSE THAT NOTHING ENDS, with no stored write lost: a leads and writes with nobody
+in reach; c is only started again, and hears how far a's record goes, and not the entry; then a is put back from a copy, and
+hears it of c. The entry is in no file, two of three wait for it, and vouching for all three does not help, since the floor
+stays on the disk. In 28 of 6,150 drawn schedules (fourth read). A CONDITION FOR A HUB: a second word of the host's person,
+«that entry is gone, go on without it», as strong as the first and never an agent's. Until then the machines say what it is.
 
 WHAT IS MISSING, and why this holds no session: the hub's writes do not pass through a record like this one. A `Store`
 can be given one (`server/ordered.py`), and nothing gives it: what a hub in front of it has to meet first is written
@@ -156,6 +161,7 @@ class Voter:
         self.uncounted: set[str] = set()        # and which of them do not count yet, for they were opened again
         self.opening = secrets.token_hex(8)     # an answer to an earlier opening says nothing of this one
         self.openings: dict[str, str] = {}      # machine → which opening of its file it last asked from
+        self.asks_again: set[str] = set()       # who leads and knows an opening of this file that is not this one
         self.older = ""                         # who knows that this file had more
         self._votes: tuple[str, ...] | None = None
         lost = Refused("no_record", f"{path} holds no votes: this machine may have voted, and must not vote as if it had not")
@@ -263,6 +269,7 @@ class Voter:
 
     def heard_of(self, answer: dict[str, Any]) -> bool:
         """One of the others answered. Does this machine count from now on?"""
+        self.asks_again.discard(answer["from"])
         if not self.unheard or answer["opening"] != self.opening or answer["from"] in self._answered:
             return not self.unheard
         term, voted = self.db.execute("SELECT term, voted FROM vote").fetchone()
@@ -296,7 +303,8 @@ class Voter:
 
     def would(self, candidate: str, last_term: int, last_n: int, hears: bool = False) -> dict[str, Any]:
         """`hears`: this machine hears a leader, itself or another."""
-        return {"from": self.me, "would": not hears and not self.unheard and self._goes_as_far(last_term, last_n)}
+        return {"from": self.me, "would": not hears and not self.unheard and self._goes_as_far(last_term, last_n),
+                "goes": list(max(self.last(), self.floor)), "hears": hears}
 
     def enough(self, answers: Iterable[dict[str, Any]]) -> bool:
         return self._enough({self.me, *(a["from"] for a in answers if a["would"])})
@@ -383,12 +391,17 @@ class Voter:
             raise Refused("not_leading", f"{self.me} does not lead this session")
         before = self.held.get(machine, self.settled)
         return {"term": self.term, "leader": self.me, "before_n": before, "before_term": self._term_at(before) or 0,
-                "entries": self.entries(before), "settled": self.settled}
+                "entries": self.entries(before), "settled": self.settled, "knows": self.openings.get(machine, "")}
 
-    def take(self, term: int, leader: str, before_n: int, before_term: int, entries: list[Any], settled: int) -> dict[str, Any]:
+    def take(self, term: int, leader: str, before_n: int, before_term: int, entries: list[Any], settled: int,
+             knows: str = "") -> dict[str, Any]:
         """A leader's entries. The answer, once they are on the disk. `has`: how far this record is the leader's; with
         `took` false, from where to send again. `counts`: whether this machine may be counted (see the top); what it takes
-        until then is on its disk all the same, and counts with its next answer."""
+        until then is on its disk all the same, and counts with its next answer. `knows`: the opening of this file that the
+        leader last heard of. AN EARLIER QUESTION CAN ARRIVE AFTER THE LATER ONE: the leader then counted no answer of this
+        machine's until one of the two was started again, and so this one asks once more (fourth read)."""
+        if knows and knows != self.opening:
+            self.asks_again.add(leader)
         said = {"from": self.me, "counts": not self.unheard, "opening": self.opening}
         self._votes = None                      # whatever comes of it
         with self._disk():
@@ -413,12 +426,16 @@ class Voter:
             self.db.execute("UPDATE vote SET settled=MAX(settled, ?)", (min(settled, has),))
         return {**said, "term": self.term, "took": True, "has": has}
 
+    def known(self, answer: dict[str, Any]) -> bool:
+        """Is this answer of the opening that its machine last asked from?"""
+        return answer["opening"] == self.openings.get(answer["from"], answer["opening"])
+
     def taken(self, answer: dict[str, Any]) -> int:
         """A voter answered. How far the record is settled now."""
         if answer["term"] > self.term:
             with self._disk():
                 self._heard(answer["term"])
-        elif answer["opening"] != self.openings.get(answer["from"], answer["opening"]):
+        elif not self.known(answer):
             pass                                # given before it was opened again: it may not have that any more
         elif self.role == LEADS and answer["term"] == self.term:
             (self.uncounted.discard if answer["counts"] else self.uncounted.add)(answer["from"])
