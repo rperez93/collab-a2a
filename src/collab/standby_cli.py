@@ -45,8 +45,7 @@ NEXT = {
     "standby_exists": "`collab standby status` says who; `collab standby remove` ends that one first",
     "no_offer": "its owner runs `collab standby offer` on that machine; an offer lasts a day",
     "bad_route": "give an https:// address that leads to this machine, or a reserved domain with `--domain`",
-    "host_not_reached": "nothing is wrong with this machine's address as far as anybody has looked: `collab status` says when the host "
-                        "answers again, and this machine asks it by itself until then",
+    "host_not_reached": "nobody has looked at this machine's address yet; `collab status` says when the host answers again",
     "route_not_reached": "check that the address leads to this machine's port, then run it again",
     "bad_signature": "run `collab standby remove`, then offer this machine again",
     "not_serving": "`collab standby serve --domain D`, or `--url URL`, starts it",

@@ -142,6 +142,7 @@ def test_the_process_at_a_standbys_address_says_which_end_failed(tmp_path, monke
         profile = SessionProfile(session_id="s_test", url=address, name="bob", host_name="alice", token="t", home=str(tmp_path))
         monkeypatch.setattr(SessionProfile, "load", classmethod(lambda cls, session: profile))
         monkeypatch.setattr(standby, "Keys", lambda directory: SimpleNamespace(signing=lambda: ("",)))
+        monkeypatch.setattr(standby_main, "signed_route", lambda *said: {})          # what it signs is not this test's
         publisher = standby_main.Publisher("s_test", tmp_path, "https://bob.example", None, lambda why: None)
         why = publisher.publish()
     assert publisher.host_away and why.endswith("Nothing of yours was sent")
