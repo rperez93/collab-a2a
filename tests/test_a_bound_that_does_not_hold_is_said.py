@@ -121,7 +121,7 @@ def test_whoever_reads_the_policy_reads_of_whom_it_does_not_hold(capsys):
     assert "hold" not in capsys.readouterr().out, "no bound, no word about it"
 
 
-def test_the_roster_says_it_too(profile, capsys):
+def test_the_roster_says_it_too(profile, capsys, monkeypatch):
     from collab import cli
     (profile.dir / capabilities.CACHE).write_text(json.dumps({"roster_rev": 1, "participants": {
         "p_b": _one("bob", "codex", "unsupported"), "p_a": _one("ann", "claude-code", "applied"), "p_d": _one("dan", "claude-code"),
@@ -131,6 +131,14 @@ def test_the_roster_says_it_too(profile, capsys):
     said = capsys.readouterr().out
     assert "does not hold for bob (unsupported by their CLI)" in said and "given to ann at the launch, by their own machine's word" in said
     assert "is not known to hold for dan, eve" in said
+    # And by the command itself, under the names.
+    from argparse import Namespace
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_client", lambda profile: nullcontext(SimpleNamespace(participants=lambda: {"participants": people})))
+    assert cli.cmd_who(Namespace(json=False)) == 0
+    assert "does not hold for bob (unsupported by their CLI)" in capsys.readouterr().out
     cli._bounds_that_do_not_hold(profile, {"participants": [people[2]]})
     assert capsys.readouterr().out == "", "nobody published one: no bound is stated, as far as is known here"
 
@@ -145,6 +153,8 @@ def test_a_goal_that_asks_for_sub_agents_is_answered_where_there_are_none(client
     ref, brief = settled(goals, subagents=True)
     done = goals.send("bob", "goal.set", brief, **ref, target={"participant": cal["id"]})
     assert done.get("subagents") == answer
+    event = next(e for e in reversed(team["store"].history(viewer=None, limit=50)) if e.kind == "op" and e.body["op"]["kind"] == "goal.set")
+    assert event.body["outcome"].get("subagents") == answer, "whoever reads the record later reads it too"
     ref, brief = settled(goals)
     assert "subagents" not in goals.send("bob", "goal.set", brief, **ref, target={"participant": cal["id"]}), "one that asks for none"
     parts = goals.send("cal", "goal.split", {"goal_id": done["goal_id"], "parts": [
