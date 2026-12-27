@@ -37,8 +37,8 @@ until it has. [All the lines there can be](#every-line-of-needs-you) are listed 
 ![The answer being typed under NEEDS YOU, with the question and what the agent would do](media/answer.png)
 
 **Type the commands it names in the terminal of the dashboard, after `q`.** Closing it stops nothing, and `collab` brings it
-back. A terminal is a member of its own to collab: in another window the same command says «no active collab session», unless you
-first `export COLLAB_HOME=…` there, with the folder that `collab whoami` prints as «state» in the dashboard's own terminal.
+back. A terminal is a member of its own to collab: in another window the same command does nothing, says who you are in the first one, and
+prints the command as you can type it there, with `COLLAB_HOME=…` before it.
 
 «nothing waiting» means nothing that your own daemon reported. Requests to run a skill
 are not shown there yet: `collab skills requests` lists them.
@@ -92,9 +92,8 @@ words, so you can ask your agent to do it.
 
 The layout is yours and not an agent's: all your agents on this machine share it, and nobody
 else's changes. A small window adapts what it draws and saves nothing. If another terminal
-saved a layout meanwhile, yours is not written over it: `:reload` takes theirs, `:merge`
-applies yours on top. That is so after a `collab layout "…"` of your own as well: the screen shows the change at once, and where you
-had changed the layout in this dashboard before, the next `:` line still wants a `:reload` first.
+saved a layout meanwhile, the screen shows it at once, and your next change is made on top of it. Only behind a layout «for this session»
+is yours refused: `:reload` takes theirs, `:merge` applies yours on top.
 
 ## Keys
 
@@ -222,7 +221,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 | an agent «has not said what it is doing» for long, or `c` says that its pane «no longer exists» | its window may be closed or its program ended. TEAM can go on showing it as idle for a while | `q`, then `collab`: the plan says «launch» beside those that are not there, and Enter starts them |
 | `○ … offline` in TEAM | that member's listener is not connected | they see why with `collab check` |
 | `my:NAME · old, from 16:41 · …` | a script panel of yours fails; under it is what it last printed | `collab panel run NAME` prints the reason |
-| «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere | `:reload`, and your change again |
+| «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere while yours is one «for this session» | `:merge` keeps both, `:reload` takes theirs |
 | «+3 more · key 5» in HEALTH | not all of it fits | `5`, then `z` |
 
 `collab check` says the same for the whole session, with a command under each thing it finds.

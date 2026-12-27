@@ -38,7 +38,8 @@ The keys that arrange, pause, ask or answer (`:` `p` `?` `a`) are the dashboard'
 | `reconnecting`, `offline` at the top | the host, or your listener, is away | [as on the dashboard](dashboard.md#when-something-is-wrong) |
 | `× offline` beside somebody | their listener is not connected | they see why with `collab check` |
 | «unknown» for a model, a context, a quota | nobody reported it; it is not zero | [how an agent reports it](usage.md) |
-| «no active collab session» | another terminal, or another folder, than the one you joined in | go there, or `collab discover` |
+| «no collab session in this terminal» | another terminal than the one you started or joined in | the command that it prints under it |
+| «no active collab session» | none of yours runs from this folder | go to its folder, or `collab discover` |
 | `--tmux` opens nothing | the pane that you stand in could not be told for sure | split by hand and type `collab watch` there |
 
 ## Reading the participants
