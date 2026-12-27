@@ -5422,7 +5422,12 @@ def cmd_file(args: argparse.Namespace) -> int:
                     fail(f"{reason}; nothing was sent")
                     return 1
                 # AS `send` LOOKS FIRST, and for the worker's queue above all: it would be refused where nobody sees it.
-                if args.room and not args.to and room not in client.rooms():
+                # A HUB THAT DOES NOT ANSWER DECIDES NOTHING HERE, as for `send`: the queue takes the file while it is away, and the hub looks again.
+                known = None
+                if args.room and not args.to:
+                    with contextlib.suppress(HubError):
+                        known = client.rooms()
+                if known is not None and room not in known:
                     fail(no_such_room(room, "nothing was sent"))
                     return 1
                 from .worker import Store

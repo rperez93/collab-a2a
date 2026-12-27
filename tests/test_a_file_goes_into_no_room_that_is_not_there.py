@@ -83,3 +83,32 @@ def test_one_that_an_earlier_hub_stored_is_listed_with_its_room_cut(client, sess
     [row] = answer.json()["files"]
     assert row["id"] == kept and row["room"] == "r" * 200 and len(answer.content) < 2_000
     assert client.get(f"{EXT}/files/{kept}/content", headers=request_headers(session["host_token"])).content == b"the plan"
+
+
+def test_one_wrong_letter_gives_the_file_to_nobody(client, session, tmp_path):
+    """ann and cat have a private room, bob is not in it, and ann types its name wrong. A client of a release before sends it as it is typed."""
+    ann, cat, bob = (_join(client, session, name=name)["token"] for name in ("ann", "cat", "bob"))
+    who = {name: session["store"].participant_for_token(token).id for name, token in (("ann", ann), ("cat", cat))}
+    session["store"].add_room("plans", "ann", private=True, members=list(who.values()))
+    assert _upload(client, ann, room="plnas").status_code == 403
+    listed = lambda token: client.get(EXT + "/files", headers=request_headers(token)).json()["files"]  # noqa: E731
+    assert listed(bob) == listed(cat) == [] and not [p for p in tmp_path.rglob("f_*") if p.is_file()]
+    assert _upload(client, ann, room="plans").status_code == 200
+    assert listed(bob) == [] and [f["name"] for f in listed(cat)] == ["plan.md"]
+
+
+def test_a_hub_that_is_away_decides_nothing_about_the_room(bob, tmp_path, capsys, monkeypatch):  # noqa: F811
+    """With the worker on, the file waits in its queue for the hub to come back, as a message does. Asked for the rooms first, and not answered, the
+    command had refused it: «not sent», for a room that has been there all along."""
+    from collab.client.hub_client import HubClient, HubError
+
+    def away(self):
+        raise HubError("cannot reach this session's host")
+    monkeypatch.setattr(HubClient, "rooms", away)
+    profile, _ = bob
+    (tmp_path / "plan.md").write_text("the plan")
+    worker.Store(profile.dir).configure({"enabled": True, "agent": "claude", "scope": "the plan"})
+    monkeypatch.setattr(cli.onboard, "ensure_daemon", lambda *args, **how: None)
+    monkeypatch.setattr(worker.Store, "enabled", lambda self: True)            # which this process's environment turns off
+    assert cli.main(["file", "send", str(tmp_path / "plan.md"), "--room", "general"]) == 0, capsys.readouterr().err
+    assert [(m["kind"], m["room"]) for m in worker.Store(profile.dir).outbox()] == [("file", "general")]
