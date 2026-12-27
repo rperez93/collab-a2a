@@ -639,6 +639,7 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
             assert still not in tmux("capture-pane", "-p", "-t", dash), "Esc closes it no more"
         tmux("send-keys", "-t", dash, "q")
         assert shown("press q again", 5) is not None, "the draft was thrown away by a report"
+        time.sleep(0.1)                                     # as a hand: within 20 ms the two are a line that was typed in
         tmux("send-keys", "-t", dash, "q")
         assert shown("ready$", 10) is not None, tmux("capture-pane", "-p", "-t", dash)
         quiet()
