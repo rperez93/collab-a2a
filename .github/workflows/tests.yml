@@ -18,7 +18,9 @@ concurrency:
 jobs:
   suite:
     name: Python ${{ matrix.python }}, shard ${{ matrix.shard }} of 6
-    runs-on: ubuntu-latest
+    # By name: `latest` moves to another image by itself, with another tmux, ps and coreutils, and a red run then says
+    # nothing about the change it ran for.
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       # One Python's failure says nothing about the others: let each finish.
@@ -53,9 +55,9 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -q -y --no-install-recommends tmux less openssl procps bsdutils util-linux iproute2
-          # Ubuntu 24.04 refuses an ordinary user a namespace of their own; two tests take one.
+          # Ubuntu refuses an ordinary user a namespace of their own; two tests take one.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          # Newer images have one program for all of coreutils, which goes by the name it was started under. A test copies `sleep`
+          # This image has one program for all of coreutils, which goes by the name it was started under. A test copies `sleep`
           # to other names to have a program called so; GNU's own can be copied.
           if command -v gnusleep; then
             mkdir -p "$RUNNER_TEMP/gnu"
