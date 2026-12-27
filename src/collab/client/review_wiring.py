@@ -107,6 +107,9 @@ class ReviewWiring:
         self._listed_at: float | None = None        # monotonic
         self._threads: "OrderedDict[str, _Thread]" = OrderedDict()
         self._chars = 0
+        #: Who put a thread's debate to somebody, and who asked for an answer (`review_loop.View`): the last of each, as many as there are threads.
+        self._openers: "OrderedDict[str, str]" = OrderedDict()
+        self._askers: "OrderedDict[tuple[str, int], str]" = OrderedDict()
         self._left = 0
         self._cut = False               # more goals are open than were read
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
@@ -167,11 +170,14 @@ class ReviewWiring:
         """At start: the threads the inbox knows of. Blocking."""
         for env in inbox.before(inbox.last_seq() + 1, BACKLOG, only=KIND_CHAT):
             self.note(env)
+        for env in inbox.before(inbox.last_seq() + 1, BACKLOG, only=KIND_OP):
+            self._note_step(env)
 
     def note(self, env: Any) -> None:
         """One event. Cheap: it runs on the loop, for every event there is."""
         if env.kind == KIND_OP:
             self._note_goal(env.body if isinstance(env.body, dict) else {})
+            self._note_step(env)
         elif env.kind == KIND_CHAT and env.thread and env.sender_id and env.seq:
             self._note_message(env)
 
@@ -194,6 +200,33 @@ class ReviewWiring:
             self._moved.move_to_end(goal_id)
             while len(self._moved) > MAX_GOALS:
                 self._moved.popitem(last=False)
+
+    def _note_step(self, env: Any) -> None:
+        """A debate was put to somebody, or an answer asked for: by whom. ONE THREAD OF THE OPEN ROOM IS MEANT, and the operation names no room: the
+        message it was read from has to be one of that thread's here, or a thread of the same name in another room had its opener."""
+        body = env.body if isinstance(env.body, dict) else {}
+        op, outcome = body.get("op"), body.get("outcome")
+        said = op.get("body") if isinstance(op, dict) else None
+        if not env.sender_id or not isinstance(said, dict) or not isinstance(outcome, dict):
+            return
+        with self._lock:
+            if op.get("kind") == "dispute.open" and isinstance(thread := said.get("thread"), str):
+                kept = self._threads.get(thread)
+                if outcome.get("result") != "opened" or kept is None or all(m["seq"] != said.get("seq") for m in kept.messages):
+                    return
+                held, key = self._openers, thread
+            elif (op.get("kind") == "followup.sent" and said.get("subject_kind") == "thread" and said.get("condition") == debate.UNANSWERED
+                  and isinstance(said.get("subject"), str) and type(said.get("evidence_revision")) is int):
+                held, key = self._askers, (said["subject"], said["evidence_revision"])
+                kept = next((t for label, t in self._threads.items() if review_loop.thread_subject(label) == key[0]), None)
+            else:
+                return
+            held[key] = env.sender_id
+            held.move_to_end(key)
+            while len(held) > MAX_THREADS:
+                held.popitem(last=False)
+            if kept is not None:
+                kept.looked = False                     # whoever else had found it reads it again, and has it no more
 
     def _note_message(self, env: Any) -> None:
         # NOT A DIRECT MESSAGE. Two people's private thread has no reviewer who
@@ -423,10 +456,12 @@ class ReviewWiring:
             first = {label: self._threads[label].first_seq for label in due}
             cited = {label: frozenset(self._threads[label].cited) for label in due if self._threads[label].cited}
             moved = {label: self._threads[label].moved for label in due if self._threads[label].moved}
+            openers, askers = dict(self._openers), dict(self._askers)
         return review_loop.View(
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
             threads=threads, first_seqs=first, cited=cited, moved=moved, removed=self._removed,
+            openers=openers, askers=askers,
             complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,

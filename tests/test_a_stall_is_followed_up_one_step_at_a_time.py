@@ -493,7 +493,8 @@ def test_a_reviewer_that_takes_over_repeats_no_question(client, session, monkeyp
         "subject": goal_id, "subject_kind": "goal", "condition": finding.condition,
         "evidence_revision": finding.evidence_revision, "question": ask.text}, target={"participant": ask.to}))
     assert sent.status_code == 200, sent.text
-    assert due("rev2", now_).why == "not_ours"            # its handler is still here
+    # ASKED IS ASKED FOR EVERYBODY: only the question is its handler's. Held back whole, a second reviewer that had it alone told nobody for an hour.
+    assert due("rev2", now_).why == "waiting"
     people[ids["rev1"]] = Person(removed=True)
     assert due("rev2", now_).why == "waiting"             # asked, on this evidence: not asked again
     assert due("rev2", now_ + F.WAIT / 2).until <= now_ + F.WAIT + 60, "waited from the asking, not from the takeover"

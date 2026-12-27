@@ -324,25 +324,51 @@ def test_a_person_hears_once_of_one_that_the_hub_does_not_take(one, sent, says):
     assert one.look(30) == [line] and len(one.queued) == 1
 
 
-@pytest.mark.parametrize("decided", ["after the last word", "before it", "another one"])
-def test_a_debate_that_another_put_and_that_was_just_decided_is_no_persons(one, decided):
-    """Whoever finds it now puts it, and it may have been decided in that very minute: a person read «goes round again» of a debate that was over. Where
-    somebody wrote after the decision, that is so."""
+def _decided(one, dispute="d_1", asks=2, more=(), room="general"):
+    """Put to somebody and decided, as this machine's own inbox has it; and `more` said in the thread after that."""
     from collab.client.inbox import Inbox
     from collab.protocol import KIND_OP, Envelope
     inbox = Inbox(one.profile.dir)
-    for seq, kind, body, outcome in ((3, "dispute.open", {"thread": "refunds"}, {"result": "opened", "dispute": "d_1"}),
-                                     (5, "dispute.open", {"thread": "the schema"}, {"result": "opened", "dispute": "d_2"}),
-                                     (4, "decision.record", {"dispute": "d_2" if decided == "another one" else "d_1"}, {"result": "decided"})):
+    for seq, kind, body, outcome in ((3, "dispute.open", {"thread": "refunds", "seq": asks}, {"result": "opened", "dispute": "d_1"}),
+                                     (5, "dispute.open", {"thread": "the schema", "seq": 99}, {"result": "opened", "dispute": "d_2"}),
+                                     (60, "decision.record", {"dispute": dispute}, {"result": "decided"})):
         inbox.record(Envelope(seq=seq, kind=KIND_OP, sender="dee", sender_id="p_dee", room="general", body={"op": {"kind": kind, "body": body}, "outcome": outcome}))
+    for seq, who in [*enumerate(("cal", "ann") * 8, 10), *enumerate(more, 61)]:        # the debate itself, which is no second one
+        inbox.record(Envelope(seq=seq, kind="chat", sender=who, sender_id=f"p_{who}", room=room, thread="refunds", text=f"it is the way of {who}, time {seq}"))
     inbox.close()
-    one.sent, one.seq = {"state": "refused", "code": "thread_decided"}, 9 if decided == "before it" else 2
-    if decided == "before it":
-        inbox = Inbox(one.profile.dir)
-        inbox.record(Envelope(seq=9, kind="chat", sender="cal", sender_id="p_cal", room="general", thread="refunds", text="x"))
-        inbox.close()
+    if more and room == "general":
+        one.seq = 60 + len(more)
+
+
+@pytest.mark.parametrize("known", ["refused, and never seen open", "seen open", "decided between two looks"])
+@pytest.mark.parametrize("said, told", [((), False), (("cal", "ann"), False), (("cal", "ann") * 8, True)], ids=["nothing more", "a word more", "round again"])
+def test_a_decided_debate_is_a_persons_once_it_has_gone_round_again(one, known, said, told):
+    """BY WHAT WAS SAID SINCE THE DECISION. One that was over at that very minute was a person's; and where the same ones went on, whom the finder had seen put
+    it, no person heard of it at all."""
+    if known.startswith("refused"):
+        one.sent = {"state": "refused", "code": "thread_decided"}
     one.look()
-    assert bool(one.look()) == (decided != "after the last word")
+    if known == "seen open":
+        one.open_one("p_dee")
+        assert one.look() == []
+        one.disputes.clear()
+    _decided(one, more=said)
+    assert ["goes round again" in line for line in one.look(3)] == [True] * told
+
+
+@pytest.mark.parametrize("what", ["another dispute was decided", "the dispute is of another room"])
+def test_a_decision_of_something_else_silences_nobody(one, what):
+    """The hub says that this thread was decided, and no decision of it is here: a person hears of it. «refunds» of another room is another thread."""
+    from collab.client.inbox import Inbox
+    from collab.protocol import Envelope
+    if what.startswith("the dispute"):
+        inbox = Inbox(one.profile.dir)
+        inbox.record(Envelope(seq=4, kind="chat", sender="cal", sender_id="p_cal", room="backend", thread="refunds", text="x"))
+        inbox.close()
+    _decided(one, **({"dispute": "d_2"} if what.startswith("another") else {"asks": 4}))
+    one.sent = {"state": "refused", "code": "thread_decided"}
+    one.look()
+    assert "goes round again" in one.look()[0]
 
 
 def test_a_person_hears_of_one_whose_message_is_gone_from_here(one):
@@ -379,6 +405,19 @@ def test_undecided_for_a_quarter_of_an_hour_it_is_a_persons(one):
     one.open_one("p_dee")
     assert one.look(10) == []
     assert "is not decided" in one.look(6)[0]
+
+
+def test_whoever_takes_over_tells_its_person_a_quarter_of_an_hour_later(one, monkeypatch):
+    """The first one put it and may be back in a minute, with its person told: two persons read of the one debate."""
+    from dataclasses import replace
+
+    from collab.client.review_loop import About
+    real = About.__init__
+    monkeypatch.setattr(About, "__init__", lambda self, *a, **kw: real(self, *a, **{**kw, "whose": "p_first"}))
+    assert replace(About(), seq=1).whose == "p_first"
+    one.sent = {"state": "refused", "code": "disputes_full"}
+    assert one.look() == [] == one.look(10)
+    assert "could not be put to anybody" in one.look(6)[0]
 
 
 def test_a_line_whose_dispute_is_over_is_not_shown_late(tmp_path, monkeypatch):

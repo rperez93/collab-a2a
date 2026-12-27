@@ -106,6 +106,10 @@ class View:
     #: and the seq of the last of those that added one (`debate.scan`).
     cited: Mapping[str, Iterable[str]] = field(default_factory=dict)
     moved: Mapping[str, int] = field(default_factory=dict)
+    #: thread label → who put its debate to somebody (`dispute.open`), and (subject, evidence revision) → who asked for the answer that a thread waits
+    #: for (`followup.sent`): both as the feed told everybody.
+    openers: Mapping[str, str] = field(default_factory=dict)
+    askers: Mapping[tuple[str, int], str] = field(default_factory=dict)
     #: Participants KNOWN to have been removed: the hub said so (`withdrawn` in
     #: its capabilities). One that is merely not in `members` is not in here.
     removed: frozenset[str] = frozenset()
@@ -148,6 +152,8 @@ class About:
     #: the thread begins (`debate.Stall.floor_keyed`), so another reader, or
     #: this one after a restart, may name a different one for the same stall.
     floor_keyed: bool = False
+    #: Of a thread: who took the step that everybody heard of, the dispute or the question; "" where nobody did.
+    whose: str = ""
 
 
 #: The name `review_wiring.thread_label` gives a thread outside the open room.
@@ -294,8 +300,12 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     for label in sorted(key for key in threads if isinstance(key, str)):
         for stall in debate.scan(label, threads[label], now=now, first_seq=firsts.get(label),
                                  cited_before=cited.get(label) or (), moved_before=moved.get(label)):
+            # WHOEVER TOOK THE STEP THAT ALL OF US HEARD OF GOES ON WITH IT, and nobody is drawn while that one is here: it opened the dispute, or
+            # asked. Drawn anew at every reading, a debate of three was put to TWO PERSONS, since each finder had a ladder of its own; and a question
+            # was left with nobody, when the one who had found it first came back and was drawn again. Gone, or off: drawn as ever.
+            took = _took(view, label, stall)
             outside = [r for r in reviewers if r not in stall.parties]
-            if lowest_by_party(outside or reviewers, whose, thread_subject(label)) != view.me:
+            if (took if took in reviewers else lowest_by_party(outside or reviewers, whose, thread_subject(label))) != view.me:
                 continue
             if stall.evidence_seq <= 0:
                 unkeyed += 1
@@ -303,12 +313,19 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             found.append(Finding("review.finding", thread_subject(label), "thread",
                                  stall.condition, stall.evidence_seq, "thread",
                                  About(parties=stall.parties, waiting_for=stall.waiting_for, seq=stall.seq,
-                                       private=bool(_OUTSIDE.match(label)), floor_keyed=stall.floor_keyed)))
+                                       private=bool(_OUTSIDE.match(label)), floor_keyed=stall.floor_keyed, whose=took)))
 
     found.sort(key=lambda f: (f.subject, f.condition))
     return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,
                     unkeyed=unkeyed, dropped=max(0, len(found) - MAX_FINDINGS),
                     next_look=soonest)
+
+
+def _took(view: View, label: str, stall: debate.Stall) -> str:
+    """Who put this debate to somebody, or asked for this answer; "" for nobody. A question is of one evidence: the next one is asked by whoever is drawn."""
+    if stall.condition in (debate.REPEATED, debate.EXCHANGES):
+        return view.openers.get(label, "")
+    return view.askers.get((thread_subject(label), stall.evidence_seq), "") if stall.condition == debate.UNANSWERED else ""
 
 
 class Schedule:

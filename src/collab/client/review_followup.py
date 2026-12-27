@@ -113,6 +113,8 @@ class FollowUps:
         #: Finding → the operation that put it to somebody, "" where there was nothing left to put. NOT KEPT over a
         #: restart: one that was never seen open is then taken for not put, and a person hears of it.
         self._put: dict[tuple, str] = {}
+        #: Finding → since when it stands here, by the hub's clock, of those another took a step on (`_not_yet`).
+        self._since: dict[tuple, float] = {}
 
     def take(self, found: Any, *, people: Mapping[str, Person], looked: frozenset[str]) -> None:
         """A pass that saw everything. `looked`: the threads it read, by subject."""
@@ -182,6 +184,8 @@ class FollowUps:
         self.taken.prune(issues, more=more, served_at=float(served))
         policy, asked = self._policy(), _Once(self._candidates)
         moved: list[str] = []
+        standing = {_key(f) for f in self._open() if f.about.whose not in ("", self.sender.me)}
+        self._since = {key: self._since.get(key, float(served)) for key in standing}
         for finding in self._open():
             row = issue_of(finding, issues)
             if row is None and not (more and self.sender.told(finding)):
@@ -189,7 +193,7 @@ class FollowUps:
             if row is not None and _changed_hands(finding, row):
                 continue                    # the next pass has it as it is now
             step = self._step(finding, row, policy, asked, float(served))
-            if step.do == NOTHING:
+            if step.do == NOTHING or step.do == HUMAN and self._not_yet(finding, float(served)):
                 continue
             if step.do in (ASK, OFFER, SETTLE) and not self.sender.can_send(now()):
                 continue                    # before it is remembered: the next pass asks
@@ -201,6 +205,11 @@ class FollowUps:
                 if step.do == HUMAN and self.taken.take(finding, HUMAN, float(served)):
                     self._do(finding, step, float(served), self._able(finding, asked, float(served), step, policy))
         return moved
+
+    def _not_yet(self, finding: Finding, now: float) -> bool:
+        """ONE PERSON IS TOLD. Another put this debate to somebody, or asked, and its machine tells its own person. We have it because that one is not
+        here: away for a minute it may have told somebody already, and is back at once. So a person hears of it here only where that one has been away for a whole wait."""
+        return finding.about.whose not in ("", self.sender.me) and now - self._since.get(_key(finding), now) < followup.WAIT
 
     def _adopt(self, issues: list[dict[str, Any]]) -> None:
         """The steps go on under the number the hub has (`review_sender.adopted`):
@@ -284,18 +293,18 @@ class FollowUps:
             if PUT not in taken:
                 self.taken.take(finding, PUT, now)
             return self._person(finding, "nobody_neutral") if not decides or decides in finding.about.parties else None
-        if PUT in taken:
-            return Step(NOTHING, "done")                # it was open, and is decided or over
+        if PUT in taken:                                # it was open, and is decided or over
+            return self._person(finding, "decided_before") if self._round_again(finding) else Step(NOTHING, "done")
         from .operations import Outbox
         from .review_sender import _known
         op = self._put.get(_key(finding))
         known = _known(Outbox(self.profile.dir), op) if op else {"state": "unknown"}
         if known["state"] == "refused":
-            if known.get("code") == "thread_decided" and self._decided_since(finding):
-                return Step(NOTHING, "done")            # another put it to somebody, and it was decided in this very minute
+            if known.get("code") == "thread_decided" and self._round_again(finding) is False:
+                return Step(NOTHING, "done")            # another put it to somebody, and it was decided, it may be in this very minute
             return self._person(finding, "decided_before" if known.get("code") == "thread_decided" else "not_put")
         if known["state"] == "recorded" and now - taken[SETTLE] > SETTLING:
-            return Step(NOTHING, "done")                # opened, and decided between two looks
+            return self._person(finding, "decided_before") if self._round_again(finding) else Step(NOTHING, "done")     # decided between two looks
         if known["state"] == "expired":
             self.taken.back(finding, SETTLE)            # the hub was away for as long as it was good: asked again
             return Step(NOTHING, "waiting")
@@ -303,28 +312,39 @@ class FollowUps:
             return Step(NOTHING, "waiting")
         return self._person(finding, "not_put")
 
-    def _decided_since(self, finding: Finding) -> bool:
-        """Was that debate decided AFTER the last thing that was said in it? Then nobody goes round again. Read from this machine's own inbox, which
-        has the record of a dispute where its participant is a party to it or decides; False where it has not."""
+    def _round_again(self, finding: Finding) -> bool | None:
+        """Has that thread gone round AGAIN SINCE it was decided? Judged as the debate itself was, by what was said after the decision alone: a word or two
+        more is no debate. None where this machine's own inbox, which is read for it, has no decision of it. A dispute of the open room is told to
+        everybody. Until this was asked, nobody at all was told where the same ones went on."""
         from ..protocol import KIND_CHAT, KIND_OP
+        from . import debate
         from .inbox import Inbox
         inbox = Inbox(self.profile.dir, readonly=True)
+
+        def at(seq: Any) -> Any:
+            """The room and the thread of that message: a thread of the same name in another room is another."""
+            one = next(iter(inbox.before(seq + 1, 1, only=KIND_CHAT)), None) if type(seq) is int else None
+            return (one.room, one.thread) if one is not None and int(one.seq) == seq else None
+        ours, decided = set(), {}
         try:
-            said = next((e for e in inbox.before(finding.about.seq + 1, 1, only=KIND_CHAT)), None)
-            ops = inbox.before(inbox.last_seq() + 1, THREAD_BACK, only=KIND_OP)
+            here, end = at(finding.about.seq), inbox.last_seq() + 1
+            for env in inbox.before(end, THREAD_BACK, only=KIND_OP):
+                body = env.body if isinstance(env.body, dict) else {}
+                op, outcome = body.get("op"), body.get("outcome")
+                if not isinstance(op, dict) or not isinstance(op.get("body"), dict) or not isinstance(outcome, dict):
+                    continue
+                if op.get("kind") == "dispute.open" and here is not None and at(op["body"].get("seq")) == here:
+                    ours.add(outcome.get("dispute"))
+                elif op.get("kind") == "decision.record":
+                    decided[op["body"].get("dispute")] = int(env.seq)
+            when = max((decided[one] for one in ours if one in decided), default=0)
+            if not when:
+                return None
+            since = [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": debate.said(e), "body": e.body}
+                     for e in inbox.before(end, THREAD_BACK, only=KIND_CHAT) if int(e.seq) > when and (e.room, e.thread) == here]
         finally:
             inbox.close()
-        ours, decided = set(), {}
-        for env in ops:
-            body = env.body if isinstance(env.body, dict) else {}
-            op, outcome = body.get("op"), body.get("outcome")
-            if not isinstance(op, dict) or not isinstance(op.get("body"), dict) or not isinstance(outcome, dict):
-                continue
-            if op.get("kind") == "dispute.open" and said is not None and op["body"].get("thread") == said.thread:
-                ours.add(outcome.get("dispute"))
-            elif op.get("kind") == "decision.record" and outcome.get("result") == "decided":
-                decided[op["body"].get("dispute")] = int(env.seq)
-        return any(decided.get(one, 0) > finding.about.seq for one in ours if one)
+        return any(stall.condition in (debate.REPEATED, debate.EXCHANGES) for stall in debate.scan("", since, now=time.time())) if since else False
 
     @staticmethod
     def _person(finding: Finding, why: str) -> Step:

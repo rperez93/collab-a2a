@@ -92,6 +92,105 @@ def test_of_fifteen_hundred_that_go_round_every_one_is_put_to_somebody(scanned, 
     assert max(late) <= 2, sorted(late.items())
 
 
+def _finders(threads, reviewers, now, **known):
+    members = tuple(Member(one, one, reviews=True) for one in sorted(reviewers))
+    return {me: [f for f in review_loop.one_pass(review_loop.View(me=me, members=members, threads=threads, first_seqs=dict.fromkeys(threads, 1), **known), now=now).findings]
+            for me in sorted(reviewers)}
+
+
+def _turns(*who, start=1):
+    return [{"fromId": one, "seq": n, "ts": 10.0 * n, "text": f"I still think it is the way of {one}, time {n}"} for n, one in enumerate(who, start)]
+
+
+@pytest.mark.parametrize("who", ["is beside it", "is one of them", "does not review any more"])
+def test_whoever_opened_it_goes_on_with_it_whoever_is_drawn(who):
+    """EACH FINDER HAD A LADDER OF ITS OWN: nobody decided, and a person was told at two machines, after 1,220 s and after 1,500."""
+    messages, all_five = _turns(*["p_a", "p_b"] * 8), {"p_a", "p_b", "p_c", "p_d", "p_e"}
+    drawn = next(me for me, found in _finders({THREAD: messages}, all_five, 200.0).items() if found)
+    opener = "p_a" if who == "is one of them" else next(p for p in ("p_c", "p_d", "p_e") if p != drawn)
+    here = all_five - {opener} if who.startswith("does not") else all_five
+    found = _finders({THREAD: messages}, here, 200.0, openers={THREAD: opener})
+    assert [me for me, some in found.items() if some] == [drawn if who.startswith("does not") else opener]
+    assert {f.about.whose for some in found.values() for f in some} == {opener}
+
+
+def test_a_question_that_was_asked_stays_with_whoever_asked_it_and_the_next_one_is_drawn():
+    """THE ONE WHO HAD FOUND IT CAME BACK after two minutes and was drawn again, the one who had asked had it no more, and no person heard of it for an hour."""
+    messages = [{"fromId": "p_a", "seq": 1, "ts": 10.0, "text": "the old one"}, {"fromId": "p_b", "seq": 2, "ts": 20.0, "text": "which table is it to be?"}]
+    here, now = {"p_a", "p_b", "p_c", "p_d"}, 2_000.0
+    drawn, (finding,) = next((me, some) for me, some in _finders({THREAD: messages}, here, now).items() if some)
+    asker = ({"p_c", "p_d"} - {drawn}).pop()
+    assert finding.condition == debate.UNANSWERED
+    found = _finders({THREAD: messages}, here, now, askers={(finding.subject, finding.evidence_revision): asker})
+    assert [me for me, some in found.items() if some] == [asker]
+    found = _finders({THREAD: messages}, here, now, askers={(finding.subject, finding.evidence_revision + 1): asker})
+    assert [me for me, some in found.items() if some] == [drawn], "of another evidence: whoever is drawn"
+
+
+def _wired(tmp_path):
+    from types import SimpleNamespace
+
+    from collab.client.review_wiring import ReviewWiring
+    wiring = ReviewWiring("p_me", tmp_path)
+
+    def note(kind, seq, sender="p_a", room="general", thread="", body=None):
+        wiring.note(SimpleNamespace(kind=kind, seq=seq, sender_id=sender, room=room, thread=thread, body=body or {}, to="", to_id="", text=f"w{seq}", ts=10.0 * seq))
+
+    def step(kind, at, by, result="opened", **said):
+        note("op", at, by, body={"op": {"kind": kind, "body": said}, "outcome": {"result": result}})
+    return wiring, note, step
+
+
+def test_who_took_the_step_is_read_off_the_feed(tmp_path):
+    """And only of the thread that is meant: one of the same name in another room has its own, and the operation names no room."""
+    wiring, note, step = _wired(tmp_path)
+    note("chat", 1, thread="T")
+    note("chat", 2, thread="T", room="backend")
+    wiring._threads["T"].looked = True
+    step("dispute.open", 3, "p_x", thread="T", seq=2)
+    step("dispute.open", 4, "p_x", result="already_open", thread="T", seq=1)
+    assert not wiring._openers and wiring._threads["T"].looked
+    step("dispute.open", 5, "p_x", thread="T", seq=1)
+    assert wiring._openers == {"T": "p_x"} and not wiring._threads["T"].looked, "and whoever else had found it reads it again"
+    wiring._threads["T"].looked = True
+    step("followup.sent", 6, "p_y", result="sent", subject="T", subject_kind="thread", condition=debate.UNANSWERED, evidence_revision=1)
+    step("followup.sent", 7, "p_y", result="sent", subject="g_1", subject_kind="goal", condition="no_evidence", evidence_revision=1)
+    assert wiring._askers == {("T", 1): "p_y"} and not wiring._threads["T"].looked
+    for n in range(8, 1_300):
+        step("followup.sent", n, "p_y", result="sent", subject="T", subject_kind="thread", condition=debate.UNANSWERED, evidence_revision=n)
+    assert len(wiring._askers) == 500, "as many as there are threads, and no more"
+
+
+def test_who_took_the_step_is_known_after_a_start_too(tmp_path):
+    """Read back from the inbox, the messages first: a machine started again was drawn as if nobody had put it to anybody."""
+    from collab.client.inbox import Inbox
+    from collab.protocol import Envelope
+    inbox = Inbox(tmp_path)
+    inbox.record(Envelope(seq=1, kind="chat", sender="ann", sender_id="p_a", room="general", thread="T", text="x"))
+    inbox.record(Envelope(seq=2, kind="op", sender="xam", sender_id="p_x", room="general",
+                          body={"op": {"kind": "dispute.open", "body": {"thread": "T", "seq": 1}}, "outcome": {"result": "opened", "dispute": "d_1"}}))
+    wiring = _wired(tmp_path)[0]
+    wiring.load(inbox)
+    inbox.close()
+    assert wiring._openers == {"T": "p_x"}
+
+
+def test_whoever_takes_over_waits_before_its_person_is_told(tmp_path):
+    """THE FIRST MAY BE AWAY FOR A MINUTE, and has told its person long ago: told at once here, it was two persons again."""
+    from types import SimpleNamespace
+
+    from collab.client.review_followup import FollowUps, _key
+    from collab.client.review_loop import About, Finding
+    follow = FollowUps(SimpleNamespace(dir=tmp_path), SimpleNamespace(me="p_me"))
+
+    def of(whose):
+        return Finding("review.finding", "T", "thread", debate.EXCHANGES, 1, "thread", About(parties=("p_a", "p_b"), whose=whose))
+    assert not follow._not_yet(of(""), 1_000.0) and not follow._not_yet(of("p_me"), 1_000.0)
+    assert follow._not_yet(of("p_x"), 1_000.0)
+    follow._since = {_key(of("p_x")): 1_000.0}
+    assert follow._not_yet(of("p_x"), 1_000.0 + followup.WAIT - 1) and not follow._not_yet(of("p_x"), 1_000.0 + followup.WAIT)
+
+
 # -- through whole daemons -------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("then", ["the two it is between change", "the one who told the hub goes away"])
@@ -126,3 +225,78 @@ def test_the_one_who_told_the_hub_finds_it_no_more_and_it_is_put_to_somebody_all
     assert [who for who, _ in kept["found by"]] == [ids["eve"]] and kept["put by then"] == [], kept
     (put,) = ops(team, "dispute.open")
     assert put[1] == "opened" and put[0] != ids["eve"]
+
+
+def _persons(daemons, told, clock):
+    for name, daemon in daemons.items():
+        if daemon._review_followups.lines():
+            told.setdefault(name, round(clock.ahead))
+
+
+def _thread_of(ids, drawn):
+    """A thread for which, of each two who go back and forth, this one is drawn to notice it."""
+    def draws(label, pair):
+        rest = [one for name, one in ids.items() if name not in pair]
+        return lowest_by_party(rest, lambda one: "", thread_subject(thread_label("general", label)))
+    return next(label for label in (f"where refunds live, {n}" for n in range(3_000)) if all(draws(label, pair) == ids[who] for pair, who in drawn.items()))
+
+
+def test_a_debate_whose_finder_changes_all_the_while_is_told_to_one_person(table):
+    """Three go round, the two of them who do it most change, and nobody decides. TWO PERSONS WERE TOLD, at two machines; and none at all, where the last to
+    find it had not opened it: the hub's list of disputes does not show it to that one."""
+    team, told = table("ann", "bob", "eve", "hal"), {}
+    ids = {name: person.id for name, person in team.people.items()}
+    thread = _thread_of(ids, {("ann", "bob"): "eve", ("bob", "eve"): "ann", ("ann", "eve"): "bob"})
+
+    def round_and_round(daemons, one, other, times, seconds):
+        for n in range(times):
+            for who in (one, other):
+                say(team, who, f"I still think it is the way of {who}, and I say so for time {n} of {times} to {other}", thread=thread)
+        until(lambda: all(d.inbox.last_seq() >= team.store.max_seq() for d in daemons.values()), "heard by everybody", 30)
+        for _ in range(seconds // 20):
+            go(team, daemons, 20, 20)
+            _persons(daemons, told, team.clock)
+
+    def life(daemons):
+        round_and_round(daemons, "ann", "bob", 4, 240)
+        round_and_round(daemons, "bob", "eve", 8, 240)
+        round_and_round(daemons, "ann", "eve", 16, 1_000)
+        round_and_round(daemons, "ann", "bob", 24, 200)
+    team.run_all(list(team.profiles.values()), life, 500)
+    (put,) = ops(team, "dispute.open")
+    assert put == (ids["eve"], "opened") and list(told) == ["eve"], (put, told)
+
+
+def test_a_question_whose_finder_slept_for_two_minutes_is_told_to_a_person_all_the_same(table):
+    """hal tells the hub and goes; cal asks, once; hal is back, and is the one drawn. FOR AN HOUR nobody did anything: hal read «not ours», and cal had it no more."""
+    from test_the_team_is_looked_after_while_no_dashboard_is_open import back
+    team, told, lives = table("ann", "bob", "hal", "cal"), {}, []
+    ids = {name: person.id for name, person in team.people.items()}
+    thread = _thread_of(ids, {("ann", "bob"): "hal"})
+
+    def passes(daemons, seconds):
+        for _ in range(seconds // 20):
+            go(team, daemons, 20, 20)
+            _persons(daemons, told, team.clock)
+
+    def life(daemons):
+        go(team, daemons, 120, 20)
+        say(team, "bob", "the old one is fine by me", thread=thread)
+        say(team, "ann", "which table is it to be then?", thread=thread)
+        for _ in range(60):
+            passes(daemons, 20)
+            if ops(team, "review.finding"):
+                break
+        assert [who for who, _ in ops(team, "review.finding")] == [ids["hal"]] and not ops(team, "followup.sent")
+        team.leave(daemons.pop("hal"))
+        passes(daemons, 120)
+        for _ in range(30):                             # on a busy machine cal comes to it later: hal is to be back after that, and not before
+            if ops(team, "followup.sent"):
+                break
+            passes(daemons, 20)
+        lives.append(back(team, daemons, "hal"))
+        passes(daemons, 1_300)
+        team.leave(daemons["hal"])
+        lives[0].result(30)
+    team.run_all(list(team.profiles.values()), life, 500)
+    assert [who for who, _ in ops(team, "followup.sent")] == [ids["cal"]] and list(told) == ["cal"], (ops(team, "followup.sent"), told)

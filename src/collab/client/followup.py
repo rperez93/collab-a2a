@@ -269,9 +269,10 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
     # nobody put it to anybody: 21 rounds in a traced run, 31 of 1,500 drawn ones for good. TWICE IS NOTHING: the hub keeps one dispute for a thread.
     # NOR DOES ONE WHO IS NOT HERE HOLD IT, no more than one who was removed: it told the hub, went, and the question was never asked. «Here» is the hub's
     # `present`, its feed open or a moment ago, as for a reviewer; NOT «not heard from», which takes nothing away from anybody. Cannot tell: it holds.
+    # AND ONLY THE QUESTION IS HELD. Once it was asked it is asked for everybody, and what is left is to wait and to tell a person.
     debated, holds = steps[0] == SETTLE, people.get(handler, Person())
     if (same and handler and handler != me and not own and reviewer != me and not debated
-            and not holds.removed and holds.present is not False):
+            and not holds.removed and holds.present is not False and row.get("state") != "asked"):
         return Step(NOTHING, "not_ours")
 
     removed = finding.subject_kind == "goal" and (

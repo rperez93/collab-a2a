@@ -542,13 +542,10 @@ def _asked_already(subject: str, condition: str, evidence: int) -> Exception:
 
 
 def _here(db: sqlite3.Connection, who: str, now: float, presence: Callable[[str], bool | None] | None) -> bool:
-    """Does this handler still hold its issue? BY THE RULE THAT JUDGES A REVIEWER AND A TIE-BREAKER, `is_present`: its feed is open, or was a moment ago.
-    AND BY NOTHING WEAKER. That a member has not been heard from for a while takes away nothing that it holds, and a question is something held:
-    only a feed that was seen to close says that it has gone. With no way to ask, it is here."""
-    if presence is None:
-        return True
-    seat = seats(db, now, presence).get(who)
-    return seat is None or seat.present
+    """Does this handler, a member, still hold its issue? BY THE RULE THAT JUDGES A REVIEWER AND A TIE-BREAKER, `is_present`: its feed is open or was a moment
+    ago, and where the hub has seen no feed of it – it was started again – its capabilities came within a quarter of an hour. AND BY NOTHING WEAKER:
+    that a member has not been heard from for a while takes away nothing that it holds, and a question is something held."""
+    return seats(db, now, presence)[who].present
 
 
 def _whose_checks(db: sqlite3.Connection, kind: str, subject: str, op: dict[str, Any]) -> dict[str, Any]:
