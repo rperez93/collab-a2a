@@ -260,7 +260,11 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if len(lines) > height:
         lines = sorted(lines, key=lambda line: line[1] not in ("bad", "warn"))
     if len(lines) > height > 1:
-        lines = [*lines[:height - 1], (f"+{len(lines) - height + 1} more · key 5", "dim")]
+        left = lines[height - 1:]
+        wrong = sum(tone in ("bad", "warn") for _, tone in left)
+        # AND THAT SOME OF THEM ARE: «+8 more» in the tone of what is well stood for four warnings of five.
+        lines = [*lines[:height - 1], (f"{wrong} more wrong, +{len(left)} in all · key 5" if wrong else f"+{len(left)} more · key 5",
+                                       "warn" if wrong else "dim")]
     return flow(lines, width, height)
 
 

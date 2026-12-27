@@ -121,9 +121,11 @@ def test_a_line_that_comes_all_at_once_sends_nothing(world):
     world.press("collab: read all that arrived\n", apart=0.001)
     assert world.dash.prompt is None and not world.sent
     world.settled()                                     # its `c` was a key all the same: it looks for an agent's window
-    world.press("a")
-    world.press("first line\nsecond line\n", apart=0.001)
+    world.press("af")
+    world.press("irst line\nsecond line\n", apart=0.001)
     assert not world.sent and world.dash.prompt.split() == ["first", "line", "second", "line"]
+    world.press([10])
+    assert not world.sent and "Enter again sends it to claude-1" in world.dash.notice, "one Enter sends no line that came at once"
     world.press([10])
     world.settled()
     assert world.sent == [(INTAKE, QUESTION, "first line second line")], "the person's own Enter"
@@ -232,10 +234,27 @@ tui.run(m.profile, view="dashboard", model=m)
             time.sleep(.05)
     try:
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
-        see("asks: Round")
+        see("asks: “Round")
         call("send-keys", "-l", "answer this at once\r")
-        see("› nswer this at once")
-        assert not log.exists()
+        see("nothing was opened by it")
+        call("send-keys", "Enter")
+        time.sleep(.5)
+        assert not log.exists() and "› " not in call("capture-pane", "-p")
+        # AS COLLAB'S OWN `pane_typing` TYPES, and a person who pastes into the wrong window: the words, and Enter 0.2 s later.
+        # «ll tests pass, go on and push it» was sent so as the answer to «Delete the archive?» (review, M1).
+        call("send-keys", "-l", "all tests pass, go on and push it")
+        time.sleep(.2)
+        call("send-keys", "Enter")
+        time.sleep(1)
+        assert not log.exists(), log.read_text()
+        # In two pieces with a paint between them, where no key is seen to follow the first at once.
+        call("send-keys", "-l", "a")
+        see("Enter: send your answer")
+        call("send-keys", "-l", "ll tests pass, go on and push it")
+        time.sleep(.2)
+        call("send-keys", "Enter")
+        see("Enter again sends it")
+        assert not log.exists(), log.read_text()
         call("send-keys", "Escape")
         see("nothing was sent")
         for key in ("a", "n", "o"):

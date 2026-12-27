@@ -100,6 +100,18 @@ class State:
         self.prompt_kind = ":"
         #: The question that `a` answers, as it was when its line opened (`answering.waiting`); None while none is open.
         self.answer: dict[str, str] | None = None
+        #: Its text came all at once, in whole or in part; what closes again what the last key opened; and that the rest of
+        #: a line is being dropped (`answering.opened_by_a_line`).
+        self.pasted = False
+        self.undo_open: Any = None
+        self.dropping = False
+        #: Answers on their way: (request, question) → (to whom, the words, the operation).
+        self.queued_answers: dict[tuple[str, str], tuple[str, str, str]] = {}
+        #: The notice at the foot and since when it stands (`_lapse`).
+        self.noticed: tuple[str, float] = ("", 0.0)
+        #: Up to which event it was looked for one of a request, and that there was one since the last poll (`poll_intakes`).
+        self.intake_looked = 0
+        self.intake_new = False
         #: Bytes of a letter that has not come whole.
         self.decoder: Any = None
         self.key_at = float("-inf")
@@ -172,6 +184,13 @@ STATION_EVERY = 10.0
 #: who answers in minutes; ten seconds is prompt enough and costs one small
 #: GET per intake of theirs.
 INTAKE_EVERY = 10.0
+
+#: And after an event of one, which says that the last answer is old.
+INTAKE_AT_ONCE = 1.0
+
+#: How long a notice stands at the foot. It stood until the next key, over a warning that has no other place on a small
+#: screen: «answered claude-1: “once”» an hour later (review, M4). Ten seconds is time to read the longest.
+NOTICE_S = 10.0
 
 #: Issues kept of those the hub lists, newest first; the panel draws two.
 ISSUES_KEEP = 4
@@ -279,6 +298,22 @@ def _readable_disputes(profile: Any) -> dict[str, Any]:
     return {"rows": kept[:DISPUTES_KEEP], "open": len(kept)}
 
 
+def _look_for_intakes(dash: State, events: list[Any]) -> None:
+    """Has an event of a request come since the last look? EACH IS LOOKED AT ONCE: this is asked at every paint, four times a
+    second, and a session without a request has none to stop at."""
+    last = getattr(events[-1], "seq", None) if events else None
+    if type(last) is not int or last <= dash.intake_looked:
+        return
+    for env in reversed(events):
+        if type(getattr(env, "seq", None)) is not int or env.seq <= dash.intake_looked:
+            break
+        op = env.body.get("op") if getattr(env, "kind", "") == "op" and isinstance(env.body, dict) else None
+        if isinstance(op, dict) and str(op.get("kind") or "").startswith("intake."):
+            dash.intake_new = True
+            break
+    dash.intake_looked = last
+
+
 def poll_intakes(tui) -> None:
     """Read private intake on a thread, at most every INTAKE_EVERY seconds.
 
@@ -289,12 +324,17 @@ def poll_intakes(tui) -> None:
     """
     dash, model = tui.dash, tui.model
     now = time.monotonic()
-    if dash.intakes_gone or dash.intakes_busy or now - dash.intakes_at < INTAKE_EVERY:
+    if dash.intakes_gone or dash.intakes_busy:
+        return
+    # AT ONCE WHERE AN EVENT SAYS THAT THERE IS SOMETHING NEW, at most once a second: CONVERSATION had the question and TEAM
+    # «waits for the answer» while NEEDS YOU said «nothing waiting», for up to ten seconds (review, S1).
+    _look_for_intakes(dash, model.events)
+    if now - dash.intakes_at < (INTAKE_AT_ONCE if dash.intake_new else INTAKE_EVERY):
         return
     profile = model.profile
     if not getattr(profile, "url", "") or not getattr(profile, "token", ""):
         return
-    dash.intakes_at, dash.intakes_busy = now, True
+    dash.intakes_at, dash.intakes_busy, dash.intake_new = now, True, False
     me = getattr(profile, "participant_id", "") or ""
     ids = intake_ids(list(model.events), me)
 
@@ -444,6 +484,8 @@ def poll_goals(tui) -> None:
             if names != dash.own_names:
                 dash.own_names = names
             dash.own_agents = _drawn(dash.own_agents, own_agents.said(profile))
+            from .answering import settle_queued
+            settle_queued(dash, profile)
             began = time.monotonic()
             found = figures(profile)
             took = time.monotonic() - began
@@ -609,7 +651,8 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals, own_names=dash.own_names,
         own_agents=dash.own_agents,
         offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes,
-        asked=dash.asked, asked_up=dash.asked_up, over=dash.over)
+        asked=dash.asked, asked_up=dash.asked_up, over=dash.over,
+        queued_answers={key: row[:2] for key, row in dash.queued_answers.items()})
 
 
 def _own_panels(tui, placements: Any) -> Any:
@@ -642,6 +685,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     poll_station(tui)
     poll_intakes(tui)
     poll_goals(tui)
+    _lapse(dash)
     key = _frame_key(tui, width, height, now)
     if key == dash.frame_key:
         # NOTHING ON SCREEN COULD HAVE CHANGED, so nothing is laid out again.
@@ -738,12 +782,21 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     elif dash.over is not None:
         foot = dash.notice or OVER.get(dash.over["name"], "Esc back to the panels · q quit")
     elif unseen and not dash.notice:
-        foot = f"5 HEALTH: {unseen[0]}" + (f" · +{len(unseen) - 1} more" if len(unseen) > 1 else "") + " · q quit"
+        # HOW MANY FIRST: at the end it was cut off on just the screens that this is for.
+        foot = f"5 HEALTH{f', {len(unseen)} wrong' if len(unseen) > 1 else ''}: {unseen[0]} · q quit"
     else:
         foot = dash.notice or keys
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice or foot.startswith("5 HEALTH") else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
+
+
+def _lapse(dash: State) -> None:
+    """A notice goes by itself after `NOTICE_S`; while a line is being written, what is said of it stays."""
+    if dash.notice != dash.noticed[0]:
+        dash.noticed = (dash.notice, time.monotonic())
+    elif dash.notice and dash.prompt is None and not dash.going and time.monotonic() - dash.noticed[1] >= NOTICE_S:
+        dash.notice, dash.noticed = "", ("", 0.0)
 
 
 def _title(model: Any, ctx: Any) -> str:
@@ -859,7 +912,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer),
+            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), _Same(dash.queued_answers),
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             still, str(config.get("dashboard_scene")) if scene else "",
@@ -929,6 +982,8 @@ def handle(tui, key: int) -> bool:
     dash = tui.dash
     from . import answering
     alone = answering.alone(tui)
+    if answering.opened_by_a_line(tui, alone):
+        return True
     if dash.prompt is not None and dash.prompt_kind == "a":
         answering.handle(tui, key, alone)
         return True

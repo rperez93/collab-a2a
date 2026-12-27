@@ -66,7 +66,7 @@ def doing(ctx, who="p_cod"):
 def test_an_agent_at_a_goal_shows_its_last_word_of_it_and_when(events, dot, word, tone):
     from collab.activity import at_clock
     found = doing(context(events, {"state": "idle", "what": "waiting to be woken", "since": NOW, "stated_at": NOW}))
-    said = ("goal: " + OBJECTIVE if events[0].body["op"]["kind"] == "goal.set" else "goal g_1") + f" · {word}, said "
+    said = (f"goal: “{OBJECTIVE}”" if events[0].body["op"]["kind"] == "goal.set" else "goal g_1") + f" · {word}, said "
     assert found == (dot, said + at_clock(work.goals(context(events))["g_1"].at), tone)
 
 
@@ -120,7 +120,7 @@ def test_the_goals_line_and_an_empty_board_say_how_the_goal_stands(state, stage,
     goal = {"id": "g_1", "revision": 2, "objective": OBJECTIVE, "state": state, "stage": stage,
             "checks": [{"text": "tests pass", "passed": state == "verified"}]}
     from collab.client.panels import goal as panel
-    assert panel.line(context([given()], goal=goal))[0] == "GOAL g_1 r2" + (f" · {said}" if said else "") + f"  {OBJECTIVE}"
+    assert panel.line(context([given()], goal=goal))[0] == "GOAL g_1 r2" + (f" · {said}" if said else "") + f"  “{OBJECTIVE}”"
     board = [text for text, _ in P.render("tasks", context([given()], goal=goal), 78, 10)]
     assert board[0].startswith("no tasks") and board[1] == " · ".join(filter(None, ("goal g_1", "codex-1", said)))
     assert board[2] == f"  [{'x' if state == 'verified' else ' '}] tests pass"

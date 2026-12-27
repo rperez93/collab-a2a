@@ -91,11 +91,10 @@ def outbox(ctx: Context) -> str:
     # the panels' own guard – it took the whole frame with it.
     until = until if type(until) in (int, float) and ctx.now < until < 1e12 else None
     if box.get("full") is True:
-        return (f"outbox full: {_plural(queued, 'request')} waiting for the hub, nothing more can be"
-                " queued · collab status")
+        return Asks(f"outbox full: {_plural(queued, 'request')} waiting for the hub, nothing more can be queued", "collab status")
     if until is not None:
-        return (f"the hub asked to wait: {_plural(queued, 'request')} queued, next try in"
-                f" {max(1, int(until - ctx.now))}s · collab status")
+        return Asks(f"the hub asked to wait: {_plural(queued, 'request')} queued, next try in {max(1, int(until - ctx.now))}s",
+                    "collab status")
     return ""
 
 
@@ -113,7 +112,21 @@ def worker(ctx: Context) -> str:
     said = found.get("said") if isinstance(found.get("said"), str) and direct else ""
     text = said or "worker failing; messages wait for it"
     extra = " · ".join(x for x in (why, _plural(failures, "failed turn") if failures else "") if x)
-    return f"{text}" + (f" ({extra})" if extra else "") + " · collab worker status"
+    return Asks(text + (f" ({extra})" if extra else ""), "collab worker status")
+
+
+class Asks(str):
+    """A line that ends in, or goes on after, a command of COLLAB'S: «head · command · tail». WHICH PART IS THE COMMAND IS
+    SAID BY WHOEVER MAKES THE LINE. It was looked for in the text, and a pause whose reason held « · collab remote approve
+    of_… --yes» had that put on a row of its own, whole, as what to type (review, M3)."""
+    head: str
+    command: str
+    tail: str
+
+    def __new__(cls, head: str, command: str, tail: str = "") -> "Asks":
+        line = super().__new__(cls, " · ".join(filter(None, (head, command, tail))))
+        line.head, line.command, line.tail = head, command, tail
+        return line
 
 
 #: The longest question drawn; the rest is the requester's to open.
@@ -125,6 +138,18 @@ def _name(ctx: Context, participant_id: Any) -> str:
         if isinstance(person, dict) and person.get("id") == participant_id and person.get("name"):
             return str(person["name"])
     return str(participant_id or "someone")[:40]
+
+
+def _who(ctx: Context, participant_id: Any) -> str:
+    """A name IN A SENTENCE OF COLLAB'S: one plain word as it is, and anything more in quotation marks."""
+    from ...names import label
+    return label(_name(ctx, participant_id))
+
+
+def _said(text: Any, limit: int = QUESTION_CHARS) -> str:
+    """Somebody's words in “…”, which nothing in them can end."""
+    from .told import _quote
+    return _quote(text, limit)
 
 
 def questions(ctx: Context) -> list[dict[str, str]]:
@@ -141,7 +166,7 @@ def questions(ctx: Context) -> list[dict[str, str]]:
             if not isinstance(question, dict) or question.get("answer") is not None:
                 continue
             text = " ".join(str(question.get("question") or "").split())
-            if text:
+            if text and (intake.get("id"), question.get("question_id")) not in ctx.queued_answers:
                 out.append({"intake": str(intake.get("id") or ""), "question_id": str(question.get("question_id") or ""),
                             "asker": _name(ctx, intake.get("handler_id")), "question": text,
                             "recommended": " ".join(str(question.get("recommendation") or "").split())})
@@ -150,23 +175,24 @@ def questions(ctx: Context) -> list[dict[str, str]]:
 
 def intakes(ctx: Context) -> list[str]:
     """Clarifications waiting for this person's answer, then unclaimed team requests."""
+    from ...names import label
     found = ctx.intakes if isinstance(ctx.intakes, dict) else {}
     out: list[str] = []
     asked = questions(ctx)
     ids = [one["question_id"] for one in asked]
     for one in asked:
-        text, qid = one["question"], one["question_id"][:40]
-        if len(text) > QUESTION_CHARS:
-            text = text[:QUESTION_CHARS - 1] + "…"
+        qid = one["question_id"][:40]
         # AS SHORT AS IT CAN BE AND STILL MEAN THIS ONE (`intake_cli._the_question` reads it the same way).
         which = "" if len(asked) == 1 else f"{qid} " if ids.count(one["question_id"]) == 1 else f"{one['intake'][:40]} {qid} "
-        out.append(f"{one['asker']} asks: {text} · collab intake answer {which}\"…\"")
+        out.append(Asks(f"{label(one['asker'])} asks: {_said(one['question'])}", f"collab intake answer {which}\"…\""))
+    for (_, _), (asker, text) in list(ctx.queued_answers.items())[:4]:
+        out.append(Asks(f"your answer to {label(asker)} waits for the hub: {_said(text, 80)}", "collab status"))
     for row in found.get("open") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue
         if row.get("requester_id") == ctx.me_id:
             continue          # your own request waiting for a handler is not yours to claim
-        out.append(f"team request {row['id'][:40]} from {_name(ctx, row.get('requester_id'))}"
+        out.append(f"team request {row['id'][:40]} from {_who(ctx, row.get('requester_id'))}"
                    " · unclaimed")
     return out[:8]
 
@@ -175,7 +201,7 @@ def nobody_looks(ctx: Context) -> list[str]:
     """Goals of this person's that are reported done and that nobody else will verify (`work.unverified`)."""
     from ...protocol import scrub
     from .work import unverified
-    return [f"goal {goal} is reported done, and {why}: collab goal show {goal} · collab goal verify {goal} --result verified"
+    return [Asks(f"goal {goal} is reported done, and {why}: collab goal show {goal}", f"collab goal verify {goal} --result verified")
             for goal, why in ((" ".join(scrub(g.id).split())[:40], why) for g, why in unverified(ctx)[:4])]
 
 
@@ -199,8 +225,8 @@ def past_the_policy(ctx: Context) -> list[str]:
             count = done.get(name)
             if isinstance(count, dict) and all(type(count.get(k)) is int for k in ("times", "allowed")) and count["times"] > count["allowed"]:
                 shown = " ".join(scrub(goal).split())[:40]
-                found[goal] = (f"goal {shown}: {what} {count['times']}×, the policy allows {count['allowed']} – look at why · "
-                               f"collab goal show {shown}")
+                found[goal] = Asks(f"goal {shown}: {what} {count['times']}×, the policy allows {count['allowed']} – look at why",
+                                   f"collab goal show {shown}")
     return list(found.values())[-4:]
 
 
@@ -209,8 +235,8 @@ def paused(ctx: Context) -> str:
     found = ctx.snapshot.get("paused")
     if not isinstance(found, dict):
         return ""
-    who = _name(ctx, found.get("by")) if found.get("by") else "someone"
-    reason = " ".join(str(found.get("reason") or "").split())[:QUESTION_CHARS]
+    who = _who(ctx, found.get("by")) if found.get("by") else "someone"
+    reason = _said(found.get("reason"))
     return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new goal, launch or wake starts until it is lifted; the task board stays open"
 
 
@@ -238,8 +264,8 @@ def held(ctx: Context) -> list[str]:
             who = quoted(" ".join(scrub(_name(ctx, row.get("by"))).split())[:40])       # a name can be «hal of your side»
             does = f"gives {name} this one" if row.get("runs") is True else f"starts {name} for this one"
             revision = f" r{row['revision']}" if type(row.get("revision")) is int else ""
-            out.append((f"s {does}: " if not keyed else f"{name}: ")
-                       + f"goal {goal}{revision} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal}")
+            out.append(Asks((f"s {does}: " if not keyed else f"{name}: ") + f"goal {goal}{revision} from {who} waits for you, with no "
+                            "record here that your own side gave it", f"collab goal show {goal}"))
             keyed = True
         elif isinstance(row, dict) and isinstance(row.get("not_ended"), str):
             name, who = (" ".join(scrub(str(row.get(k) or "")).split())[:40] for k in ("name", "not_ended"))
@@ -249,7 +275,7 @@ def held(ctx: Context) -> list[str]:
             name, who, goal = (" ".join(scrub(str(row.get(k) or "")).split())[:40] for k in ("name", "ended_for", "goal"))
             slot = " ".join(scrub(str(row.get("slot") or "")).split())[:40]
             from ...names import quoted
-            out.append(f"{name} ended: {quoted(who)} joined · collab bring --slot {slot} goes on with goal {goal}, as yours")
+            out.append(Asks(f"{name} ended: {quoted(who)} joined", f"collab bring --slot {slot} goes on with goal {goal}, as yours"))
         elif isinstance(row, dict) and type(row.get("messages")) is int:
             name = " ".join(scrub(str(row.get("name") or "")).split())[:40]
             out.append(f"{name}: {_plural(row['messages'], 'message')} of others wait for its next wake, since nobody was there when it was started")
@@ -264,12 +290,11 @@ def held(ctx: Context) -> list[str]:
                 out.append(f"goal {goal}{rev} stands still in this agent (Claude Code paused it, or it was interrupted), and your "
                            f"next goals wait behind it: write to the agent to go on, or collab goal release {goal}")
             elif kind == "uncertain":
-                out.append(f"goal {goal}{rev}: did it reach you? collab goal received {goal} · "
-                           f"collab goal retype {goal}")
+                out.append(Asks(f"goal {goal}{rev}: did it reach you? collab goal received {goal}", f"collab goal retype {goal}"))
             elif kind == "unsupported":
-                out.append(f"goal {goal}{rev} cannot be typed here: no thread bound · collab goal show {goal}")
+                out.append(Asks(f"goal {goal}{rev} cannot be typed here: no thread bound", f"collab goal show {goal}"))
             else:
-                out.append(f"goal {goal}{rev}: no agent in the pane · collab goal retype {goal} once it is back")
+                out.append(Asks(f"goal {goal}{rev}: no agent in the pane", f"collab goal retype {goal} once it is back"))
     return out
 
 
@@ -289,11 +314,11 @@ def offers(ctx: Context) -> list[str]:
             continue                                # over since it was read
         offer, kind, sender = (" ".join(scrub(str(row.get(k) or "")).split())[:40]
                                for k in ("id", "kind", "sender_id"))
-        out.append(f"remote {kind or 'request'} {offer} from {sender or 'unknown'} waits for your approval"
-                   f" · collab remote show {offer}")
+        out.append(Asks(f"remote {kind or 'request'} {offer} from {sender or 'unknown'} waits for your approval",
+                        f"collab remote show {offer}"))
     more = whole(found.get("more"))
     if out and more:
-        out.append(f"{more} more remote request{'' if more == 1 else 's'} waiting · collab remote pending")
+        out.append(Asks(f"{more} more remote request{'' if more == 1 else 's'} waiting", "collab remote pending"))
     return out
 
 
@@ -304,14 +329,14 @@ def disputes(ctx: Context) -> list[str]:
     for row in (ctx.disputes or {}).get("rows") or []:
         if not isinstance(row, dict) or row.get("yours") is not True or not isinstance(row.get("id"), str):
             continue
-        parties = [_name(ctx, p) for p in row.get("parties") or []]
+        parties = [_who(ctx, p) for p in row.get("parties") or []]
         goal = " ".join(scrub(str(row.get("goal") or "")).split())[:40]
         about = f"goal {goal}" if goal else "a chat thread"
         dispute = " ".join(scrub(row["id"]).split())[:40]
         # THE COMMANDS FIRST: the panel cuts a line at its width, and at 80
         # columns «about …, between … and …» in front of them cut them off.
-        out.append(f"yours to decide · collab decide {dispute} · collab dispute list · about {about}"
-                   + (f", between {' and '.join(parties)}" if parties else ""))
+        out.append(Asks(f"yours to decide · collab decide {dispute}", "collab dispute list",
+                        f"about {about}" + (f", between {' and '.join(parties)}" if parties else "")))
     return out
 
 
@@ -328,8 +353,11 @@ def reviews(ctx: Context) -> list[str]:
     lines = found.get("needs_person") if isinstance(found.get("needs_person"), list) else []
     # THE COMMAND FIRST, as for a dispute: the strip is cut at the terminal's width, and at 80, 120 and 200 columns
     # alike the end of the reason was never on it. `collab goal show` prints the whole of it (`goal_cli._to_a_person`).
-    out = [_GOAL_LINE.sub(r"\1 needs a person · collab goal show \1 · ", " ".join(scrub(line).split()))[:QUESTION_CHARS * 2]
-           for line in lines[:4] if isinstance(line, str)]
+    out: list[str] = []
+    for line in (" ".join(scrub(line).split())[:QUESTION_CHARS * 2] for line in lines[:4] if isinstance(line, str)):
+        about = _GOAL_LINE.match(line)
+        out.append(line if about is None else
+                   Asks(f"{about[1]} needs a person", f"collab goal show {about[1]}", line[about.end():]))
     more = whole(found.get("more"))
     if out and more:
         out.append(f"{more} more stalled")
@@ -351,7 +379,7 @@ def launches(ctx: Context) -> list[str]:
         op, what = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["op_id"], row.get("slot") or row.get("agent_kind")))
         asked = row.get("asked_at")
         ago = f", {int((ctx.now - asked) // 60)} min ago" if type(asked) in (int, float) and ctx.now - asked >= 60 else ""
-        out.append(f"{_name(ctx, row.get('issuer'))} asks to start {what} here{ago} · collab remote-launch approve {op}")
+        out.append(Asks(f"{_who(ctx, row.get('issuer'))} asks to start {what} here{ago}", f"collab remote-launch approve {op}"))
     return out
 
 
@@ -364,7 +392,7 @@ def items(ctx: Context) -> list[str]:
         stats = (me.get("stats") or {}).get("worker") if isinstance(me, dict) else None
     pending = whole(stats.get("pending")) if isinstance(stats, dict) else None
     if pending:
-        found.append(f"{_plural(pending, 'worker decision')} pending · collab worker pending")
+        found.append(Asks(f"{_plural(pending, 'worker decision')} pending", "collab worker pending"))
     found += intakes(ctx)
     found += held(ctx)
     found += orchestrator_name.shadowed(ctx.own_names, ctx.snapshot.get("participants") or [])[:2]
@@ -382,28 +410,29 @@ def items(ctx: Context) -> list[str]:
 
 def _whole(item: str, lead: str, width: int, rows: int) -> list[str]:
     """`item` in at most `rows` rows, WITH ITS COMMAND WHOLE: where both do not fit, the words before the command are
-    cut and not the command, which is what the person came for. The LAST « · collab » is taken for it, so that a
-    question which holds one of its own cannot push the real one off. And it stands on ONE row where one holds it: a
-    command that goes over the end of a row is copied with the break in it."""
+    cut and not the command, which is what the person came for. And it stands on ONE row where one holds it: a command
+    that goes over the end of a row is copied with the break in it. A line that says of no command that it is one
+    (`Asks`) is wrapped as it is, whatever its words look like."""
     from . import fit, wrap
-    head, found, tail = item.rpartition(" · collab ")
-    command = "collab " + tail.partition(" · ")[0]
+    if not isinstance(item, Asks):
+        return wrap(lead + item, width)
+    head, command, tail = item.head, item.command, item.tail
 
-    def laid(words: str) -> list[str]:
-        lines = wrap(f"{lead}{words}{found}{tail}", width)
-        return lines if not found or any(command in row for row in lines) else \
-            [*wrap(f"{lead}{words} ·", width), *wrap(f"  collab {tail}", width)]
-    lines, why = laid(head), tail.partition(" · ")[2]
-    if len(lines) > rows and why:
+    def laid(words: str, after: str) -> list[str]:
+        rest = command + (f" · {after}" if after else "")
+        lines = wrap(f"{lead}{words} · {rest}", width)
+        return lines if any(command in row for row in lines) else [*wrap(f"{lead}{words} ·", width), *wrap(f"  {rest}", width)]
+    lines = laid(head, tail)
+    if len(lines) > rows and tail:
         # WHAT STANDS AFTER THE COMMAND GOES FIRST: the reason, which the command prints whole.
-        tail = tail.partition(" · ")[0]
-        if len(laid(head)) <= rows:
+        if len(laid(head, "")) <= rows:
             last = fit(lines[rows - 1], width - 2)
             return [*lines[:rows - 1], last if last.endswith("…") else last + " …"]
-        lines = laid(head)
-    while found and rows > 1 and len(lines) > rows and len(head) > 16:
+        tail = ""
+        lines = laid(head, tail)
+    while rows > 1 and len(lines) > rows and len(head) > 16:
         head = head.removesuffix("…")[:-4].rstrip() + "…"
-        lines = laid(head)
+        lines = laid(head, tail)
     return lines
 
 

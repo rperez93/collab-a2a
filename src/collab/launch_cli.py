@@ -662,7 +662,9 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
                                     "session": profile.session_id,
                                     "body": {"slot": slot, **({"brief": brief} if brief else {})}})
         state, said = request(profile, op, station=station)
-        if not person or state not in GOING:            # what is under way is said as it goes, once, by `follow`
+        # WHAT IS UNDER WAY is said as it goes, once, by `follow`. «Requested» is not among that: it is what stands where
+        # the station did not confirm it, and `follow` has nothing to say of such a one.
+        if not person or state not in ("reserved", "started", "joined"):
             out(f"  {slot}: {said}")
         asked.append((slot, op["op_id"], state))
     # ALL REQUESTED FIRST, THEN WATCHED TOGETHER. The station answers a launch

@@ -28,7 +28,7 @@ opens (`collab watch` keeps its two-pane view). Top to bottom it draws:
 - **the title bar** – the session's title, who you are, the daemon's state
   (`live`, `reconnecting`, `offline`) and the time;
 - **the goal line** – the session's goal, its id and revision and how it stands
-  (`GOAL g_… r3 · working  ship the parser`; «not begun», «BLOCKED», «reported,
+  (`GOAL g_… r3 · working  “ship the parser”`; «not begun», «BLOCKED», «reported,
   waits for verification», «VERIFIED») when one is set; until then the open batch and how much of
   it is done (`BATCH parser · 2 of 5 done`); else «no goal yet»;
 - **the NEEDS YOU strip** – pinned under the goal at every size; no layout and
@@ -48,7 +48,7 @@ a message is shown, never obeyed.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: “…” · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
@@ -57,13 +57,20 @@ a message is shown, never obeyed.
 | GOAL | the goal and its acceptance checks (hidden by default; its line is always pinned) |
 | SCENE | the team map, drawn from the events you may see (hidden by default) |
 
+**What a large session costs.** Nothing is laid out again until something changed: a
+frame like the last takes 0.054 ms of processor, whatever the session. One that changed
+takes 1.75 ms with four participants and 200 events of goals (at rest, 2026-12-27; 0.94
+in 2.5.0). On a machine at work it was some 6 ms with 2,000 events and 18 with 200
+participants as well, against 3 and 4 in 2.5.0, and a new event there took about 80 ms
+where it took 470. All of it is per change, and never per second.
+
 **Keys** (outside a text line):
 
 | key | does |
 |---|---|
 | Tab, Shift+Tab | move between the panels on screen |
 | `1`, `2`, `3`, `5` | go to TEAM, CONVERSATION, TASKS, HEALTH; one that is not on the screen opens over the others, and Esc goes back |
-| `a` | answer the question that NEEDS YOU shows first about a request of yours. It opens a line there, under the whole question and the name of whoever the answer goes to; Enter sends it, as `collab intake answer` does, the foot then says what was answered and to whom, and Esc sends nothing. Refused, your words are still in the line, with the reason. It approves nothing. Text that arrives all at once, a paste or a line typed by a program, is never sent by the Enter inside it; a program of yours that types one key at a time, as a hand does, cannot be told from you, and could as well run the command |
+| `a` | answer the question that NEEDS YOU shows first about a request of yours. It opens a line there, under the whole question and the name of whoever the answer goes to; Enter sends it, as `collab intake answer` does, the foot then says what was answered and to whom, and Esc sends nothing. Refused, your words are still in the line, with the reason. Where the hub does not take it yet, it is queued and goes out by itself, and NEEDS YOU says so until it has; where the question had an answer already, that one stands and you are told. It approves nothing. A line that arrives all at once, a paste or one typed by a program, closes the form that its first letter opened, and text that came so while the form was open is sent only by a second Enter; a program of yours that types one key at a time, as a hand does, cannot be told from you, and could as well run the command |
 | `4` | every step, each with its id: TIMELINE over the panels, whatever the layout. ↑/↓ scroll, Esc or `4` goes back. It has the last 200 events and what came since; `collab watch` has the older ones |
 | `z` | zoom the focused panel, and back |
 | `b` | TASKS shows only what is blocked – failed, rejected, waiting on input, or waiting for a dependency – and counts it in the heading |
@@ -84,7 +91,7 @@ rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
 nothing waiting». Not shown here is a peer asking your agent to run a skill: that
 is listed by `collab skills requests`. It can show:
 
-- «paused by lead: release freeze · no new goal, launch or wake starts until it is lifted; the
+- «paused by lead: “release freeze” · no new goal, launch or wake starts until it is lifted; the
   task board stays open» – shown
   to everybody while the session is paused: reports, cancellations and verification go on too.
   A pause that came from an approved policy change has no reason and says
@@ -96,7 +103,7 @@ is listed by `collab skills requests`. It can show:
   rejected` sends it back;
 - «N worker decisions pending · collab worker pending» – your conversation
   worker has questions only you or your agent can answer;
-- «hal asks: which repository? · collab intake answer "…"» –
+- «hal asks: “which repository?” · collab intake answer "…"» –
   somebody who took up a request YOU made is asking about it, and only you can
   answer, with the command the line ends with. Where several questions wait, the
   command names this one. The question is shown to you and
@@ -148,8 +155,9 @@ is listed by `collab skills requests`. It can show:
 **HEALTH** says where each figure came from, and «not reported» for what
 nobody reports. In the layout you never changed, a screen under 100 columns or 30 rows
 leaves it out while nothing in it is a warning; key `5` opens it. What is wrong is hidden by
-no size: the panel comes back, with that first, and where even that does not fit the foot
-of the screen says it.
+no size: the panel comes back, with that first and a count of the warnings that do not
+fit, and where even that has no room the foot of the screen says it. A notice at the
+foot goes by itself after ten seconds.
 
 - the host, and the daemon's state; how many members are online, you among them; the tunnel of this
   machine, as «none», «up», «no address yet» or «failed» with the class of the error;

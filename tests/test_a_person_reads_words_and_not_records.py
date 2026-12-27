@@ -86,7 +86,7 @@ def test_the_command_that_answers_a_question_is_on_screen_whole(tmp_path, size, 
     rows = _paint(viewer, *size).splitlines()
     top = next(i for i, row in enumerate(rows) if "TEAM" in row)
     said = " ".join(" ".join(rows[2:top]).split())
-    assert rows[2].startswith(" NEEDS YOU (1): ") and "asks: " + question[:20] in said, said
+    assert rows[2].startswith(" NEEDS YOU (1): ") and "asks: “" + question[:20] in said, said
     assert any(row.rstrip().endswith('collab intake answer "…"') for row in rows[2:top]), "on one row, or it is copied with the break in it"
     assert len(rows) == size[1] and "q quit" in rows[-1]
 

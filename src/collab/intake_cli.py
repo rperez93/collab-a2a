@@ -103,6 +103,13 @@ def answered(profile: Any, intake_id: str, question_id: str, text: str) -> tuple
         raise intake.IntakeError("an empty answer was not sent")
     intake_id, question_id, question = _the_question(profile, intake_id, question_id, text)
     done = intake.answer(profile, intake_id, question_id, text)
+    if done.get("result") == "already_answered":
+        # THE HUB KEPT THE ONE IT HAD, and this said «answered» of the other. The same words are no news.
+        row = intake.show(profile, intake_id)
+        kept = next((str(q.get("answer")) for q in row.get("questions") or [] if isinstance(q, dict)
+                     and q.get("question_id") == question_id and q.get("answer") is not None), "")
+        if kept.strip() != text.strip():
+            raise intake.AnsweredAlready(f"it was answered already{': ' + _quoted(kept) if kept else ''}; yours was not taken")
     return f"answered {_said(done['question_id'])} on {_said(done['id'])}", question
 
 

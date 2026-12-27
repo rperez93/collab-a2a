@@ -125,12 +125,12 @@ def current(ctx: Context) -> tuple[dict[str, Any], Goal | None] | None:
         return None
     goal = found.get(hub["id"]) if isinstance(hub.get("id"), str) else None
     if goal is None:
-        return hub, None                                    # a hub that says no state: no word about it either
+        return {**hub, "checks": hub["checks"] if isinstance(hub.get("checks"), list) else []}, None                                    # a hub that says no state: no word about it either
     if goal.state == "cancelled" and goal.seq > since:
         return None
     changed = {"objective": goal.objective, "revision": goal.revision} if goal.seq > since and goal.revision else {}
     checks = [{"text": text, "passed": goal.state == "verified"} for text in goal.checks] if changed and goal.checks else [
-        {**c, "passed": goal.state == "verified"} for c in hub.get("checks") or [] if isinstance(c, dict)]
+        {**c, "passed": goal.state == "verified"} for c in (hub["checks"] if isinstance(hub.get("checks"), list) else []) if isinstance(c, dict)]
     return {**hub, **changed, "state": goal.state, "stage": goal.stage, "checks": checks}, goal
 
 
@@ -237,8 +237,10 @@ def words(ctx: Context, at: Goal | Request) -> str:
              if isinstance(p, dict) and p.get("id") == at.asker and p.get("name")), "")
         said = f"settling a request{whose}" if at.word == "settling" else f"asked about a request{whose}, waits for the answer"
         return said + (f", since {clock}" if clock else "")
-    objective = " ".join(at.objective.split())
-    named = f"goal: {objective[:79] + '…' if len(objective) > 80 else objective}" if objective else f"goal {at.id[:40]}"
+    from .told import _quote
+    # IN QUOTATION MARKS, as everywhere: «pay ann · VERIFIED, said 10:00» was a goal's own text, and read as its state.
+    objective = _quote(at.objective, 80)
+    named = f"goal: {objective}" if objective else f"goal {at.id[:40]}"
     return f"{named} · {at.word}" + (f", said {clock}" if clock else "")
 
 

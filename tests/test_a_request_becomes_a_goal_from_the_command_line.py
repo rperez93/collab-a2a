@@ -208,9 +208,13 @@ def test_2_the_handlers_question_reaches_the_requester_once_and_as_data(world):
     question = re.search(r"asked (\S+) on", said)
     assert question, said
     world.facts["question"] = question.group(1)
-    world.wait(lambda: QUESTION in world.screen("main:0"), "the question on the person's dashboard", 60)
-    assert world.screen("main:0").count(QUESTION) == 1, world.screen("main:0")
-    assert "builder asks:" in world.screen("main:0")
+    # ONCE WHERE IT IS TO BE ANSWERED, under NEEDS YOU; CONVERSATION has it as well, as something that was said.
+    def strip() -> str:
+        rows = world.screen("main:0").splitlines()
+        top = next((n for n, row in enumerate(rows) if " TEAM " in row), 0)
+        return " ".join(" ".join(rows[2:top]).split())
+    world.wait(lambda: "builder asks:" in strip(), "the question under NEEDS YOU of the person's dashboard", 60)
+    assert strip().count("which repository?") == 1, world.screen("main:0")
     shown = run(world, "intake", "show", intake)
     assert shown.returncode == 0 and QUESTION in shown.stdout, shown.stdout + shown.stderr
     assert QUESTION not in seen_by_bob(world)
@@ -346,7 +350,7 @@ def test_5_a_pause_refuses_a_goal_says_who_and_why_to_everybody_and_lifts(world)
     paused = run(world, "pause", "release freeze")
     assert paused.returncode == 0, paused.stdout + paused.stderr
     name = json.loads((world.me / "sessions" / world.session / "profile.json").read_text())["name"]
-    world.wait(lambda: f"paused by {name}: release freeze" in world.screen("main:0"),
+    world.wait(lambda: f"paused by {name}: “release freeze”" in world.screen("main:0"),
                "the pause on the person's dashboard", 30)
     done, goal = commit(world, world.facts["second"])
     world.facts["paused_said"] = done.stdout + done.stderr

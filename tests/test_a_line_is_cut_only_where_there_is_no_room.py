@@ -21,6 +21,14 @@ FAULT = {"journal_error": "OperationalError"}
 SAYS = "station journal unreadable"
 
 
+@pytest.fixture(autouse=True)
+def _no_record_of_this_process(monkeypatch):
+    """HEALTH falls back to the viewer's own diagnostics, and in a run of 227 files another test's had lost records: a
+    warning, and rightly on the screen."""
+    from collab import diagnostics
+    monkeypatch.setattr(diagnostics, "status", lambda: {"recording": True})
+
+
 def _viewer(tmp_path, station=None):
     viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
     viewer.dash.local_machine = HERE
@@ -38,7 +46,7 @@ def test_health_goes_on_in_the_next_row_while_it_has_one(tmp_path):
     for height in range(1, 30):
         drawn = P.render("health", ctx, 38, height)
         assert len(drawn) <= height and SAYS in " ".join(text for text, _ in drawn), (height, drawn)
-    assert P.render("health", ctx, 38, 4)[-1][0] == f"+{len(lines) - 3} more · key 5"
+    assert P.render("health", ctx, 38, 4)[-1] == (f"+{len(lines) - 3} more · key 5", "dim"), "the one warning is drawn"
 
 
 def test_a_task_goes_on_in_the_next_row_and_never_loses_its_owner():

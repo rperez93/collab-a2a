@@ -6,9 +6,15 @@ answer goes to, before anything can be sent; a screen too small for that is told
 
 SENT AS `collab intake answer` SENDS IT (`intake_cli.answered`), with the same refusals.
 
-FROM THE KEYBOARD. Collab types lines into panes, and a person pastes: such a line comes all at once. An `a` inside one
-opens nothing, and an Enter that comes with the letters before it sends nothing. That is as far as it goes: a program of
-the same user that types one key at a time, as a hand does, cannot be told from one, and could as well run the command.
+FROM THE KEYBOARD. Collab types lines into panes, and a person pastes into the wrong window: such a line comes all at once,
+and its Enter with it or a moment later. «all tests pass, go on and push it» opened the form by its first letter and was sent
+as the answer to «Delete the archive?» (review, M1). So a line that comes all at once
+- opens nothing with an `a` inside it, and what its FIRST letter opened is closed by the second, and the rest dropped
+  (`opened_by_a_line`, for this key and any other that acts for the person);
+- is never sent by one Enter once it stands in the form, whether it came there whole or in pieces: the person's first Enter
+  is answered with what is about to go, and the second sends it.
+That is as far as it goes: a program of the same user that types one key at a time, as a hand does, cannot be told from one,
+and could as well run the command.
 """
 from __future__ import annotations
 
@@ -22,6 +28,8 @@ from typing import Any
 MAX_ANSWER = 2000
 #: Two keys closer than this were not two presses. A fast typist is at some 60 ms between keys, a held key at 30 or more.
 APART_S = 0.02
+#: More than a question or a recommendation can hold: they stand here whole.
+WHOLE = 4000
 #: Rows of the answer kept in sight while it is written: its end, where the writing is.
 ROWS = 3
 
@@ -31,6 +39,26 @@ def alone(tui: Any) -> bool:
     now, before = time.monotonic(), tui.dash.key_at
     tui.dash.key_at = now
     return not getattr(tui, "together", False) and now - before >= APART_S
+
+
+def opened(tui: Any, undo: Any) -> None:
+    """The key just pressed has opened something that acts for the person; `undo()` closes it again. Every such key says so."""
+    tui.dash.undo_open = undo
+
+
+def opened_by_a_line(tui: Any, by_itself: bool) -> bool:
+    """True where this key is not the person's: the rest of a line whose first letter opened something, which is closed.
+    Asked by `dashboard.handle` of every key, before anything else has it."""
+    dash = tui.dash
+    undo, dash.undo_open = dash.undo_open, None
+    if by_itself:
+        dash.dropping = False
+        return False
+    if undo is not None:
+        undo()
+        dash.dropping = True
+        dash.notice = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
+    return dash.dropping
 
 
 def begin(tui: Any) -> None:
@@ -44,7 +72,8 @@ def begin(tui: Any) -> None:
     if dash.going:
         dash.notice = "still at the last one"
         return
-    dash.answer, dash.prompt, dash.prompt_kind = waiting[0], "", "a"
+    dash.answer, dash.prompt, dash.prompt_kind, dash.pasted = waiting[0], "", "a", False
+    opened(tui, lambda: close(dash))
     dash.decoder = codecs.getincrementaldecoder("utf-8")("ignore")
     height, width = dash.size
     if len(form(dash.answer, "", width - 2)) + ROWS + 3 > height:
@@ -59,23 +88,31 @@ def close(dash: Any) -> None:
 
 def form(asked: dict[str, str], text: str, width: int) -> list[tuple[str, str]]:
     """What stands in NEEDS YOU's place while the answer is written."""
+    from ..names import label
     from .panels import wrap
-    rows = [(row, "warn") for row in wrap(f"NEEDS YOU: {asked['asker']} asks about your request, and your answer goes to them:", width)]
-    rows += [(row, "text") for row in wrap(f"  “{asked['question']}”", width)]
+    from .panels.told import _quote
+    rows = [(row, "warn") for row in wrap(f"NEEDS YOU: {label(asked['asker'])} asks about your request, and your answer goes to them:", width)]
+    rows += [(row, "text") for row in wrap(f"  {_quote(asked['question'], WHOLE)}", width)]
     if asked["recommended"]:
-        rows += [(row, "dim") for row in wrap(f"  they would say: “{asked['recommended']}”", width)]
+        rows += [(row, "dim") for row in wrap(f"  they would say: {_quote(asked['recommended'], WHOLE)}", width)]
     return rows + [(row, "accent") for row in wrap(f"  › {text}▏", width, "    ")[-ROWS:]]
 
 
 def handle(tui: Any, key: int, by_itself: bool) -> None:
     dash = tui.dash
     dash.notice = ""
+    if not by_itself:
+        dash.pasted = True
     if key == 27:
         close(dash)
         dash.notice = "nothing was sent"
     elif key in (10, 13, curses.KEY_ENTER):
         if not by_itself:
             dash.prompt = (dash.prompt or "") + " "     # a line of a paste ends here, and not the answer
+        elif (dash.prompt or "").strip() and dash.pasted:
+            dash.pasted = False
+            from ..names import label
+            dash.notice = f"this came all at once: Enter again sends it to {label(dash.answer['asker'])}, Esc sends nothing"
         elif (dash.prompt or "").strip():
             send(tui, dict(dash.answer), " ".join(dash.prompt.split()))
     elif key in (8, 127, curses.KEY_BACKSPACE):
@@ -94,6 +131,8 @@ def said(asked: dict[str, str], text: str) -> str:
 
 def send(tui: Any, asked: dict[str, str], text: str) -> None:
     """Off the UI thread, as everything that asks the hub. Refused, the answer is back in its line with the reason."""
+    from ..names import label
+    from .intake import AnsweredAlready, IntakeError, StillQueued
     dash, profile = tui.dash, tui.model.profile
     close(dash)
     dash.going, dash.notice = True, "sending your answer…"
@@ -109,12 +148,32 @@ def send(tui: Any, asked: dict[str, str], text: str) -> None:
                                           or q.get("question_id") != asked["question_id"]]} if one.get("id") == asked["intake"] else one
                     for one in dash.intakes.get("mine") or [] if isinstance(one, dict)]
             dash.intakes = {**dash.intakes, "mine": mine}
+        except StillQueued as exc:
+            # IT GOES OUT BY ITSELF, so it is not «not sent» and its words do not come back: Esc then said «nothing was
+            # sent» of an answer that the hub had a minute later (review, M2). NEEDS YOU says it until the hub has it.
+            dash.queued_answers = {**dash.queued_answers, (asked["intake"], asked["question_id"]): (asked["asker"], text, exc.op_id)}
+            dash.notice = f"queued, not lost: your answer goes to {label(asked['asker'])} when the hub takes it"
+        except AnsweredAlready as exc:
+            dash.notice = f"NOT sent: {exc}"
+            dash.intakes_at = float("-inf")                 # what is on the screen is old: ask again now
         except Exception as exc:  # noqa: BLE001 – the reason, never a dead thread's silence
-            from .intake import IntakeError
             why = str(exc) if isinstance(exc, IntakeError) else type(exc).__name__
             if dash.prompt is None:
-                dash.answer, dash.prompt, dash.prompt_kind = asked, text, "a"
+                dash.answer, dash.prompt, dash.prompt_kind, dash.pasted = asked, text, "a", False
             dash.notice = f"NOT sent: {why}"
         finally:
             dash.going = False
     threading.Thread(target=go, name="collab-dashboard-answer", daemon=True).start()
+
+
+def settle_queued(dash: Any, profile: Any) -> None:
+    """Let go of the answers that wait no more: recorded, refused or run out. On the poll's thread; a file is read only
+    while one waits. Refused, its question is under NEEDS YOU again as it was."""
+    if not dash.queued_answers:
+        return
+    from .operations import FINISHED, Outbox
+    box = Outbox(profile.dir)
+    left = {key: row for key, row in dash.queued_answers.items() if ((box.get(row[2]) or {}).get("state") if row[2] else "") not in (*FINISHED, None)}
+    if left != dash.queued_answers:
+        dash.queued_answers = left
+        dash.intakes_at = float("-inf")

@@ -45,6 +45,18 @@ class IntakeError(RuntimeError):
     """A sentence for the person; nothing was sent."""
 
 
+class StillQueued(IntakeError):
+    """Not recorded YET: it is on this machine's disk, and goes out by itself. Whoever hears «not sent» sends it twice."""
+
+    def __init__(self, text: str, op_id: str = "") -> None:
+        super().__init__(text)
+        self.op_id = op_id
+
+
+class AnsweredAlready(IntakeError):
+    """The question had its answer when this one came: the hub kept that one."""
+
+
 class HadIt(IntakeError):
     """The hub knows this id, from too long ago to say how it ended (`operations.had_it`)."""
 
@@ -184,13 +196,13 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
         raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
                           f"{str(outcome.get('detail') or '')[:200]})")
     if outcome.get("reason") == "deferred":
-        raise IntakeError(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
-                          "it stays queued on this machine and is sent again then")
+        raise StillQueued(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
+                          "it stays queued on this machine and is sent again then", str(op.get("op_id") or ""))
     if outcome.get("error") == "WrongSession":
-        raise IntakeError(f"{outcome.get('detail')} – it stays queued on this machine and is sent "
-                          "again; `collab intake show` says when it has landed")
-    raise IntakeError("no answer from the hub yet – it stays queued on this machine and is "
-                      "sent again; `collab intake show` says when it has landed")
+        raise StillQueued(f"{outcome.get('detail')} – it stays queued on this machine and is sent "
+                          "again; `collab intake show` says when it has landed", str(op.get("op_id") or ""))
+    raise StillQueued("no answer from the hub yet – it stays queued on this machine and is "
+                      "sent again; `collab intake show` says when it has landed", str(op.get("op_id") or ""))
 
 
 #: How a reason says already that nothing left this machine: ours, and the client's own (`unreached.said`).
@@ -467,5 +479,5 @@ def listing(profile: Any) -> dict[str, Any]:
     return {"open": open_rows, "mine": known(profile)}
 
 
-__all__ = ["IntakeError", "MAX_KEPT", "answer", "ask", "build", "cancel", "change", "claim", "create",
+__all__ = ["AnsweredAlready", "IntakeError", "StillQueued", "MAX_KEPT", "answer", "ask", "build", "cancel", "change", "claim", "create",
            "known", "listing", "new_id", "ready", "remember", "show"]

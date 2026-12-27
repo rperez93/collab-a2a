@@ -3103,7 +3103,7 @@ def _paused_since(profile: SessionProfile, snapshot: Any = None) -> str:
         try:
             with _client(profile) as client:
                 snapshot = client.bounded_snapshot()
-        except (HubError, OSError, ValueError):
+        except Exception:  # noqa: BLE001 – asked after a claim that stands: nothing here may end the command that made it
             return ""
     found = snapshot.get("paused") if isinstance(snapshot, dict) else None
     if not isinstance(found, dict):
