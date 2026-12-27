@@ -340,7 +340,7 @@ def start(profile: Any) -> int:
     started again by whoever comes by next, and nobody else would."""
     from ..server.session import HubConfig, lock_holder, spawn_hub
     from .daemon_files import DaemonPaths
-    from .exclusive import stamp_for
+    from .exclusive import NOT_SAID, stamp_for
     cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is None:
         return 0
@@ -350,7 +350,8 @@ def start(profile: Any) -> int:
         pid = running.pid
     until = time.monotonic() + READY
     while pid and (HubConfig.load(profile.session_id, profile.home) or cfg).ready_pid != pid:
-        if time.monotonic() >= until or not stamp_for(pid).started:
+        # NOT SAID IS NOT ENDED: a `ps` that did not answer was read as a hub that had died, and the start was given up.
+        if time.monotonic() >= until or not (began := stamp_for(pid).started) and began is not NOT_SAID:
             return 0
         time.sleep(0.1)
     if pid:

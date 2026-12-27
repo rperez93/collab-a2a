@@ -36,10 +36,6 @@ from pathlib import Path
 #: One look at a terminal's processes.
 SECONDS = 2.0
 
-#: What reaches an agent through a program that runs it: `node …/codex`.
-_RUNNER = re.compile(r"node|nodejs|bun|deno|python[\d.]*")
-_ELSEWHERE = ("/claude/versions/", "/@anthropic-ai/claude-code/")
-
 #: Where a process does not say what its input is (no /proc): the ones an agent opens for a person, by name. Not complete.
 _OPENED = frozenset({"vi", "vim", "nvim", "view", "nano", "pico", "emacs", "emacsclient", "micro", "hx", "helix", "kak", "joe", "ed", "ne", "mcedit",
                      "less", "more", "most", "man", "fzf", "top", "htop", "tig", "lazygit", "ssh", "sudo", "su"})
@@ -72,15 +68,11 @@ class Front:
 
 
 def is_agent(args: str) -> str:
-    """The agent's program this command line starts, "" for none."""
+    """The agent's program this command line starts, "" for none. By the one reading there is (`owner.program_in`)."""
+    from ..owner import program_in
     from ..team_settings import DEFAULT_PROGRAMS
-    words, programs = args.split(), frozenset(DEFAULT_PROGRAMS.values())
-    if words and _RUNNER.fullmatch(Path(words[0]).name):
-        words = [w for w in words[1:] if not w.startswith("-")]
-    if not words:
-        return ""
-    name = Path(words[0]).name
-    return name if name in programs else "claude" if any(part in words[0] for part in _ELSEWHERE) else ""
+    name = program_in(args.split())
+    return name if name in DEFAULT_PROGRAMS.values() else ""
 
 
 def look(tty: str) -> Front | None:
@@ -106,6 +98,13 @@ def look(tty: str) -> Front | None:
     return Front(agents, *(some[-1] if some else None for some in (has_it, shells)), _line_mode(tty), unseen[-1] if unseen else None)
 
 
+def _device(terminal: int) -> int:
+    """The seventh field of `stat` as a device's number. The kernel puts the upper bits of the minor above the major: /dev/pts/256
+    and later are lost without them."""
+    number = terminal & 0xFFFFFFFF
+    return os.makedev(number >> 8 & 0xFFF, number & 0xFF | number >> 12 & 0xFFF00) if number else -1
+
+
 def _on_terminal(tty: str) -> list[tuple[int, int, str, str]]:
     """The processes of this terminal: number, parent, state with a «+» in front, command line, as `ps -t` says them.
 
@@ -121,10 +120,11 @@ def _on_terminal(tty: str) -> list[tuple[int, int, str, str]]:
         try:
             raw = Path(f"/proc/{entry}/stat").read_text(errors="replace")
             state, parent, group, _, terminal, front = raw.rpartition(")")[2].split()[:6]
-            number = int(terminal) & 0xFFFFFFFF
-            if os.makedev(number >> 8 & 0xFFF, number & 0xFF | number >> 12 & 0xFFF00) != device or not number:
+            if _device(int(terminal)) != device:
                 continue
-            args = " ".join(" ".join(process_reads.words(int(entry))).split()) or f"[{raw[raw.index('(') + 1:raw.rindex(')')]}]"
+            # ONLY THOSE IN FRONT ARE ASKED FOR THEIR WORDS. One behind has the terminal for nothing, and one behind that did not
+            # answer held up every wake for as long as it stood.
+            args = group == front and " ".join(" ".join(process_reads.words(int(entry))).split()) or f"[{raw[raw.index('(') + 1:raw.rindex(')')]}]"
         except (OSError, ValueError):
             continue                                        # it ended meanwhile
         found.append((int(entry), int(parent), state + ("+" if group == front else ""), args))

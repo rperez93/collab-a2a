@@ -1736,6 +1736,7 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     from .daemon_files import DaemonPaths
     from .exclusive import argv as process_argv
     from .exclusive import environ, parse_stamp
+    from ..process_reads import Unread
     if not _station_home(home):
         return None
     resolved = Path(home).resolve()
@@ -1748,13 +1749,15 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     stamp = parse_stamp(text)
     if not stamp or not stamp.alive():
         return None
-    words = process_argv(stamp.pid)
+    try:
+        words, seen = process_argv(stamp.pid), environ(stamp.pid)
+    except Unread:
+        return None                       # it does not say what it is: not verified
     # THIS session's daemon (review S2): `daemon_main` takes the session id as
     # its argument, so a pid file under sessions/<A>/ naming a live daemon of
     # session B in the same home is not A's listener.
     if "collab.daemon_main" not in " ".join(words) or session_id not in words:
         return None
-    seen = environ(stamp.pid)
     if not seen or seen.get("COLLAB_HOME") not in (str(home), str(resolved)):
         return None
     return stamp.pid

@@ -54,7 +54,7 @@ def _stop_orphaned_ngrok(previous: proxy.ProxyState) -> bool:
     if not previous.ngrok_pid or not previous.ngrok_stamp:
         return False
     stamp = exclusive.decode(previous.ngrok_stamp)
-    if not stamp or stamp.pid != previous.ngrok_pid or not stamp.alive():
+    if not stamp or stamp.pid != previous.ngrok_pid or not stamp.ours_to_signal():
         return False
     try:
         if os.getpgid(stamp.pid) != stamp.pid:

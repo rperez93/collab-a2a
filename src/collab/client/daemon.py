@@ -232,6 +232,8 @@ def provably_ours(profile: SessionProfile) -> int | None:
     # pid: it is taken before the pid is written, and until then the file names the one before, whose number may be
     # somebody else's by now. Asked first, it let a join end a process that the file itself said was another.
     since = exclusive.started_at(pid)
+    if since is exclusive.NOT_SAID:
+        return None                         # asked, and no answer: that proves nothing, and the lock does not say whose number it is
     if said.started and since:
         return pid if since == said.started else None
     # AND A BARE NUMBER IS NO LOCKING LISTENER'S: every collab that takes the lock writes when it began. Only where
@@ -276,14 +278,19 @@ def _names_itself_our_daemon(pid: int, profile: SessionProfile) -> bool:
     """
     from ..process_reads import Unread
     try:
-        words = exclusive.argv(pid)
-        if DAEMON_MODULE not in words or profile.session_id not in words:
-            return False
-        # Read while it is alive — a dead pid has no environ, and asking after the
-        # signal answers nothing about what was signalled.
-        home = exclusive.environ(pid).get("COLLAB_HOME", "")
+        return _says_it_is_our_daemon(pid, profile)
     except Unread:
         return False                        # not shown to be ours: nothing is signalled
+
+
+def _says_it_is_our_daemon(pid: int, profile: SessionProfile) -> bool:
+    """`_names_itself_our_daemon`, with `process_reads.Unread` where it does not say."""
+    words = exclusive.argv(pid)
+    if DAEMON_MODULE not in words or profile.session_id not in words:
+        return False
+    # Read while it is alive — a dead pid has no environ, and asking after the
+    # signal answers nothing about what was signalled.
+    home = exclusive.environ(pid).get("COLLAB_HOME", "")
     # Compared, not resolved. `Path(a) == Path(b)` already settles a trailing
     # slash, a doubled separator and a dot segment; a parent hop, a symlinked
     # parent and a bind mount compare unequal, and that daemon is then left
@@ -307,15 +314,19 @@ def stop(profile: SessionProfile) -> bool:
     pid = is_running(profile)
     if pid is None:
         return False
-    if _is_somebody_else(profile):
+    if (other := _is_somebody_else(profile)) is None:
+        raise NotTheListener(
+            f"nothing was stopped: process {pid}, which {DaemonPaths(profile.dir).pid} names as the listener, does not say what it is. "
+            "Try again in a moment")
+    if other:
         raise NotTheListener(
             f"nothing was stopped: a listener of this session runs, and {DaemonPaths(profile.dir).pid} names process {pid}, which is "
             f"not it. `ps -eo pid,args | grep '{DAEMON_MODULE} {profile.session_id}'` shows the listener; end that one, and try again")
     return _terminate(pid)
 
 
-def _is_somebody_else(profile: SessionProfile) -> bool:
-    """Does the file itself say that its pid is not the listener's? NOT PROVED IS NOT THIS: a bare number with no lock to
+def _is_somebody_else(profile: SessionProfile) -> bool | None:
+    """None where it was asked and does not say. Does the file itself say that its pid is not the listener's? NOT PROVED IS NOT THIS: a bare number with no lock to
     ask is a listener from before the lock, and a person who asks for it to be stopped is obeyed. But where the lock is
     held, whoever holds it writes when it began; so a bare number there, another start time or another boot is a process
     that `collab daemon stop` ended for nothing (review of 2.4.4)."""
@@ -326,9 +337,17 @@ def _is_somebody_else(profile: SessionProfile) -> bool:
     if exclusive.from_another_boot(said.boot):
         return True
     since = exclusive.started_at(said.pid)
+    if since is exclusive.NOT_SAID:
+        return None
     if said.started and since:
         return said.started != since
-    return bool(since) and exclusive.taken(profile.dir) is True and not _names_itself_our_daemon(said.pid, profile)
+    if not since or exclusive.taken(profile.dir) is not True:
+        return False
+    from ..process_reads import Unread
+    try:
+        return not _says_it_is_our_daemon(said.pid, profile)
+    except Unread:
+        return None
 
 
 def _terminate(pid: int) -> bool:
@@ -3219,8 +3238,16 @@ class Daemon:
                 f"{how}, but `collab config new on` is off here, so this agent kept its session")
             return
         from .. import compaction
+        from ..process_reads import Unread
 
-        if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
+        # NOT KNOWN IS NEITHER: nothing is typed, and the room and the agent are told so below. It came out of here as a fault, after the
+        # proposal had been taken for settled: a fresh session that everybody had agreed to was lost, and nobody was told.
+        silent = ""
+        try:
+            claude = await asyncio.to_thread(compaction.is_claude_code, self.paths.root)
+        except Unread as exc:
+            claude, silent = False, f"what is in front in its pane cannot be told: {exc}"
+        if claude:
             logger.info("%s; the agent is told, and nothing is typed", how)
             await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
             compaction.note_agreed(self.paths.root, proposal["id"], how)
@@ -3234,7 +3261,7 @@ class Daemon:
         if await Daemon._alone_with_a_stranger(self):
             await self._say_in_the_room(f"{how}, but this agent is being ended, so nothing was typed at it")
             return
-        code, detail = await asyncio.to_thread(
+        code, detail = (1, silent) if silent else await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
         if code == 0:
             self._acted_at["new"] = time.time()
@@ -3447,16 +3474,21 @@ class Daemon:
                 or (now - self._acted_at[act_name]) < COMPACT_GAP):
             return
         from .. import compaction
+        from ..process_reads import Unread
 
+        silent = ""
         if act_name == "new":
             if self._told_at and (not self._under_since["new"] or now - self._told_at < COMPACT_GAP):
                 return                      # told once for this crossing, and it is the agent's to do
-            if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
-                self._say_that_a_fresh_session_is_due(share, now)
-                return
+            try:
+                if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
+                    self._say_that_a_fresh_session_is_due(share, now)
+                    return
+            except Unread as exc:           # as a try that failed: in a minute again, and the rest of this beat goes on
+                silent = f"what is in front in its pane cannot be told: {exc}"
         typed = "compact" if act_name == "compact" else "clear"
         self._tried_at[act_name] = now
-        code, detail = await asyncio.to_thread(
+        code, detail = (1, silent) if silent else await asyncio.to_thread(
             compaction.apply, self.paths.root, typed)
         if code == 0:
             self._acted_at[act_name] = now

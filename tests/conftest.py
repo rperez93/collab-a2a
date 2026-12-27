@@ -369,7 +369,7 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     config.WRITE_MACHINE.update(on=False, key=None)
     config.WRITE_KIND.update(on=False, key=None, kind=None)
     # A `ps` that did not answer in one test is not asked for five seconds, which the next test is not to notice.
-    process_reads._PS["until"] = 0.0
+    process_reads._PS["until"], process_reads._LAST[0] = 0.0, (0.0, {})
     yield
     config._CACHE.clear()
     config._AGENT_CACHE.clear()

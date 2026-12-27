@@ -536,8 +536,17 @@ def is_zombie(pid: int) -> bool:
         return False
 
 
+class _NotSaid(str):
+    """Empty, as every start time that could not be read is, and told from those by `is`."""
+
+
+#: The start time of a process that `ps` was asked for and did not answer about in time. Whoever only asks whether it lives goes on as
+#: with any that cannot be read. WHOEVER WOULD SIGNAL IT DOES NOT: a silence is no proof that it is the one on record.
+NOT_SAID = _NotSaid()
+
+
 def started_at(pid: int) -> str:
-    """When this process began, or "" if that cannot be established.
+    """When this process began, or "" if that cannot be established (`NOT_SAID` where it was asked and did not answer).
 
     On Linux this is field 22 of /proc/<pid>/stat, in clock ticks since boot:
     the one property of a pid that a later process reusing the number cannot
@@ -569,8 +578,10 @@ def started_at(pid: int) -> str:
 def _ps_started_at(pid: int) -> str:
     from .. import process_reads
     try:
-        out = process_reads.ps("-p", str(pid), "-o", "lstart=")
-    except (OSError, process_reads.Unread):
+        out = process_reads.ps("-p", str(pid), "-o", "lstart=", rests=False)
+    except process_reads.Unread:
+        return NOT_SAID
+    except OSError:
         return ""
     # Collapsed: `ps` pads the day of the month, so one instant comes back
     # spelled two ways depending on the date, and a stamp that compares unequal
@@ -620,7 +631,7 @@ def parse(text: str) -> tuple[int | None, str]:
     return pid, (lines[1].strip() if len(lines) > 1 else "")
 
 
-def same_process(recorded: str, pid: int) -> bool:
+def same_process(recorded: str, pid: int, *, may_be_unknown: bool = True) -> bool:
     """Is `pid` still the process the record was written about?
 
     Says nothing about liveness — that is the caller's question, asked first.
@@ -629,9 +640,11 @@ def same_process(recorded: str, pid: int) -> bool:
     existed, or on a system where the start time cannot be read. Treating
     those as impostors would make an upgrade look like a crash and leave a
     plainly running daemon unreachable, which is worse than the fault this
-    guards against.
+    guards against. `may_be_unknown`: False for whoever would signal it, where it did not say when it began.
     """
     began = started_at(pid)
+    if began is NOT_SAID and not may_be_unknown:
+        return False
     if not recorded or not began:
         return True
     return recorded == began
@@ -751,7 +764,16 @@ class Stamp:
 
         Never «is some process with that number running», which is the question
         every caller thought it was asking and none of them was.
+
+        YES WHERE THAT CANNOT BE TOLD, so that a lock is not taken from one that lives. It is no leave to signal it: see `ours_to_signal`.
         """
+        return self._still(may_be_unknown=True)
+
+    def ours_to_signal(self) -> bool:
+        """`alive`, for whoever is about to send a signal: no where the process was asked when it began and did not say."""
+        return self._still(may_be_unknown=False)
+
+    def _still(self, *, may_be_unknown: bool) -> bool:
         if self.pid <= 0:
             return False
         if from_another_boot(self.boot):
@@ -770,7 +792,7 @@ class Stamp:
             return False
         if is_zombie(self.pid):
             return False        # exited, merely not reaped yet
-        if not same_process(self.started, self.pid):
+        if not same_process(self.started, self.pid, **({} if may_be_unknown else {"may_be_unknown": False})):
             return False
         # AND STILL THERE AFTER THOSE TWO, which say «cannot tell» of a process whose /proc is gone, and that is read as
         # yes: one reaped just after the first question was alive. A station that stopped asked in that instant, once in

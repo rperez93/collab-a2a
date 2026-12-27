@@ -188,7 +188,8 @@ def forget_agreed(root: Path) -> None:
 
 
 def is_claude_code(root: Path) -> bool:
-    """Is it Claude Code in the pane that this agent's wake is armed on?"""
+    """Is it Claude Code in the pane that this agent's wake is armed on? `process_reads.Unread` where that cannot be told: nothing is
+    typed then, for `/clear` in Claude Code takes work that nobody gave up."""
     pane, _ = armed_pane(wake.read_config(root).command)
     return pane is not None and wake.runs_claude_code(pane.target, pane.command)
 

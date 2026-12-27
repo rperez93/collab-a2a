@@ -48,7 +48,7 @@ def operator_chain():
 def _operator_chain():
     chain = []
     pid = os.getpid()
-    while pid > 1:
+    while pid >= 1:                         # process 1 as well: in a container it may be the agent
         if pid in chain or len(chain) >= 64:
             raise ConsentRefused('cannot verify the complete operator ancestry')
         chain.append(pid)
@@ -64,6 +64,8 @@ def _operator_chain():
         executable = Path(argv[0]).name.split(':', 1)[0]
         if executable in ('tmux', 'screen', 'script', 'expect', 'socat'):
             raise ConsentRefused('approval requires a standalone human terminal, outside PTY automation or multiplexers')
+        if pid == 1:
+            break
         parent = lockfile._parent_of(pid)
         if parent is None or parent < 1:
             raise ConsentRefused('cannot verify the complete operator ancestry')

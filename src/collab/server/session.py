@@ -886,7 +886,7 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     for label, who in (("hub_stopped", cfg.hub_stamp()),
                        ("daemon_stopped", _daemon_pid(cfg)),
                        ("tunnel_stopped", cfg.tunnel_process())):
-        if not who.alive():
+        if not who.ours_to_signal():
             continue
         try:
             os.kill(who.pid, signal.SIGTERM)
@@ -898,7 +898,7 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     # themselves before either has the lock, so hub.json may name the one that
     # lost and is exiting; the lock names the one that runs.
     running = lock_holder(cfg)
-    if running is not None and running.pid not in (os.getpid(), cfg.hub_stamp().pid):
+    if running is not None and running.pid not in (os.getpid(), cfg.hub_stamp().pid) and running.ours_to_signal():
         try:
             os.kill(running.pid, signal.SIGTERM)
             result["hub_stopped"] = True

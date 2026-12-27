@@ -798,7 +798,7 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
         return True
 
     listener = daemon_stamp(previous)
-    if listener.alive():
+    if listener.ours_to_signal():
         with contextlib.suppress(OSError):
             os.kill(listener.pid, signal.SIGTERM)
     still: list[str] = []

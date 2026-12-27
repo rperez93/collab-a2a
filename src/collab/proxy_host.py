@@ -210,7 +210,7 @@ class SharedProxy:
         logger.warning("ending the shared proxy of collab %s (pid %d): no other session is behind it",
                        state.version or 'before 2.5.1', stamp.pid)
         for sig, wait in ((signal.SIGTERM, 8.0), (signal.SIGKILL, 3.0)):
-            if not stamp.alive():               # by its start time as well: never a number alone
+            if not stamp.ours_to_signal():      # by its start time as well: never a number alone
                 break
             with contextlib.suppress(OSError):
                 os.kill(stamp.pid, sig)

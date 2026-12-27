@@ -291,8 +291,9 @@ def stop(directory: Path, wait: float = 10.0) -> bool:
     if not said:
         return True
     stamp = decode(said["stamp"])
-    with contextlib.suppress(OSError):
-        os.kill(stamp.pid, signal.SIGTERM)
+    if stamp.ours_to_signal():
+        with contextlib.suppress(OSError):
+            os.kill(stamp.pid, signal.SIGTERM)
     until = time.monotonic() + wait
     while stamp.alive() and time.monotonic() < until:
         time.sleep(0.05)

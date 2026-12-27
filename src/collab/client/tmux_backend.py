@@ -358,7 +358,7 @@ class TmuxBackend(TerminalBackend):
             return Outcome(False, "no process stamp was recorded for that window")
         if row.stamp and _decode_stamp(row.stamp) != identity.stamp:
             return Outcome(False, f"pane {identity.pane} holds a different process stamp")
-        if not recorded.alive():
+        if not recorded.ours_to_signal():
             return Outcome(False, f"process {identity.pid} is not the one Collab started")
         return Outcome(True, f"pane {identity.pane} still runs {identity.slot}")
 
