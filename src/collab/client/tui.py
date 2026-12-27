@@ -3418,6 +3418,13 @@ class Tui:
         if guarded and key in (ord("q"), ord("Q")):
             composer.notice = "press q again to quit – the unsent draft is lost when the viewer closes"
             return True
+        if self.dash is not None and self.dash.dropping and key in (ord("m"), ord("q"), ord("Q")):
+            # THE TWO KEYS THAT ARE TAKEN HERE, before the dashboard has any: a line that is being dropped has them too, and
+            # its «m» opened the composer for the rest of it, its «q» ended the viewer.
+            from . import dashboard
+            dashboard.handle(self, key)
+            if self.dash.dropping:
+                return True
         if key == ord("m") and not (self.dash is not None and self.dash.prompt is not None):
             self.open_composer()
             return True

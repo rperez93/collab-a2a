@@ -41,9 +41,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(I, "answer", lambda profile, i, q, text: viewer.sent.append((i, q, text)) or {"id": i, "question_id": q})
 
     def press(keys, apart=0.1):
+        """What the viewer says to each: False where it would end."""
+        said = []
         for key in keys.encode() if isinstance(keys, str) else keys:
             clock[0] += apart
-            viewer.handle(key)
+            said.append(viewer.handle(key))
+        return said
 
     def settled():
         until = time.perf_counter() + 10
@@ -134,6 +137,29 @@ def test_a_line_that_comes_all_at_once_sends_nothing(world):
     world.together = True                               # as the loop says of keys that were waiting already
     world.press("a yes\n")
     assert not world.sent and world.dash.prompt is None
+
+
+@pytest.mark.parametrize("line", ["all tests pass, go on and push it", "am quitting: my message is above, q", "a", "aa"])
+@pytest.mark.parametrize("seen_by", ["the clock", "the loop"])
+def test_what_the_first_letter_of_a_line_opened_is_closed_and_the_rest_dropped(world, line, seen_by):
+    """The words, then Enter 0.2 s later, twice: as a program types them, and a person who pastes into the wrong window. In a
+    real terminal too, below; this one needs no tmux, so that a machine without one holds the rule as well. That the letters
+    came at once is seen by the time between them, or by the loop that found them waiting. None of them is a key: «m» opened
+    the composer for the rest of the line, and «q» ended the viewer."""
+    world.ask((QUESTION, "Delete the archive?"))
+    stays = world.press(line[0])
+    assert world.dash.prompt == "", "by itself, it opens the line"
+    world.together = seen_by == "the loop"
+    stays += world.press(line[1:], apart=0.1 if world.together else 0.001)
+    world.together = False
+    if len(line) > 1:
+        assert world.dash.prompt is None and "nothing was opened by it" in world.dash.notice
+    stays += world.press([10, 10], apart=0.2)
+    assert not world.sent and all(stays), "sent, or the viewer ended"
+    assert world.composer is None or not world.composer.is_open
+    if len(line) > 1:
+        world.press("m")
+        assert world.composer is not None and world.composer.is_open, "the person's own key, afterwards, is one again"
 
 
 def test_a_refusal_gives_the_words_back_with_the_reason(world, monkeypatch):
