@@ -181,6 +181,33 @@ def test_lifecycle_timer_drains_without_handler_hint(hub, signer, monkeypatch):
     asyncio.run(run())
 
 
+def test_a_hub_stops_while_an_alarm_cannot_be_delivered(hub, monkeypatch):
+    """The stop came as a delivery failed, the failure was raised in its place, and shutdown waited for a loop that had been told nothing."""
+    import time
+
+    from fastapi import FastAPI
+    failing = asyncio.Event()
+
+    async def run():
+        loop, app = asyncio.get_running_loop(), FastAPI()
+
+        def fails(core):
+            loop.call_soon_threadsafe(failing.set)
+            time.sleep(0.2)
+            raise RuntimeError("the database is locked")
+        monkeypatch.setattr(alarms, "_persist_next", fails)
+        alarms.install(app, serving(hub), hub.api)
+        for callback in app.router.on_startup:
+            await callback()
+        await failing.wait()
+        for callback in app.router.on_shutdown:
+            # Not `wait_for`: what it cancels is the stop, which would then have ended.
+            ended, _ = await asyncio.wait({asyncio.ensure_future(callback())}, timeout=1)
+            assert ended, "the hub does not shut down"
+        assert app.state.approval_alarm_task.done()
+    asyncio.run(run())
+
+
 def test_same_timestamp_alarms_follow_transaction_insertion_order(hub, signer, monkeypatch):
     cred, _ = enrol(hub, signer, ready=False)
     # Force the opposite lexical order to avoid a random, flaky regression.
