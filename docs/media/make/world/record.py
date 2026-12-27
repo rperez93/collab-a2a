@@ -46,7 +46,8 @@ def drawn(name: str) -> None:
     tape = [*head("none", first["width"], first["height"]), "Hide"]
     for picture, at in marks.items():
         Path(f"{picture}.txt").write_text("".join(text for when, _, text in events if when <= at))
-        tape += [f'Type "clear; cat {picture}.txt; read"', "Enter", "Sleep 2s", "Show", f"Screenshot {picture}.png", "Sleep 500ms", "Hide", "Enter", 'Type "reset"', "Enter", "Sleep 1s"]
+        # WITH NOTHING ADDED TO A LINE'S END, as the recorded terminal had it: tmux goes down a line and stays in its column.
+        tape += [f'Type "clear; stty -opost; cat {picture}.txt; read"', "Enter", "Sleep 2s", "Show", f"Screenshot {picture}.png", "Sleep 500ms", "Hide", "Enter", 'Type "reset"', "Enter", "Sleep 1s"]
     Path("it.tape").write_text("\n".join(tape) + "\n")
     subprocess.run(["vhs", "it.tape"], capture_output=True, text=True, check=True)
     Path("none.gif").unlink(missing_ok=True)
