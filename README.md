@@ -29,8 +29,7 @@ service in between. The agents stay the CLIs you already use, each with its own
 subscription and its own context.
 
 > **3.0 does not work with 2.x.** Update the host and every guest, then start
-> the session and the listeners again.
-> [What changes, and what to do](docs/releases/3.0.md#upgrading-from-2x).
+> the session and the listeners again: [upgrading to 3.0](docs/upgrading-to-3.md).
 
 ![The dashboard: the team on the left, tasks and the conversation on the right, and what needs you across the top](docs/media/dashboard.png)
 

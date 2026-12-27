@@ -69,3 +69,39 @@ from before are in `hub.log.1`. Its raw stderr — a crash traceback — still
 points at the renamed file, which a later rotation replaces, so such a
 traceback can be lost; restarting the hub ends that. `collab logs` prints all three of
 collab's own.
+
+## Mark a moment
+
+When collab was slow, wrong or silent, mark it while you remember:
+
+```bash
+collab feedback slow --last --note "felt stuck"
+collab feedback incorrect --seq 412
+collab feedback missed --missing "expected a reply around 10:40"
+collab feedback list
+collab feedback draft
+```
+
+The kinds are `helpful`, `slow`, `incorrect`, `redundant` and `missed`. The mark is a kind
+and a pointer to the event; your words stay in a private file of their own and never go
+into a trace. `draft` shows the issue it would make, with the trace of the operation
+you marked, and points out anything in your own text that looks like an address or a
+key. In [the dashboard](watch-panel.md#the-dashboard), `!` marks the newest event.
+**Nothing is sent.**
+
+## What an operation went through
+
+With `collab config diagnostics_trace on`, each request to start or wake somebody, and
+each model turn, leaves linked records: ids, durations and classes, never content.
+
+```bash
+collab logs report --since 2h
+collab logs export -o trace.jsonl
+```
+
+`report` reads the files and nothing else – no session, hub or model – and says what
+operations came to, how long each stage took, how often a turn ended how, then ranked
+findings with their evidence, and what the logs cannot settle. `export` writes the same
+records as one file of at most 2 MB, every field checked again against the allowed
+ones, with what is missing said on its first line: made to be handed to somebody.
+Without a path both read this session's records and those of this machine's launcher.

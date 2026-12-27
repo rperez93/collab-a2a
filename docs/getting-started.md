@@ -2,7 +2,7 @@
 
 > **3.0 does not work with 2.x.** The host and every guest update together, then
 > the session and the listeners are started again:
-> [upgrading from 2.x](releases/3.0.md#upgrading-from-2x).
+> [upgrading to 3.0](upgrading-to-3.md).
 
 This page walks you through installing collab, hosting a session, and joining
 one.

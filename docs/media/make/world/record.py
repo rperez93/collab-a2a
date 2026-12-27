@@ -16,17 +16,18 @@ import sys
 import time
 from pathlib import Path
 
-#: A cell of DejaVu Sans Mono at 14 points in this recorder, in pixels, and the margin on both sides.
-CELL, MARGIN = (9.2, 16.4), 22
+#: Twice the pixels of the size it is shown at, or the letters blur when a page scales the picture. A cell of DejaVu
+#: Sans Mono at 28 points in this recorder, in pixels, and the margin on both sides.
+FONT, CELL, MARGIN = 28, (17.29, 33.78), 40
 LEAD = 4.0          # seconds from the first key until the story starts
 
 
 def main(name: str) -> None:
     story = json.loads(Path(f"/make/stories/{name}.json").read_text())
     columns, rows = story.get("columns", 120), story.get("rows", 40) + 1        # one for tmux's bar
-    tape = [f"Output {name}.gif", "Set Shell bash", 'Set FontFamily "DejaVu Sans Mono"', "Set FontSize 14",
-            f"Set Width {int(columns * CELL[0]) + MARGIN}", f"Set Height {int(rows * CELL[1]) + MARGIN + 2}",
-            "Set Padding 10", 'Set Theme "Catppuccin Mocha"', "Set TypingSpeed 5ms",
+    tape = [f"Output {name}.gif", "Set Shell bash", 'Set FontFamily "DejaVu Sans Mono"', f"Set FontSize {FONT}",
+            f"Set Width {int(columns * CELL[0]) + MARGIN}", f"Set Height {int(rows * CELL[1]) + MARGIN}",
+            "Set Padding 20", 'Set Theme "Catppuccin Mocha"', "Set TypingSpeed 5ms",
             "Hide", f'Type "play {name}"', "Enter", f"Sleep {LEAD}s",
             'Type "stty size > ~/size; collab name ann; person; clear"', "Enter", f"Sleep {story['hide']}s", "Show"]
     for shot in range(story["show"]):

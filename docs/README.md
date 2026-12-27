@@ -10,6 +10,7 @@ to do. Looking something up: [every command](cli-reference.md),
 |---|---|
 | [Overview](overview.md) | What collab is, and how its parts fit together |
 | [Get started](getting-started.md) | Install it, start your team, host a session, join one |
+| [Upgrading to 3.0](upgrading-to-3.md) | From 2.x: the steps, and what you keep |
 | [Updating](updating.md) | A newer version, and what has to be started again |
 | [Concepts](concepts.md) | The hub, the listener, sessions, rooms, the task board, the wake |
 

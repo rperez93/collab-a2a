@@ -2,7 +2,7 @@
 
 > **3.0 does not work with 2.x.** The host and every guest update together, then
 > the session and the listeners are started again:
-> [upgrading from 2.x](docs/releases/3.0.md#upgrading-from-2x).
+> [upgrading to 3.0](docs/upgrading-to-3.md).
 
 Instructions for a coding agent. Run these in order. No prose, no options you
 do not need.

@@ -1,8 +1,8 @@
 # What can meet what
 
 **3.0 and 2.x do not meet in one session.** Update the host and every guest, then
-start the session and the listeners again: [upgrading from
-2.x](releases/3.0.md#upgrading-from-2x).
+start the session and the listeners again: [upgrading to 3.0](upgrading-to-3.md) has the
+steps, what each side says when the versions differ, and what is kept on disk.
 
 A session's rules are kept by every program in it, not by the hub alone, and 3.0
 changed them. So the version is checked before anything else: a guest asks the host
@@ -16,10 +16,6 @@ that does not say what it is.
 | 3.x | 2.x | do not meet |
 | 2.x | 3.x | do not meet |
 | 2.x | 2.x | meet, as [below](#history-older-clients-at-a-25-hub) |
-
-<!-- OPEN(r2/hosts): what each side SAYS in the two refusals, run with the released 2.4.4 and 2.5.0. -->
-
-<!-- OPEN(r2/hosts): what is kept on disk from 2.x. -->
 
 ## A client that is not collab's
 

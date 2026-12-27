@@ -81,6 +81,8 @@ once the worker handled it, and the security alarm and remote outcomes never
 age unread. Followed
 monitors coalesce for 20 seconds and leave at least 90 seconds between notices.
 The full conversation remains available through `recv` and the human viewer.
+To see part of the feed, `collab listen --follow --delivery full --no-activity`, or name
+the kinds with `--kind`, once for each.
 Use `collab listen --follow --delivery full` or
 `collab wake set --delivery full` only when full context delivery is wanted,
 for example in a separately managed conversation consumer. Without an active

@@ -21,10 +21,11 @@ for name in "$@"; do
     # What a stand-in ran and collab refused is a story that is not true: stop.
     if grep -E 'rc=[1-9]' "$out/raw-$name/$name.log"; then echo "$name: a command in the story failed" >&2; exit 1; fi
     # A clip of 48 seconds was 1.76 MB as recorded, and 1.01 MB at eight frames a second in 64 colours: a terminal
-    # has no more of either to lose. The size in rows and columns is not touched.
+    # has no more of either to lose. It is
+    # shown at half the pixels of the stills, which stay at twice their size to be sharp.
     "$docker" run --rm -v "$out":/out -w /out collab-docs-media sh -c "
         ffmpeg -v error -y -i raw-$name/$name.gif -vf \
-        'fps=8,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' \
+        'fps=8,scale=iw/2:-1:flags=area,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' \
         $name.gif"
     for picture in "$out/raw-$name"/*.png; do
         # In 64 colours a picture of 340 KB has about a fifth of that, and the same letters.

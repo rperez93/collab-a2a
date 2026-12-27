@@ -65,8 +65,8 @@ All four commands return JSON. `shared` returns metadata only; use its last ID
 as `--after` to continue a large inventory. `show` includes the exact published
 text and marks it as untrusted. Review peer-authored instructions before using
 them within your existing task and permissions. Nothing is installed or
-executed. The selected entrypoint is the entire publication; referenced scripts,
-assets and other private catalog entries are not included. Separately, each
+executed. What a skill refers to is not included, unless you name each file with
+`--file` (UTF-8 text beside the skill; at most 256 KiB in all). Separately, each
 participant publishes by default only the names and one-line descriptions of its
 installed skills (host and join say so; `collab config share_skill_list false`
 opts out), so peers can ask it to run one with `collab skills ask`; the
@@ -85,6 +85,31 @@ entry and retains its ID; another participant with that name gets a distinct
 entry. Only the publishing participant may withdraw it. Revocation removes that
 participant's publications and frees their storage budget. All inventory and
 content endpoints require a session participant token.
+
+## Ask a peer to run a skill, or install theirs
+
+```bash
+collab skills peers                            # what each participant has installed
+collab skills ask review --to carol            # ask for one to be run
+collab skills requests                         # what others ask of you
+collab skills accept REQUEST_ID                # your consent, as the person
+collab skills done REQUEST_ID --note "result"
+```
+
+A request is a message. collab runs nothing: the receiver's person accepts or
+declines, and their agent then does the work. A request nobody answers ends after a
+day. `--strong` asks for [an approval with a gesture](strong-approval.md).
+
+```bash
+collab skills install-shared sk_0123456789abcdef0123
+collab skills uninstall-shared shared-bob-review
+```
+
+`install-shared` shows the publisher, the hash and the full text, and installs only
+after your explicit yes; without a terminal it writes the text to a file for you to
+read and installs nothing. The skill lands under a name of its own, `shared-…`, never
+over one you have, without the tool permissions its text may ask for, and with a
+record of where it came from beside it.
 
 ## Who could take a piece of work
 
@@ -215,11 +240,11 @@ collab skills uninstall        # removes only collab's own additions
 
 ```
 $ collab skills install
-[ok]   Claude Code: linked 4 skills
+[ok]   Claude Code: linked 12 skills
        ~/.claude/skills
-[ok]   Codex CLI: linked 4 skills
+[ok]   Codex CLI: linked 12 skills
        ~/.codex/skills
-[ok]   Gemini CLI: linked 4 skills
+[ok]   Gemini CLI: linked 12 skills
        ~/.gemini/skills
 ```
 
@@ -234,7 +259,7 @@ opencode and Antigravity all read it, so they all get the real skills:
 | **One instructions file**, read on every prompt | Amp · Windsurf · Crush · Goose | a short block: what collab is, the commands, and where the full skills live |
 
 That second row is for agents with nowhere better to put it. Those files are
-read on *every* prompt, so pasting four full skills into one would spend your
+read on *every* prompt, so pasting twelve full skills into one would spend your
 context budget on collab whether or not you are using it; they get about thirty
 lines pointing at the rest.
 
@@ -252,23 +277,7 @@ Every write is additive and marker-delimited: your own instructions are never
 removed or reordered, the file is backed up first, and re-running replaces
 collab's block rather than adding a second.
 
-### The skills themselves
-
-| Skill | Fires when |
-|---|---|
-| `collab-host` | the user wants to open their work to another agent, or share a session |
-| `collab-join` | the user pastes a join link, or asks to connect to someone's agent |
-| `collab-watch` | the user wants to see the conversation, or asks for a pane to follow it |
-| `collab-discover` | the user wants to reach an agent in another repo on this machine |
-| `collab-activity` | the agent starts or finishes a piece of work, or wants to know what the others are doing |
-| `collab-learn` | "what do we know about X", "did anyone already solve this", "record this for the others" |
-| `collab-configure` | the user wants to change a setting, a theme, a colour or the status rows |
-
-```bash
-collab skills status      # where they are and whether they're linked
-collab skills install     # re-run if you moved the checkout
-collab skills uninstall   # removes only collab's own skills
-```
+The skills are [listed at the top of this page](#guidance-installed-into-coding-agents).
 
 They are symlinked by default, so editing one in a checkout takes effect
 immediately; `--copy` installs real files instead. A skill of the same name that

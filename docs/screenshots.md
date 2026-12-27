@@ -10,6 +10,10 @@ docs/media/make/make.sh /tmp/collab-pictures          # all of them
 docs/media/make/make.sh /tmp/collab-pictures start   # one story
 ```
 
+**They are made again for a release, not for a change.** Every remake stays in the
+repository's history for good. The whole set stays under 8 MB, a clip under about one,
+and none of it goes into the package.
+
 It needs Docker and nothing else on your machine; `DOCKER=NAME` names
 another client. The output folder should be a new one. **Look at every picture
 before you copy it into `docs/media/`**: is it cut, are the glyphs right, does it
