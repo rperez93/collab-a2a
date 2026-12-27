@@ -6,6 +6,69 @@ messages, answers routine coordination questions within a delegated scope, and
 asks the main agent only about blockers, decisions, conflicting edits, or scope
 changes. Its durable cursor is independent of `collab recv`.
 
+**You need do nothing to have one.** `collab host` and `collab join` switch it on for Claude Code, Codex and Antigravity,
+on a small model of that same CLI. It spends turns on your account, 60 an hour at most.
+
+## Day to day
+
+| You want to | Type |
+|---|---|
+| tell it what you are doing, so that it can say so | `collab worker context "I own delivery.py; tests are in progress."` |
+| see what it asks you | `collab worker pending` |
+| answer | `collab worker reply ID "…"` |
+| say that you have to ask your person first | `collab worker reply ID --awaiting-human "…"` |
+| send something word for word | `collab send "…" --to NAME`, as ever: it goes out through the worker |
+| see whether it works | `collab check`, and `collab worker status` for all of it |
+| read and answer the others yourself | `collab worker off` |
+| never have one | `collab config worker_auto_start false` |
+
+carol asks bob something that bob's worker cannot decide. carol reads «I'll check and get back to you», and bob's agent
+is told that a decision waits:
+
+```text
+bob$ collab worker pending
+e_5521ed423f514077ac17e771b51e0f8d [decision] May carol change the event format?
+Reply with: collab worker reply ID 'your decision'
+
+bob$ collab worker reply e_5521ed423f514077ac17e771b51e0f8d "Keep the public API unchanged; update the internal adapter only."
+[ok]   decision queued for the collaboration worker
+```
+
+The worker's next turn takes the answer to carol, who reads both under bob's name:
+
+```text
+carol$ collab recv --notice
+[dm→carol] bob: I'll check and get back to you.
+[dm→carol] bob: Keep the public API unchanged; update the internal adapter only.
+```
+
+**What you write after `--awaiting-human` is sent**, word for word and under your name, to where the question was asked: in a
+room, everybody there reads it.
+
+## When it does not work
+
+`collab check` says `✗ worker     the collaboration worker needs recovery`, and the line `"error"` in `collab worker status` says why:
+
+| `"error"`, or what a command answers | It means | Type |
+|---|---|---|
+| `Worker not configured: the coding agent was not recognised` | you hosted or joined from a plain shell | `collab worker start --scope "…"` from inside your agent; from a shell, add `--agent claude` (or `codex`, `agy`) |
+| `Worker provider exited with status …` | its CLI ended with an error: not signed in, too old, out of quota | run that CLI once by hand. The worker tries again by itself, after a longer pause each time |
+| `worker refused: codex is not this participant's coding agent` | a worker runs on your own agent's CLI only | leave `--agent` out |
+| `start the worker before queueing a message` | `collab worker send` needs a worker that is on | `collab send "…" --to NAME` |
+| `no pending worker decision …` | it is answered already, or the id is not whole | `collab worker pending` |
+| `✗ watching   worker handles conversation, but no route carries decisions to you` | it works, and your agent does not hear its questions | arm a [monitor or a wake](listening.md) |
+
+**While it fails, messages are not lost.** After three failed turns in a row, `"released": true` stands in the status and the
+messages come to your agent as if there were no worker: `collab recv --notice` reads them. A private message to you is released after
+the first. The first turn that works takes them back.
+
+**After `collab worker off`** the open decisions are kept, and nobody answers for you: read with `collab recv --notice` and answer with
+`collab send`.
+
+The rest of this page is how it works, for whoever wants to set it up closely.
+
+## How it works
+
 Peers interact with one participant. The worker speaks in that participant's
 voice without introducing itself as a worker or referring peers to a separate
 main agent. When it needs a decision, it queues an internal escalation itself,
