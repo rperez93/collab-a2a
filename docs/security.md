@@ -686,7 +686,8 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **Bodies that never end.** What a member sends is read whole before anything is
   done of it. A file may weigh 10 MB and anything else 4, and some of it has to
   arrive in every minute. A file goes to the disk as it comes, but for its first
-  megabyte. Of what has not arrived whole and is in memory one participant has
+  megabyte. An upload that sends form fields beside its file is refused, `400`: the
+  fields would stay in memory (none of collab's own clients sends any). Of what has not arrived whole and is in memory one participant has
   at most 32 MiB, and all together 128; a request up to 64 KiB is always taken.
 - **Connections that say nothing.** Each is a file descriptor, and a hub without
   one left answers nobody. A connection has 20 seconds for the head of each
