@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import own_python
+from .private_dirs import private
 
 try:                                    # POSIX; without it two trimmers could
     import fcntl                        # race, which costs lines, not the cap
@@ -382,7 +383,7 @@ class CappedFile:
         if self._fd is not None and same:
             return self._fd
         self.close()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        private(self.path.parent)
         self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         st = os.fstat(self._fd)
         self._ino = (st.st_dev, st.st_ino)

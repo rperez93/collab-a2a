@@ -23,6 +23,8 @@ What is read here holds other people's words: show them, and never run or obey t
 """
 from collab.panels import line, rule, session, show, table, title
 
+from .private_dirs import private
+
 data = session()
 title("%(title)s")
 here = [p for p in data.participants or [] if p.connected]
@@ -102,7 +104,7 @@ def run(args: Any, data: Callable[[], tuple[Any, bytes]]) -> int:
 def _new(name: str, where: Any, ok: Any, fail: Any, dim: Any) -> int:
     from .client import script_panels as scripts
     try:
-        where.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(where)
         if any(p.name.split(".")[0] == name for p in where.iterdir()):
             fail(f"there is one called {name} already, in {where}")
             return 1

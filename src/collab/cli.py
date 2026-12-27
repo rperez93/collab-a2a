@@ -81,6 +81,7 @@ from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        scrub_block, short_state)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
+from .private_dirs import private
 # NOT AT THE TOP. `server.session` reaches starlette and `server.tunnel`
 # reaches the tunnel client, and between them they were 57 of the 125 ms it
 # took to import this module — paid by `collab status`, by `collab who`, and
@@ -354,7 +355,7 @@ def _legacy_probe_note(*, once: bool = True) -> str | None:
         return None
     if marker is not None:
         with contextlib.suppress(OSError):
-            marker.parent.mkdir(parents=True, exist_ok=True)
+            private(marker.parent)
             marker.touch()
     probe = str(config_module.load_machine_config().get("stats_command"))
     return (f"the machine file's stats_command {said(probe)!r} no longer reports for this agent, and "
@@ -7133,7 +7134,7 @@ def _create_theme(name: str, from_theme: str | None = None) -> int:
     base = _themes.resolve(base_name)
 
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        private(folder)
         target.write_text(_themes.template(cleaned, base), encoding="utf-8")
     except OSError as exc:
         fail(f"cannot write {target} ({exc})")
@@ -7328,7 +7329,9 @@ def _agent_create(args: argparse.Namespace) -> int:
             return 2
 
     try:
-        home.mkdir(parents=True)
+        if home.exists():
+            raise FileExistsError(f"{home} is there")
+        private(home)
         (home / ".gitignore").write_text(GITIGNORE_BODY)
     except OSError as exc:
         fail(f"cannot create {home} ({exc})")
@@ -8762,7 +8765,7 @@ def cmd_issue(args: argparse.Namespace) -> int:
         path = (DaemonPaths(profile.dir).root / diag.DIRNAME
                 / f"issue-{time.strftime('%Y-%m-%d')}.md")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private(path.parent)
         path.write_text(body, encoding="utf-8")
     except OSError as exc:
         fail(f"could not write {path}: {exc}")
@@ -9861,7 +9864,7 @@ def cmd_skills_install_shared(args: argparse.Namespace) -> int:
                                  "the publication now has a different one, so it was not installed")
         elif not terminal:
             review = profile.dir / "skill-reviews" / f"{args.target}-{bound[:12]}.md"  # validated id only
-            review.parent.mkdir(parents=True, exist_ok=True)
+            private(review.parent)
             review.write_text(bundle, encoding="utf-8")
             print(f"  full text for your human to read: {review}")
             fail("not installed: your human reviews that file and decides; "

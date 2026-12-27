@@ -32,6 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .private_dirs import private
+
 WORKING = "working"
 IDLE = "idle"
 #: What a statement decays to when nothing has renewed it and the agent's own
@@ -352,7 +354,7 @@ def _owner_of(profile: Any) -> str:
 def write_local(profile: Any, activity: dict[str, Any]) -> bool:
     stamped = {**activity, OWNER_KEY: _owner_of(profile)}
     try:
-        Path(profile.dir).mkdir(parents=True, exist_ok=True)
+        private(Path(profile.dir))
         (Path(profile.dir) / ACTIVITY_FILE).write_text(json.dumps(stamped))
     except (OSError, TypeError, ValueError):
         return False

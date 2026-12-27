@@ -28,6 +28,7 @@ from typing import Any
 
 from .atomic import discard, scratch
 from .client.exclusive import Stamp, boot_id, decode, from_another_boot
+from .private_dirs import private
 
 LOCK_NAME = "agent.lock"
 
@@ -306,7 +307,7 @@ def holder(home: Path | str | None = None) -> Lock | None:
 def acquire(lock: Lock, home: Path | str | None = None) -> Path:
     """Claim this repo, or refresh a claim we already hold."""
     path = lock_path(home)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private(path.parent)
     lock.updated_at = time.time()
     # STAMPED AT EVERY WRITE, not only at the first. A claim is a statement
     # about processes running now, and the process writing it is running now

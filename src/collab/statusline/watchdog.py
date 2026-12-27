@@ -108,7 +108,9 @@ def arm(seconds: float | None = None) -> bool:
         import faulthandler
 
         path = log_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if not os.path.isdir(folder := os.path.dirname(path)):     # once in a machine's life, and an import that a status line can spare
+            from ..private_dirs import private
+            private(folder)
         _truncate_if_large(path)
         _drop_a_finished_run(path)
         # HANDED TO `faulthandler` AND NOT CLOSED HERE. It writes through this

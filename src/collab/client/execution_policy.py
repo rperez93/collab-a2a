@@ -29,6 +29,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..private_dirs import private
+
 CONSENT = "policy-consent.json"
 LOCAL = "policy-local.json"
 
@@ -58,7 +60,7 @@ def _save(path: Path, doc: dict[str, Any], name: str) -> dict[str, Any]:
     from ..atomic import discard, scratch
     from ..server.policy import validate_layer
     clean = validate_layer(doc, name)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private(path.parent)
     tmp = scratch(path)
     try:
         tmp.write_text(json.dumps(clean))

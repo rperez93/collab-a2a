@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import short_executable
+from .private_dirs import write_as_owner
 
 SKILL_NAMES = ("collab-host", "collab-join", "collab-watch",
                "collab-discover", "collab-activity", "collab-learn",
@@ -602,7 +603,7 @@ def _install_instructions(path: Path, *, force: bool) -> SkillResult:
         shutil.copy2(path, backup)
         _prune_backups(path)
 
-    path.write_text(updated)
+    write_as_owner(path, updated)
     return SkillResult([action], [], path, False, kind="file")
 
 

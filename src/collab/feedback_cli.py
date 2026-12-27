@@ -43,6 +43,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from . import instant
+from .private_dirs import private
 
 KINDS = ("helpful", "slow", "incorrect", "redundant", "missed")
 DIRNAME = "feedback"
@@ -78,8 +79,8 @@ SUSPECT = {
 
 def _dir(directory: Path | str) -> Path:
     path = Path(directory) / DIRNAME
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (path / NOTES).mkdir(exist_ok=True, mode=0o700)
+    private(path)
+    private((path / NOTES))
     return path
 
 

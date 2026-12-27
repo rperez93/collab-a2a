@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .atomic import discard, scratch
 from .protocol import EXT_PREFIX
+from .private_dirs import private
 
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
@@ -200,7 +201,7 @@ def remember(profile, metadata, *, original_url=None, expected=None):
         saved["local_certificate"] = prior["local_certificate"]
     if saved == prior:
         return False
-    profile.dir.mkdir(parents=True, exist_ok=True)
+    private(profile.dir)
     destination = profile.dir / "routes.json"
     temporary = scratch(destination)
     try:

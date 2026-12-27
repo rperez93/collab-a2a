@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import COLLAB_DIRNAME, SessionProfile, repo_root, state_root
+from ..private_dirs import levels, private, tighten
 
 INDEX_NAME = "index.json"
 
@@ -129,7 +130,7 @@ def record(profile: SessionProfile, *, source: str = "daemon") -> bool:
         repo = repository_dir(workspace) if workspace and workspace.is_dir() else _repo_of_home(home)
         if repo is None:
             return False
-        repo.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private(repo)
         if not _private_tree(repo):
             return False
         entry = {"session_id": profile.session_id, "home": str(home),
@@ -262,6 +263,38 @@ def station_state(session_id: str) -> str:
     return "live" if stamp and stamp.alive() else "stale"
 
 
+def _why_not(path: Path) -> str:
+    """What `_private_tree` has against a folder that is there, for a person; "" where it has nothing, or where there is none."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return ""
+    if stat.S_ISLNK(info.st_mode):
+        return "it is a link"
+    if not stat.S_ISDIR(info.st_mode):
+        return "it is no folder"
+    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+        return "it belongs to another user of this machine"
+    return "other users may write to it" if info.st_mode & 0o022 else ""
+
+
+def refused(directory: Path | str | None = None) -> list[str]:
+    """Where a session of this repository's may lie that `find` does not trust, and why, one sentence each. SILENCE HERE WAS TAKEN FOR «NO
+    SESSION»: on every machine with the umask 0002 a second terminal said «no session yet» beside the running one, and offered to start
+    another team (2026-12-27)."""
+    repo = repository_dir(directory)
+    said = []
+    for path in (repo, repo / "agents"):
+        if why := _why_not(path):
+            return [f"what collab keeps of this folder is not looked at: {path} – {why}"]
+    for home in _scan_homes(repo):
+        for path in (home.parent, home, *(home / "sessions" / sid for sid, _ in _sessions_in(home))):
+            if why := _why_not(path):
+                said.append(f"a session's folder is not trusted and not used: {path} – {why}")
+                break
+    return said[:4]
+
+
 def find(directory: Path | str | None = None) -> list[dict[str, Any]]:
     """Every session of this user's for the repository containing `directory`.
 
@@ -270,6 +303,10 @@ def find(directory: Path | str | None = None) -> list[dict[str, Any]]:
     recent. Never raises for unreadable state; it is skipped.
     """
     repo = repository_dir(directory)
+    # OURS FROM BEFORE, made while the umask let the group write, are put right first (`private_dirs`): the listener that would do it may not
+    # be started again for days. What is below is asked for its owner all the same, so what somebody else had put there stays out.
+    for path in (levels(repo / "agents") if repo.is_dir() else ()):
+        tighten(path)
     if not repo.is_dir() or not _private_tree(repo):
         return []
     hints: dict[tuple[str, str], dict[str, Any]] = {}
@@ -279,6 +316,8 @@ def find(directory: Path | str | None = None) -> list[dict[str, Any]]:
             hints[(sid, home)] = row
     pairs = {(sid, str(Path(home))) for sid, home in hints}
     for home in _scan_homes(repo):
+        if tighten(home.parent) and tighten(home):
+            tighten(home / "sessions")
         pairs.update((sid, str(h)) for sid, h in _sessions_in(home))
     rows = []
     seen = set()

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import team_settings
+from .private_dirs import private
 
 #: What a slot's `launch` setting becomes in the preview, in the user's words.
 _ACTIONS = {"auto": "launch", "attach": "attach if running", "on_demand": "on demand",
@@ -310,7 +311,7 @@ def repository_lock(wait: float | None = None):
             return
         try:
             root = workspace.repository_dir(Path.cwd())
-            root.mkdir(parents=True, exist_ok=True)
+            private(root)
             fd = os.open(root / "launch.lock", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
             yield
@@ -370,6 +371,9 @@ def look_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[str
 
     sessions = live_sessions()
     if not sessions:
+        from .client import workspace
+        for line in workspace.refused(Path.cwd()):
+            out(f"collab: {line}")
         return "none", None
     if len(sessions) > 1:
         out("collab: this repository has more than one session running here:")

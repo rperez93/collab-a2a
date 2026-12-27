@@ -51,6 +51,7 @@ from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
+from ..private_dirs import private
 
 logger = logging.getLogger(__name__)
 
@@ -5354,7 +5355,7 @@ class Daemon:
         if not exclusive.locking_available():
             logger.error("%s", exclusive.UNSUPPORTED_PLATFORM)
             return
-        self.paths.root.mkdir(parents=True, exist_ok=True)
+        private(self.paths.root)
         # BEFORE ANY SHARED STATE, because a daemon that is not the daemon must
         # leave no trace. Two of them for one session both used to come up:
         # `ensure_daemon` checks and then spawns with nothing in between, and

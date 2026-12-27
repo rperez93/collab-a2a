@@ -350,7 +350,11 @@ written when a participant's daemon starts, when a guest joins and when the
 station enrols a slot. Sessions from before the index are found by a bounded
 scan of the agent homes. Only this OS user's state is read: every directory
 and file is checked for ownership and refused if it is a symlink or writable
-by others. Two sessions that both fit are shown as two; nothing picks between
+by others. What is refused is said, with the reason. Collab makes its folders
+for their owner alone (0700) whatever the umask is, from `~/.local/state/collab`
+and `~/.config/collab` down, and puts right those from before 2.5.1: under
+Ubuntu's umask 0002 they could be written by the group, and a session in them was
+not found. Two sessions that both fit are shown as two; nothing picks between
 them for you.
 
 ## The station

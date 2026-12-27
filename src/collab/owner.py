@@ -60,6 +60,7 @@ from typing import Callable
 
 from . import own_python
 from .client.exclusive import Stamp, decode, stamp_for
+from .private_dirs import private
 
 #: How long after its agent disappears a detached process keeps running.
 #:
@@ -420,7 +421,7 @@ def keep(session_dir: Path | str) -> None:
     or be rewritten. Reconnecting or restarting a listener must not undo it.
     """
     directory = Path(session_dir)
-    directory.mkdir(parents=True, exist_ok=True)
+    private(directory)
     fd = os.open(directory / "keep", os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK, 0o600)
     os.close(fd)
 

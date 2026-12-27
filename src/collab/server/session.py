@@ -21,6 +21,7 @@ from ..client.exclusive import (Stamp, boot_id, decode, parse_stamp,
                                 stamp_for)
 from .store import Store
 from .tokens import new_secret
+from ..private_dirs import private
 
 
 #: How long an invite stays good for, and how many times it may be spent.
@@ -226,7 +227,7 @@ class HubConfig:
         draw from a scheduling accident.
         """
         self._restamp()
-        self.dir.mkdir(parents=True, exist_ok=True)
+        private(self.dir)
         p = self.dir / "hub.json"
         tmp = scratch(p)
         try:
@@ -754,7 +755,7 @@ def invite_lock(session_dir: Path | str, wait: float | None = None):
     from ..client.exclusive import _BUSY
     root = Path(session_dir)
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        private(root)
         fd = os.open(root / INVITE_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         yield
@@ -820,7 +821,7 @@ def resume_lock(session_dir: Path | str, wait: float | None = None):
     from ..client.exclusive import _BUSY
     root = Path(session_dir)
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        private(root)
         fd = os.open(root / RESUME_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         yield False

@@ -26,6 +26,7 @@ from . import own_python
 from . import logcap, proxy
 from .client import exclusive
 from .client.daemon_files import capture_logging_into, setup_logging
+from .private_dirs import private
 
 logger = logging.getLogger("collab.proxy")
 
@@ -200,7 +201,7 @@ class _OnceEvery(logging.Filter):
 
 def lock_root() -> "os.PathLike[str]":
     root = proxy.state_dir() / "proxy"
-    root.mkdir(parents=True, exist_ok=True)
+    private(root)
     return root
 
 

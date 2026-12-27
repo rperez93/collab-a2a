@@ -31,6 +31,7 @@ from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
 from .hub_client import HubClient, HubError, StaleHost, WrongSession
+from ..private_dirs import private
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -91,7 +92,7 @@ def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     if not exclusive.locking_available():
         raise exclusive.UnsupportedPlatform(exclusive.UNSUPPORTED_PLATFORM)
     paths = DaemonPaths(profile.dir)
-    paths.root.mkdir(parents=True, exist_ok=True)
+    private(paths.root)
     log = open_log(paths.log)
     # Pin the repo explicitly: the daemon outlives this shell and must not
     # re-derive .collab/ from whatever cwd it happens to inherit.
@@ -630,7 +631,7 @@ def _takes(folder: Path) -> None:
     written and not only made: a full disk still gives those away."""
     from ..atomic import discard, scratch
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(folder)
         probe = scratch(folder / "profile.json")
         try:
             probe.write_bytes(b" " * 16384)
@@ -916,7 +917,7 @@ def _one_at_a_time():
         import fcntl
         while True:
             try:
-                folder.mkdir(mode=0o700, parents=True, exist_ok=True)   # before the first join of a home, or two have no lock
+                private(folder)   # before the first join of a home, or two have no lock
                 fd = os.open(folder, os.O_RDONLY)                       # the folder itself: no file is left there
                 while True:
                     try:

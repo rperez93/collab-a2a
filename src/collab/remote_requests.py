@@ -19,6 +19,7 @@ import time
 import uuid
 
 from . import instant
+from .private_dirs import private
 
 MAX_TEXT_BYTES = 6000
 MAX_RECORDS = 128
@@ -205,7 +206,7 @@ class Inbox:
 
     @contextmanager
     def _db(self):
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private(self.root)
         os.chmod(self.root, 0o700)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)

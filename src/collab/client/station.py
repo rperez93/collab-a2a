@@ -41,6 +41,7 @@ from .. import own_python
 from . import station_ipc
 from .exclusive import DaemonLock, stamp_for
 from .station_ipc import StationRefused
+from ..private_dirs import private
 
 logger = logging.getLogger(__name__)
 
@@ -1082,7 +1083,7 @@ def _enrol(station: Station, slot: str, home: Path, link: str, env: dict[str, st
     new home's 0600 profile.
     """
     from ..config import SessionProfile
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private(home)
     code, said = run_bounded(
         own_python.argv("-m", "collab.cli", "join", link, "--name", slot, "--keep", "--no-update-check"),
         env=own_python.environment(env, cwd), cwd=cwd, timeout=JOIN_SECONDS)

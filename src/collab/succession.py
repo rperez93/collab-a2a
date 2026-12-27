@@ -52,6 +52,8 @@ import threading
 from pathlib import Path
 from typing import Any, Iterable
 
+from .private_dirs import private
+
 #: The host's own key, in the session's directory.
 FILE = "host-signing.json"
 
@@ -267,7 +269,7 @@ def follow(session: str, known: int, links: Any) -> int:
 def write_private(path: Path, doc: dict[str, Any]) -> None:
     """`doc` at `path`, whole or not at all, and readable by this user alone
     from its first byte."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private(path.parent)
     tmp = path.with_name(path.name + ".writing")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
