@@ -1470,8 +1470,11 @@ def create_app(
             # it with no limit: 3,000,000 characters made the roster 3 MB.
             if not isinstance(proposed_room, str) or len(proposed_room) > LABEL_MOST:
                 raise HTTPException(status_code=400, detail=f"the name of a room is at most {LABEL_MOST} characters")
-            if not store.may_read_room(proposed_room, user.id):
-                raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
+            # ONE ANSWER for a room that there is not and for one that they are not
+            # in, as for a file: a private room's name with one letter wrong put
+            # the task on everybody's board, and into everybody's conversation.
+            if proposed_room not in {DEFAULT_ROOM, *store.rooms(user.id)}:
+                raise HTTPException(status_code=403, detail=f"no room called {proposed_room!r} that you are in; nothing was proposed")
             if body.get("id") and proposed_room in store.private_rooms():
                 # THE HUB NAMES IT, by chance. A name somebody thought of can be
                 # guessed, and whoever proposes the same one is refused, which
