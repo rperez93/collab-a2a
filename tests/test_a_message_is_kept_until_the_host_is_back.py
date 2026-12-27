@@ -83,6 +83,11 @@ def _told(world):
     return [operations.describe_untold(row) for row in world.box.untold()]
 
 
+def _said_unsent(text):
+    """Once, and however the client's own reason puts it."""
+    return text.count("othing was sent") + text.count("othing of yours was sent") == 1
+
+
 # -- without the choice ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("flags", [{}, {"to": "ann"}, {"room": "general"}])
@@ -90,7 +95,7 @@ def test_without_the_flag_it_is_refused_and_said_that_nothing_was_sent(world, ca
     """Kept by itself it would act on somebody hours after its sender had stopped meaning it."""
     assert world.send(WORDS, **flags) == 1
     said = capsys.readouterr()
-    assert "othing was sent" in said.out + said.err and "--when-back" in said.out + said.err
+    assert _said_unsent(said.out + said.err) and "--when-back" in said.out + said.err
     world.back()
     assert world.round() == [] and world.chats() == []
 
@@ -98,7 +103,7 @@ def test_without_the_flag_it_is_refused_and_said_that_nothing_was_sent(world, ca
 def test_the_composer_says_the_same_and_the_draft_is_where_it_was(world):
     """A refusal must never cost somebody their words; and the two may not tell one person two things."""
     receipt = C.send_chat(world.profile, WORDS, to="ann", to_id=world.ann.id)
-    assert not receipt.ok and receipt.keepable and "othing was sent" in receipt.detail and not receipt.unknown
+    assert not receipt.ok and receipt.keepable and _said_unsent(receipt.detail) and not receipt.unknown
     composer = C.Composer(world.profile, snapshot=lambda: {
         "you_id": world.bob.id, "rooms": ["general"], "participants": [{"id": world.ann.id, "name": "ann"}]}, local_machine="m")
     composer.open()
@@ -107,7 +112,7 @@ def test_the_composer_says_the_same_and_the_draft_is_where_it_was(world):
     composer.submit()
     _settled(composer)
     assert (composer.text, composer.destination.key) == (WORDS, world.ann.id)
-    assert "Ctrl-K keeps it here until the host is back" in composer.notice and "othing was sent" in composer.notice
+    assert "Ctrl-K keeps it here until the host is back" in composer.notice and _said_unsent(composer.notice)
     # Asked for that one message: with other words in the editor the key is nothing.
     composer.field, composer.text, composer.cursor = "text", WORDS + "!", len(WORDS) + 1
     composer.handle(C.CTRL_K)
@@ -361,7 +366,7 @@ def test_with_the_worker_on_both_refuse_a_name_that_is_not_known_here(world, cap
         assert world.send(WORDS, to="ghost") == 1
         got = capsys.readouterr()
         said = got.out + got.err
-        assert "othing was sent" in said
+        assert _said_unsent(said)
     else:
         composer = _composer(world)
         composer.destination = C.Destination("direct", "p_ghost", "ghost")

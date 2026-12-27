@@ -54,7 +54,8 @@ def unreached(client: Any, exc: Exception) -> bool:
 def not_sent(exc: Exception) -> str:
     """A refusal before anything left, with that said once."""
     said = str(exc)
-    return said if NOTHING_SENT in said.lower() else f"{said}; {NOTHING_SENT}"
+    # The client's own reason ends with it by now, for a host that nobody can reach (`client/unreached.py`), in one word more.
+    return said if any(ending in said.lower() for ending in (NOTHING_SENT, "nothing of yours was sent")) else f"{said}; {NOTHING_SENT}"
 
 
 def last_known_id(profile: Any, name: str) -> str:
