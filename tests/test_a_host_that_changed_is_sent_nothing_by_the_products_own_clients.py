@@ -27,7 +27,7 @@ from collab.client import hub_client as H
 from collab.compatibility import KEY_UNREAD, NOT_SHOWN
 from collab.config import SessionProfile, session_dir
 from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
-    ANOTHER, KEY, WAYS, Host, _by_a_command, _by_the_listener, at, member)
+    ANOTHER, KEY, WAYS, Host, _by_a_command, at, member)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
 
 STRANGER = "names the key, which anybody can read"
@@ -383,45 +383,81 @@ def test_a_machine_that_cannot_check_does_not_blame_the_host(at, member, monkeyp
     assert not host.leaked()
 
 
-@pytest.mark.parametrize("way", [_by_a_command, _by_the_listener])
-def test_behind_a_proxy_each_request_is_asked_for(at, member, monkeypatch, way):  # noqa: F811
-    """No connection leads to the host there. Asked once, whoever came after it at that address was sent the token, for as long as the
-    client lived. The stand-in is the proxy, and 192.0.2.7 is behind it."""
-    host = at("host")
-    monkeypatch.setenv("http_proxy", host.url)
+@pytest.fixture
+def proxied(at, member, monkeypatch):  # noqa: F811
+    """(a proxy of the test's own on loopback, a member whose host is behind it at 192.0.2.7). The proxy answers for whoever is there."""
+    proxy = at("host")
+    monkeypatch.setenv("http_proxy", proxy.url)
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
-    profile = member("http://192.0.2.7:7700")
-    way(profile)
-    assert _carried(host) == ["token"]
+    return proxy, member("http://192.0.2.7:7700")
+
+
+BEHIND = "add 192.0.2.7 to NO_PROXY"
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_nothing_goes_to_a_plain_address_by_a_proxy_were_it_the_host_itself(proxied, way):
+    """A proof there binds nothing: the connection is the proxy's, and the next request may come out at another host."""
+    proxy, profile = proxied
+    with pytest.raises(Exception, match=BEHIND) as end:
+        way(profile)
+    assert proxy.raw and _carried(proxy) == []
+    assert "HTTP_PROXY names" in str(end.value) and proxy.url not in str(end.value), "the variable, and not what it holds"
+    assert away.answered(end.value) == "by_a_proxy"
+
+
+def test_nor_once_the_host_has_changed_behind_it(proxied):
+    """As it was shown: the proof was asked once, by a request, and then the host was another one. The message's words went to it."""
+    proxy, profile = proxied
     with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
-        hub.participants()
-        host.raw.clear()
-        host.how = STRANGER
-        with pytest.raises(REFUSED, match="whoever answers"):
+        hub.check_host()
+        proxy.how = STRANGER
+        with pytest.raises(H.WrongSession, match=BEHIND):
             hub._request("POST", "/ext/collab/v1/messages", json={"text": WORDS})
-    assert host.raw and _carried(host) == []
+    assert _carried(proxy) == []
 
 
-def test_the_listeners_kind_of_client_does_so_too(at, member, monkeypatch):  # noqa: F811
-    from collab.client import asks_first
-    host = at("host")
-    monkeypatch.setenv("http_proxy", host.url)
-    for name in ("no_proxy", "NO_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-    profile = member("http://192.0.2.7:7700")
-    headers = {"Authorization": f"Bearer {TOKEN}"}
+def test_the_listener_says_so_and_sends_nothing(proxied, tmp_path, monkeypatch):
+    from collab.client import daemon as d
+    monkeypatch.setattr(d, "BACKOFF_START", 0.05)
+    monkeypatch.setattr(d, "BACKOFF_CAP", 0.2)
+    proxy, profile = proxied
 
     async def go():
-        async with httpx.AsyncClient() as client:
-            assert asks_first.install(client, lambda: profile.url, lambda: MINE, lambda: host_term.known(profile.dir)) is None
-            assert (await client.get(profile.url + "/x", headers=headers)).status_code == 200
-            host.raw.clear()
-            host.how = STRANGER
-            with pytest.raises(httpx.ConnectError, match="whoever answers"):
-                await client.get(profile.url + "/x", headers=headers)
-    asyncio.run(go())
+        listener = d.Daemon(profile)
+        task = asyncio.create_task(listener._connect_forever())
+        end = time.monotonic() + 10
+        while listener.failures < 2 and time.monotonic() < end:
+            await asyncio.sleep(0.02)
+        listener._stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return listener
+    listener = asyncio.run(go())
+    assert listener.failures >= 2 and _carried(proxy) == []
+    assert listener._away_how == "by_a_proxy"
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_nor_does_a_join_go_by_a_proxy(door, monkeypatch, name):
+    host = door("host")
+    monkeypatch.setenv("http_proxy", host.url)
+    for one in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(one, raising=False)
+    profile = SessionProfile.load_from(session_dir(MINE))
+    profile.url = "http://192.0.2.7:7700"
+    profile.save()
+    with pytest.raises(H.HubError, match=BEHIND):
+        onboard._let_in(profile.url, INVITE, name, {"focus": WORDS}, None, "main", None)
     assert host.raw and _carried(host) == []
+
+
+def test_one_that_keeps_no_key_goes_by_a_proxy_as_before(proxied):
+    proxy, profile = proxied
+    (Path(profile.dir) / host_term.FILE).unlink()
+    _by_a_command(profile)
+    assert _carried(proxy) == ["token"]
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

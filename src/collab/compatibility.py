@@ -108,6 +108,21 @@ KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file 
               'the host is at that address now, since whoever answers next is then taken for it')
 
 
+#: Said where that address is reached through a proxy (`by_a_proxy`).
+BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
+
+
+def by_a_proxy(address: str) -> str:
+    """The sentence for it, with the variable that names the proxy and never its value, which may hold a password."""
+    from urllib.parse import urlsplit
+    from urllib.request import getproxies
+    named = getproxies()
+    which = next((f'{one.upper()}_PROXY' for one in ('http', 'all') if named.get(one)), 'the environment')
+    return (f'{BY_A_PROXY}, which {which} names. Behind one nobody can tell from one request to the next who answers, so nothing was sent. If this '
+            f'machine reaches the host directly, add {urlsplit(address).hostname} to NO_PROXY and start the listener again; else ask the host '
+            'for an https link')
+
+
 def in_the_open(address: str) -> bool:
     """Does what is sent to `address` cross a network where anybody can read it, and answer in its place?
 

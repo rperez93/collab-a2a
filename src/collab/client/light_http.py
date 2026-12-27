@@ -199,7 +199,7 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, in_the_open, named_session,
+        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session,
                                      request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
@@ -207,8 +207,8 @@ class _Asked:
         proof, known = None, self.question.known
         if (getattr(known, "key", "") or getattr(known, "unread", "")) and in_the_open(self.question.base):
             proof = HostProof(self.question.session, known, self.question.token, base=self.question.base)
-            if proof.unread:
-                raise LightError(proof.why)
+            if proof.unread or url.startswith("http"):  # whole: a proxy is to pass it on, and the next one may go to another host
+                raise LightError(proof.why if proof.unread else by_a_proxy(self.question.base))
             path, maximum = proof.asked("/identity"), SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on

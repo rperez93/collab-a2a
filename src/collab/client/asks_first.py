@@ -367,92 +367,52 @@ def install(client: Any, base: Callable[[], str], session: Callable[[], str], kn
             token: Callable[[], str] | None = None) -> _Asks | None:
     """Let an httpx client ask on every connection it opens whether `base()` is `session()`'s hub; "" for the session asks
     nothing. `known()` is the term kept of its host, with its key (`host_term.known`), and `token()` whose question it is, for a plain
-    address of the network. None where it cannot: another transport, or a proxy of the environment's in between. AT A PLAIN ADDRESS OF
-    THE NETWORK it is then asked before every request (`_before_each`)."""
+    address of the network. None where it cannot: another transport, or a proxy of the environment's in between. Through a
+    proxy nothing of ours goes to a plain address of the network (`_nothing_by_a_proxy`)."""
     import httpx
-
-    def cannot() -> None:
-        _before_each(client, base, session, known, token)
     transport = getattr(client, "_transport", None)
     pool = getattr(transport, "_pool", None)
     inner = getattr(pool, "_network_backend", None)
     if type(pool) not in (httpcore.ConnectionPool, httpcore.AsyncConnectionPool) or inner is None:
         if isinstance(transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport)):
             _say_that_it_cannot(httpx.__version__)
-        return cannot()
+        return None
     try:
         if client._transport_for_url(httpx.URL(base())) is not transport:
-            return cannot()                                 # through a proxy of the environment's
+            _nothing_by_a_proxy(client, base, session, known)
+            return None
     except httpx.InvalidURL:
         return None
     except AttributeError:
         _say_that_it_cannot(httpx.__version__)
-        return cannot()
+        return None
     pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session, known, token)
     return asks
 
 
-def _before_each(client: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None,
-                 token: Callable[[], str] | None) -> None:
-    """Where no connection can be asked, and the address is a plain one of the network whose host's key is kept: the proof BY A REQUEST BEFORE
-    EACH REQUEST, but for the public questions themselves. Asked once, as the older question is there, a host that changed behind a
-    proxy was sent the token by whatever came next, for as long as a listener's feed lived. Milliseconds are left between the two,
-    and twice the requests; it is asked in no other case."""
-    import asyncio
-
+def _nothing_by_a_proxy(client: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None) -> None:
+    """Behind a proxy of the environment's no connection leads to the host, so none can be asked for its proof: at a plain address of the
+    network, for whoever keeps the host's key, NOTHING BUT THE PUBLIC QUESTIONS GOES THAT WAY. The proof was asked once, by a request, and a host
+    that changed behind the proxy after it was sent the token and a message's words. Asked before each request there would still be a
+    moment between the two, and twice the questions, which a host counts. Without a key nobody is held to anything, there as elsewhere."""
     import httpx
 
-    from ..compatibility import request_headers
-    asks = _Asks(None, base, session, known, token)
+    from ..compatibility import by_a_proxy
     public = tuple(EXT_PREFIX + path for path in ("/compatibility", "/health", "/identity"))
 
-    def question(request: Any) -> tuple[Any, dict[str, Any]] | None:
+    def refuse(request: Any) -> None:
         if request.method == "GET" and "authorization" not in request.headers and request.url.path.endswith(public):
-            return None
-        at, of = base(), session()
+            return
+        asks = _Asks(None, base, session, known)
         try:
-            proof = asks._proof(at, of) if of else None
+            if session() and asks._proof(base(), session()) is not None:
+                raise NotShown(by_a_proxy(base()))
         except NotShown as exc:
             raise httpx.ConnectError(str(exc), request=request) from exc
-        return None if proof is None else (proof, dict(
-            method="GET", url=at.rstrip("/") + EXT_PREFIX + proof.path, timeout=SECONDS, follow_redirects=False,
-            headers=request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"})))
 
-    def settled(request: Any, proof: Any, status: int, body: bytes) -> None:
-        try:
-            _settle((status, body, True), session(), proof, asks._was_shown(base()))
-        except httpcore.ConnectError as exc:
-            raise httpx.ConnectError(str(exc), request=request) from exc
-
-    def ask(request: Any) -> None:
-        if (wanted := question(request)) is None:
-            return
-        body, until = bytearray(), time.monotonic() + SECONDS
-        with client.stream(**wanted[1]) as response:
-            for chunk in response.iter_raw():
-                body.extend(chunk)
-                if len(body) > MOST or time.monotonic() > until:
-                    raise httpx.ConnectError(f"no usable answer within {SECONDS:.0f} seconds", request=request)
-        settled(request, wanted[0], response.status_code, bytes(body))
-
-    async def ask_too(request: Any) -> None:
-        if (wanted := question(request)) is None:
-            return
-        body = bytearray()
-
-        async def read() -> int:
-            async with client.stream(**wanted[1]) as response:
-                async for chunk in response.aiter_raw():
-                    body.extend(chunk)
-                    if len(body) > MOST:
-                        break
-            return response.status_code
-        try:
-            status = await asyncio.wait_for(read(), SECONDS)
-        except asyncio.TimeoutError as exc:
-            raise httpx.ConnectError(f"no answer within {SECONDS:.0f} seconds", request=request) from exc
-        settled(request, wanted[0], status, bytes(body))
-    client.event_hooks["request"].append(ask_too if isinstance(client, httpx.AsyncClient) else ask)
+    async def refuse_too(request: Any) -> None:
+        refuse(request)
+    client.event_hooks["request"].append(refuse_too if isinstance(client, httpx.AsyncClient) else refuse)
 
 
 def _say_that_it_cannot(version: str) -> None:

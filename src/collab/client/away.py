@@ -28,10 +28,10 @@ AFTER = 60.0
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "too_often", "not_shown", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "not_shown", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
-    from ..compatibility import ASKED_TOO_OFTEN, KEY_UNREAD, NOT_SHOWN, STALE_HOST
+    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, KEY_UNREAD, NOT_SHOWN, STALE_HOST
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -52,6 +52,8 @@ def answered(fault: BaseException | None) -> str:
             return "too_often"
         if said.startswith(NOT_SHOWN):
             return "not_shown"
+        if said.startswith(BY_A_PROXY):
+            return "by_a_proxy"
         if said.startswith(KEY_UNREAD.partition("{")[0]):
             return "key_unread"
         if type(fault) is RuntimeError and said.startswith("host "):
@@ -88,6 +90,9 @@ ANSWERS = {
     "not_shown": ("something answers where the host was that does not prove to be this session's host, and is sent nothing",
                   "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person "
                   "whether the session runs at that address"),
+    "by_a_proxy": ("the host's plain address is reached through a proxy, where nobody can tell who answers, so nothing is sent there",
+                   "if this machine reaches the host directly, add its address to NO_PROXY and start the listener again; else ask the host for "
+                   "an https link"),
     "key_unread": ("what this machine keeps of the host's key cannot be read, so nothing is sent to the plain address it answers at",
                    "put right the file `host-term.json` in this session's folder; `daemon.log` there says what is wrong with it"),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
