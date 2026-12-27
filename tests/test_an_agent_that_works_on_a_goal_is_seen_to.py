@@ -139,10 +139,10 @@ def test_a_long_line_goes_on_in_the_rows_that_are_free_and_is_cut_only_without_a
 
 
 def test_what_a_frame_costs_with_goals_in_it(tmp_path):
-    """Laid out again only when something moved, so this is no cost at rest: an unchanged frame took 0.09 ms
-    before and after. Laid out, 120×40 with four participants and 200 goal events: 1.6 ms of processor before, 2.8 ms
-    with all that the screen says now (medians of seven, three times each, 2026-12-27, on a machine at work); the goals alone
-    took 3 ms while every event's time was read and not only those drawn. The bound is some ten times that, for a machine at work."""
+    """Laid out again only when something moved, so this is no cost at rest: an unchanged frame took 0.054 ms before and
+    after. Laid out, 120×40 with four participants and 200 goal events: 0.94 ms of processor before, 1.75 ms with all that the
+    screen says now (medians of seven, three times each, 2026-12-27, a machine at rest). While the time of every event was
+    read, and not only of those drawn, the goals alone took 3 ms. The bound is some ten times that, for a machine at work."""
     viewer = T.Tui(FakeModel(tmp_path / "me", events=[*EVENTS, *(e for n in range(100) for e in (
         given(NOW + n, f"g_{n}", "p_codex"), progress(at=NOW + n)))], snapshot=SNAPSHOT), view="dashboard")
     viewer.dash.local_machine = HERE

@@ -70,7 +70,8 @@ def test_no_panel_draws_a_record_as_python_writes_it():
 
 
 def test_the_age_of_the_tunnels_record_builds_no_frame():
-    """It is another at every write of the daemon's status file, every few seconds, and no panel draws it."""
+    """It is another at every write of the daemon's status file, every three seconds, and no panel draws it. Each write laid
+    the whole screen out again, 0.95 ms of processor; it takes 0.056 now, as any unchanged frame (2026-12-27)."""
     one, two = ({"tunnel": {"state": "up", "kind": "ngrok", "age": age}} for age in (1.0, 4.0))
     assert D._status_key(one) == D._status_key(two) != D._status_key({"tunnel": {"state": "error", "kind": "ngrok", "age": 4.0}})
 
