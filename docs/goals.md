@@ -87,7 +87,8 @@ collab goal verify g_fae79851 --result verified --note "tests pass, lines unchan
 collab goal verify g_fae79851 --result rejected --note "a line of 0.005 changes"
 ```
 
-Rejected, it goes back to its holder with the reason. Later, `collab ask "what was
+Rejected, it goes back to its holder with the reason. If nobody else is there to verify a
+goal that was given for you, it waits for you under NEEDS YOU: look at it first, then say which. Later, `collab ask "what was
 verified?"` gives both the report and the verdict from the record:
 
 ![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)

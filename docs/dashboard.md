@@ -5,13 +5,12 @@ what you look at. A bare `collab` opens it, and starts your team first if it is 
 running ([get started](getting-started.md#start-your-team-with-one-command)). Closing it
 stops nothing: the agents and the session go on, and `collab` brings you back.
 
-<!-- OPEN(r2/dashboard): the final pictures; and the last batch of words on that branch: the title with the
-     project first, «nothing new» once, lines of HEALTH and of the plan. -->
+<!-- OPEN(r2/dashboard): the final pictures. Text as of 2cb8a8d6. -->
 ![The dashboard: team, since you left and health on the left, tasks and the conversation on the right](media/dashboard.png)
 
 From the top:
 
-- **The title**: the session, who you are, whether you are connected (`live`,
+- **The title**: the project and the session, who you are, whether you are connected (`live`,
   `reconnecting`, `offline`), the time.
 - **The goal**, once there is one: its id, its revision, how it stands («not begun», «working»,
   «BLOCKED», «reported, waits for verification», «VERIFIED») and what it says. Until then the
@@ -32,7 +31,7 @@ question and the name of whoever the answer goes to. Enter sends it, Esc sends n
 command names the one it answers.
 
 `a` answers a question about your own request. It approves nothing, and a pasted text is never sent
-by an Enter inside it. [All the lines there can be](#every-line-of-needs-you) are listed below.
+by an Enter inside it. A program of yours that types one key at a time cannot be told from you. [All the lines there can be](#every-line-of-needs-you) are listed below.
 
 «nothing waiting» means nothing that your own daemon reported. Requests to run a skill
 are not shown there yet: `collab skills requests` lists them.
@@ -115,7 +114,7 @@ While you are typing a message every key is text, `q` too.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
@@ -177,11 +176,16 @@ Outside tmux the dashboard opens where you are, and you start each agent yoursel
 Each is drawn only when the daemon reports its figure, so an older daemon draws nothing
 and does not reassure you.
 
-- «paused by lead: release freeze · no new work starts until resumed» – shown
-  to everybody while the session is paused: no goal, launch or wake starts
-  until it is resumed, while reports, cancellations and verification go on.
+- «paused by lead: release freeze · no new goal, launch or wake starts until it is lifted; the
+  task board stays open» – shown
+  to everybody while the session is paused: reports, cancellations and verification go on too.
   A pause that came from an approved policy change has no reason and says
   only who;
+- «goal g_… is reported done, and nobody else is here to verify it: collab goal show
+  g_… · collab goal verify g_… --result verified» – a goal given on your behalf, from
+  your request or by you, that no other member is there to look at, or that none has
+  verified for the 15 minutes after which a review asks. Look first; `--result
+  rejected` sends it back;
 - «N worker decisions pending · collab worker pending» – your conversation
   worker has questions only you or your agent can answer;
 - «hal asks: which repository? · collab intake answer "…"» –
@@ -237,7 +241,7 @@ and does not reassure you.
 
 It says where each figure came from, and «not reported» for what nobody reports:
 
-- the host, and the daemon's state; how many agents are online; the tunnel of this
+- the host, and the daemon's state; how many members are online, you among them; the tunnel of this
   machine, as «none», «up», «no address yet» or «failed» with the class of the error;
 - for the HOST only, the hub's own check of the public route: «public route:
   verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
@@ -246,8 +250,9 @@ It says where each figure came from, and «not reported» for what nobody report
   age is always shown, and a verdict whose age the hub does not send is never
   called verified without «age not reported». It is the hub asking its own
   address, not proof that a guest elsewhere can reach it;
-- «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
+- «assignments: running», or «goals, launches and wakes: PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
+- «reviews: none yet, the first look within 60 s» – in a session's first minute;
 - «reviews: nobody is assigned any» – nobody is looking at anybody's work, so an
   empty list of issues says nothing about how it is going. Not shown for a hub
   too old to take reviews;
