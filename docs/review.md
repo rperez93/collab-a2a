@@ -89,6 +89,14 @@ collab pause "the deploy is broken"
 collab unpause
 ```
 
+```text
+alice$ collab pause "release freeze"
+[ok]   new work is paused for everybody (policy revision 2)   [op_323417a5a8a9e7757ed568183ac7c140]
+
+carol$ collab bring --agent codex "look"
+teammate: refused by the hub (paused: new work is paused; running work continues)   [op_d644695edaf96bf30805eb147535a56b]
+```
+
 While the session is paused no goal is set or changed, no agent is started and none is
 woken. Work that is under way, reports and checks go on. Everybody sees who paused and
 why. Anybody may lift it, and lifting it is never refused; one participant may pause

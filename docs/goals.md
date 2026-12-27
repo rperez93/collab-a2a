@@ -152,6 +152,22 @@ collab task verify --id T_c05e --result verified
 collab task list --open
 ```
 
+```text
+carol$ collab task claim --id T_841a1b47ebfb
+[ok]   claim: T_841a1b47ebfb  drop the legacy cookie  [working]  carol
+       everyone's roster now shows you on T_841a1b47ebfb
+
+alice$ collab task claim --id T_841a1b47ebfb
+[fail] POST /ext/collab/v1/tasks failed (409): T_841a1b47ebfb is already claimed by carol — ask them before taking it over
+  read it first: `collab task show --id T_841a1b47ebfb`
+
+carol$ collab task complete --id T_841a1b47ebfb --note "no caller left; tests pass"
+[ok]   complete: T_841a1b47ebfb  drop the legacy cookie  [working]  carol
+       reported – it counts as done once someone else verifies it:
+       `collab task verify --id T_841a1b47ebfb --result verified` (not by you)
+       and you are shown as idle again
+```
+
 - **Claiming is what prevents work done twice.** The hub refuses a second claim and
   names who has it.
 - **Complete is a report.** In a session made by 2.5 or later somebody else closes the

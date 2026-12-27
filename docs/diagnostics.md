@@ -82,6 +82,16 @@ collab feedback list
 collab feedback draft
 ```
 
+```text
+$ collab feedback slow --last --note "felt stuck"
+recorded slow feedback fb_1f33b261c6a8 – your note stays in its own file; `collab feedback draft` shows what an issue would carry
+
+$ collab feedback list
+fb_1f33b261c6a8  slow      seq 2  (note)
+```
+
+Your words need `--note` in front of them. Without it they are not kept, and no «(note)» stands in the list.
+
 The kinds are `helpful`, `slow`, `incorrect`, `redundant` and `missed`. The mark is a kind
 and a pointer to the event; your words stay in a private file of their own and never go
 into a trace. `draft` shows the issue it would make, with the trace of the operation

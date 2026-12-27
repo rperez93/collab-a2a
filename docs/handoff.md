@@ -39,6 +39,7 @@ $ collab handoff bob
   bob's machine would host this session from now on, at https://bob-laptop:8443
   everybody follows by themselves
   ended with it: approvals not used yet and open reasoning reservations
+  …
   the session is frozen; the standby is copying the last of it
 [ok]   bob's machine hosts the session now, at https://bob-laptop:8443; this machine is a member of it
 ```

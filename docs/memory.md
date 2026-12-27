@@ -167,6 +167,19 @@ collab learn used <slug> --note "…"     # right after it actually helped
 collab learn add "the eu-west key is the one that works on staging" --tags infra
 ```
 
+```text
+$ collab learn add "the eu-west key is the one that works on staging" --tags infra
+[ok]   recorded: the eu-west key is the one that works on staging
+  the daemon publishes it in the background
+
+$ collab learn search staging
+
+1 match · local/billing
+  the-eu-west-key-is-the-one-that-works-on-staging the eu-west key is the one that works on staging
+
+  1 for local/billing · collab learn read <slug>
+```
+
 `collab host` and `collab join` print which case you are in: how many learnings
 you hold for this repository, or that you hold none and `sync` is how to ask.
 
