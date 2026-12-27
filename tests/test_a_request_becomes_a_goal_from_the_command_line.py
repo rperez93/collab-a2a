@@ -15,10 +15,16 @@ with the reason, never a bent assertion.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import pty
 import re
 import secrets
+import struct
 import subprocess
+import termios
+import threading
 import time
 
 import pytest
@@ -38,10 +44,33 @@ OBJECTIVE = "fix the q3 report " + secrets.token_hex(3)
 CHECKS = ("q3 totals unchanged", "no new warnings")
 
 
+def _look(w) -> subprocess.Popen:
+    """The person, at their terminal: a client attached to the session, as large as its window and the status line.
+
+    WITHOUT ONE THE PANE IS NOT THEIR DASHBOARD but one that nobody sees, and it reads and paints once a minute (`client/looked_at.py`):
+    the question and the pause were waited for there for 60 and 30 seconds."""
+    near, far = pty.openpty()
+    fcntl.ioctl(far, termios.TIOCSWINSZ, struct.pack("HHHH", 46, 160, 0, 0))
+    client = subprocess.Popen(["tmux", "-L", w.name, "attach", "-t", "main"], env=w.env, stdin=far, stdout=far, stderr=far,
+                              start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    os.close(far)
+
+    def drain() -> None:
+        try:
+            while os.read(near, 65536):
+                pass
+        except OSError:
+            pass
+        os.close(near)
+    threading.Thread(target=drain, daemon=True).start()
+    w.wait(lambda: w.tmux("display-message", "-p", "-t", "main:0", "#{session_attached}").strip() == "1", "the person's terminal", 10)
+    return client
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     w = _world(tmp_path_factory, "loop", TEAM)
-    w.people = {}
+    w.people, client = {}, None
     # THE TRY STARTS HERE, before the first thing that can fail: a setup that
     # failed waiting for the dashboard left the World's tmux server, its hub,
     # station and daemons running – four processes, found by the second
@@ -51,6 +80,7 @@ def world(tmp_path_factory):
         settings.update(follow_agent=False)       # case 6 replaces the holder's process in its pane
         (w.root / "config.json").write_text(json.dumps(settings))
         w._cmd = w.window("cmd", "/bin/sh")
+        client = _look(w)
         w.facts = {}
         w.type("main:0", "collab")
         w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
@@ -78,6 +108,8 @@ def world(tmp_path_factory):
                                    env=env, cwd=w.repo, capture_output=True, timeout=60,
                                    stdin=subprocess.DEVNULL)
         left = w.teardown()
+        if client is not None:
+            client.wait(10)                 # its server is gone, and it with it
         assert not left, f"processes outlived the test: {left}"
 
 

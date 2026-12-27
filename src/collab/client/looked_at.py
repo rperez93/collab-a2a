@@ -1,10 +1,11 @@
 """Is anybody attached to the tmux session this dashboard runs in?
 
 The plan has a detached dashboard cost nothing. It cost what one in view does,
-some 0.4 % of a core on a quiet machine: four times a second it read the settings,
+some half a percent of a core: four times a second it read the settings,
 the theme and the inbox and painted the same cells again, because nothing in it
-asked. Side by side over eleven minutes on a busy one (2026-12-27, load 26): 0.68 %
-before and 0.08 % with this. NOT NOTHING, and the rest is the turn a minute.
+asked. Side by side over ten minutes on a machine at rest (2026-12-27): 0.50 %
+before and 0.06 % with this; on a busy one, load 26, 0.68 % and 0.08 %. NOT
+NOTHING: the turn a minute, and four looks a second at one file's mode.
 
 ``Looked.due()``
     Asked once a turn of the viewer's loop: is this turn worth reading and
@@ -99,7 +100,8 @@ class Looked:
         self._bit: bool | None = None
         self._settings = _settings_files() if settings is None else settings
         self._written = self._stamps()
-        self._asked = self._touched = self._worked = clock()
+        self._asked = self._touched = clock()
+        self._worked = float("-inf")            # the first turn is worked whatever anybody says, or there is nothing on the pane
 
     def touched(self) -> None:
         self._touched, self.away = self._clock(), False

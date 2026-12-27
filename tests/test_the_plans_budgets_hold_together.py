@@ -630,7 +630,7 @@ def test_a_scene_at_two_frames_a_second_keeps_the_dashboard_under_one_percent(se
 def test_a_dashboard_that_nobody_is_attached_to_costs_next_to_nothing(session8):
     """THE PLAN SAYS «A DETACHED DASHBOARD COSTS NOTHING», AND IT COSTS A LITTLE (`NOT_MET`): once a minute it reads and paints, for who reads
     the pane without attaching (`looked_at`). In a tmux session that no client is attached to. Measured, 2026-12-27, over 660 s at load 26:
-    0.08%, beside 0.68% for the one before, which did not ask. It was 0.37-0.43% on a quiet machine (2026-12-24). The bound is chosen:
+    0.08%, beside 0.68% for the one before, which did not ask; over 610 s on a machine at rest 0.06% beside 0.50%. The bound is chosen:
     a minute holds one such turn or two, and one that goes on as before is over it at any load."""
     world, socket = session8.world, str(session8.world.root / "budget.sock")
     env = {**world.env, "COLLAB_HOME": str(session8.homes[0]), "TERM": "xterm-256color"}
@@ -874,7 +874,7 @@ NOT_MET = {
         "tests here look at a listener a minute old, just after a handoff, and at two hours of beats of one that nobody writes to: they do not guard what "
         "comes with messages over hours (docs/performance.md)",
     "a detached dashboard costs nothing":
-        "0.08% of a core on a busy machine, where it was 0.68: once a minute it still reads and paints, for who reads the pane without attaching. "
+        "0.06% of a core on a machine at rest, where it was 0.50: once a minute it still reads and paints, for who reads the pane without attaching. "
         "Only tmux tells that nobody is there: in another terminal it goes on, and so it does in a window behind another where tmux's "
         "`focus-events` is off, as it is by itself",
 }

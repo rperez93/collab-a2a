@@ -247,7 +247,8 @@ a dozen times over.
 |---|---|---|
 | Dashboard, idle CPU | 0.36–0.47% of a core | 1% |
 | … with a scene at two frames a second | 0.53–0.60% | 1% |
-| … with nobody attached to its tmux session | 0.08% over eleven minutes; 0.68% in 2.5.0, side by side at load 26 | the plan: nothing; 0.2%, chosen |
+| … with nobody attached to its tmux session | 0.06%; 0.50% in 2.5.0 beside it | the plan: nothing; 0.2%, chosen |
+| … behind another window, tmux's `focus-events` on | 0.13%; with it off 0.51%, as one in view beside it | none |
 | … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
@@ -259,6 +260,9 @@ a dozen times over.
 | The hub, eight messages a second to eight listeners | 4.7–5.2% of a core, no growth | 10%, chosen |
 | The proxy, the same messages sent through it | 1.7–1.8% of a core, 46 MiB | 4%, 60 MiB, chosen |
 
+Those two rows are one run of 610 s, five dashboards at once on a machine at rest (load 0.1–0.5, 2026-12-27).
+On a busy one, load 26, the first read 0.08% beside 0.68%.
+
 **A dashboard that nobody is attached to costs next to nothing**, not quite the
 plan's nothing. When its tmux session has no client it reads and paints once a minute, starts
 no script of your own panels, and has the news on the screen as soon as you attach. If you
@@ -266,9 +270,9 @@ come from another session of the same tmux it can take five seconds, or a key.
 A layout that is said elsewhere (`collab layout "…"`) is drawn at once all the same.
 
 **Behind another window** of a session that you are attached to it rests as well, if your
-tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. That is off unless you
-set it, and Collab does not. With it off, and outside tmux, a dashboard cannot tell
-that nobody sees it and costs what one in view does. Close it with `q` if you do not need it.
+tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. **The saving there needs that
+option**: it is off unless you set it, and Collab neither sets it nor asks you to. With it off, and
+outside tmux, a dashboard cannot tell that nobody sees it, goes on as if in view, and costs what one in view does. Close it with `q` if you do not need it.
 
 With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
 that change and has not been read so since,

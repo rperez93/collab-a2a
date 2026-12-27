@@ -3,7 +3,8 @@
 It went on as if it were watched: 240 paints a minute of cells that had not changed, some 0.4 % of a core on a quiet machine, where the plan
 says that a detached dashboard costs nothing. MEASURED SIDE BY SIDE, one of each on the same session of eight participants, over eleven minutes
 (660 s) on a busy machine (load 26), 2026-12-27: 0.68 % of a core before, 0.08 % after, threads and children counted; its main thread 0.56 % and
-0.04 %. Its wakes stay at four a second (5.0 and 4.2): each is a look at one file's mode, and is how it knows at once that somebody came.
+0.04 %. ON A MACHINE AT REST, load 0.1 to 0.5, five at once over 610 s: 0.50 % before and 0.06 % after; behind another window 0.13 % with tmux's
+`focus-events` on and 0.51 % with it off; in view 0.50 %. Its wakes stay at four a second (5.0 and 4.2): each is a look at one file's mode, and is how it knows at once that somebody came.
 
 What is dangerous here is the other mistake – a dashboard that stands still before somebody – so most of these are about that one."""
 from __future__ import annotations
@@ -69,6 +70,14 @@ def test_with_nobody_attached_it_works_once_a_minute(tmux):
     tmux.asked = 0
     assert 9 <= tmux.turns(600) <= 10
     assert tmux.asked <= 2, "asking is what costs: the socket's bit already says that nobody is there"
+
+
+def test_the_first_turn_is_worked_however_late_it_comes(tmux):
+    """A machine that took longer over the start than the first seconds: with nobody attached the pane stayed empty for a minute. Found
+    by a run in which there were no first seconds."""
+    tmux.now += looked_at.TOUCHED_SECONDS + 1
+    assert tmux.looked.due() and tmux.looked.away
+    assert tmux.turns(2) == 0
 
 
 def test_a_dashboard_that_somebody_watches_works_every_turn(tmux):
