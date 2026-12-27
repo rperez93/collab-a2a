@@ -134,8 +134,12 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
                         close_fds=True, shell=False, cwd=None, env=None, *rest, **more):
     if env is not None and env.get("PATH") and THE_MACHINES_NGROK and _shutil.which("ngrok", path=env["PATH"]) == THE_MACHINES_NGROK:
         env = {**env, "PATH": _NGROK_FLOOR + os.pathsep + env["PATH"]}      # a PATH written out by hand that leads to it all the same
-    if env is not None and env.get("PATH") and any(_shutil.which(n, path=env["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
-        env = {**env, "PATH": _with_the_model_floor(env["PATH"]), "TESTS_MODEL_CLI_ASKED": env.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
+    # AND THE MODELS' FLOOR, whether the PATH was written into `env` or into this process's own by a test. What such a
+    # process starts in its turn – a station's agent, a private tmux server and its panes, a login shell – inherits it: the
+    # real ones are in folders of the runner's home, and no profile of theirs is read under the suite's.
+    given = os.environ if env is None else env
+    if given.get("PATH") and any(_shutil.which(n, path=given["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
+        env = {**given, "PATH": _with_the_model_floor(given["PATH"]), "TESTS_MODEL_CLI_ASKED": given.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
     if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(os.pathsep):
         env = {**env, "PYTHONPATH": _CRASH_FLOOR + os.pathsep + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
                "TESTS_LEAVE_CRASHES_IN": _CRASHES}

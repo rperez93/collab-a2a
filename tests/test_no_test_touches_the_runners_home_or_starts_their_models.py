@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,21 @@ def test_it_starts_a_model_and_swallows_the_answer():
 
 def test_it_starts_one_by_a_path_written_by_hand():
     subprocess.run(["codex", "exec", "hello"], capture_output=True, env={"PATH": os.environ["THEIRS"] + ":/usr/bin:/bin"})
+
+def test_it_starts_one_by_a_path_of_the_process(monkeypatch):
+    monkeypatch.setenv("PATH", os.environ["THEIRS"] + ":/usr/bin:/bin")
+    subprocess.run(["codex", "exec", "by the process"], capture_output=True)
+
+def test_it_starts_one_through_a_login_shell_and_a_tmux_of_its_own(tmp_path):
+    subprocess.run(["sh", "-lc", "claude by-a-login-shell"], capture_output=True, env={**os.environ, "PATH": os.environ["THEIRS"] + ":/usr/bin:/bin"})
+    if shutil.which("tmux"):
+        import time
+        tmux = ["tmux", "-S", str(tmp_path / "s"), "-f", "/dev/null"]
+        subprocess.run([*tmux, "new-session", "-d", "claude in-a-pane; echo over > " + str(tmp_path / "over")], check=True,
+                       env={"PATH": os.environ["THEIRS"] + ":/usr/bin:/bin", "HOME": os.environ["HOME"]})
+        until = time.monotonic() + 20
+        while not (tmp_path / "over").exists() and time.monotonic() < until:
+            time.sleep(0.05)
 
 def test_it_brings_its_own_and_that_one_answers(tmp_path):
     own = tmp_path / "claude"
@@ -73,4 +89,6 @@ def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_mo
     assert not (tmp_path / "spent").exists(), "the runner's own agent was started"
     assert "ERROR test_naughty.py::test_it_starts_a_model_and_swallows_the_answer" in said, said
     assert "ERROR test_naughty.py::test_it_starts_one_by_a_path_written_by_hand" in said and "codex exec hello" in said
-    assert "4 passed, 2 errors" in said, said[-3000:]
+    assert "codex exec by the process" in said and "claude by-a-login-shell" in said
+    assert "claude in-a-pane" in said or not shutil.which("tmux")
+    assert "6 passed, 4 errors" in said, said[-3000:]
