@@ -1,0 +1,115 @@
+"""The link between two machines goes, or a certificate is not accepted, and what the person was told was about versions: «Collab 2.0.0
+or newer stable 2.x is required on both sides — upgrade/restart the host». Seen between hosts that share no file
+(benchmarks/hosts), both of 2.5.0."""
+from __future__ import annotations
+
+import contextlib
+import os
+import socket
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import pytest
+
+from collab import routes
+from collab.client import light_http, unreached
+from collab.client.exclusive import Stamp, stamp_for
+from collab.client.hub_client import HubClient, HubError
+from collab.config import SessionProfile
+from collab.server.local_tls import server_context
+from collab.server.session import HubConfig
+
+
+def _by_a_command(address):
+    with HubClient(address, "tok", session="s_test", timeout=0.5) as hub, pytest.raises(HubError) as end:
+        hub.tasks()
+    return str(end.value)
+
+
+def _by_a_light_read(address):
+    """The status line and the panels: no httpx, and exceptions of urllib's."""
+    with pytest.raises(light_http.LightError) as end:
+        light_http.check(SimpleNamespace(url=address, session_id="s_test", token="tok", dir=None), timeout=0.5, deadline=2)
+    return str(end.value)
+
+
+@contextlib.contextmanager
+def _nobody(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as held:
+        address = f"http://127.0.0.1:{held.getsockname()[1]}"
+    yield address
+
+
+@contextlib.contextmanager
+def _silence(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as listening:      # the system takes the connection, and nobody ever reads it
+        yield f"http://127.0.0.1:{listening.getsockname()[1]}"
+
+
+@contextlib.contextmanager
+def _a_certificate_of_its_own(tmp_path):
+    context = server_context(tmp_path / "cert", "127.0.0.1")
+    if context is None:
+        pytest.skip("openssl certificate generation unavailable")
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        def serve():
+            while True:
+                try:
+                    connection, _ = listening.accept()
+                except OSError:
+                    return
+                with connection, contextlib.suppress(OSError, ssl.SSLError):
+                    context.wrap_socket(connection, server_side=True).close()
+        threading.Thread(target=serve, daemon=True).start()
+        try:
+            yield f"https://127.0.0.1:{listening.getsockname()[1]}"
+        finally:
+            listening.shutdown(socket.SHUT_RDWR)                    # ends the wait in `accept`
+
+
+@pytest.mark.parametrize("ask", [_by_a_command, _by_a_light_read])
+@pytest.mark.parametrize("host, why", [(_nobody, "nothing listens there"), (_silence, "did not answer in time"),
+                                       (_a_certificate_of_its_own, "its certificate is not one that this machine accepts")])
+def test_each_way_of_not_reaching_a_host_is_said_as_what_it_is(tmp_path, ask, host, why):
+    with host(tmp_path) as address:
+        said = ask(address)
+    assert why in said and address in said and "Nothing of yours was sent" in said
+    assert "compatibility" not in said and "upgrade" not in said and "2.0.0" not in said
+
+
+@pytest.mark.parametrize("ask", [_by_a_command, _by_a_light_read])
+def test_what_answers_and_is_no_hub_is_still_spoken_of_by_its_version(ask):
+    """The other half: what answered and could not say what it is may well be too old, and that is said as before."""
+    with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as other:       # it knows no GET, and says so
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        try:
+            assert "cannot establish host compatibility" in ask(f"http://127.0.0.1:{other.server_port}")
+        finally:
+            other.shutdown()
+
+
+def test_a_name_that_nobody_knows_is_said_too_and_what_cannot_be_told_is_left_alone():
+    """No look-up here: a machine whose resolver answers every name with an address of its own would fail this for no fault of ours."""
+    assert "cannot find that name" in unreached.said("http://gone.example", socket.gaierror(-2, "unknown"))
+    assert unreached.said("http://a.example", ValueError("not JSON")) == "" == unreached.said("http://a.example", None)
+
+
+@pytest.mark.parametrize("runs", [True, False], ids=["its hub runs", "a hub that has ended"])
+def test_a_hosts_own_listener_finds_the_hub_that_was_started_again_elsewhere(live_server, tmp_path, runs):
+    """`collab host --resume --bind ADDRESS` takes another port, and the host's listener asked only those of before: «reconnecting» for
+    minutes, beside a hub that answered. The registry names no hub for it, as for every one that is not on loopback. Nor is a number
+    enough: what is recorded of a hub that has ended leads nowhere."""
+    now = urlsplit(live_server["base"])
+    profile = SessionProfile(session_id="s_test", url="http://127.0.0.1:1", name="alice", host_name="alice", token="t", home=str(tmp_path), is_host=True)
+    profile.save(make_current=False)
+    routes.remember(profile, {"session_id": "s_test", "public_url": "http://127.0.0.1:1"}, original_url="http://127.0.0.1:1")
+    cfg = HubConfig(session_id="s_test", host_name="alice", port=now.port, bind=now.hostname, invite="i", host_token="t", home=str(tmp_path))
+    mine = stamp_for(os.getpid())
+    cfg.pid, cfg.pid_stamp = mine.pid, mine.encode() if runs else Stamp(pid=mine.pid, started="1", boot=mine.boot).encode()
+    cfg.save()
+    assert routes.for_resume(profile) == (live_server["base"] if runs else "")
+    profile.is_host = False                             # a member with such a file beside it is no host, and asks as before
+    assert routes.for_resume(profile) == ""

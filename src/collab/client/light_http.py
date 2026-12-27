@@ -46,6 +46,8 @@ class LightError(RuntimeError):
     def __init__(self, message: str, status: int = 0, retry_after: str = "") -> None:
         super().__init__(message)
         self.status, self.retry_after = status, retry_after
+        #: What ended it, where nothing answered (`unreached`). Not chained: a traceback of it says nothing more to a person.
+        self.ended_by: BaseException | None = None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -351,7 +353,9 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
         peer = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None,
                     timeout=timeout, deadline=until - time.monotonic())
     except LightError as exc:
-        raise LightError(f"cannot establish host compatibility; no bearer was sent ({exc})") from None
+        from . import unreached
+        raise LightError(unreached.said(str(profile.url), exc.ended_by)
+                         or f"cannot establish host compatibility; no bearer was sent ({exc})") from None
     if reason := incompatibility(peer, role="host"):
         raise LightError(reason + "; no bearer was sent")
     expected = str(getattr(profile, "session_id", "") or "")
@@ -445,7 +449,9 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
     except LightError:
         raise
     except Exception as exc:  # noqa: BLE001 – unreachable, reset, TLS, timeout: no answer
-        raise LightError(f"no answer ({type(exc).__name__})") from None
+        silent = LightError(f"no answer ({type(exc).__name__})")
+        silent.ended_by = exc
+        raise silent from None
     if raw:
         return bytes(data)
     try:

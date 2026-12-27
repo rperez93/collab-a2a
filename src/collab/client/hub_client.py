@@ -317,6 +317,9 @@ class HubClient:
         except WrongSession:
             raise
         except HubError as exc:
+            from . import unreached
+            if why := unreached.said(self.base_url, exc.__cause__):
+                raise HubError(why + _passed_by(self.base_url)) from exc
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
