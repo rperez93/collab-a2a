@@ -84,6 +84,16 @@ def test_the_words_end_with_the_task(deal, ends):
     _outside(deal)
 
 
+@pytest.mark.parametrize("ends", ["release", "cancel"])
+def test_a_client_that_goes_on_about_a_task_it_let_go_is_shown_at_nothing(deal, ends):
+    """Its command cleared nothing on its own machine, and its listener renews the words with the task's name: over with the task, for the room too."""
+    with deal.as_("ann") as hub:
+        hub.task_action("claim", task_id=deal.task)
+        hub.task_action(ends, task_id=deal.task)
+    _said(deal, "ann", what=WORDS, task=deal.task)
+    assert deal.row("bob") == {} == deal.row("cal") and "MARKERWORD" not in deal.told("bob")
+
+
 def test_a_client_from_before_sends_the_title_and_it_goes_no_further(deal):
     """As 2.4 and 2.5 do at a claim, with the id; and as their listeners do every five minutes, without it, since a 2.5 hub had answered them so."""
     with deal.as_("ann") as hub:

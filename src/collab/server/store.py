@@ -2111,7 +2111,7 @@ class Store:
         for every old line: walked through each time, a thousand tasks took 27 ms of a roster that takes 5, and 2,000 of ONE title half a second of a replay."""
         from ..activity import CLOSED_TASKS, shown_title
         with self._lock:
-            stamp = self._task_rev, getattr(self, "_rooms_rev", 0), int(self._db.execute("PRAGMA data_version").fetchone()[0])
+            stamp = self._task_rev, int(self._db.execute("PRAGMA data_version").fetchone()[0])      # a room is private from the start
             kept = getattr(self, "_private_tasks_kept", None)
             if kept is None or kept[0] != stamp:
                 by_id: dict[str, dict[str, Any]] = {}
