@@ -48,7 +48,8 @@ def draw():
         row, taken = row + c, taken + w
     rows.append((row, taken))
     out = ["\x1b[H\x1b[2J", *(f"> {g[-30:]}\r\n" for g in given[-3:]), "\u2500" * wide + "\r\n"]
-    out += [f"{('!' if 'shell' in how else '\u276f') + chr(160) if n == 0 else '  '}{r}\r\n" for n, (r, _) in enumerate(rows)]
+    mark = ("!" if "shell" in how else "\u276f") + chr(160)     # by itself: before 3.12 no backslash may stand in the braces
+    out += [f"{mark if n == 0 else '  '}{r}\r\n" for n, (r, _) in enumerate(rows)]
     out += ["\u2500" * wide + "\r\n  ready", f"\x1b[{len(given[-3:]) + 1 + len(rows)};{3 + rows[-1][1]}H"]
     sys.stdout.write("".join(out)); sys.stdout.flush()
 draw()
