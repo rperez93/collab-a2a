@@ -365,6 +365,51 @@ def test_nobody_is_silenced_by_a_room_that_they_were_let_into_afterwards(deal):
     assert deal.row("cal")["what"] == "reviewing the docs"
 
 
+@pytest.mark.parametrize("how", ["left_and_holds", "left_with_the_title"])
+def test_a_row_from_before_of_somebody_who_is_in_the_room_no_more(deal, how):
+    """THE ROOMS THAT SHE IS IN say nothing then: that she holds the task does, or that her words are its very title."""
+    import time
+    with deal.as_("ann") as hub:
+        hub.task_action("claim", task_id=deal.task)
+        if how == "left_with_the_title":
+            hub.task_action("release", task_id=deal.task)
+    now, words = time.time(), WORDS if how == "left_and_holds" else TITLE
+    with deal.store.edit_meta(deal.ids["ann"]) as meta:
+        meta["activity"] = {"state": "working", "what": words, "since": now, "updated_at": now, "stated_at": now}
+    deal.store.remove_room_member(ROOM, deal.ids["ann"])
+    for again in (False, True):
+        if again:
+            _said(deal, "ann", what=words)
+        assert deal.row("bob")["what"] == activity.PRIVATE_WORK and words not in deal.told("bob") and deal.row("cal")["what"] == words
+
+
+def test_nobody_in_particular_reads_no_private_room(deal):
+    """The hub asks for itself too, with no reader: what it makes of that goes to everybody."""
+    from collab.server.private_activity import served
+    deal.types("ann", "task", "claim", "--id", deal.task)
+    ann = next(p for p in deal.store.participants() if p.id == deal.ids["ann"])
+    assert [served(deal.store, ann, who, open_tasks={}, last_spoke=0.0)["what"] for who in (None, "", "p_nobody", deal.ids["cal"])] == [activity.PRIVATE_WORK] * 3 + [TITLE]
+
+
+def test_the_decay_names_the_task_that_it_stands_in_for(deal):
+    """Both halves: our own listener says what its last words were about, and the hub needs it from none that does not."""
+    import asyncio
+    import types
+
+    from collab.client.daemon import Daemon
+    deal.types("ann", "task", "claim", "--id", deal.task)
+    profile = deal.profiles["ann"]
+    activity.write_local(profile, {**activity.read_local(profile), "what": WORDS, "updated_at": 1.0, "stated_at": 1.0})
+    listener, sent = Daemon.__new__(Daemon), []
+    listener.profile, listener._figures_moved_at = profile, 0.0
+
+    async def publish(self, said):
+        sent.append(said)
+    listener._publish_activity = types.MethodType(publish, listener)
+    asyncio.run(listener._maybe_decay_activity())
+    assert [(said["state"], said["task"]) for said in sent] == [("quiet", deal.task)]
+
+
 def test_an_old_line_that_names_an_open_task_is_everybodys_as_ever(deal):
     _line(deal, "ann", "tidy the page", task="T_000000000001")
     with deal.as_("bob") as hub:
@@ -439,7 +484,8 @@ def test_a_whole_listener_brings_nothing_out(live_server, tmp_path, monkeypatch,
 
 
 def test_what_it_costs_with_thousands_of_private_tasks(deal):
-    """MEASURED on 2026-12-27: COST."""
+    """EVERY LINE LOOKED AT EVERY TASK of its title: a replay of 1,000 lines took 479 to 588 ms of processor with 2,000 of one title. MEASURED on 2026-12-27:
+    16 to 19, and 14 to 23 with none."""
     import time
 
     for n in range(2_000):
