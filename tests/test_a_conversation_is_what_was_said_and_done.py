@@ -102,6 +102,10 @@ def test_one_pause_is_one_row_and_so_is_its_lifting():
             op("assignments.resume", outcome={"result": "resumed", "policy_revision": 4}, seq=3),
             everybody("resumed new work", 4, 4)]
     assert said(*acts) == ["PAUSED the session: no new goal, launch or wake: “release”", "lifted the pause"]
+    # A PAUSE OF A PAUSED SESSION, or an `unpause` of one that runs, is answered with the revision that stands: another act's.
+    mode = everybody("set the session to single mode (policy revision 4)", 4, 2)
+    for kind, result in (("resume", "already_running"), ("pause", "already_paused"), ("resume", "another_pause")):
+        assert said(mode, op(f"assignments.{kind}", outcome={"result": result, "policy_revision": 4}, seq=3)) == [None], result
     assert said(acts[1], acts[3]) == [None, None], "the hub's line alone keeps its row: a pause is never on no screen"
     assert said(acts[0], everybody("paused new work: “another”", 7, 5))[1:] == [None], "nor is another pause taken for this one"
 

@@ -927,8 +927,7 @@ def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, sai
         return 0 if applied else 1
     if outcome["state"] in ("refused", "expired"):
         code = str(outcome.get("code") or outcome["state"])
-        from .server.policy import REFUSAL_CHARS
-        detail = str(outcome.get("detail") or "")[:REFUSAL_CHARS]
+        detail = str(outcome.get("detail") or "")[:200]
         if as_json:
             print(json.dumps({"state": outcome["state"], "op_id": op["op_id"], "code": code,
                               "detail": detail}))

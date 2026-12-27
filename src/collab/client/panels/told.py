@@ -58,7 +58,9 @@ class Teller:
             op = env.body.get("op") if env.kind == "op" and isinstance(env.body, dict) else None
             if isinstance(op, dict) and op.get("kind") in ("assignments.pause", "assignments.resume"):
                 done = env.body.get("outcome")
-                if isinstance(done, dict) and type(done.get("policy_revision")) is int:
+                # ONLY ONE THAT DID SOMETHING: a pause of a paused session is answered with the revision that stands, which
+                # another act made, and the line of that act had no row any more.
+                if isinstance(done, dict) and done.get("result") in ("paused", "resumed") and type(done.get("policy_revision")) is int:
                     self.pauses.add(done["policy_revision"])
             if isinstance(op, dict) and op.get("kind") in ("launch.request", "wake.request") and isinstance(op.get("op_id"), str):
                 body = op.get("body") if isinstance(op.get("body"), dict) else {}
@@ -116,6 +118,8 @@ class Teller:
             return self.request(kind, body, env)
         if kind.startswith("goal."):
             return self.of_a_goal(kind, op, body, outcome, env)
+        if kind.startswith("assignments.") and outcome.get("result") in ("already_paused", "already_running", "another_pause"):
+            return SKIP                                 # nothing was paused by it, or lifted: «lifted the pause» stood there for one that was not
         if kind == "assignments.pause":
             return _with("PAUSED the session: no new goal, launch or wake", body.get("reason"))
         if kind == "assignments.resume":

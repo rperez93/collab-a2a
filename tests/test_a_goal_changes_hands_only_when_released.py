@@ -196,7 +196,7 @@ def test_whoever_would_begin_something_is_told_whose_pause_it_is_why_and_what_li
     _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "outage"})))
     answer = _send(client, team["ann"], _op(kind, body, **({"target": {"participant": team["bob"]["id"]}} if to else {})))
     _refused(answer, 409, "paused")
-    assert "new work is paused by cal: “outage” – `collab unpause` lifts it, or `p` on the dashboard" in answer.text
+    assert "new work is paused – `collab unpause` lifts it, or `p` on the dashboard; what is under way goes on · by cal: “outage”" in answer.text
 
 
 def test_only_the_orchestrator_pauses_a_single_orchestrator_session(client, team):

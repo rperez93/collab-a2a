@@ -62,8 +62,10 @@ LIMITS = {
     "reasoning_input_tokens_per_hour": 1440 * 8000, "reasoning_output_tokens_per_hour": 1440 * 1000,
 }
 
-#: How much of a refusal's sentence a command prints: the longest of the hub's own (`said_of_the_pause`) is under it.
-REFUSAL_CHARS = 300
+#: How much of a refusal is printed, or kept with a launch's outcome (`orchestration_schema`, `launch.status`).
+REFUSAL_CHARS = 200
+#: Of a pause, wherever it is refused: here, and by a machine that decides for itself.
+PAUSED = "new work is paused – `collab unpause` lifts it, or `p` on the dashboard; what is under way goes on"
 
 #: Operation kinds that START work. A pause stops these and nothing else:
 #: «Pause stops new assignments; running work continues» (4.5) — so reports,
@@ -272,7 +274,8 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     env = narrowest(*layers)
     src = env["sources"]
     if env["paused"] and kind in STARTS_WORK:
-        return Verdict(False, "paused", "new work is paused; running work continues",
+        # `collab unpause` lifts the session's own pause, and not one that a machine or a participant has set for itself.
+        return Verdict(False, "paused", PAUSED if src.get("paused") == "session policy" else "new work is paused; running work continues",
                        src.get("paused", ""))
     if env["kinds"] is not None and kind not in env["kinds"]:
         return Verdict(False, "kind_not_permitted", f"{kind} is not permitted here",
@@ -454,17 +457,22 @@ def _pause_record(db) -> dict[str, Any] | None:
 
 
 def said_of_the_pause(store) -> str:
-    """Why nothing new begins, for whoever asked for something: whose pause, their reason, and what lifts it.
+    """Why nothing new begins, for whoever asked for something: what lifts it, whose pause it is, and their reason.
 
     ONE SENTENCE, WRITTEN BY THE HUB, which knows all three as it refuses. «new work is paused; running work continues»
-    named none, and of all the commands that begin something only `collab goal` found the rest by itself. THE REASON is
-    somebody's words: marked, and cut so that what follows it is never what is lost (`REFUSAL_CHARS`)."""
+    named none, and of all the commands that begin something only `collab goal` found the rest by itself. NOTHING CUTS IT:
+    whoever prints or keeps a refusal takes at most `REFUSAL_CHARS` of it, the code before it among them, and it is made to fit,
+    whatever is in the name and the reason. And what lifts it stands before anybody's words."""
     from ..names import label, words
-    found = pause_state(store) or {}
-    by = store.participant_by_id(found["by"]) if found.get("by") else None
-    reason = words(found.get("reason"), 120)
-    return ("new work is paused" + (f" by {label(by.name)}" if by is not None else "") + (f": {reason}" if reason else "")
-            + " – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on")
+    found, said = pause_state(store) or {}, PAUSED
+    room = REFUSAL_CHARS - len("paused: ")
+    if (by := store.participant_by_id(found["by"]) if found.get("by") else None) is not None:
+        who = label(by.name)
+        # A name of 63 quotation marks is 129 characters as it is shown.
+        said += f" · by {who if len(who) <= 66 else label(by.name[:30] + '…')}"
+    if reason := words(found.get("reason"), max(room - len(said) - len(": “”"), 8)):
+        said += f": {reason}"
+    return said
 
 
 def pause_state(store) -> dict[str, Any] | None:

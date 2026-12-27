@@ -829,9 +829,8 @@ def had_it(kind: Any, answer: dict[str, Any]) -> bool:
 def describe_untold(row: dict[str, Any]) -> str:
     """One line for a person: which request, what became of it, and why."""
     from ..protocol import scrub
-    from ..server.policy import REFUSAL_CHARS
     answer = row.get("answer") or {}
-    why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:REFUSAL_CHARS]
+    why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
     if away := row.get("away"):
         from .station_forward import SENTENCES
