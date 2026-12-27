@@ -6893,7 +6893,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         # until this line a request could be refused an hour later and the
         # only trace was a row in a file (the review's C5).
         if waiting["queued"] or waiting["full"] or waiting.get("not_run") or waiting.get("former_host") or waiting.get("notices") \
-                or waiting.get("reports"):
+                or waiting.get("reports") or waiting.get("given_back"):
             payload["operations"] = waiting
     # GOALS HELD ON THIS MACHINE that somebody must act on. A goal whose
     # delivery may or may not have typed something is held as «uncertain» and
@@ -7071,6 +7071,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if taken := waiting.get("former_host"):
             op_line += (f" · MAY NOT BE IN THE SESSION: {len(taken)}, recorded by a host that had lost it – `collab again ID` "
                         f"sends one again: {', '.join(taken[:3])}" + (" …" if len(taken) > 3 else ""))
+        if back := waiting.get("given_back"):
+            op_line += f" · GIVEN BACK BY A FORMER HOST: {back} message(s) or comment(s) of yours that may not be in the session – `collab again` shows them"
         if waiting.get("notices"):
             op_line += " · a notice waits of what else such a host had taken: `collab listen` says it"
         if waiting.get("deferred_until"):
@@ -9186,6 +9188,13 @@ def cmd_reasoning(args: argparse.Namespace) -> int:
     return reasoning_cli.run(args, _require_own_profile(args))
 
 
+def cmd_held(args: argparse.Namespace) -> int:
+    """What this machine took as a host that no longer was one, to be read."""
+    from . import held_cli
+
+    return held_cli.run(args, _require_own_profile(args))
+
+
 def cmd_who_can(args: argparse.Namespace) -> int:
     """Show who could take a piece of work, and why each other participant
     could not: read-only, assigns nothing, calls no model."""
@@ -10933,6 +10942,9 @@ def build_parser() -> argparse.ArgumentParser:
     # it lets through is bounded by the session's reasoning turns an hour.
     from .reasoning_cli import add_parser as add_reasoning_parser
     add_reasoning_parser(sub, add_session_flag, cmd_reasoning)
+    # WHAT A RESTORED HOST ALONE HOLDS (H6.6), to be read on its machine (`held_cli`).
+    from .held_cli import add_parser as add_held_parser
+    add_held_parser(sub, add_session_flag, cmd_held)
 
     # A DEBATE THAT HAS STOPPED MOVING IS PUT TO SOMEBODY (R3.5): `dispute`
     # opens, lists and reopens one; `decide` records the decision of whoever

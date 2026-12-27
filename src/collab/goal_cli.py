@@ -190,8 +190,11 @@ def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     for p, action in ((pause, "pause"), (unpause, "resume")):
         add_session_flag(p)
         p.set_defaults(func=func, pause_action=action)
-    again = sub.add_parser("again", help="send a request again that a host had recorded after it lost the session")
-    again.add_argument("request", metavar="REQUEST", help="its id, op_…, as the notice names it")
+    again = sub.add_parser("again", help="what a host had taken from you after it lost the session: your own words to be read, and your requests, "
+                                         "of which one can be sent again")
+    again.add_argument("request", metavar="REQUEST", nargs="?", help="send this request, op_…, again as it was; without it, all of them are listed, "
+                                                                     "and your own messages and comments whole, which nothing sends again")
+    again.add_argument("--all", action="store_true", help="show every one of your messages and comments at once, and not the next fifty")
     add_session_flag(again)
     again.set_defaults(func=func, pause_action="again")
 
@@ -201,10 +204,31 @@ def run_again(args: Any, profile: Any) -> int:
     former host had taken: of any other entry this machine knows nothing that would call for sending it twice, and says what it
     does know. The mark is looked at again as it is taken off (`Outbox.again`), so two of these at once send it once."""
     from .cli import fail, ok
-    from .client import operations
+    from .client import given_back, operations
     from .launch_cli import _send_from_outbox
     ok, fail = _cleaned(ok), _cleaned(fail)
     box = operations.Outbox(profile.dir)
+    if args.request is None:
+        kept, requests = given_back.rows(profile.dir), box.figures()[operations.FORMER_HOST]
+        if kept:
+            some = given_back.some_of(kept, args.all)
+            print(given_back.HEAD, end="\n\n")
+            for line in given_back.shown(some):
+                print(line)
+            # ONLY WHAT WAS PRINTED, or `collab status` is silent about what nobody has seen.
+            given_back.looked_at(profile, some)
+            if len(some) < len(kept):
+                more = sum(not row["shown"] for row in kept) - sum(not row["shown"] for row in some)
+                print(f"{len(some)} of {len(kept)}" + (f"; {more} that nobody has looked at yet: `collab again` shows the next" if more else "") + "; `--all` shows every one")
+        for one in requests:
+            print(f"{one}  a request that may not be in the session: `collab again {one}` sends it as it was")
+        if not kept and not requests:
+            print("no former host of this session has given anything back here in the last 30 days, and no request of yours is in doubt")
+        return 0
+    if args.request.startswith("w_"):
+        fail(f"nothing was sent: a message or a comment is not sent again by collab, which cannot know whether the session has it. `collab again` "
+             f"shows it; if it is still wanted, say it with `collab send`   [{args.request}]")
+        return 1
     row = box.get(args.request) if box.path.exists() else None
     tag = f"[{args.request}]"
     state = row["state"] if row is not None else ""

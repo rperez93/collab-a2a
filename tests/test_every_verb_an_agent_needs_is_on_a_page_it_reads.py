@@ -44,6 +44,9 @@ OPERATOR_ONLY: dict[str, str] = {
                  "agreeing to pay again after a turn went over its cap, by a code typed "
                  "at a terminal opened by a person. An agent that was taught it would "
                  "only be refused – docs/state-storage.md describes it for the person",
+    **{f"held {form}": "what a restored host's machine took after the session had moved: its PERSON reads it there "
+                       "and asks the authors, who are other people – docs/state-storage.md describes it for the person"
+       for form in ("list", "show")},
     "standby": "a machine's OWNER offers it and the host's HUMAN approves it with "
                "the strong gesture; whoever runs a standby can read the whole "
                "session, private rooms included. An agent must never offer, "

@@ -194,8 +194,14 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   which recorded it had already lost the session. `collab again op_…` sends that
   request as it was; where the session has it, nothing is done twice. Do not make
   the request anew. The command refuses every request that no such notice names.
-  Of messages, comments, tasks and files the notice says only how many. Look at
-  the conversation and the board, and send again only what is missing there.
+  Of tasks and files the notice says only how many: look at the board first.
+- A notice «… that a former host of this session names as yours … may not be in
+  the session» is about your own messages and comments. `collab again` shows
+  them. **Do not say them again by yourself.** Look at the conversation, show your
+  person the list, and send again only what they tell you to in this
+  conversation: the words are old, what they were about may be over, and what did
+  arrive would be there twice. What you may do alone is to say, in new words, that
+  something of yours between those times may not have arrived.
 
 ## Reporting and verifying
 

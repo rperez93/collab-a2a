@@ -224,16 +224,16 @@ answer may be a closed laptop. Open that one first. Then:
   when. Not the words themselves; they are in `hub.db` beside it. It says «may»: some of it can be in the session all the same,
   and this host cannot know.
 - **You are told, on that machine.** `collab status` there (with `--json`: `held_here`), and NEEDS YOU on its dashboard, say how many writes, by whom and where the
-  list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved · ask
-  them, then delete PATH».
+  list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved ·
+  `collab held` shows them; ask them, then delete PATH».
 - **Whoever is connected when it ends is told of their own requests**: goals, private requests, launches and
   the rest that a person or an agent asks for by a command, the first 2,000 of each member. Their listener says once which «may not be in the session», and `collab again
   REQUEST-ID` sends one as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
 - **What their machines had said by themselves is not marked and not named**: that a goal arrived, review findings and their questions, who reviews,
   recovery attempts and entries of the reasoning budget. A goal's progress and a debate put to somebody are named even where the machine
   sent them, since a person's command makes the same request.
-- **Of messages, comments and files that they wrote, and tasks and projects that they changed, they are told how many**, and between which
-  times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
+- **Their own messages and comments they get back whole**, below. **Of files that they wrote, and tasks and projects that they changed, they
+  are told how many**, and between which times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
   is, whoever's it was. Look at the conversation and the board first, and send only what is missing. What did arrive would be there twice.
   This is said by `collab listen`, or typed by the wake into the session that is open. A wake that runs a new agent each time, or a command of
   your own, is not given it: `collab status` says then that a notice waits for `collab listen`. One host is heard three times in a day; a
@@ -244,7 +244,7 @@ answer may be a closed laptop. Open that one first. Then:
 - **Nor is whoever was in the session before, where the host was restored without `host-signing.json`**, as on a new machine from the
   database alone. It makes a new key, which their machines have not seen proved. What it says as it ends changes nothing there, though they
   were connected.
-- **Ask those who were not told** whether the session has what they wrote.
+- **Ask those who were not told** whether the session has what they wrote. `collab held`, below, shows it to you.
 - **When the list comes.** A host that was closed before it heard of the new one writes it when it is next started; one that took
   nothing writes none. If the disk is full there is only a line in `hub.log`, and the list is tried again at the next start.
 - **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15
@@ -252,6 +252,62 @@ answer may be a closed laptop. Open that one first. Then:
 - **A backup older than that address knows of no successor, and nothing ends it.** The same holds where the session has since moved
   on to a third machine: the backup asks the second one, where nothing serves any more.
 - **Members who have met the new host refuse the old one.** One who has not cannot tell them apart.
+
+#### Your own words, given back
+
+Whoever is connected as the restored host lets go is told how many of their messages and comments it had taken. Then it gives them back,
+whole, each to its author alone, in turns and for as long as its last two seconds allow: in a small session that is all of them, with a
+hundred members who wrote much it is little or nothing. What did not come is in the count.
+
+Each author's machine looks whether it finds the words in the session. Its agent or its person is then told once, whatever came of that,
+and after ten seconds also where the session could not be asked: «2 messages that a former host of this session names as yours … may not be
+in the session». That is never less than collab 2.5 says.
+
+```bash
+collab again                   # reads them, whole, fifty at a time; and lists the requests that may be missing
+collab again --all             # every one of them at once
+```
+
+- **Look at the conversation and the board first.** What did arrive would be there twice.
+- **Collab sends none of them again.** What is missing and still wanted you say again with `collab send`, and choose to whom and where. An
+  agent does not do that by itself: it shows its person the list, and says again what they tell it to.
+- **Why collab does not.** A message has no identity that two hosts share, and a room has only its name. Whether the session has «this message»
+  is a guess by the words, the place and the thread. A wrong guess here changes a few words in a notice; one that also sent would say things
+  twice, or say what was private in an open room.
+- **All of them are listed, for 30 days**, found in the session or not, each with that beside it: when it was taken, in which room and
+  whether that was private, to whom by name and id, in which thread, and how long it had waited on your machine before. After that they are
+  taken out of the file as well, by your listener or by the next `collab again`.
+- **That they are yours is the old host's word.** Its database can have been changed. What you do not know as yours, do not say again.
+- **The session's host is asked once**, and only one that has the session since later than the old host. It is looked for in what you may
+  read there now, one for one, for twenty seconds at the most; where that was not all of it, the list says so.
+- At most 1,000 of them and 2,000,000 characters are kept. What was over is in the count, and in the list of the old host.
+
+**Whoever was not connected in that moment is given nothing.** Their words are on the restored machine, and there its person can read them:
+
+```bash
+collab held                    # what is held, by whom, with the first words, and who has left the session
+collab held show 812           # the whole of one
+```
+
+- **It only reads.** It sends nothing, and it changes and deletes nothing of what is held. SQLite may leave its own two files beside `hub.db`. Ask the author, or pass on what you read.
+- What others said to each other, in a direct message or in a private room that you are not in, is shown by `show` only at a
+  terminal with no coding agent above it. That is a convention against accidents and no proof of a person: an agent in a tmux pane of its
+  own passes, and whoever can read this machine's files can open `hub.db`. An agent that runs it otherwise is told that something is there.
+- **Files that somebody else could have written are refused**, with the reason: the session's folder, the list, `hub.db` and what
+  lies beside it must be yours, and writable by nobody else. Where the state directory is open to you alone, as collab keeps it, nobody
+  else comes to them.
+
+**What is not given back whole**, and what to do:
+
+| Taken by the restored host | What there is | What to do |
+|---|---|---|
+| a request (`op_…`) | its id and kind, told to its author | `collab again REQUEST-ID` |
+| a task or a project that somebody proposed | a count for its author; title and description in `collab held show` | look at the board; propose it again |
+| a claim, a report, a check, a release | a count; the list names the task | look at the board: it says what stands there now |
+| a file | a count; the list names it | whoever shared it shares it again, with `collab file send` |
+| a new room, a name, a join, a shared skill, a key | the list alone | do it again where it is still wanted |
+
+A command by which the restored machine's person sends the words to authors who were not connected is the next step, and is not built.
 
 **To check whether it became a member**, on that machine:
 

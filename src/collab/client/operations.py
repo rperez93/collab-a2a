@@ -458,18 +458,20 @@ class Outbox:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
         a former host had taken, ten in one row; then
-        what else it had taken, as counts. Not our loops' (R3.1): nobody asked for those. `told` takes a row's `op_id`."""
+        what else it had taken, as counts, and what it gave back whole. Not our loops' (R3.1): nobody asked for those. `told` takes a
+        row's `op_id`."""
         if not self.path.exists():
             return []
+        from . import given_back
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
                               " background=1 AND told=0 AND state IN ('refused','expired',?)"
                               f"{_not_kept(db)} ORDER BY finished_at", (FORMER_HOST,)).fetchall()
-            others = db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall() if db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone() else []
+            others = self._others_untold(db)
             away = db.execute("SELECT op_id, name, said, said_at FROM launches_away WHERE said<>'' AND said_at<? ORDER BY said_at",
                               (time.time() - self.AWAY_LEFT,)).fetchall() if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='launches_away'").fetchone() else []
+            words = given_back.untold(db)
         out, former, over = [], [], []
         for op_id, text, state, answer, at in rows:
             kind, said, kept = "", {}, {}
@@ -489,15 +491,31 @@ class Outbox:
         for i in range(0, len(former), IN_ONE_LINE):
             these = former[i:i + IN_ONE_LINE]
             out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
-        return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": json.loads(text), "at": at}
-                      for which, text, at in others] + [
+        if words:
+            out.append({"op_id": f"words_{words['upto']}", "kind": "", "state": FORMER_HOST, "answer": {}, "words": words})
+        return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": over, "at": at}
+                      for which, over, at in others] + [
             {"op_id": f"away_{op_id}", "kind": "launch.request", "state": "ended", "answer": {}, "at": at,
              "away": {"op_id": op_id, "name": name, **json.loads(text)}} for op_id, name, text, at in away]
+
+    @staticmethod
+    def _others_untold(db: sqlite3.Connection) -> list[tuple[str, dict[str, Any], float]]:
+        """The counts that are still to be said, each without what came whole (`given_back`), which is told by itself."""
+        from . import given_back
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
+            return []
+        now = time.time()
+        return [(which, over, at) for which, text, at in db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall()
+                if (over := given_back.left(db, json.loads(text), at, now)) is not None]
 
     def told(self, op_id: str) -> None:
         with self._db() as db:
             if op_id.startswith("others_"):
                 db.execute("UPDATE former_host_others SET told=1 WHERE id=?", (op_id,))
+                return
+            if op_id.startswith("words_"):
+                from . import given_back
+                given_back.told(db, op_id[len("words_"):])
                 return
             if op_id.startswith("away_"):
                 db.execute("DELETE FROM launches_away WHERE op_id=?", (op_id[len("away_"):],))
@@ -627,7 +645,7 @@ class Outbox:
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0, "messages": [], "messages_waiting": 0, "reports": []}
+                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0, "messages": [], "messages_waiting": 0, "reports": [], "given_back": 0}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
@@ -639,7 +657,7 @@ class Outbox:
             return empty
         not_run: list[dict[str, Any]] = []
         former: list[str] = []
-        notices = 0
+        notices = back = 0
         messages: list[dict[str, Any]] = []
         waiting = 0
         try:
@@ -659,8 +677,9 @@ class Outbox:
                     messages.append(shown(json.loads(text), now))
             # UNTIL IT IS SENT AGAIN OR ITS DAY IS OVER, told or not: said once in passing, it has to be found again.
             former = [r[0] for r in db.execute("SELECT op_id FROM ops WHERE state=? ORDER BY finished_at LIMIT 10", (FORMER_HOST,))]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
-                notices = db.execute("SELECT COUNT(*) FROM former_host_others WHERE told=0").fetchone()[0]
+            notices = len(self._others_untold(db))
+            from . import given_back
+            back = given_back.waiting(db)
         except sqlite3.Error:
             return empty
         finally:
@@ -678,7 +697,9 @@ class Outbox:
                 # What somebody asked to have said when the host is back (`client/kept.py`).
                 "messages": messages, "messages_waiting": waiting,
                 # And what an agent has done and its giver does not know yet (`client/kept_reports.py`).
-                "reports": reports}
+                "reports": reports,
+                # Its own words that a former host gave back and nobody has looked at (`given_back`).
+                "given_back": back}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:
@@ -824,6 +845,9 @@ def describe_untold(row: dict[str, Any]) -> str:
     if row.get("message"):
         from .kept import describe
         return describe(row["message"], row["state"], answer)
+    if words := row.get("words"):
+        from .given_back import describe
+        return describe(words)
     if others := row.get("others"):
         from .former_host import KINDS
         # OURS, WORD FOR WORD: what is put in are names from our own list, numbers and two times (`former_host.counted`).

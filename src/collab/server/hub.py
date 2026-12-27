@@ -268,6 +268,10 @@ class Hub:
                         continue
         return put
 
+    def hears(self, participant: str) -> bool:
+        """Is a feed of this member open?"""
+        return any(not sub.close_reason for sub in self._subs.get(participant, []))
+
     def waiting(self, participants: Any) -> bool:
         """Is there anything in the feeds of these that they have not taken yet?"""
         return any(not sub.queue.empty() for one in participants for sub in self._subs.get(one, []) if not sub.close_reason)

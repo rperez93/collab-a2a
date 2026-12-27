@@ -279,6 +279,11 @@ route; `collab config task_pickup_idle_delay 300` changes that delay and
 `collab config task_auto_pickup false` disables automatic notices. Keep activity
 accurate; silence alone does not mean idle.
 
+A former host of the session may give you back messages that you wrote to it.
+`collab again` shows them. Never say them again by yourself: show your person the
+list, and send only what they tell you to in this conversation. You may say, in
+new words, that something of yours between those times may not have arrived.
+
 On joining a batch, the join output offers currently unclaimed work immediately.
 Inspect dependencies and current ownership, claim suitable work without waiting
 for the lead, and split large tasks into bounded deliverables. The offer is not a

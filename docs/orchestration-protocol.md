@@ -231,6 +231,17 @@ that key. Its entry is then `former_host` and no longer `recorded`, its person i
 operation. If the session's host has it, it answers `replayed` until an hour past the operation's expiry, and `410 expired` after that; either way
 nothing is done twice, and collab says that the session had it already, whichever way the operation was sent again.
 
+When every reader has had that event, it puts more, of the name `former-host-words`, with the messages and comments that the reader itself had
+written there since: `{session, term, to, telling, since, words, signature}`, signed as `former-host-words` with the same key. `telling` is 16
+hexadecimal digits, and stands beside `others` in the first event as well. `since` is the number of the last event that this host knew the
+session to have; from there on both hosts number by themselves. Each of `words` is
+`{kind, from, seq, at, text, room, private, to_id, to, thread, held_s}`, where `kind` is `message` or `comment`; a comment has `subject`
+(`task` or `project`) and `about`, its id, besides. At most 1,000 and 2,000,000 characters for one reader, in events of about 128 KiB, put to all
+readers in turns within the host's last two seconds; what does not come is in the count alone.
+collab's client believes them only from the host whose term and key were proved on that feed, and drops each that names another
+author. It takes what came with a `telling` off the count of the same one, tells of the words by a line of their own, whether it found them in the session or not, and shows all of them
+([state and storage](state-storage.md#your-own-words-given-back)). It sends none again. A reader that does not know the event passes over it.
+
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
 

@@ -20,9 +20,10 @@ import httpx
 import pytest
 
 from collab import cli, succession, wake
-from collab.client import former_host, operations
+from collab.client import former_host, given_back, operations
 from collab.compatibility import request_headers
 from collab.config import SessionProfile
+from collab.protocol import Envelope
 from collab.server import held_here, tell_authors
 from older import Older
 from test_a_restored_host_lists_what_it_alone_holds import CLI, V1, _id, _op, ask, hub, member, silent_successor  # noqa: F401
@@ -86,7 +87,9 @@ def test_a_member_with_no_outbox_is_told_once_how_much_a_restored_host_took_and_
         said = capsys.readouterr().out
         assert said.count("Collab request: ") == lines
         if lines:
-            assert SAID.fullmatch(said.strip()) and "2 messages and 1 comment that you wrote and 1 task that you changed between" in said, said
+            # WHAT CAME WITH ITS WORDS is not counted beside them (`given_back`): the messages and the comment are there whole.
+            assert SAID.fullmatch(said.strip()) and "Collab request: 1 task that you changed between" in said, said
+    assert sorted(row["text"] for row in given_back.rows(hers.dir)) == ["a comment", "a secret word", "another"]
     assert box.due() == [] and box.figures()["queued"] == 0 and box.figures()[operations.FORMER_HOST] == []
     assert not any(b"POST" in r.split(b"\r\n")[0] for r in new.raw)
 
@@ -325,6 +328,18 @@ def test_a_listener_of_the_last_release_passes_over_the_count_too(cal, tmp_path,
         monkeypatch.setattr(tell_authors.logger, "warning", lambda text, *a: said.append(text % a))
         cal.app.state.tell_authors([{"id": "7", "seq": 7, "author_id": me, "kind": "chat", "at": time.time()}])
         assert len(said) == 1 and "1 of them heard so on their feed" in said[0], said
+        # AND OVER THE WORDS BEHIND IT, of which one event is some 128 KiB: no larger one had ever come to it by that feed.
+        store, begun = cal.store, cal.store.max_seq()
+        for n in range(40):
+            store.append(Envelope(kind="chat", sender="cal", sender_id=me, room="general", text=f"{n} " + "w" * 7_900))
+        put, real = [], cal.app.state.hub.ask
+
+        async def ask_(member, question, *, event="ask"):
+            put.append((event, len(json.dumps(question))))
+            return await real(member, question, event=event)
+        monkeypatch.setattr(cal.app.state.hub, "ask", ask_)
+        cal.app.state.tell_authors(held_here.taken(store.path, {"seq": begun, "at": time.time()}), begun)
+        assert put[0][0] == "former-host" and max(size for event, size in put if event == "former-host-words") > 100_000
         httpx.post(cal.profile.url + V1 + "/messages", json={"text": "still there?"}, headers=request_headers("cal-token")).raise_for_status()
         assert old("until(lambda: 'still there?' in L.heard())") and old("L.error") == "" and old("L.states[-1]") == "live"
     finally:

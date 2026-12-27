@@ -22,7 +22,7 @@ import httpx
 import pytest
 
 from collab import cli, launch_cli, succession
-from collab.client import former_host, intake, operations
+from collab.client import former_host, given_back, intake, operations
 from collab.client.hub_client import HubClient
 from collab.compatibility import request_headers
 from collab.config import SessionProfile
@@ -68,9 +68,8 @@ def test_a_member_whose_request_a_restored_host_recorded_is_told_once_and_nothin
     World.run(SimpleNamespace(profile=hers), meanwhile)
     assert {mine["op_id"], theirs["op_id"]} <= {w["id"] for w in listed(machine)["writes"]}
     # ONCE, WITH WHAT IS NEEDED TO SEND IT AGAIN, and found again until its day is over.
-    row, *count = box.untold()
-    assert [r["others"]["kinds"] for r in count] == [{"messages": 1}]
-    box.told(count[0]["op_id"])
+    [row] = box.untold()
+    assert [one["text"] for one in given_back.rows(hers.dir)] == ["a message"], "whole, and so in no count beside it"
     line = operations.describe_untold(row)
     assert row["op_id"] == mine["op_id"] and f"`collab again {mine['op_id']}`" in line and "may not be in the session" in line
     assert "intake.create" in line and WORDS not in line
@@ -429,7 +428,7 @@ def test_the_host_ends_whatever_the_telling_does_and_the_list_is_written(watched
     monkeypatch.setattr(held_here, "WITHIN", 1.0)
     hang, told = threading.Event(), []
 
-    def telling(rows):
+    def telling(rows, since):
         told.append((watched.store.authority()["state"], listed(watched.machine) is not None, [r["author"] for r in rows]))
         if fault == "it hangs":
             hang.wait(30)

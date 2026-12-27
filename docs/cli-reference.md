@@ -35,6 +35,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [who-can](#who-can)
 - [inquire](#inquire)
 - [reasoning](#reasoning)
+- [held](#held)
 - [dispute](#dispute)
 - [decide](#decide)
 - [thread](#thread)
@@ -954,13 +955,17 @@ options:
 ## again
 
 ```text
-usage: collab again [-h] [--session SESSION] REQUEST
+usage: collab again [-h] [--all] [--session SESSION] [REQUEST]
 
 positional arguments:
-  REQUEST            its id, op_…, as the notice names it
+  REQUEST            send this request, op_…, again as it was; without it, all
+                     of them are listed, and your own messages and comments
+                     whole, which nothing sends again
 
 options:
   -h, --help         show this help message and exit
+  --all              show every one of your messages and comments at once, and
+                     not the next fifty
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -1035,6 +1040,23 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
+  --json             print it as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## held
+
+```text
+usage: collab held [-h] [--all] [--json] [--session SESSION]
+                   [{list,show}] [ID ...]
+
+positional arguments:
+  {list,show}        list it (the default), or show the whole of some
+  ID                 which ones, by the id in the list
+
+options:
+  -h, --help         show this help message and exit
+  --all              every one of them
   --json             print it as JSON
   --session SESSION  act on this session id instead of the current one
 ```

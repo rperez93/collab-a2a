@@ -677,7 +677,7 @@ class Daemon:
         if not wake.reaches_an_open_session(cfg.command):
             # A HOST'S COUNT STARTS NO AGENT (`former_host`). Where each wake is a new run, its line was a turn of this member's spent on
             # a host's word. It waits for `collab listen`, and `collab status` says so. A request's line goes as it always did.
-            untold = [row for row in untold if not row.get("others")]
+            untold = [row for row in untold if not row.get("others") and not row.get("words")]
         if not untold:
             return False
         row = untold[0]
@@ -728,13 +728,14 @@ class Daemon:
             from .goal_delivery import pay_owed
             from . import kept_reports
             pay_owed(self.profile)          # what had no room, now that some may have gone
+            from . import given_back
             back, self._outbox_back = self._outbox_back, False
             try:
                 kept_reports.make(self.profile, back=back)      # what was typed while the hub did not answer
             except Exception as exc:                          # noqa: BLE001 – the outbox is sent all the same
                 logger.warning("a kept report could not be looked at (%s)", type(exc).__name__)
-            due = box.due(back=back)
-            if not due:
+            due, theirs = box.due(back=back), time.monotonic() >= self._ask_of_ours_at and given_back.due(self.profile)
+            if not due and not theirs:
                 return 0
             with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
                            state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
@@ -742,6 +743,13 @@ class Daemon:
                     outcome = send(box, op_id, hub, background=True)
                     if outcome.get("reason") in ("no_answer", "deferred"):
                         break           # the hub is not answering: the rest wait their turn
+                # AFTER WHAT WAITED HERE HAS GONE: a message that this machine was still sending was told as missing in the session.
+                if theirs:
+                    self._ask_of_ours_at = time.monotonic() + self.ASK_AGAIN        # whatever comes of it: it may be the former host still
+                    try:
+                        given_back.ask(self.profile, hub)     # which of them the session has, before anybody is told
+                    except Exception as exc:                  # noqa: BLE001 – asked again in a minute; the requests go on
+                        logger.warning("which of our words the session has could not be asked (%s)", type(exc).__name__)
             return len(due)
 
         async def go() -> None:
@@ -1722,6 +1730,30 @@ class Daemon:
                                        ", ".join(changed[:5]))
                 except Exception as exc:                      # noqa: BLE001 – the outbox stays as it is
                     logger.warning("what a former host said was not taken in (%s)", type(exc).__name__)
+        tasks.add(asyncio.create_task(hear()))
+
+    #: When the session's host may be asked about them again, and how long after the last time. Every look at the outbox was one more
+    #: reading of its record, every three seconds.
+    _ask_of_ours_at: float = 0.0
+    ASK_AGAIN = 60.0
+    #: Tellings of words under way (`given_back`). The host sends 2 MiB at the most, in pieces of 128 KiB and more: 17 of them.
+    WORDS_GIVEN_BACK = 40
+    _words_given_back: Any = None
+
+    def _hear_words_given_back(self, data: str) -> None:
+        """This hub had lost the session, and gives this participant what it had written there, to it alone (`client/given_back.py`)."""
+        from . import given_back                              # here: few listeners ever hear one
+        tasks = self._words_given_back = {task for task in (self._words_given_back or ()) if not task.done()}
+        if len(tasks) >= self.WORDS_GIVEN_BACK or len(data) > given_back.MOST_DATA:
+            return
+        host = self._feed_host
+
+        async def hear() -> None:
+            try:
+                if kept := await asyncio.to_thread(given_back.heard, self.profile, data, host):
+                    logger.warning("a host that had lost the session gave back %d message(s) and comment(s) of ours", kept)
+            except Exception as exc:                          # noqa: BLE001 – its count says how many there were
+                logger.warning("what a former host gave back was not taken in (%s)", type(exc).__name__)
         tasks.add(asyncio.create_task(hear()))
 
     def _forward_operations(self) -> None:
@@ -5775,6 +5807,9 @@ class Daemon:
                     continue
                 if event.event == "former-host":
                     self._hear_a_former_host(event.data)
+                    continue
+                if event.event == "former-host-words":
+                    self._hear_words_given_back(event.data)
                     continue
                 if event.event != "collab":
                     continue

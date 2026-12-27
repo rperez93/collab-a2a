@@ -310,7 +310,7 @@ the machine is very busy, or that process stands in the kernel and may never ans
 - **One that says «It goes on as one that nobody runs» did its work.** Only a listener that it started does not follow your agent: stop
   it yourself with `collab daemon stop` when you are done.
 - **An approval at your terminal is refused**, since what does not answer could be an agent. Open another terminal, and type it there.
-- **In a container that you entered from outside** (`docker exec`) an approval is refused, and `collab ask --explain` gives the rows alone:
+- **In a container that you entered from outside** (`docker exec`) an approval is refused, `collab ask --explain` gives the rows alone, and `collab held show` does not show what others said in private:
   who entered it cannot be seen from inside, and it may have been an agent.
 
 If the same number is named again and again, that process is stuck. Restart the machine, or on Windows WSL (`wsl --shutdown`), once
