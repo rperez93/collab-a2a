@@ -249,6 +249,8 @@ def make(profile: Any, *, back: bool = False, now: float | None = None) -> int:
 def _under(box: Any, row: dict[str, Any], op_id: str) -> bool:
     """Is this still the latest of its goal? Its agent may have typed another while the hub was asked."""
     with box._db() as db:
+        # THE ENTRY IT HAD ran out, and only this row's name of it kept that from being told as a request that was not run.
+        db.execute("UPDATE ops SET told=1 WHERE op_id=?", (row["op_id"],))
         return db.execute("UPDATE kept_reports SET op_id=? WHERE goal_id=? AND at=?", (op_id, row["goal_id"], row["at"])).rowcount == 1
 
 

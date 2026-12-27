@@ -189,6 +189,27 @@ def test_one_that_was_recorded_and_whose_answer_was_lost_is_not_made_again(cut, 
     assert cut.line() == "" and cut.box.untold() == [], "the agent is told «may or may not have run» of one that did"
 
 
+def test_one_that_runs_out_in_the_outbox_is_not_over_and_not_told_as_not_run(cut, monkeypatch):
+    """The hub answered the command's questions and was gone for its report. While the outbox still sends that one no second is made; and
+    when its five minutes are over, «was not run» would have the agent report again beside a listener that is about to."""
+    from collab.client import hub_client
+    real = hub_client.HubClient.submit_op
+
+    def gone(self, op):
+        raise hub_client.NotSent("cannot reach the hub")
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", gone)
+    assert cut.run("complete") == 1
+    assert kept_reports.make(cut.profile, back=True) == 0 and cut.box.figures()["queued"] == 1
+    with cut.box._db() as db:
+        db.execute("UPDATE ops SET queued_at=queued_at-400, next_at=0")
+    (op_id,) = cut.box.due()
+    assert operations.send(cut.box, op_id, None, background=True)["state"] == "expired"
+    assert cut.box.untold() == [] and cut.box.figures()["not_run"] == [] and len(cut.waits()) == 1
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", real)
+    cut.look()
+    assert len(cut.events("goal.complete")) == 1 and cut.waits() == [] and cut.box.untold() == [] and cut.line() == ""
+
+
 def test_one_that_was_recorded_and_sent_back_is_told_and_not_made_again(cut, monkeypatch):
     """REPORTED ANEW IT WOULD UNDO A VERIFIER'S «NO» with the very evidence that was refused."""
     _lost(cut, monkeypatch)
