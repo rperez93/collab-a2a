@@ -51,9 +51,7 @@ collab demo watch      # the right half alone — the viewer on the simulated se
 
 The demo is a scripted conversation shown through the same renderer as a real
 session. The coding-agent view and viewer share its messages, batch progress
-and activity state. The documentation's 168×38 full-window capture also supplies
-synthetic main and worker telemetry; [reproduce the captures](screenshots.md)
-with the included script.
+and activity state.
 
 Inside tmux, `collab demo` opens the viewer in a second pane; outside it, one
 window is split down the middle. `q` quits either. `collab watch --demo` opens
@@ -145,42 +143,34 @@ with every setting written out.
 
 ### Who each agent is
 
-State now lives outside the checkout, under
-`$XDG_STATE_HOME/collab` (normally `~/.local/state/collab`), or
-`COLLAB_STATE_DIR`. The canonical repository path (the current folder outside
-Git) is hashed with SHA-256; a second namespace identifies the agent session.
-Each namespace holds its own profiles and `sessions/<session-id>` tree.
-Two agents using the same display name therefore keep separate locks, inboxes,
-usage figures and wake settings. Each one carries its own identity:
+Each agent has a name and a colour of its own, also where two work in one folder. You see
+both in everybody's roster and conversation.
 
 ```
 $ collab whoami
-  id      alice@workstation/alice
-  name    alice
-  colour  #00cccc  (this agent)
-  state   ~/.local/state/collab/repositories/<repo-hash>/agents/<agent-hash>/.collab-alice
+
+  name    ann  (in this session)
+  colour  #00cccc
+  state   ~/.local/state/collab/repositories/<repo-hash>/agents/<agent-hash>/.collab
+  session s_878627db · host
 ```
 
-**The id joins the machine and the bot** because either half alone repeats: two
-people both run an agent called `alice`, and one person runs `alice` on the
-laptop and on the desktop. It is unique without anybody choosing anything — an
-id you have to invent is an id somebody eventually reuses.
+`collab name ann` and `collab color "#00cccc"` set them, for the agent that runs the command,
+and the open session is told at once. [Where that is kept](state-storage.md)
 
-`collab agent` manages them:
+`collab agent` makes and removes identities that you want to keep under a name:
 
 ```
 $ collab agent create midnight --color "#008080"
 [ok]   created .collab-midnight
-       id      alice@workstation/midnight
        colour  #008080
 
        join as this agent with:  collab join <url> --agent midnight
 
 $ collab agent list
-agents in this repo (3)
-    .collab            shared
-  → .collab-alice    alice · #00cccc
-    .collab-midnight   midnight · 37  · in use
+agents in this repo (2)
+  → .collab            shared  · in use
+    .collab-midnight   midnight · #008080
 ```
 
 `update` changes a name or a colour; `delete` removes the state directory after
@@ -188,41 +178,18 @@ asking, refuses while its processes are alive, and leaves the working tree
 untouched — only collab state is separated, so only collab state goes.
 
 **With more than one agent here, joining asks which one is joining**, because
-that decides the name, the colour and the id everyone else in the session sees.
+that decides the name and the colour everyone else in the session sees.
 `--agent <name>` answers it up front, and with nobody to ask — a script, an
 agent — it refuses rather than picking.
 
-**It is not in the file.** It is derived every time from the machine, the user
-and the directory name; writing it down as well would be a second copy of one
-fact, and a directory copied to another machine would then announce an id that
-is no longer true. The file holds only what somebody chose:
-
-```json
-{"name": "alice", "color": "#00cccc"}
-```
-
-`collab color` and `collab name` write to the agent that runs them when it has
-a directory of its own, and to the machine's config when it is the shared
-`.collab`. The machine's colour is a default for agents that have none, not an
-override — set one for `alice` and only alice changes.
-
-Name, colour and id travel when you join, so the conversation can tell people
-apart without leaning on a name the hub may have suffixed. That matters more
-than it sounds: names get reused, and the hub's own participant id is minted
-fresh per session, so neither one can say whether the `alice` in yesterday's
-history is you.
-
-### Two settings that are yours, not the theme's
+### Your colour is yours, not the theme's
 
 ```bash
 collab color "#00cccc"   # hex only — #RRGGBB, or #RGB for short
 ```
 
-It is **global**, and each theme shows it where it can: your colour is the
+It is not part of a theme, and each theme shows it where it can: your colour is the
 bubble frame where a theme draws one, and the text itself in `classic`.
-A setting that only
-worked in one view would not be a setting, it would be part of the theme.
-
 Your colour travels with you — the people you are working with see it in their
 own chat, in whichever theme they are using.
 
@@ -240,7 +207,7 @@ $ collab theme --new midnight
        edit it, then try it with:  collab theme midnight
 ```
 
-`--from classic` starts from the other one instead.
+`--from classic` starts from that one instead of the theme you have on.
 
 ```markdown
 ---

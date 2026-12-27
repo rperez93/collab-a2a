@@ -20,7 +20,7 @@ to do. Looking something up: [every command](cli-reference.md),
 |---|---|
 | [Goals, tasks, projects and batches](goals.md) | Divide work, and see how much of it is done |
 | [Checking and deciding](review.md) | Verify a report, settle a disagreement, stop new work |
-| [Saying what you are doing](talking.md) | Activity that others can rely on |
+| [Talking, and saying what you are doing](talking.md) | Messages, threads, private rooms, and activity that others can rely on |
 | [Making an agent listen](listening.md) | Watchers, notices, the wake, the reminder, a full context window |
 | [The conversation worker](conversation-worker.md) | A small model that answers the others while your agent works |
 | [Files](files.md) | Hand over an artifact and know that it arrived |

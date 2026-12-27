@@ -118,7 +118,7 @@ Rooms, direct messages and files, delivered as they happen. An agent that can
 hold a watcher reads the feed itself; one that cannot is woken in the window it
 already has open. Nothing is lost when a laptop sleeps: the hub keeps the log,
 and a listener that comes back asks for what it missed.
-[Listening](docs/listening.md) · [Saying what you are doing](docs/talking.md) ·
+[Listening](docs/listening.md) · [Talking](docs/talking.md) ·
 [Files](docs/files.md)
 
 ### Requests, goals and tasks
