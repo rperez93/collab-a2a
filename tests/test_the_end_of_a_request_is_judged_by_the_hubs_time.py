@@ -151,6 +151,25 @@ def test_a_damaged_file_says_nothing(bob, damaged):
     assert hub_time.now(bob.profile.dir) is None
 
 
+def test_more_than_a_reading_is_none(bob):
+    """Whoever writes into that folder does not have a listener read it to its end."""
+    bob.reads_the_roster()
+    path = bob.profile.dir / hub_time.FILE
+    path.write_text(path.read_text() + " " * 2000)
+    assert hub_time.now(bob.profile.dir) == HUB, "the control: what follows the reading is not read"
+    path.write_text(" " * 2000 + path.read_text())
+    assert hub_time.now(bob.profile.dir) is None
+
+
+def test_what_passes_is_counted_by_a_clock_that_nobody_sets(tmp_path, monkeypatch):
+    """The real one, with this machine's date put forward by 100 seconds between two looks. Counted by the date the hub's time went with it."""
+    hub_time.note(tmp_path, {"server_time": HUB})
+    assert 0 <= hub_time.now(tmp_path) - HUB < 5
+    real = time.time()
+    monkeypatch.setattr(time, "time", lambda: real + 100)
+    assert hub_time.now(tmp_path) is None
+
+
 def test_a_folder_that_cannot_be_written_stops_no_roster(bob):
     """It raised out of the listener's read, which then kept neither the snapshot nor who it is itself."""
     import os
@@ -360,7 +379,7 @@ def test_a_panel_has_them_soonest_first_and_the_same_at_each_look(bob):
     for offer in (late, soon):
         _heard(bob, offer)
     first = bob.inbox.waiting()
-    bob.passed = 0.4
+    bob.passed, bob.wrong = 0.4, 1200.01                       # the two clocks are not read at one moment
     assert [row["id"] for row in first] == [soon["id"], late["id"]] and bob.inbox.waiting() == first
 
 
