@@ -811,7 +811,8 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
     "daemon RSS, at most 60 MB, the review loop on": (
         f"{HERE}::test_each_guests_daemon_holds_at_most_60_mb",
         f"{HERE}::test_the_hosts_own_daemon_holds_at_most_60_mb",
-        "test_a_listener_holds_its_60_mb_after_a_handoff::test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_library_for_it"),
+        "test_a_listener_holds_its_60_mb_after_a_handoff::test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_library_for_it",
+        "test_a_listener_takes_no_step_in_two_hours_of_beats::test_a_listener_takes_no_step_in_two_hours_of_beats_and_one_without_the_mend_does"),
     "review pass, under 20 ms and no model call": (
         "test_ten_idle_reviews_call_no_model::test_ten_idle_passes_call_no_model_and_fit_the_plans_budget",
         "test_the_daemon_reviews_without_a_model::test_ten_idle_passes_ask_nobody_and_find_nothing",
@@ -868,7 +869,8 @@ NOT_MET = {
     "daemon RSS, at most 60 MB, the review loop on":
         "not met by the listener of the machine that keeps a session's copy: 62 to 63 MiB from then on, with the hub's side of a copy loaded. Nor after a "
         "handoff on a Python whose OpenSSL cannot be asked, uv's own builds among them: such a listener loads a library of 7 MiB to check who answers. The "
-        "tests here look at a listener a minute old, or just after a handoff, and do not guard hours (docs/performance.md)",
+        "tests here look at a listener a minute old, just after a handoff, and at two hours of beats of one that nobody writes to: they do not guard what "
+        "comes with messages over hours (docs/performance.md)",
     "a detached dashboard costs nothing":
         "about 0.4% of a core, as one in view: nothing in the viewer asks tmux whether anybody is attached, and panels of one's own "
         "go on running too",

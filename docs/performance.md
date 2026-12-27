@@ -369,7 +369,10 @@ reason not known. The limits for that were fixed after interim figures of the sa
 Not measured: a session of eight after a handoff, hours of idling, a 24-hour soak,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
 holds the bounds and lists what it does not measure or finds not met, and why. It looks at a listener about a minute old, in a session never handed
-over: it does not guard the 60 MB over time.
+over. `tests/test_a_listener_takes_no_step_in_two_hours_of_beats.py` looks further: a whole listener does by itself in about two minutes what it
+does in two hours, and has to stay under 60 MB without one of the steps above, while one without that mend takes one beside it. What comes
+with messages, connections or real time it does not see, the slow rise among it. That is what the runs of hours are for, and
+`benchmarks/growth.py run … --handoff-at 40` takes a session through a handoff in them.
 
 ## What other people's talk costs an agent that takes no part
 
