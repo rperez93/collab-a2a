@@ -101,6 +101,17 @@ def test_an_answer_is_shown_as_peer_data_under_a_label_it_cannot_forge(hub, sign
     assert event.body['remote_outcome']['answer'] == forged
 
 
+def test_an_answer_that_waited_for_the_host_says_so_after_the_hubs_label(hub, signer):
+    """It lies beside its request until the hub has it. After a cut it reached whoever asked as though it was said then."""
+    adapter, offer = consumed(hub, signer)
+    for absurd in (-1, 1e300, True):
+        with pytest.raises(Rejected, match='invalid_field'):
+            adapter.reply('test-bob', offer['id'], answer='pass', key='r' * 24, held_s=absurd)
+    adapter.reply('test-bob', offer['id'], answer='pass', key='r' * 24, held_s=1325)
+    line = _events(hub)[-1].render_line()
+    assert line.startswith('[COLLAB HUB] ! [written 22 min before it reached the session] ') and 'pass' in line
+
+
 def test_an_answer_is_bounded_and_needs_a_consumed_request_inside_its_window(hub, signer):
     adapter, env, offer, request, approved = ready(hub, signer)
     with pytest.raises(Rejected, match='unknown_remote_approval'):

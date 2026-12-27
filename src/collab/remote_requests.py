@@ -245,6 +245,9 @@ class Inbox:
             for table in ('outcomes', 'replies'):
                 if 'refused' not in {r[1] for r in db.execute(f'PRAGMA table_info({table})')}:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN refused TEXT')
+            if 'kept_at' not in {r[1] for r in db.execute('PRAGMA table_info(replies)')}:
+                # How long an answer waited here for the host (`collab.held`). collab 2.5 names the columns it writes and reads.
+                db.execute("ALTER TABLE replies ADD COLUMN kept_at TEXT NOT NULL DEFAULT ''")
             db.execute('CREATE TABLE IF NOT EXISTS sent (id TEXT PRIMARY KEY, recipient_id TEXT NOT NULL, '
                        'digest TEXT NOT NULL, created REAL NOT NULL)')
             if 'expires' not in {r[1] for r in db.execute('PRAGMA table_info(sent)')}:
@@ -575,8 +578,9 @@ class Inbox:
                     raise ValueError('this request already has a different answer')
                 return old['key']
             key = secrets.token_urlsafe(24)
-            db.execute('INSERT INTO replies(id,key,answer,sha256,sent,updated) VALUES (?,?,?,?,0,?)',
-                       (request_id, key, answer, fingerprint, moment))
+            from .held import stamp
+            db.execute('INSERT INTO replies(id,key,answer,sha256,sent,updated,kept_at) VALUES (?,?,?,?,0,?,?)',
+                       (request_id, key, answer, fingerprint, moment, json.dumps(stamp())))
             return key
 
     def waiting(self, *, now=None):
@@ -606,7 +610,7 @@ class Inbox:
                 'SELECT o.id,o.state,o.key,f.source_seq,f.state AS offer FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
                 'WHERE o.sent=0 ORDER BY o.updated,o.id')]
             replies = [dict(r) for r in db.execute(
-                'SELECT id,key,answer FROM replies WHERE sent=0 ORDER BY updated,id')]
+                'SELECT id,key,answer,updated,kept_at FROM replies WHERE sent=0 ORDER BY updated,id')]
         return reports, replies
 
     def sent(self, table, request_id, key, *, refused=None):
@@ -730,7 +734,7 @@ def outcomes(profile, events):
         if found.get('reply_deadline'):
             row['reply_deadline'] = found['reply_deadline']
         if found['state'] == 'answered' and isinstance(found.get('answer'), str):
-            row['answer'] = found['answer']
+            row['answer'] = ' '.join(filter(None, (env.mark(), found['answer'])))      # it may have waited there for the host
     for offer_id, sent in mine.items():
         rows.setdefault(offer_id, {'request_id': offer_id, 'receiver_id': sent['recipient_id'],
                                    'states': [], 'answer': None})

@@ -41,7 +41,8 @@ The wait is measured on the sender's machine by a clock that nobody can set, so 
 wrong time of day changes nothing; the message stands where it arrived. What a
 person or an agent **typed** waits one hour at the most. Then it is dropped and
 its author is told, as a pending decision (`collab worker pending`), also while the
-host is still away. The worker's own answers have no such hour – a late answer to
+host is still away. A message, a comment or a file for a member who has left the
+session ends at once, and is told the same way. The worker's own answers have no such hour – a late answer to
 a question that still stands is better than none – and carry the same mark, as
 comments and files do. Messages that collab 2.5 had queued are treated the same,
 by the time of day it noted.

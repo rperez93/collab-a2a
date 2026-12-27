@@ -307,6 +307,11 @@ def held_for(record: dict[str, Any]) -> dict[str, Any]:
     return {} if seconds < SAID_FROM else {"held_s": seconds, **({"held_least": True} if least else {})}
 
 
+def refused_with(record: dict[str, Any], status: int) -> str:
+    """The hub's refusal for good, in words where its number does not say it."""
+    return "they are not in the session any more" if status == 404 and record.get("to_id") else f"hub answered {status}"
+
+
 def past_their_hour(records: list[dict[str, Any]], state: dict[str, Any]) -> list[str]:
     """The words that a person or an agent TYPED and that have waited longer than such words may.
 
@@ -894,6 +899,12 @@ class Store:
                 return
             target = (f"{data['subject']} {data['subject_id']}" if data.get("kind") == "comment"
                       else "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general"))
+            if data.get("unsure") and not data.get("recipient_id"):
+                # An earlier attempt may have been stored, and its answer lost.
+                self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
+                    f"Your message to {target} may or may not have been delivered: it was sent once and no answer came back, and now "
+                    f"it is refused ({reason}). It is not tried again: {data['text'][:300]!r}")})
+                return
             if data.get("recipient_id"):
                 detail = "Remote offer withheld; review its recipient and consent capability before retrying."
             else:

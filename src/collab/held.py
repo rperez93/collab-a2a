@@ -10,13 +10,15 @@ by as much; how long something lay here, this machine can measure by itself. The
 """
 from __future__ import annotations
 
+import sys
 import time
 from typing import Any
 
 #: Under a minute says nothing: that is a busy hub or a listener between two looks, and not a cut.
 SAID_FROM = 60
 
-#: The longest wait the hub believes. A conversation worker's own answer has no lifetime (a late answer to a question that still
+#: The longest wait the hub believes. NO BOUND OF THE HUB'S FITS: it keeps a session's messages until somebody purges the session,
+#: and no setting shortens that. A conversation worker's own answer has no lifetime (a late answer to a question that still
 #: stands is better than none), so the hour that typed words live cannot be the bound; past a month it is a broken clock or a
 #: store put back from a copy. One held longer is refused and its sender told.
 HELD_MAX = 30 * 86_400
@@ -28,9 +30,17 @@ TYPED_LIFETIME = 3600
 
 def clock() -> float:
     """Seconds since boot, the time asleep INCLUDED where the system can say. Linux's `time.monotonic()` stands still while a
-    laptop's lid is closed: words typed before it was closed for the night read as written a minute ago."""
-    boot = getattr(time, "CLOCK_BOOTTIME", None)
-    return time.monotonic() if boot is None else time.clock_gettime(boot)
+    laptop's lid is closed: words typed before it was closed for the night read as written a minute ago.
+
+    ON macOS that clock is CLOCK_MONOTONIC, which Apple documents to go on during sleep, where Python's `time.monotonic()`
+    does not. By its documentation: nobody here has run it."""
+    which = _asleep_too()
+    return time.monotonic() if which is None else time.clock_gettime(which)
+
+
+def _asleep_too() -> int | None:
+    """The clock that counts the time asleep, or None where this system has none that is known to."""
+    return getattr(time, "CLOCK_BOOTTIME", None) or (getattr(time, "CLOCK_MONOTONIC", None) if sys.platform == "darwin" else None)
 
 
 def stamp() -> dict[str, Any]:
@@ -54,7 +64,11 @@ def waited(kept: Any, created_at: Any = None) -> tuple[int, bool]:
     kept = kept if isinstance(kept, dict) else {}
     now, at, boot = clock(), _number(kept.get("at")), kept.get("boot")
     if at is not None and isinstance(boot, str) and 0 <= now - at and not boots_differ(boot, boot_id()):
-        return int(now - at), False
+        wall = _number(kept.get("wall"))
+        # WITHOUT SUCH A CLOCK the time asleep is missing from it. Where the time of day says a minute more, the machine slept or
+        # its clock was set, and nobody can tell which: what is known is a minimum, and is said as one.
+        slept = _asleep_too() is None and wall is not None and time.time() - wall > now - at + SAID_FROM
+        return int(now - at), slept
     wall = _number(kept.get("wall"))
     wall = _number(created_at) if wall is None else wall
     # Older than this boot only if it says which boot it was of; a record of 2.5 may be of this one.

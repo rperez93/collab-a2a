@@ -323,3 +323,55 @@ def test_a_host_that_stays_away_is_asked_ever_more_seldom(world):
 def operations_every():
     from collab.client.daemon import OUTBOX_EVERY
     return OUTBOX_EVERY
+
+
+# -- with the worker on: the command and the composer --------------------------------------------------------------------------------
+
+@pytest.mark.usefixtures("claude_code_participant")
+@pytest.mark.parametrize("way", ["command", "composer"])
+def test_with_the_worker_on_both_hold_a_direct_message_whose_name_is_known_here(world, way, monkeypatch):
+    """The composer queued it, by the id that it had; the command refused the same words to the same person."""
+    from collab import worker
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    if way == "command":
+        assert world.send(WORDS, to="ann") == 0
+    else:
+        composer = _composer(world)
+        composer.submit()
+        _settled(composer)
+        assert composer.items[-1].state.startswith("queued for your worker")
+    (row,) = store.outbox()
+    assert (row["to"], row["to_id"], row["text"], row["typed"]) == ("ann", world.ann.id, WORDS, True) and row["kept_at"]
+    assert not (world.root / "operations.db").exists()
+
+
+@pytest.mark.usefixtures("claude_code_participant")
+@pytest.mark.parametrize("way", ["command", "composer"])
+def test_with_the_worker_on_both_refuse_a_name_that_is_not_known_here(world, capsys, way, monkeypatch):
+    """There is nobody to bind it to: held by its name alone, it would go to whoever has that name later."""
+    from collab import worker
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    if way == "command":
+        assert world.send(WORDS, to="ghost") == 1
+        got = capsys.readouterr()
+        said = got.out + got.err
+        assert "othing was sent" in said
+    else:
+        composer = _composer(world)
+        composer.destination = C.Destination("direct", "p_ghost", "ghost")
+        assert composer.submit() is False and composer.text == WORDS
+        said = composer.notice
+    assert "ghost" in said and "roster" in said and store.outbox() == []
+
+
+def _composer(world):
+    composer = C.Composer(world.profile, snapshot=lambda: {
+        "you_id": world.bob.id, "rooms": ["general"], "participants": [{"id": world.ann.id, "name": "ann"}]}, local_machine="m")
+    composer.open()
+    composer.destination = C.Destination("direct", world.ann.id, "ann")
+    composer.text, composer.cursor = WORDS, len(WORDS)
+    return composer

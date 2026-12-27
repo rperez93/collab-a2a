@@ -61,7 +61,9 @@ def test_worker_uses_guarded_route_and_old_hub_failure_stays_queued(tmp_path):
     assert len(requests) == 1
     assert requests[0].url.path.endswith('/remote-messages')
     assert json.loads(requests[0].content)['body']['collab_expected_recipient_id'] == 'p_original'
-    assert store.outbox()[0]['id'] == record_id
+    # It ends: whom it was for has left. Until 3.0 it stayed, for a hub too old to have the route.
+    assert store.outbox() == [] and record_id
+    assert 'Remote offer withheld' in store.pending()[0]['question']
 
 
 def test_hub_refuses_legacy_recipient_before_persisting(client, session):

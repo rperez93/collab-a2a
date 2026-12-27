@@ -254,7 +254,9 @@ For a remote request (`remote-strong-adoption.md`), all of them for its receiver
 * `POST /remote/offers/{offer_id}/report` accepts `{state,key,source_seq?}`: how
   its one dispatch ended, or that it was declined. The first report stands.
 * `POST /remote/offers/{offer_id}/reply` accepts `{answer,key}`: the one answer
-  of the agent that was asked, for whoever asked.
+  of the agent that was asked, for whoever asked. With it may come `held_s`, whole
+  seconds that the answer waited on its machine for the host, and `held_least`, that
+  this is a minimum; both are the sender's word, and are said in front of the answer.
 
 ## Concrete peer-skill acceptance adapter
 

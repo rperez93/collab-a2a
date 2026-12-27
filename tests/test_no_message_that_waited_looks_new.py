@@ -293,3 +293,60 @@ def test_a_message_that_collab_2_5_kept_is_not_new_either(lying, ago, typed, arr
     assert len(came) == (1 if arrives else 0) and len(lying.store.pending()) == (0 if arrives else 1)
     if came:
         assert came[0].words() == f"[written {held.length(ago)} before it reached the session] {WORDS}"
+
+
+# -- to somebody who has left ----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("unsure", [False, True])
+def test_a_message_to_a_member_who_left_ends_and_its_agent_is_told_once(lying, unsure):
+    """It was tried every half a minute without end, and nobody was told: a 404 was taken for a hub too old to have the route."""
+    bob = lying.hub.add_participant("bob", "bob-token")
+    record = lying.store.send(WORDS, to="bob", to_id=bob.id)
+    if unsure:
+        lying.store.defer(record, retry_at=0, error="ReadTimeout", unsure=True)
+    lying.hub.revoke(bob.id)
+    assert lying.deliver() == [] and lying.store.outbox() == []
+    assert lying.deliver() == []
+    (told,) = lying.store.pending()
+    assert "they are not in the session any more" in told["question"]
+    assert ("may or may not have been delivered" in told["question"]) is unsure
+
+
+# -- a remote request's answer ----------------------------------------------------------------------------------------------
+
+def test_an_answer_that_waited_says_so_to_whoever_asked(tmp_path, monkeypatch):
+    """The answer to an approved request is kept beside it until the hub has it, and goes to an agent that acts on it."""
+    from collab import remote_delivery, remote_requests, terminal_text
+    from collab.client import tui, watch
+    kept = held.stamp()
+    kept["at"] -= 1325
+    row = {"kept_at": json.dumps(kept), "updated": time.time()}
+    assert remote_delivery._waited(row) == {"held_s": 1325}
+    # One that collab 2.5 kept has the time of day alone.
+    assert remote_delivery._waited({"kept_at": "", "updated": time.time() - 1325})["held_s"] in (1325, 1326)
+
+    offer = remote_requests.make_offer(session_id="s", sender_id="p_ann", recipient_id="p_cal", target="t", kind="prompt", text="x")
+    (tmp_path / "ann").mkdir()
+    remote_requests.Inbox(tmp_path / "ann").remember_sent(offer)
+    env = Envelope(kind="system", sender="collab", to="ann", to_id="p_ann", seq=9, text="Remote request: answered. Answer: \"pass\"",
+                   held_s=1325, body={"event": "remote-outcome", "remote_outcome": {
+                       "offer_id": offer["id"], "requester_id": "p_ann", "receiver_id": "p_cal", "state": "answered",
+                       "offer_digest": remote_requests.digest(offer), "reply_deadline": None, "answer": "pass"}})
+    (shown,) = remote_requests.outcomes(SimpleNamespace(dir=tmp_path / "ann", participant_id="p_ann"), [env])
+    assert shown["answer"] == f"{MARK} pass"
+    for given in (env.render_line(), watch.format_event(env, width=200), " ".join(r.text for r in tui.event_rows(env, 200, "ann"))):
+        assert given.count(MARK) == 1
+
+
+# -- a machine without a clock that counts its sleep ----------------------------------------------------------------------------
+
+def test_where_no_clock_counts_the_time_asleep_it_is_said_as_a_minimum(monkeypatch):
+    """Eight hours with the lid closed are three minutes to such a clock. Said as «3 min», old words were new again."""
+    monkeypatch.setattr(held, "_asleep_too", lambda: None)
+    kept = held.stamp()
+    kept["at"] -= 180
+    kept["wall"] -= 180
+    assert held.waited(kept) in ((180, False), (181, False))
+    kept["wall"] -= 8 * 3600
+    seconds, least = held.waited(kept)
+    assert held.mark(seconds, least) == "[written more than 3 min before it reached the session]"

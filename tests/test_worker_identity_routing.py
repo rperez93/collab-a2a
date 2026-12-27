@@ -229,8 +229,11 @@ async def test_an_ambiguous_human_answer_never_consumes_or_sends_the_decision(
 
 
 @pytest.mark.asyncio
-async def test_an_old_hub_cannot_receive_an_id_bound_reply_through_its_name_endpoint(tmp_path):
-    """A 404 retains the same item; no fallback may disclose it through old /messages."""
+async def test_a_reply_to_a_member_who_left_ends_and_goes_nowhere_else(tmp_path):
+    """No fallback may disclose it through /messages, by a name that somebody else may have by now.
+
+    A 404 KEPT THE ITEM until 3.0, for a hub too old to have the by-id route. There is none in a session of 3.0, and what a 404
+    says is that they have left: such an item was tried without end and nobody was told."""
     state, decision = _store(tmp_path)
     state.answer(decision, "Synthetic private response", verbatim=True, notify_to="bob")
     delivery = state.outbox()[0]["id"]
@@ -247,9 +250,9 @@ async def test_an_old_hub_cannot_receive_an_id_bound_reply_through_its_name_endp
         await service._flush(state, generation)
         await service._flush(state, generation)
     assert paths == ["/ext/collab/v1/messages/by-id"]
-    assert state.outbox()[0]["id"] == delivery
-    assert state.outbox()[0]["error"] == "HTTPStatusError"
-    assert state.outbox()[0]["retry_at"] > 0
+    assert state.outbox() == []
+    (told,) = state.pending()
+    assert "they are not in the session any more" in told["question"] and delivery not in told["question"]
 
 
 @pytest.mark.asyncio
@@ -342,7 +345,8 @@ def test_worker_off_keeps_id_bound_messages_on_the_dedicated_endpoint(tmp_path, 
     monkeypatch.setattr(cli, "_client", lambda _: api)
     assert cli.cmd_worker(SimpleNamespace(worker_action="off")) == 0
     assert paths == ["/ext/collab/v1/messages/by-id"]
-    assert bool(state.outbox()) is (status == 404)
+    assert state.outbox() == []
+    assert [("not in the session any more" in row["question"]) for row in state.pending()] == ([True] if status == 404 else [])
 
 
 @pytest.mark.parametrize("kind", ["chat", "file"])
@@ -422,8 +426,9 @@ async def test_a_queued_private_file_keeps_its_original_recipient_after_a_rename
 
 
 @pytest.mark.asyncio
-async def test_an_old_hub_refusal_keeps_the_id_bound_file_and_stash_without_fallback(tmp_path):
-    """A missing guarded upload endpoint is not permission for ordinary /files."""
+async def test_a_file_for_a_member_who_left_ends_with_its_stash_and_goes_nowhere_else(tmp_path):
+    """A refusal by id is not permission for ordinary /files. Until 3.0 a 404 kept the file, for a hub too old to have the
+    route; now it says that they have left, and the private copy goes with the item. The sender's own file is untouched."""
     state, _ = _store(tmp_path / "worker")
     source = tmp_path / "synthetic.txt"
     source.write_text("Synthetic private bytes")
@@ -441,9 +446,10 @@ async def test_an_old_hub_refusal_keeps_the_id_bound_file_and_stash_without_fall
             profile=SimpleNamespace(dir=tmp_path / "worker", url="http://old-hub", token="synthetic"), _http=http))
         await service._flush(state, state.snapshot()["generation"])
     assert paths == ["/ext/collab/v1/files/by-id"]
-    assert state.outbox()[0]["id"] == delivery
+    assert state.outbox() == [] and delivery
     from pathlib import Path
-    assert Path(stash).exists()
+    assert not Path(stash).exists() and source.exists()
+    assert "not in the session any more" in state.pending()[-1]["question"]
 
 
 @pytest.mark.asyncio

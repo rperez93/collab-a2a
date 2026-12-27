@@ -156,6 +156,16 @@ async def deliver(profile, prepared):
         # an existing session, which may open it only after the adapter exits.
 
 
+def _waited(row):
+    """How long an answer lay here, by now (`collab.held`): without it one kept through a cut read as given that minute."""
+    from .worker import held_for
+    try:
+        kept = json.loads(row['kept_at'] or 'null')
+    except ValueError:
+        kept = None
+    return held_for({'kept_at': kept, 'created_at': row['updated']})
+
+
 def flush(profile, client):
     """Send the hub every owed delivery report and reply; keep what fails.
 
@@ -183,7 +193,7 @@ def flush(profile, client):
             source = {'source_seq': row['source_seq']} if table == 'outcomes' and row['source_seq'] else {}
             body = ({'state': row['state'], 'key': row['key'], **(source if declined else {})}
                     if table == 'outcomes'
-                    else {'answer': row['answer'], 'key': row['key']})
+                    else {'answer': row['answer'], 'key': row['key'], **_waited(row)})
             try:
                 try:
                     api._call('POST', to, body)

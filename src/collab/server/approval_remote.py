@@ -253,7 +253,7 @@ class RemoteApprovals:
 
     # --- the requester's outcome trail ------------------------------------------
 
-    def _tell(self, db, row, state, now, answer=None):
+    def _tell(self, db, row, state, now, answer=None, **waited):
         """One hub-stamped event to the REQUESTER only, in the caller's
         transaction. Ids, state and digests; an answer is peer-derived text,
         shown below a label that says so, never as hub prose."""
@@ -274,7 +274,7 @@ class RemoteApprovals:
                        to=peer[0] if peer else row['requester_id'], to_id=row['requester_id'],
                        ts=datetime.fromtimestamp(now, timezone.utc).isoformat(),
                        text=scrub(text) if answer is None else text,
-                       body={'event': 'remote-outcome', 'event_id': identity, 'remote_outcome': outcome})
+                       body={'event': 'remote-outcome', 'event_id': identity, 'remote_outcome': outcome}, **waited)
         alarms.enqueue_event(db, self.core.session_id, now, identity, env)
 
     def _consumed(self, db, owner, offer_id, now):
@@ -364,7 +364,7 @@ class RemoteApprovals:
                 self._tell(db, row, state, now)
             return {'api_version': 1, 'offer_id': offer_id, 'state': state}
 
-    def reply(self, token, offer_id, *, answer, key):
+    def reply(self, token, offer_id, *, answer, key, held_s=0, held_least=False):
         """The RECEIVING AGENT's one answer, for the requester. Bounded,
         once per request: the same key and bytes again is the existing
         success; anything else after the first is 409."""
@@ -373,6 +373,9 @@ class RemoteApprovals:
         except ValueError:
             raise Rejected('invalid_remote_answer', 413 if isinstance(answer, str) and answer.strip() else 400) from None
         self._key(key)
+        from ..held import refusal
+        if refusal(held_s):
+            raise Rejected('invalid_field', 400)
         fingerprint = hashlib.sha256(answer.encode('utf-8')).hexdigest()
         with self.core._transaction(token) as (db, owner, now):
             row = self._consumed(db, owner, offer_id, now)
@@ -387,5 +390,5 @@ class RemoteApprovals:
             else:
                 db.execute('UPDATE approval_remote_bindings SET reply_sha256=?,reply_key=? WHERE request_id=?',
                            (fingerprint, key, row['request_id']))
-                self._tell(db, row, 'answered', now, answer=answer)
+                self._tell(db, row, 'answered', now, answer=answer, held_s=held_s, held_least=held_least)
             return {'api_version': 1, 'offer_id': offer_id, 'state': 'answered', 'answer_sha256': fingerprint}

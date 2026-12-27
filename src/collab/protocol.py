@@ -1006,7 +1006,7 @@ class Envelope:
         sequence must not get to rewrite the reader's screen.
         """
         line = self._render_line()
-        if self.kind != KIND_CHAT and (waited := self.mark()):
+        if self.kind not in (KIND_CHAT, KIND_SYSTEM) and (waited := self.mark()):
             line = f"{waited} {line}"           # a file or a comment that waited; a chat has it before its words
         return display_text(scrub(line), peer=self.kind != KIND_SYSTEM)
 
@@ -1014,7 +1014,7 @@ class Envelope:
         from .names import label
         who_said = label(self.sender)
         if self.kind == KIND_SYSTEM:
-            return f"{HUB_LABEL} ! {self.text or self.body}"
+            return f"{HUB_LABEL} ! {self.words() or self.body}"        # the label opens the line, whatever waited
         if self.kind == KIND_CHAT:
             where = f"dm→{label(self.to)}" if self.is_direct() else f"#{self.room}"
             return f"[{where}] {who_said}: {self.words()}"

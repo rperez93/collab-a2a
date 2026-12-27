@@ -1899,7 +1899,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             # were lost and to everybody were not. The id is the last one seen; the hub looks at it again.
             away = kept.unreached(client, exc)
             if not away or not (target_id := kept.last_known_id(profile, args.to)):
-                fail(kept.not_sent(exc) if away else str(exc))
+                fail(kept.not_sent(exc) + f" – and nobody called {args.to!r} was in the roster when it was last seen here"
+                     if away else str(exc))
                 return 1
         try:
             record_id = store.send(text, to=args.to or "", to_id=target_id,
@@ -8124,6 +8125,63 @@ def _decision_source(profile: SessionProfile, store, decision_id: str) -> tuple[
     return ("", event.room or "general") if event.room and not event.to else (event.sender, "")
 
 
+def _deliver_queued(client: HubClient, store: Any, record: dict[str, Any], profile: SessionProfile) -> None:
+    """One record of the worker's outbox, sent by the command that switches the worker off."""
+    from .protocol import EXT_PREFIX as protocol_prefix
+    from .worker import held_for
+    if record.get("to") and not record.get("to_id"):
+        try:
+            observed_id = client.resolve_recipient(record["to"])
+        except HubError:
+            observed_id = ""
+        store.quarantine_target(record["id"], current_id=observed_id)
+        raise HubError("legacy targeted delivery was quarantined for explicit recipient reconfirmation")
+    if record.get("kind") == "file":
+        import hashlib
+        stash = Path(record["stash"])
+        if hashlib.sha256(stash.read_bytes()).hexdigest() != record.get("sha256"):
+            raise HubError(f"queued file {record.get('name')!r} changed since it "
+                           "was queued; not sending different bytes")
+        uploaded = client.upload_file(stash, to=record.get("to") or None,
+                           to_id=record.get("to_id") or None, room=None if record.get("to") else (record.get("room") or None),
+                           delivery=record["id"],
+                           keep=record.get("keep") if isinstance(record.get("keep"), bool) else None,
+                           source=record.get("source") or "", waited=held_for(record))
+        from .file_retention import unconfirmed_retention
+        note = unconfirmed_retention(uploaded, record.get("keep"), record.get("source"))
+        if note:
+            warn(f"{said(str(record.get('name')))}: {scrub(note)}")
+        store.acknowledge(record["id"], retention_note=note)
+        return
+    if record.get("kind") == "comment":
+        client._request("POST", f"{protocol_prefix}/comments", json={
+            "subject": record["subject"], "id": record["subject_id"],
+            "text": record["text"], "collab_worker_delivery": record["id"],
+            **held_for(record)})
+        store.acknowledge(record["id"])
+        return
+    if record.get("decision_delivery") and not (record.get("to_id") or (
+            record.get("decision_public") and not record.get("to") and record.get("room"))):
+        raise HubError("decision reply has no bound participant ID; queued text was not sent")
+    if record.get("recipient_id"):
+        client._request("POST", f"{protocol_prefix}/remote-messages", json={
+            "kind": KIND_CHAT, "text": record["text"],
+            "to": record.get("to") or None, "to_id": record["to_id"],
+            "room": None, "thread": record.get("thread") or None, **held_for(record),
+            "body": {**(record.get("body") or {}),
+                     "collab_worker_delivery": record["id"],
+                     "collab_expected_recipient_id": record["recipient_id"]}})
+        store.acknowledge(record["id"])
+        return
+    client.send(Envelope(kind=KIND_CHAT, text=record["text"], sender=profile.name,
+                         to=record.get("to") or None, to_id=record.get("to_id") or None,
+                         room=None if record.get("to") else (record.get("room") or None),
+                         thread=record.get("thread") or None, **held_for(record),
+                         body={**(record.get("body") or {}),
+                               "collab_worker_delivery": record["id"]}))
+    store.acknowledge(record["id"])
+
+
 def cmd_worker(args: argparse.Namespace) -> int:
     """Delegate coordination without consuming the coding agent's inbox."""
     from .worker import Store
@@ -8153,67 +8211,24 @@ def cmd_worker(args: argparse.Namespace) -> int:
             # Queued main-agent sends are delivered before the worker stops:
             # left behind, a later start posted them stale and out of order.
             # Not what is past its hour: that is dropped, and said, as the listener does it.
-            from .worker import held_for, past_their_hour
+            from .worker import past_their_hour, refused_with
             if over := past_their_hour(store.outbox(), store.snapshot()):
                 store.expire(over)
                 warn(f"{len(over)} message(s) had waited over an hour for the host and were NOT sent; `collab worker pending` has them")
             queued = store.outbox()
-            from .protocol import EXT_PREFIX as protocol_prefix
             if queued:
                 try:
                     with _client(profile) as client:
                         for record in queued:
-                            if record.get("to") and not record.get("to_id"):
-                                try:
-                                    observed_id = client.resolve_recipient(record["to"])
-                                except HubError:
-                                    observed_id = ""
-                                store.quarantine_target(record["id"], current_id=observed_id)
-                                raise HubError("legacy targeted delivery was quarantined for explicit recipient reconfirmation")
-                            if record.get("kind") == "file":
-                                import hashlib
-                                stash = Path(record["stash"])
-                                if hashlib.sha256(stash.read_bytes()).hexdigest() != record.get("sha256"):
-                                    raise HubError(f"queued file {record.get('name')!r} changed since it "
-                                                   "was queued; not sending different bytes")
-                                uploaded = client.upload_file(stash, to=record.get("to") or None,
-                                                   to_id=record.get("to_id") or None, room=None if record.get("to") else (record.get("room") or None),
-                                                   delivery=record["id"],
-                                                   keep=record.get("keep") if isinstance(record.get("keep"), bool) else None,
-                                                   source=record.get("source") or "", waited=held_for(record))
-                                from .file_retention import unconfirmed_retention
-                                note = unconfirmed_retention(uploaded, record.get("keep"), record.get("source"))
-                                if note:
-                                    warn(f"{said(str(record.get('name')))}: {scrub(note)}")
-                                store.acknowledge(record["id"], retention_note=note)
-                                continue
-                            if record.get("kind") == "comment":
-                                client._request("POST", f"{protocol_prefix}/comments", json={
-                                    "subject": record["subject"], "id": record["subject_id"],
-                                    "text": record["text"], "collab_worker_delivery": record["id"],
-                                    **held_for(record)})
-                                store.acknowledge(record["id"])
-                                continue
-                            if record.get("decision_delivery") and not (record.get("to_id") or (
-                                    record.get("decision_public") and not record.get("to") and record.get("room"))):
-                                raise HubError("decision reply has no bound participant ID; queued text was not sent")
-                            if record.get("recipient_id"):
-                                client._request("POST", f"{protocol_prefix}/remote-messages", json={
-                                    "kind": KIND_CHAT, "text": record["text"],
-                                    "to": record.get("to") or None, "to_id": record["to_id"],
-                                    "room": None, "thread": record.get("thread") or None, **held_for(record),
-                                    "body": {**(record.get("body") or {}),
-                                             "collab_worker_delivery": record["id"],
-                                             "collab_expected_recipient_id": record["recipient_id"]}})
-                                store.acknowledge(record["id"])
-                                continue
-                            client.send(Envelope(kind=KIND_CHAT, text=record["text"], sender=profile.name,
-                                                 to=record.get("to") or None, to_id=record.get("to_id") or None,
-                                                 room=None if record.get("to") else (record.get("room") or None),
-                                                 thread=record.get("thread") or None, **held_for(record),
-                                                 body={**(record.get("body") or {}),
-                                                       "collab_worker_delivery": record["id"]}))
-                            store.acknowledge(record["id"])
+                            try:
+                                _deliver_queued(client, store, record, profile)
+                            except HubError as exc:
+                                if getattr(exc, "status", 0) != 404 or not record.get("to_id"):
+                                    raise
+                                # AS THE LISTENER DOES: whom it was for has left, and everything behind it waited for that.
+                                client.recheck_session()
+                                store.reject(record["id"], reason=refused_with(record, 404))
+                                warn("one was for a member who has left; `collab worker pending` has it")
                 except HubError as exc:
                     left = len(store.outbox())
                     store.off()

@@ -520,7 +520,7 @@ class HubClient:
                 detail = r.json().get("detail") or r.text
             except ValueError:
                 detail = r.text
-            raise HubError(f"{method} {path} failed ({r.status_code}): {detail}")
+            raise _with_status(HubError(f"{method} {path} failed ({r.status_code}): {detail}"), r)
         self._accepted()
         return r.json()
 
@@ -1353,7 +1353,7 @@ class HubClient:
             self.recheck_session()
         if r.status_code >= 400:
             _refuse_without_authority(r.status_code, _loaded(r.content))
-            raise HubError(f"upload failed ({r.status_code}): {r.text}")
+            raise _with_status(HubError(f"upload failed ({r.status_code}): {r.text}"), r)
         return r.json()
 
     def list_files(self, *, include_ended: bool = False) -> list[dict[str, Any]]:

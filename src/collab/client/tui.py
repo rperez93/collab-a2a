@@ -1528,7 +1528,7 @@ def hub_rows(env: Envelope, width: int) -> list[Row]:
     """
     seq = int(getattr(env, "seq", 0) or 0)
     return [Row(_clip(line, width), C_INFO, curses.A_BOLD, seq, False)
-            for line in hub_lines(env.text or env.body, width)]
+            for line in hub_lines(env.words() or env.body, width)]
 
 
 

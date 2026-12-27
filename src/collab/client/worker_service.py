@@ -714,7 +714,7 @@ class Conversation:
                              # Never sent: without it a host that only CLAIMS a term is
                              # taken at its word where none is remembered yet.
                              token=getattr(self.daemon.profile, "token", "") or "")
-        store.reject(message["id"], reason=f"hub answered {status}")
+        store.reject(message["id"], reason=worker.refused_with(message, status))
 
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:
         attempts = 0
@@ -749,8 +749,7 @@ class Conversation:
                 timeout = setting("worker_delivery_timeout")
                 if message.get("kind") == "file":
                     status = await self._upload(message, timeout=setting("worker_delivery_timeout") * 8)
-                    if (400 <= status < 500 and status not in (401, 408, 425, 429)
-                            and not (status == 404 and message.get("to_id"))):
+                    if 400 <= status < 500 and status not in (401, 408, 425, 429):
                         await self._reject(store, message, status)
                     elif status >= 400:
                         raise RuntimeError(f"upload answered {status}")
@@ -796,8 +795,9 @@ class Conversation:
                         # total deadline, a host that says nothing looked like an answer that was lost.
                         json=payload, timeout=httpx.Timeout(timeout, connect=timeout * 0.8)) as response:
                         if (400 <= response.status_code < 500
-                                and response.status_code not in (401, 408, 425, 429)
-                                and not (route in ("messages/by-id", "remote-messages") and response.status_code == 404)):
+                                # A 404 AMONG THEM: whom it was for has left. It was kept for an older hub that had no such
+                                # route, and tried without end; there is none in a session of 3.0.
+                                and response.status_code not in (401, 408, 425, 429)):
                             return response.status_code
                         response.raise_for_status()
                         return 0

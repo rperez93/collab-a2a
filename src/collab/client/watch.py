@@ -92,7 +92,7 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
     if env.kind == KIND_SYSTEM:
         # This label belongs to the server kind, never to a sender's name or
         # SECURITY-looking prose. Every physical line retains the label.
-        return "\n".join(hub_lines(env.text or env.body, width))
+        return "\n".join(hub_lines(env.words() or env.body, width))
     mark = " ".join(filter(None, (KIND_MARK.get(env.kind, " "), env.mark())))
     when = _paint(display_label(_clock(env.ts)), DIM)
     speaker = display_label(env.sender or "?")
