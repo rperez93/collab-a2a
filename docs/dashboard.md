@@ -153,10 +153,10 @@ In tmux each agent has a window or a pane. `collab config terminal_layout` choos
 Changing the layout moves panes and restarts nobody. Windows you opened yourself are left
 where they are.
 
-<!-- OPEN(r2/ghostty): Ghostty, if this round opens windows there. -->
 The dashboard's own window is called `collab` while it is open, unless you named it.
 
-Outside tmux the dashboard opens where you are, and you start each agent yourself.
+Outside tmux the dashboard opens where you are, and you start each agent yourself; tabs in Ghostty are
+not in this release.
 
 ## What you will not see
 

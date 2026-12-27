@@ -44,7 +44,7 @@ exceptions are [below](#live-changes).
 | `team_remote` | teammates expected from other machines; display only, never a permission | `[]` |
 | `launch_profiles` | the command this machine runs for an agent kind or a named profile; never shared with peers | `{}` |
 | `launch_on_bare_command` | let a bare `collab` on a terminal offer to start the configured team | `on` |
-| `terminal_backend` | where collab opens agent windows: auto, tmux, ghostty or none | `auto` |
+| `terminal_backend` | where collab opens agent windows: auto, tmux, ghostty or none. Agent windows are opened in tmux only in this release | `auto` |
 | `terminal_layout` | agent window layout per backend | `{'tmux': 'windows', 'ghostty': 'tabs'}` |
 | `orchestrator_name` | what you call this agent when it is your orchestrator: your other agents on this machine hear «from your user through their orchestrator NAME», your own dashboard and `collab who` show «NAME (its participant name)», and `--to NAME` reaches it in commands typed here. Never sent to the session, so nobody else sees it and nobody can claim it; a member who has that name is who is meant by it, and setting a member's name is refused. Empty uses its participant name | *(empty)* |
 | `follow_agent` | stop the listener and the hub once the agent that started them has gone | `on` |

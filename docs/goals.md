@@ -114,6 +114,8 @@ the next holder itself, if you [switch that on](settings.md#goals-reviews-and-tu
 - A goal can be typed into an agent's window only where collab knows that window:
   an agent it started, or one that [set a wake](listening.md) there. An agent that
   only follows `collab listen` gets a line that points it to `collab goal show`.
+- Where a goal cannot be given to its agent at all, whoever set it is told that it `stopped`, with the reason.
+  Offering it to somebody else by itself is not in this release: release it and give it on.
 - The wrong agent does not get a goal by accident: if the one it was addressed to is
   replaced before it arrives, it is refused and not handed on.
 - If collab cannot tell whether a goal reached the window, it does not type it

@@ -95,8 +95,8 @@ the keyboard: [read this first](settings.md#an-agent-started-by-itself).
 
 ## Limits
 
-- Windows are opened in tmux only. Elsewhere you start each agent yourself and run `collab join` there.
+- Windows are opened in tmux only. Elsewhere – tabs in Ghostty are not in this release – you start each
+  agent yourself and run `collab join` there.
 - collab starts a CLI. It does not restrict it: what the agent may do on your machine is what that CLI
   allows.
 - An agent on another machine cannot be woken from yours.
-<!-- OPEN(r2/ghostty): the first limit, if this round opens windows in Ghostty. -->
