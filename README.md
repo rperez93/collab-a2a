@@ -1195,10 +1195,10 @@ the host and every guest take together, between sessions. `collab host` and
 `collab update` says what the step means, which sessions are open on this machine
 and the command that leads back, and then asks; where nobody can be asked – a
 script, an agent – it installs nothing without both words, `collab update --major
---yes`, and an agent asks its person first. If there is a newer 2.x as well, that one is
-taken as ever and 3.x is only named ([more on 3.0](docs/upgrading-to-3.md)). This holds from 2.5.1: 2.5.0 and older take the
+--yes`, and an agent asks its person first. 2.5.1 is the last release of 2.x
+([more on 3.0](docs/upgrading-to-3.md)). This holds from 2.5.1: 2.5.0 and older take the
 newest release as it comes, a package at the next `collab join`, so whoever stays
-on 2.x while 3.x is out does it on 2.5.1 or newer, or with
+on 2.x while 3.x is out does it on 2.5.1, or with
 `COLLAB_NO_UPDATE_CHECK=1`.
 
 Either way, `collab update` does the right thing on demand — it works out how
