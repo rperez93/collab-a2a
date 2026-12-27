@@ -109,10 +109,14 @@ offer was seen or is being reviewed.
 and asked to tell its person. The notice carries the request's id and nothing
 the sender wrote; the person reads the request with `collab remote show`.
 
-**If an accept is interrupted** after the approval but before the hand-over,
-accept the request again. It asks for a new gesture: the first approval is
-void. For ten seconds after an approval a second accept is refused, so that it
-cannot void one still in use.
+**If an accept is interrupted** after the approval but before the approval is
+spent at the hub, accept the request again. It asks for a new gesture: the first
+approval is void. For ten seconds after an approval a second accept is refused,
+so that it cannot void one still in use. **If the link goes while the approval is
+being spent**, nobody here can know whether the hub took it. The request then
+stays at `approving`, is never delivered and cannot be accepted again; accept
+says so and opens no window. `collab remote decline REQUEST_ID` ends it and
+tells the sender, who can offer it again.
 
 **A new approval key cools off for ten minutes**, and an offer lives fifteen. A
 key enrolled for an offer that is already several minutes old will not be ready

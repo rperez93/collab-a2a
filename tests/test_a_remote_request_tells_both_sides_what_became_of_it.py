@@ -88,6 +88,26 @@ def test_a_receipt_in_use_is_not_voided_by_a_second_accept(hub, signer):
     assert used["state"] == "consumed"
 
 
+def test_an_approval_cut_off_while_it_was_spent_asks_nobody_again(remote, monkeypatch, capsys):
+    """Seen across two hosts whose link was cut there: each further `accept` opened the window, took the person's approval and then
+    said «request is not pending». Nothing was delivered, and the sender read `offered` for as long as the request lived."""
+    real = strong.ApprovalClient._call
+
+    def call(self, method, path, body=None):
+        if path.endswith("/consume"):
+            raise strong.Uncertain(f"{path}: ReadTimeout")
+        return real(self, method, path, body)
+    monkeypatch.setattr(strong.ApprovalClient, "_call", call)
+    assert accept(remote) == 1 and len(remote.world.hello.windows) == 1
+    monkeypatch.setattr(strong.ApprovalClient, "_call", real)
+    _said(capsys)
+    assert accept(remote) == 1 and "collab remote decline" in _said(capsys)
+    assert len(remote.world.hello.windows) == 1, "nobody was asked for a yes that cannot count"
+    inbox = remote_store.Inbox(remote.profile.dir)
+    inbox.decline(remote.offer["id"])
+    assert [row["state"] for row in inbox.list()] == ["declined"]
+
+
 # --- A2: the host's own connection goal ---------------------------------------------
 
 def test_the_host_reads_the_outcome_of_its_own_connection_goal(remote, monkeypatch, capsys, tmp_path):

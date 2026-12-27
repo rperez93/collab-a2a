@@ -148,6 +148,13 @@ def run(args, profile):
         inbox.decline(args.request_id)
         print('Declined locally.')
         return 0
+    if row['state'] == 'approving':
+        # BEFORE THE WINDOW. The yes was being spent at the hub when the link went, and whether the hub took it is not known here:
+        # it is not spent twice. The person was asked all the same, as often as they tried, approved each time with their key, and
+        # was told «request is not pending» after it; the sender went on reading `offered`, or `approved`.
+        raise ValueError('an approval of this request was begun, and is under way in another window or was cut off while it was '
+                         'being spent at the hub. If it was cut off it will not be delivered and cannot be approved again: '
+                         f'`collab remote decline {args.request_id}` ends it and tells the sender, who can offer it again')
     target = inbox.bound_target(command, cwd)
     if row['target'] != target and not (row['kind'] == 'goal' and row['target'] == RECEIVER_TARGET):
         # The hub refuses it too, as `remote_target_mismatch`, which told the
