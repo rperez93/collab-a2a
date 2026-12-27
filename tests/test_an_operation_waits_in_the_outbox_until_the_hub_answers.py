@@ -142,9 +142,9 @@ def test_the_outbox_at_its_byte_bound_stays_small_on_disk(tmp_path):
             n += 1
     took = time.perf_counter() - began
     size = os.path.getsize(box.path)
-    assert 60 <= n <= 66
-    assert size < 1.5 * 1024 * 1024, f"{size} bytes at the bound"
-    assert took < 15.0, f"{took:.2f} s to fill"
+    assert 250 <= n <= 262
+    assert size < 5 * 1024 * 1024, f"{size} bytes at the bound"
+    assert took < 60.0, f"{took:.2f} s to fill"
 
 
 # -- `collab status` shows the same figures, read-only -----------------------------------

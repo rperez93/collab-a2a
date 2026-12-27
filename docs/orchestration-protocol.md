@@ -205,9 +205,12 @@ the request was not sent, or that nothing was: run it again when the host is bac
 the command makes one attempt; the participant's listener sends it again – the same op_id,
 backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
 the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.
-The outbox holds at most 256 unanswered requests or 1 MiB of them; past that
+The outbox holds at most 1,000 unanswered requests or 4 MiB of them; past that
 a request is not queued, the command says how many wait and for how long, and
-exits non-zero. Requests reach this machine's station from the feed above,
+exits non-zero. **What waits is not all delivered after a long cut.** A request that
+does not say otherwise lives for five minutes from when it was made, and the hub takes
+24 requests and 96 reports a minute of one participant. What is over by then is
+`expired`, and its sender is told so. Requests reach this machine's station from the feed above,
 paged from a cursor kept in the same file, at start, after every reconnect and
 whenever a request of ours arrives; a row whose ledger answer was pruned
 (`outcome: null`) is passed, never run. The station's journal claims each

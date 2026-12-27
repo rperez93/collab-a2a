@@ -36,22 +36,24 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-#: Unanswered operations one participant may have waiting. A person issues a
-#: handful a minute at most; 256 is an hour of a script at four a minute, and
-#: past it something is wrong that a person must be told about.
-MAX_QUEUED = 256
+#: Unanswered operations one participant may have waiting: the plan's own figure for the durable queue (Z8.1). It was 256.
+#:
+#: WHAT WAITS IS NOT WHAT ARRIVES. The hub takes 24 requests and 96 reports a minute of one participant, and a request that
+#: says nothing of it lives for five minutes: of a thousand that waited, some 120 requests or 480 reports can leave before
+#: the rest are `expired`, and each of those is said. The number is room for a burst and for messages that are kept for
+#: an hour (`client/kept.py`). It is no promise that a thousand are delivered.
+MAX_QUEUED = 1_000
 
 #: And their bytes. An op is at most `orchestration_schema.MAX_OP_BYTES`
-#: (16 KiB); 1 MiB is 64 of the largest. Measured at this bound the file is
-#: 1.04 MiB on disk (see the test); finished rows are pruned after
-#: `KEEP_FINISHED`. One enqueue is one transaction: 11–19 ms at load 11.
-MAX_QUEUED_BYTES = 1024 * 1024
+#: (16 KiB); 4 MiB is 256 of the largest, and 4 KiB for each of a thousand, so that of ordinary ones the NUMBER is the bound:
+#: at the 1 MiB it was, a thousand fitted only if they were a kilobyte each. Finished rows are pruned after `KEEP_FINISHED`.
+MAX_QUEUED_BYTES = 4 * 1024 * 1024
 
 #: A finished row — recorded, refused, expired — is kept this long, so a
 #: `--request <id>` asked later still finds what the hub said. Then pruned.
 KEEP_FINISHED = 24 * 3600.0
 
-#: Reports owed at most (`Outbox.owe`), one a goal: twice what the outbox holds.
+#: Reports owed at most (`Outbox.owe`), ONE A GOAL: more goals than one participant ever held at a time.
 MAX_OWED = 512
 
 #: Back-off between attempts for an op with no answer: 1, 2, 4 … 60 s. A hub

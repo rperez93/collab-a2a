@@ -282,16 +282,16 @@ def test_its_sender_sees_it_wait_and_how_to_take_it_back(world):
 
 
 def test_kept_messages_stay_inside_the_outboxs_bounds(world):
-    """THE BOUNDS ARE THE OPERATIONS' (256 of them, 1 MiB) AND THE MESSAGES TAKE FROM THEM. The longest message is 8,000
-    characters, and 96 KB in JSON if each is an emoji: by number alone 256 of those would be 24 MiB.
-    Measured at load 20: 256 of a hundred characters are 148 KiB on disk; of the longest, 10 fit, 980 KiB; 266 kept in 5.7 s of wall
-    and 0.33 s of processor."""
+    """THE BOUNDS ARE THE OPERATIONS' (1,000 of them, 4 MiB) AND THE MESSAGES TAKE FROM THEM. The longest message is 8,000
+    characters, and 96 KB in JSON if each is an emoji: by number alone 1,000 of those would be 94 MiB.
+    MEASURED on 2026-12-27: 1,000 of a hundred characters are 516 KiB on disk; of the longest, 43 fit, 4.05 MiB; the 1,043 kept in
+    13 s of wall and 1.3 s of processor."""
     began, cpu = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
-    for n in range(300):
+    for n in range(operations.MAX_QUEUED + 1):
         try:
             world.box.enqueue(kept.message(f"{n} " + "x" * 100, room="general"))
         except operations.Backpressure as full:
-            assert "256 request(s)" in str(full) and "Nothing was dropped" in str(full)
+            assert f"{operations.MAX_QUEUED} request(s)" in str(full) and "Nothing was dropped" in str(full)
             break
     assert n == operations.MAX_QUEUED
     small = os.path.getsize(world.box.path)
@@ -305,9 +305,9 @@ def test_kept_messages_stay_inside_the_outboxs_bounds(world):
     figures = world.box.figures()
     assert figures["queued"] == n and figures["queued_bytes"] <= operations.MAX_QUEUED_BYTES
     size, used = os.path.getsize(world.box.path), resource.getrusage(resource.RUSAGE_SELF)
-    print(f"\nFIGURES 256 short: {small / 1024:.0f} KiB; {n} of the longest: {size / 1024:.0f} KiB, wall {time.monotonic() - began:.1f} s, "
+    print(f"\nFIGURES {operations.MAX_QUEUED} short: {small / 1024:.0f} KiB; {n} of the longest: {size / 1024:.0f} KiB, wall {time.monotonic() - began:.1f} s, "
           f"cpu {used.ru_utime + used.ru_stime - cpu.ru_utime - cpu.ru_stime:.2f} s")
-    assert size < 1.5 * 1024 * 1024
+    assert size < 5 * 1024 * 1024
 
 
 def test_a_host_that_stays_away_is_asked_ever_more_seldom(world):

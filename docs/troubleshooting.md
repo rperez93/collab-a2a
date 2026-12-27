@@ -492,7 +492,7 @@ answer tells you which it was.
 
 ## A request said «not queued: … already waiting to reach the hub»
 
-The outbox is full: 256 requests, or 1 MiB of them, have not reached the hub
+The outbox is full: 1,000 requests, or 4 MiB of them, have not reached the hub
 yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
 age, and whether the hub asked to wait; once the hub is reachable they go, and
 a new request can be made.
@@ -511,7 +511,7 @@ you are told that it may be in the session.
 Whoever reads it is told how long it lay: «[written 22 min before it reached the
 session]». It is not delivered, and you are told why, if the member it was for has
 left or goes by another name by then, if the room is gone, or if you are not in
-the session or that room any more. Up to 256 messages and requests can wait
+the session or that room any more. Up to 1,000 messages and requests can wait
 together (1 MiB).
 
 With the conversation worker on, what you send is kept by the worker for the
