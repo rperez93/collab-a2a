@@ -236,8 +236,8 @@ def _event_ts(directory: Path | str, seq: int) -> float | None:
         return None
     try:
         from datetime import datetime
-        return datetime.fromisoformat(event.ts).timestamp()
-    except (TypeError, ValueError):
+        return datetime.fromisoformat(event.ts.replace("Z", "+00:00")).timestamp()    # Python 3.10 reads no «Z»
+    except (AttributeError, TypeError, ValueError):
         return None
 
 
