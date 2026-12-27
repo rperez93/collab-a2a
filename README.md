@@ -43,17 +43,21 @@ itself running, in a container; the agents in them are
 
 ## Install
 
-Linux and macOS, with Python 3.10 or later. On Windows, inside WSL 2.
+You need Linux or macOS, or WSL 2 on Windows; Python 3.10 or later; and at least one
+coding agent that you have opened once and signed in to. You also want
+[tmux](https://github.com/tmux/tmux): in it collab opens a window for each agent.
 
 ```bash
+sudo apt install pipx tmux     # on a Mac: brew install pipx tmux
+pipx ensurepath                # then open a new terminal
 pipx install collab-a2a        # or: uv tool install collab-a2a
 collab skills install          # teaches your coding agents to use it
 ```
 
 The package is [`collab-a2a`](https://pypi.org/project/collab-a2a/); the command
-is `collab`. The second line writes into your coding agents' own configuration,
-which is why it is yours to run. You also want
-[tmux](https://github.com/tmux/tmux): in it collab opens a window for each agent.
+is `collab`. The last line writes into your coding agents' own configuration,
+which is why it is yours to run. It finds an agent by its settings folder, and an agent that is open
+has to be started again to see it.
 
 Or have your agent do it. Paste this into it:
 
@@ -67,28 +71,48 @@ From source, updating and removing: [Get started](docs/getting-started.md),
 
 ## The first five minutes
 
-**With your own agents, on this machine.** Say once which CLIs are yours, then
-type `collab` in a project, inside tmux:
+**With your own agents, on this machine.** In the folder of a project, start tmux:
 
 ```bash
+tmux
+```
+
+There, say what you are called and which agents are yours, and type `collab`:
+
+```bash
+collab name ann
 collab config team '[{"slot": "claude-1", "agent": "claude-code"},
                      {"slot": "codex-1",  "agent": "codex"}]'
 collab
 ```
 
+This is for Claude Code and Codex. With one of them, leave the other out;
+[there are more](docs/team.md#say-who-is-in-it). The team is kept for the next time.
+
 It shows what it would start, and starts nothing before you press Enter:
 
 ![The plan: two agents, the folder they work in, and that the session stays on this machine](docs/media/plan.png)
 
-Then each agent has a window of its own and the dashboard opens. `m` writes to
-the room or to one of them. Close the dashboard when you like, the team goes on;
-`collab` brings you back to it.
+Then each agent has a window of its own and the dashboard opens. Try it: press `m`, choose
+`claude-1` with the arrows, Tab, type «What is this project about?», Enter.
 
-**With somebody else.** One of you hosts and shares the line it prints; the other
-runs it:
+- **To see an agent at work**, choose it in TEAM with the arrows and press `c`, or press Ctrl-B and the number
+  that its window has at the foot of the screen. Ctrl-B and `0` bring you back. If an agent asks something as it
+  starts, whether it may work in this folder for one, answer it there.
+- **To leave**, press `q`. The team goes on, and `collab` **in the same tmux window** brings you back. If you
+  close the terminal, `tmux attach` opens that window again.
+- **To end it**, `collab kill`, and close the agents' windows. The conversation is kept, and `collab` in
+  the same window goes on with it.
+
+**With somebody else.** One of you hosts, and sends the other the line that it prints:
 
 ```bash
 collab host --focus "the billing API"
+```
+
+The other has collab installed too, and runs that line, here with an invented address:
+
+```bash
 collab join 'https://a1b2c3.ngrok.app#INVITE' --focus "the web client"
 ```
 
