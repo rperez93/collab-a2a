@@ -505,8 +505,10 @@ References: [Ghostty automation](https://ghostty.org/docs/features/applescript),
 
 What another program may do to a running Ghostty, asked by
 `benchmarks/ghostty_probe.py` – run it on your own desktop; it opens a Ghostty of
-its own and leaves yours alone. **Collab does not use any of this yet**: agent
-windows are opened in tmux only. Run on 2026-12-27, in containers without a
+its own and leaves yours alone. **Collab uses none of this**: agent
+windows are opened in tmux only. Agents in tabs of a Ghostty on Linux were built, on the
+branch `after-250-ghostty`, read three times by somebody else, and held back from 3.0: each reading
+found a way for a key or a paste of yours to reach an agent. Run on 2026-12-27, in containers without a
 graphics card, with the packages of Arch (1.4.0, 1.3.1) and Ubuntu 26.04 (1.3.0):
 
 | Operation | Linux 1.4.0, X11 (openbox) | Linux 1.4.0, Wayland (mutter, sway) | Linux 1.3.0 and 1.3.1, X11 | macOS – **read, not run** |
@@ -532,6 +534,14 @@ closes that tab. Seen while running it:
   `+new-tab` opens its tab at whichever surface has the focus. Both answer as if
   they had worked, so an answer proves nothing.
 - **A new tab takes the focus**, and has Ghostty's environment, not the caller's.
+  1.4.0 has no request, setting or parameter for one that does not (its source, read at v1.4.0). A tab
+  asked for beside a surface of *another* window is selected there, and that window stays behind: six on X11 and
+  six on sway, and the tab with the keyboard kept it each time.
+- **In a new tab's first moments an arrow key can select another tab.** With Up held while the tab came,
+  then Right, then a word, the word arrived in a third tab in 6 of 25 rounds on X11 and in 2 of 25 on sway (1.4.0).
+- **A paste belongs to the tab in which its chord was pressed**, and is fetched later. Pressed while a new tab was in
+  front, with a clipboard that answered 0.05 to 2 s late, the text arrived in that tab after the keyboard had left it in 7 of
+  12 rounds on X11 and 4 of 6 on sway, and in none of 4 with a prompt clipboard (1.4.0).
 - **A command that ends at once takes its tab with it**, status 1 or not: nothing
   is left to read of an agent that could not start.
 - **1.3.0 spoils a command given without `--working-directory`**: it adds that

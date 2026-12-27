@@ -130,21 +130,12 @@ def test_the_tmux_override_does_not_bypass_verification():
     assert "no such pane" in got.reason
 
 
-def test_the_ghostty_override_is_refused_over_ssh_even_with_ghostty_named():
-    """The SSH rule outranks the person's override: never drive the local terminal."""
-    got = decide({"TERM_PROGRAM": "ghostty", "SSH_CLIENT": "10.0.0.2 5000 22"},
-                 platform="darwin", override="ghostty")
-    assert (got.decision, got.stop) == ("override-refused", True)
-    assert "SSH" in got.reason
-
-
-def test_the_ghostty_override_is_honoured_in_ghostty_and_refused_elsewhere():
-    """Honoured where proven, refused with the reason where not."""
-    honoured = decide({"TERM_PROGRAM": "ghostty"}, platform="darwin", override="ghostty")
-    assert (honoured.backend, honoured.stop) == ("ghostty", False)
-    refused = decide({}, target=None, override="ghostty")
-    assert (refused.decision, refused.stop) == ("override-refused", True)
-    assert "not Ghostty" in refused.reason
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_no_word_opens_agent_windows_in_ghostty(platform):
+    """A new tab there takes the keyboard, and a key or a paste could reach the agent in it."""
+    got = decide({"TERM_PROGRAM": "ghostty"}, platform=platform, override="ghostty")
+    assert (got.decision, got.stop, got.automation) == ("override-refused", True, False)
+    assert not decide({"TERM_PROGRAM": "ghostty"}, platform=platform).automation
 
 
 def test_the_none_override_is_honoured_without_touching_any_terminal():
@@ -158,7 +149,7 @@ def test_an_unknown_override_is_refused_and_lists_the_accepted_values():
     """A typo must not silently become «auto»."""
     got = decide({}, override="kitty")
     assert (got.decision, got.stop) == ("override-refused", True)
-    assert "tmux, ghostty, none" in got.reason
+    assert "tmux, none" in got.reason
 
 
 def test_auto_is_the_same_as_no_override():

@@ -10509,7 +10509,7 @@ def subcommand_parsers(parser: argparse.ArgumentParser | None = None) -> dict[st
     ONE PLACE THAT KNOWS WHICH ACTION IS THE COMMAND TABLE. Three tests each
     walked `parser._actions` and took «the action that has choices» to be it,
     which was true only while no top-level option had choices of its own. The
-    top-level `--terminal {auto,tmux,ghostty,none}` made it false, and they
+    top-level `--terminal {auto,tmux,none}` made it false, and they
     broke one full-suite run apiece — a tuple of values has no `.items()`. The
     command table is the one action whose choices map a NAME TO A PARSER.
     """
@@ -10521,6 +10521,14 @@ def subcommand_parsers(parser: argparse.ArgumentParser | None = None) -> dict[st
     return {}
 
 
+def _agent_terminal(value: str) -> str:
+    """`ghostty` was taken up to 2.5: refused with the reason, and not as a word that nobody knows."""
+    from .team_settings import NO_GHOSTTY
+    if value == "ghostty":
+        raise argparse.ArgumentTypeError(NO_GHOSTTY)
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _CollabParser(
         prog="collab",
@@ -10529,8 +10537,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"collab {__version__}")
     # For the bare command only, which has no subparser to hang it on:
     # `collab --terminal none` opens the dashboard here and no agent windows.
-    p.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
-                   help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    p.add_argument("--terminal", type=_agent_terminal, choices=("auto", "tmux", "none"), default="",
+                   help="terminal to open agent windows in: auto detects a verified tmux pane; tmux insists on one and stops with the reason if it cannot be proven; none keeps everything in this terminal")
     # Not required: a bare `collab` at a terminal offers to start the team, and
     # prints the overview for a script, a pipe or an agent (see launch_cli).
     sub = p.add_subparsers(dest="command")
@@ -10555,8 +10563,8 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--request", default="", metavar="OP_ID",
                     help="repeat an earlier --bring: the same id starts nothing twice")
     st.add_argument("--no-tunnel", action="store_true", help="keep a new session on this machine")
-    st.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
-                    help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    st.add_argument("--terminal", type=_agent_terminal, choices=("auto", "tmux", "none"), default="",
+                    help="terminal to open agent windows in: auto detects a verified tmux pane; tmux insists on one and stops with the reason if it cannot be proven; none keeps everything in this terminal")
     st.set_defaults(func=launch_cli.cmd_start)
 
     br = sub.add_parser("bring", help="bring in another agent, wake a named one, or brief one already here")

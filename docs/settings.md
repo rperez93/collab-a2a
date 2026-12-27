@@ -141,8 +141,8 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `agent_names` | `[]` | names for the agents collab starts on this machine, in order: a JSON list, e.g. `["friday", "cortana"]`. Each slot takes the first name that nobody in the session has, keeps it across restarts, and gives it back when its agent is removed; when every name is taken the agent is called after its slot and the launch says so. Empty calls an agent after its slot, as before. On somebody else's machine their own list counts |
 | `team_remote` | `[]` | teammates expected from other machines; display only, never a permission |
 | `launch_profiles` | `{}` | the command this machine runs for an agent kind or a named profile; never shared with peers |
-| `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux, ghostty or none |
-| `terminal_layout` | `{'tmux': 'windows', 'ghostty': 'tabs'}` | agent window layout per backend |
+| `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux or none. A `ghostty` saved by 2.x is read as `none`: it opened no window |
+| `terminal_layout` | `{'tmux': 'windows'}` | agent window layout per backend |
 | `dashboard_layout` | `None` | how the dashboard arranges its panels; unset follows `watch_layout` |
 | `dashboard_scene` | `team-map` | what the SCENE panel draws: a built-in (`team-map`, `task-flow`, `quiet`) or [a file of your own](panels.md#a-scene-of-your-own); set it with `collab scene use NAME`, which checks the file |
 | `launch_on_bare_command` | `True` | let a bare `collab` on a terminal offer to start the configured team |

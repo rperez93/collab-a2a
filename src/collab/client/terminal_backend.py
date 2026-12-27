@@ -267,7 +267,7 @@ def backend_for(context, *, session: str, **options) -> TerminalBackend:
     """The backend a terminal context calls for.
 
     Only a verified tmux context automates. Ghostty contexts report
-    ``automation`` False until a Ghostty backend is prototyped, so they get
+    ``automation`` False (tabs there are held back), so they get
     the in-place backend. ``options`` go to the tmux backend (``executable``,
     ``timeout``, ``max_bytes``).
     """

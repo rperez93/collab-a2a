@@ -248,8 +248,8 @@ SPECS = (
  ('agent_names', [], parse_agent_names, 'names for the agents collab starts on this machine, in order: a JSON list; each slot takes the first that nobody in the session has and keeps it; empty calls an agent after its slot'),
  ('team_remote', [], parse_team_remote, 'teammates expected from other machines; display only, never a permission'),
  ('launch_profiles', {}, parse_launch_profiles, 'the command this machine runs for an agent kind or a named profile; never shared with peers'),
- ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),
- ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
+ ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux or none'),
+ ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus'),
  ('dashboard_layout', None, _dashboard_layout, 'how the dashboard arranges its panels: a JSON tree of rows/columns splits whose sizes sum to 100, plus hidden panels; unset follows watch_layout'),
  ('dashboard_scene', 'team-map', _scene_name, 'what the SCENE panel draws: a built-in (team-map, task-flow, quiet) or the name of a file of your own in scenes/ beside config.json; collab scene use NAME checks the file first'),
  ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
@@ -332,12 +332,17 @@ SPECS = (
  ('orchestrator_name', '', _orchestrator_name, 'what you call this agent when it is your orchestrator: your other agents on this machine and your own dashboard say it, and --to NAME reaches it here; never sent to the session; empty uses its participant name'),
 )
 
+#: WHAT 2.5 SAVED AND NOTHING SETS ANY MORE, and what it did there: `ghostty` opened no window and kept the dashboard in place. Read as the
+#: default it would have opened windows in tmux for somebody who had said not to.
+READ_AS = {("terminal_backend", "ghostty"): "none"}
+
 def get(name):
     from .config import load_config
     for key, default, parse, _ in SPECS:
         if key == name:
             try:
-                return parse(load_config().get(key, default))
+                value = load_config().get(key, default)
+                return parse(READ_AS.get((key, value), value) if isinstance(value, str) else value)
             except (TypeError, ValueError, OverflowError):
                 return default.copy() if isinstance(default, (dict, list)) else default
     raise KeyError(name)

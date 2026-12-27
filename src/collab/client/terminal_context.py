@@ -64,7 +64,7 @@ from typing import Callable, Mapping
 from .tmux_context import Target
 
 #: What ``--terminal`` accepts. ``auto`` is the absence of an override.
-OVERRIDES = ("tmux", "ghostty", "none")
+OVERRIDES = ("tmux", "none")
 BACKENDS = ("tmux", "ghostty", "none")
 
 #: The rows of the table, by name. Tests and the launcher's log key on these.
@@ -204,9 +204,10 @@ def _tmux(env, detect_tmux, verify_tmux, *, why: str):
 def _ghostty(env, platform, ghostty_above):
     """Ghostty, when the variable is backed by a Ghostty process above us.
 
-    Neither row claims automation. The plan lists every Ghostty operation as
-    «needs prototype» (macOS) or «unverified» (Linux); until a backend proves
-    one, the honest answer is «Ghostty, in place», with attach instructions.
+    Neither row claims automation. A backend for Linux was built and is held
+    back: a new tab takes the keyboard, and a key or a paste could reach an
+    agent (docs/watch-panel.md, «What Ghostty allows»). macOS is not built. So
+    the honest answer is «Ghostty, in place», with attach instructions.
     """
     if not _ghostty_named(env):
         return None
@@ -236,7 +237,7 @@ def decide(override: str | None = None, *,
            ghostty_above: Callable[[], bool | None] | None = None) -> TerminalContext:
     """Apply the decision table to this caller.
 
-    ``override`` is the ``--terminal`` value (``tmux``, ``ghostty``, ``none``,
+    ``override`` is the ``--terminal`` value (``tmux``, ``none``,
     or None/``auto`` for no override). An override chooses among backends the
     checks can prove; it never replaces the proof. Inject ``env``,
     ``platform`` and the three probes to test without a terminal.
@@ -258,18 +259,6 @@ def decide(override: str | None = None, *,
         # Doing nothing needs no proof: no window opens, no pane is touched.
         return TerminalContext("none", "override-none",
                                "--terminal none: the dashboard stays in place")
-
-    if override == "ghostty":
-        # The checks run regardless. SSH first: a forwarded TERM_PROGRAM names
-        # the laptop's terminal, which a remote shell must never drive.
-        if remote:
-            return _stop("override-refused", "--terminal ghostty refused: this shell is over SSH, "
-                                             "and the local terminal is never driven from a remote one")
-        found = _ghostty(env, platform, ghostty_above)
-        if found is None or found.backend != "ghostty":
-            detail = found.reason if found is not None else "this terminal is not Ghostty"
-            return _stop("override-refused", f"--terminal ghostty refused: {detail}")
-        return found
 
     tmux = _tmux(env, detect_tmux, verify_tmux,
                  why=" over SSH" if remote else (" inside Ghostty" if _ghostty_named(env) else ""))

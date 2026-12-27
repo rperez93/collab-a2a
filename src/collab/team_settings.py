@@ -33,9 +33,12 @@ from typing import Any
 
 LAUNCH_MODES = ("auto", "attach", "on_demand", "disabled")
 WAKE_EVENTS = ("goal", "direct", "mention", "blocker", "review")
-TERMINAL_BACKENDS = ("auto", "tmux", "ghostty", "none")
-TERMINAL_LAYOUTS = {"tmux": ("windows", "tiled", "focus"), "ghostty": ("tabs", "focus")}
-DEFAULT_TERMINAL_LAYOUT = {"tmux": "windows", "ghostty": "tabs"}
+#: WHERE AGENT WINDOWS CAN BE OPENED, and so tmux alone. `ghostty` stood here up to 2.5 and opened nothing. Tabs there were built and are held
+#: back: a new tab takes the keyboard, and a key or a paste could reach an agent (docs/watch-panel.md, «What Ghostty allows»).
+TERMINAL_BACKENDS = ("auto", "tmux", "none")
+TERMINAL_LAYOUTS = {"tmux": ("windows", "tiled", "focus")}
+DEFAULT_TERMINAL_LAYOUT = {"tmux": "windows"}
+NO_GHOSTTY = "Collab opens no agent windows in Ghostty: run it in tmux there, or choose none and start each agent yourself"
 
 #: The agent kinds a slot may name, and the program each one is by default.
 #: The same names `hosttool.detect` and `owner.AGENTS` use, so a running agent
@@ -231,6 +234,8 @@ def parse_launch_profiles(value: Any) -> dict[str, dict[str, Any]]:
 
 
 def parse_terminal_backend(value: Any) -> str:
+    if value == "ghostty":
+        raise ValueError(NO_GHOSTTY)
     if value not in TERMINAL_BACKENDS:
         raise ValueError("expected " + ", ".join(TERMINAL_BACKENDS))
     return value
@@ -240,8 +245,13 @@ def parse_terminal_layout(value: Any) -> dict[str, str]:
     data = _loaded(value, "terminal_layout")
     if data is None:
         return dict(DEFAULT_TERMINAL_LAYOUT)
+    if isinstance(data, dict) and "ghostty" in data:
+        # WRITTEN BY 2.5 BESIDE EVERY LAYOUT FOR TMUX, with nothing to lay out: refused as unknown, it took the person's tmux layout with it.
+        if set(data) == {"ghostty"}:
+            raise ValueError(NO_GHOSTTY)
+        data = {backend: layout for backend, layout in data.items() if backend != "ghostty"}
     if not isinstance(data, dict) or set(data) - set(TERMINAL_LAYOUTS):
-        raise ValueError("expected a JSON map with tmux and/or ghostty")
+        raise ValueError("expected a JSON map with tmux")
     result = dict(DEFAULT_TERMINAL_LAYOUT)
     for backend, layout in data.items():
         if layout not in TERMINAL_LAYOUTS[backend]:

@@ -125,13 +125,31 @@ def test_an_agent_already_running_is_matched_to_a_free_slot_of_its_kind():
 def test_the_terminal_settings_refuse_what_no_backend_does(home):
     """A layout a backend cannot draw should fail at `collab config`, not at launch."""
     assert runtime_settings.get("terminal_backend") == "auto"
-    assert runtime_settings.get("terminal_layout") == {"tmux": "windows", "ghostty": "tabs"}
-    assert team_settings.parse_terminal_layout({"tmux": "tiled"}) == {"tmux": "tiled", "ghostty": "tabs"}
+    assert runtime_settings.get("terminal_layout") == {"tmux": "windows"}
+    assert team_settings.parse_terminal_layout({"tmux": "tiled"}) == {"tmux": "tiled"}
     for bad in ({"tmux": "tabs"}, {"kitty": "tabs"}, "sideways"):
         with pytest.raises(ValueError):
             team_settings.parse_terminal_layout(bad)
     with pytest.raises(ValueError):
         team_settings.parse_terminal_backend("kitty")
+
+
+def test_ghostty_is_no_place_for_agent_windows_and_what_2x_saved_of_it_is_still_read(home, capsys):
+    """A tab there takes the keyboard, and a key or a paste could reach the agent in it: nothing chooses it. 2.5 took the word and opened
+    nothing, and wrote `ghostty: tabs` beside every layout for tmux: refused whole, that took the person's own layout with it."""
+    from collab.cli import main
+    from collab.config import load_config, save_config
+    save_config({**load_config(), "terminal_backend": "ghostty", "terminal_layout": {"tmux": "tiled", "ghostty": "tabs"}})
+    assert runtime_settings.get("terminal_backend") == "none", "the default would open windows in tmux for who had said not to"
+    assert runtime_settings.get("terminal_layout") == {"tmux": "tiled"}
+    assert load_config()["terminal_backend"] == "ghostty", "2.5 reads its own word again"
+    for name, value in (("terminal_backend", "ghostty"), ("terminal_layout", {"ghostty": "tabs"})):
+        with pytest.raises(ValueError, match="no agent windows in Ghostty: run it in tmux there"):
+            runtime_settings.set_value(name, value)
+    for argv in (["--terminal", "ghostty"], ["start", "--terminal", "ghostty"]):
+        with pytest.raises(SystemExit) as refused:
+            main(argv)
+        assert refused.value.code == 2 and "no agent windows in Ghostty" in capsys.readouterr().err
 
 
 def test_launch_profiles_and_the_team_stay_on_this_machine():

@@ -94,7 +94,7 @@ options:
 usage: collab start [-h] [--bring BRIEF] [--slot SLOT]
                     [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
                     [--request OP_ID] [--no-tunnel]
-                    [--terminal {auto,tmux,ghostty,none}]
+                    [--terminal {auto,tmux,none}]
 
 options:
   -h, --help            show this help message and exit
@@ -106,11 +106,11 @@ options:
   --request OP_ID       repeat an earlier --bring: the same id starts nothing
                         twice
   --no-tunnel           keep a new session on this machine
-  --terminal {auto,tmux,ghostty,none}
+  --terminal {auto,tmux,none}
                         terminal to open agent windows in: auto detects a
-                        verified tmux pane; tmux/ghostty insist on that
-                        terminal and stop with the reason if it cannot be
-                        proven; none keeps everything in this terminal
+                        verified tmux pane; tmux insists on one and stops with
+                        the reason if it cannot be proven; none keeps
+                        everything in this terminal
 ```
 
 ## bring
