@@ -309,7 +309,7 @@ def _safe(value: Any, depth: int = 0) -> Any:
     The callers are supposed to pass classifications rather than text, and this
     is the second lock on that door rather than the first. What it removes:
 
-    * the home directory's prefix, so `/home/rafael/work/api` becomes
+    * the home directory's prefix, so `/home/marlow/work/api` becomes
       `~/work/api` — a path is often the only way to see that two agents are in
       the same checkout, and the part before `~` is a person's name;
     * everything after a URL's scheme, because that is the tunnel address, the

@@ -229,8 +229,8 @@ def test_a_wide_host_name_is_measured_in_columns(limit):
 # --- who is who --------------------------------------------------------------
 
 def test_the_host_is_the_one_the_file_says_is_the_host():
-    out = r.render(_status(name="perez", host="perez", is_host=True))
-    assert "perez (host)" in out
+    out = r.render(_status(name="robin", host="robin", is_host=True))
+    assert "robin (host)" in out
 
 
 def test_a_guest_with_the_hosts_name_is_not_called_the_host():
@@ -241,9 +241,9 @@ def test_a_guest_with_the_hosts_name_is_not_called_the_host():
     which. The file carries `is_host`; that is the fact, and the name clash is
     exactly the case it has to decide.
     """
-    out = r.render(_status(name="perez", host="perez", is_host=False))
+    out = r.render(_status(name="robin", host="robin", is_host=False))
     assert "(host)" not in out
-    assert "perez (guest) → perez" in out
+    assert "robin (guest) → robin" in out
 
 
 def test_a_file_without_is_host_still_tells_them_apart_by_name():

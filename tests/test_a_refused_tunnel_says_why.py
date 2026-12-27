@@ -124,9 +124,9 @@ def test_the_failure_reaches_the_hub_record_and_a_recovery_clears_it(tmp_path):
 
 
 @pytest.mark.parametrize("given, stored", [
-    ("rafael.example.ngrok.app", "rafael.example.ngrok.app"),
-    ("https://Rafael.Example.ngrok.app/", "rafael.example.ngrok.app"),
-    ("https://rafael.example.ngrok.app#secret", "rafael.example.ngrok.app"),
+    ("marlow.example.ngrok.app", "marlow.example.ngrok.app"),
+    ("https://Marlow.Example.ngrok.app/", "marlow.example.ngrok.app"),
+    ("https://marlow.example.ngrok.app#secret", "marlow.example.ngrok.app"),
 ])
 def test_the_default_ngrok_domain_is_stored_as_the_bare_host(given, stored):
     """People paste the URL out of a browser; ngrok's `--domain` wants the host."""

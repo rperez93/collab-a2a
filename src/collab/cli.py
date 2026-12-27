@@ -7439,7 +7439,7 @@ def cmd_whoami(args: argparse.Namespace) -> int:
     # to keep names unambiguous — and it is what the roster, the messages and
     # the direct messages carry. This command read the identity file and the
     # global config instead, so an agent that joined as `alice` through
-    # COLLAB_NAME was told it was `rafael-perez`: true of the machine, and not
+    # COLLAB_NAME was told it was `marlow-robin`: true of the machine, and not
     # the answer to «which of us am I in this session».
     profile = SessionProfile.current()
     local = mine["name"] or resolve_name()

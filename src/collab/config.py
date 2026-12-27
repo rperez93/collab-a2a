@@ -989,7 +989,7 @@ def adopt_legacy_name() -> str | None:
     Since agent settings (R21) a `display_name` in the machine-wide file names
     no agent at all — it is an identity, and one agent's name once named every
     agent. An agent that had been relying on it then fell through to a name
-    derived from the PERSON: a host printed «starting as rafael-perez», which
+    derived from the PERSON: a host printed «starting as marlow-robin», which
     in a remote session publishes the human's real name to every peer. So an
     agent with no name of its own takes the legacy one into ITS layer, the
     first time it needs a name, and a marker beside its settings lets the CLI

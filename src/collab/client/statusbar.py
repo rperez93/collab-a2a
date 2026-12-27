@@ -390,7 +390,7 @@ def who(name: str, host: str, *, is_host: Any, where: str = "") -> str:
     — the login — so the guest was labelled `(host)` and two windows in two
     terminals read identically. `status.json` and the profile carry the fact;
     the name clash is exactly the case the fact exists to decide, so it renders
-    distinctly: `perez (guest) → perez` beside `perez (host)`.
+    distinctly: `robin (guest) → robin` beside `robin (host)`.
 
     `is_host=None` is a file from a daemon that never wrote the field, and
     there the old rule is the only one available.

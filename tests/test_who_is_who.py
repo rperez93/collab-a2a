@@ -30,7 +30,7 @@ def test_a_guest_points_at_the_host():
 
 def test_a_guest_with_the_hosts_name_is_still_a_guest():
     """The whole reason the rule is not a name comparison."""
-    assert sb.who("perez", "perez", is_host=False) == "perez (guest) → perez"
+    assert sb.who("robin", "robin", is_host=False) == "robin (guest) → robin"
 
 
 def test_without_the_fact_the_name_decides_as_it_used_to():
@@ -42,10 +42,10 @@ def test_without_the_fact_the_name_decides_as_it_used_to():
 def test_a_shared_checkout_names_the_state_directory():
     """Two agents in one checkout, two windows, one login name: the directory
     is the one thing about them that is guaranteed to differ."""
-    assert sb.who("perez", "perez", is_host=False, where=".collab-bob") \
-        == "perez (guest) → perez [.collab-bob]"
-    assert sb.who("perez", "perez", is_host=True, where=".collab") \
-        == "perez (host) [.collab]"
+    assert sb.who("robin", "robin", is_host=False, where=".collab-bob") \
+        == "robin (guest) → robin [.collab-bob]"
+    assert sb.who("robin", "robin", is_host=True, where=".collab") \
+        == "robin (host) [.collab]"
 
 
 def test_the_directory_is_named_only_when_there_is_more_than_one_claim(
@@ -116,24 +116,24 @@ def _title(viewer):
 
 
 def test_the_title_calls_the_host_the_host(tmp_path):
-    assert "perez (host)" in _title(
-        _viewer(tmp_path, name="perez", host="perez", is_host=True))
+    assert "robin (host)" in _title(
+        _viewer(tmp_path, name="robin", host="robin", is_host=True))
 
 
 def test_the_title_does_not_call_a_same_named_guest_the_host(tmp_path):
-    title = _title(_viewer(tmp_path, name="perez", host="perez", is_host=False))
+    title = _title(_viewer(tmp_path, name="robin", host="robin", is_host=False))
     assert "(host)" not in title
-    assert "perez (guest) → perez" in title
+    assert "robin (guest) → robin" in title
 
 
 def test_the_title_and_the_status_line_agree(tmp_path):
     """One rule, two surfaces — the reader has both on screen."""
     from collab.statusline import render as r
-    title = _title(_viewer(tmp_path, name="perez", host="perez", is_host=False))
-    line = r.render({"name": "perez", "host": "perez", "is_host": False,
+    title = _title(_viewer(tmp_path, name="robin", host="robin", is_host=False))
+    line = r.render({"name": "robin", "host": "robin", "is_host": False,
                      "state": "live", "heartbeat": time.time()})
-    assert "perez (guest) → perez" in title
-    assert "perez (guest) → perez" in line
+    assert "robin (guest) → robin" in title
+    assert "robin (guest) → robin" in line
 
 
 def test_the_title_names_an_outdated_daemon(tmp_path):

@@ -74,7 +74,7 @@ def one_session_here(monkeypatch, tmp_path):
         url="http://127.0.0.1:5000", repo=str(tmp_path / "hostrepo"),
         home=str(tmp_path / "hostrepo" / ".collab"), invite="INVITE",
         host_name="alice", pid=os.getpid(), updated_at=time.time(),
-        machine_id="m1", machine="RPEREZ", user="perez")
+        machine_id="m1", machine="WROBIN", user="robin")
     monkeypatch.setattr(peers, "find", lambda name: peer if name in
                         ("", "s_local42", "hostrepo") else None)
     monkeypatch.setattr(peers, "discover", lambda **kw: [peer])
