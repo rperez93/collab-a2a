@@ -11,8 +11,11 @@ Real tmux servers, each on a socket of its own; the enrolment and the listener a
 from __future__ import annotations
 
 import json
+import os
+import pty
 import shutil
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -21,7 +24,7 @@ import pytest
 import test_the_station_launches_once as launches
 from collab import orchestration_schema as schema, remote_launch_cli
 from collab.client import remote_launch as remote, station as station_mod, station_forward, station_ipc
-from collab.client.terminal_backend import BackendError, NoWindow
+from collab.client.terminal_backend import BackendError, NoWindow, Unplaced
 from collab.client.tmux_backend import TmuxBackend
 from test_the_station_launches_once import station  # noqa: F401  (fixture)
 
@@ -111,8 +114,8 @@ def test_with_the_session_gone_nobody_is_enrolled_and_the_machine_goes_off_offer
     said = station_forward.status_operation(op, result)["body"]
     assert said == {"of": op["op_id"], "state": "needs_local_action", "class": "other", "detail": station_forward.NO_WINDOW}
 
-    # AND BACK, by the owner's own hand: another terminal.
-    given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, given.tmux.session("again"))})
+    # AND BACK, by the owner's own hand: `collab remote-launch` typed in another terminal (`offers`).
+    given.station.handle({"op": "set_terminal", "offers": True, "terminal": _terminal(given.tmux, given.tmux.session("again"))})
     assert remote.published(who) == "allow"
     assert _ask(given.station)[1]["state"] == "joined"
 
@@ -125,6 +128,14 @@ def test_a_new_server_on_the_same_socket_is_not_the_one_that_was_given(given):
     _, result = _ask(given.station)
     assert result["state"] == "needs_local_action"
     assert given.tmux("list-panes", "-a", "-F", "#{@collab_slot}") == ""
+
+
+def test_an_agent_opens_from_a_station_that_was_begun_in_a_c_locale(given, monkeypatch):
+    """tmux wrote «_» for each tab there: every list was «malformed», and every launch failed after it had made a member."""
+    for name in ("LC_CTYPE", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LC_ALL", "C")
+    assert _ask(given.station)[1]["state"] == "joined"
 
 
 def test_a_server_that_does_not_answer_is_not_called_gone(given, monkeypatch):
@@ -223,15 +234,17 @@ def test_the_command_says_that_it_is_allowed_and_that_there_is_no_window(given, 
     assert json.loads(capsys.readouterr().out)["window"] is False
 
 
-def test_where_raises_only_for_what_is_known(tmux):
-    """A backend that was never told a place, and whose pane has gone, cannot say which session it was."""
+@pytest.mark.parametrize("place", [None, {"session": "$0", "created": 5, "server": ""}], ids=["none", "damaged"])
+def test_a_pane_that_has_gone_from_no_session_that_was_noted_does_not_say_that_one_ended(tmux, place):
+    """It stood there, with its owner in it, and the machine went off offer with «the session has ended»."""
     pane = tmux.session("work")
     tmux("new-window", "-d", "-t", "work:", "sleep 600")
     tmux("kill-pane", "-t", pane)
     backend = TmuxBackend(tmux.sock, session=SESSION, anchor_pane=pane)
-    backend.remember({"session": "$0", "created": 5, "server": ""})
-    with pytest.raises(NoWindow):
+    backend.remember(place, time.time() + 5)
+    with pytest.raises(Unplaced):
         backend.where()
+    assert not issubclass(Unplaced, NoWindow)
 
 
 def test_a_pane_that_two_sessions_show_is_taken_for_the_one_it_was_handed_over_in(tmux):
@@ -258,7 +271,7 @@ def test_a_terminal_handed_over_while_the_last_one_is_looked_for_is_not_marked_a
 
 def test_a_terminal_kept_by_a_build_that_did_not_note_its_place_is_looked_at_when_a_station_begins(given):
     """The update comes while the window is still open, and it is closed afterwards: known only if somebody had looked."""
-    given.station.terminal = {k: v for k, v in given.station.terminal.items() if k != "place"}
+    given.station.terminal = {**{k: v for k, v in given.station.terminal.items() if k != "place"}, "at": time.time() + 5}
     given.station.recover_after_restart()
     given.tmux("new-window", "-d", "-t", "work:", "sleep 600")
     given.tmux("kill-pane", "-t", given.pane)
@@ -281,3 +294,374 @@ def test_the_listener_of_an_agent_that_is_there_is_not_ended_by_a_launch_that_fa
     assert stopped == []
     station_mod._nobody_came(station, "builder", "/a/home")
     assert stopped == ["/a/home"], "the control"
+
+
+# -- a tmux that is slow for one moment ------------------------------------------------------
+
+@pytest.fixture
+def slow(tmp_path, station):  # noqa: F811
+    """A `tmux` in front of the real one. While `flag` stands the sub-command it names gets no answer; `after` names one that
+    is answered, and makes `list-panes` slow from there on. No process is stopped by a signal."""
+    flag, after, real = tmp_path / "slow", tmp_path / "after", shutil.which("tmux")
+    front = tmp_path / "bin" / "tmux"
+    front.write_text(f"""#!/bin/bash
+if [ -e {flag} ]; then case "$*" in *"$(cat {flag})"*) sleep 30; exit 1;; esac; fi
+{real} "$@"; code=$?
+if [ -e {after} ]; then case "$*" in *"$(cat {after})"*) rm {after}; echo list-panes > {flag};; esac; fi
+exit $code
+""")
+    front.chmod(0o755)
+    return SimpleNamespace(flag=flag, after=after)
+
+
+def _slots(tmux):
+    return tmux("list-panes", "-a", "-F", "#{session_name} #{@collab_slot} #{pane_id}").splitlines()
+
+
+def test_an_agent_that_was_started_keeps_its_listener_where_tmux_is_slow_for_the_look_after_it(slow, given, monkeypatch):
+    """The look is a read, and its failure was taken for «nothing was started»: the listener of the agent at work was ended,
+    and whoever had asked read that nothing had been. Slow at exactly that call."""
+    stopped = []
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: stopped.append(home) or True)
+    slow.after.write_text("respawn-pane")
+    _, result = _ask(given.station)
+    slow.flag.unlink()
+    assert any(row.startswith("work builder ") for row in _slots(given.tmux)), "it was started, or this shows nothing"
+    assert result["state"] == "uncertain" and stopped == []
+    # AND IT IS FOUND by the next launch of that slot, which starts no second one.
+    _, result = _ask(given.station)
+    assert result["state"] == "joined" and sum(" builder " in row for row in _slots(given.tmux)) == 1
+
+
+def test_a_program_that_ends_at_once_is_known_to_have_ended(given, monkeypatch, tmp_path):
+    """Its pane is SEEN gone: that is a failure and no doubt, its listener is ended, and it is not started a second time."""
+    began = tmp_path / "began"
+    (tmp_path / "bin" / "fake-codex").write_text(f"#!/bin/sh\necho x >> {began}\nexit 3\n")
+    stopped = []
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: stopped.append(home) or True)
+    look = TmuxBackend._stamp
+    monkeypatch.setattr(TmuxBackend, "_stamp", lambda self, pane, slot: time.sleep(0.5) or look(self, pane, slot))
+    _, result = _ask(given.station)
+    assert result["state"] == "failed" and len(stopped) == 1 and began.read_text() == "x\n"
+
+
+def _proved(tmux, pane, monkeypatch, made_in=""):
+    """What `collab remote-launch allow` typed in that pane hands over: the verifier's own answer, asked of this tmux."""
+    from collab.client import terminal_context
+    from collab.client.tmux_context import Target
+    monkeypatch.setenv("TMUX", f"{tmux.sock},1,{made_in}" if made_in else "")
+    pid = int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+    ok, _, *place = terminal_context.verify_tmux_pane(Target(tmux.sock, pane), ancestors=[pid], tty="")
+    assert ok and len(place) == 1
+    return {**_terminal(tmux, pane), "place": place[0]}
+
+
+def test_the_session_is_known_from_the_command_though_tmux_is_slow_as_it_is_handed_over(slow, station, tmux, monkeypatch):  # noqa: F811
+    """The station asked for it, once, and with no answer in two seconds it was never known: its owner closed the window
+    later, stayed in the session, and the machine went off offer because «the session has ended»."""
+    monkeypatch.setattr(station, "backend", lambda: station_mod.Station.backend(station))
+    pane = tmux.session("work")
+    handed = _proved(tmux, pane, monkeypatch)
+    slow.flag.write_text("list-panes")
+    station.handle({"op": "set_terminal", "terminal": handed, "offers": True})
+    slow.flag.unlink()
+    tmux("new-window", "-d", "-t", "work:", "sleep 600")
+    tmux("kill-pane", "-t", pane)
+    assert station.window_gone() == "" and not remote.no_window(SESSION)
+    assert station.terminal["place"] == handed["place"]
+
+
+def test_a_window_whose_session_was_never_noted_starts_nothing_and_leaves_the_machine_on_offer(slow, given):
+    """From a command of an older build, with tmux slow just then. Nobody knows whether that session stands."""
+    slow.flag.write_text("list-panes")
+    given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, given.pane)})
+    slow.flag.unlink()
+    given.tmux("new-window", "-d", "-t", "work:", "sleep 600")
+    given.tmux("kill-pane", "-t", given.pane)
+    _, result = _ask(given.station)
+    assert (result["state"], result["sentence"]) == ("needs_local_action", "no_window")
+    assert given.station.enrolled == [] and not remote.no_window(SESSION)
+
+
+@pytest.mark.parametrize("kept_by", ["an older build", "a tmux that was slow"])
+def test_a_bare_number_is_not_believed_of_a_tmux_that_was_started_again(given, kept_by):
+    """`%0` is the first pane of every server. The station took the new one's for its owner's, and the agent opened in a
+    session of a person who had handed nothing over."""
+    path = given.station.dir / "terminal.json"
+    kept = {k: v for k, v in json.loads(path.read_text()).items() if k != "place" and (k != "at" or kept_by != "an older build")}
+    path.write_text(json.dumps(kept))
+    given.tmux("kill-server")
+    time.sleep(0.2)
+    assert given.tmux.session("a-persons-own") == given.pane, "the same number, or this shows nothing"
+    given.station.terminal = given.station._load_terminal()
+    given.station.recover_after_restart()
+    _, result = _ask(given.station)
+    assert result["state"] == "needs_local_action" and given.station.enrolled == []
+    assert _slots(given.tmux) == [f"a-persons-own  {given.pane}"]
+
+
+def test_a_server_with_the_number_of_the_last_one_is_another_all_the_same(given):
+    """After the machine itself was started again a process may well have it. The server's start goes with its pid."""
+    pid, began = given.station.terminal["place"]["server"].split(":")
+    backend = TmuxBackend(given.tmux.sock, session=SESSION, anchor_pane=given.pane)
+    backend.remember({**given.station.terminal["place"], "server": f"{pid}:{int(began) - 60}"}, time.time())
+    with pytest.raises(NoWindow):
+        backend.where()
+
+
+def test_a_pane_two_sessions_show_already_is_taken_for_the_one_it_was_made_in(tmux, monkeypatch):
+    """tmux lists it for each of them, by their names, and the first was kept: the agent opened in the other session. What
+    `TMUX` says to the command settles it."""
+    pane = tmux.session("work")
+    tmux("new-session", "-d", "-s", "a-second-look", "-t", "work")
+    assert _proved(tmux, pane, monkeypatch, "0")["place"]["session"] == "$0"
+    assert _proved(tmux, pane, monkeypatch, "1")["place"]["session"] == "$1"
+
+
+# -- another terminal, while a launch is under way -------------------------------------------
+
+@pytest.mark.parametrize("which", ["another session", "another server"])
+def test_a_terminal_handed_over_while_an_agent_is_enrolled_is_not_marked_for_the_one_before(given, which, monkeypatch, tmp_path):
+    """The launch looks through the terminal it began with. What it found of that one was written onto the one its owner had
+    just handed over, and the machine was off offer with a good session standing."""
+    second = Tmux(tmp_path / "second.sock") if which == "another server" else given.tmux
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: True)
+    enrol = station_mod._enrol
+
+    def meanwhile(*args):
+        profile = enrol(*args)
+        given.station.handle({"op": "set_terminal", "offers": True, "terminal": _terminal(second, second.session("the-new-one"))})
+        given.tmux("kill-session", "-t", "work")
+        return profile
+    monkeypatch.setattr(station_mod, "_enrol", meanwhile)
+    try:
+        _ask(given.station)
+        assert not given.station.terminal.get("gone") and not remote.no_window(SESSION)
+        assert given.station.window_gone() == ""
+        monkeypatch.setattr(station_mod, "_enrol", enrol)
+        assert _ask(given.station)[1]["state"] == "joined"
+    finally:
+        second("kill-server", check=False)
+
+
+def test_the_file_holds_the_terminal_that_is_held_whoever_writes_last(given, monkeypatch):
+    """The one that had ended was written over the one just handed over: in memory all was well, and the machine off offer."""
+    pane, save = given.tmux.session("again"), given.station._save_terminal
+    given.tmux("kill-session", "-t", "work")
+
+    def handed_over_first():
+        monkeypatch.setattr(given.station, "_save_terminal", save)
+        given.station.handle({"op": "set_terminal", "offers": True, "terminal": _terminal(given.tmux, pane)})
+        save()
+    monkeypatch.setattr(given.station, "_save_terminal", handed_over_first)
+    assert given.station.window_gone()
+    assert json.loads((given.station.dir / "terminal.json").read_text())["pane"] == pane and not remote.no_window(SESSION)
+
+
+# -- off offer until its owner says so -------------------------------------------------------
+
+def test_an_agents_own_bring_does_not_put_the_machine_back_on_offer(given, monkeypatch):
+    """Every command that starts an agent hands its terminal over. Typed by an agent, in a tmux of its own, it had the
+    machine offered again, and the next launch from another machine open in there."""
+    monkeypatch.setattr(remote, "believed", lambda profile: "allow")
+    monkeypatch.setattr(remote, "admits", lambda *args: "")
+    monkeypatch.setattr(station_mod, "_configured", lambda *args: True)
+    who = SimpleNamespace(session_id=SESSION)
+    pane = given.tmux.session("an-agents-own")
+    given.tmux("kill-session", "-t", "work")
+    assert given.station.window_gone() and remote.published(who) == ""
+    for _ in range(2):                                        # the second time too, when nothing is `gone` any more
+        given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, pane)})
+        assert remote.published(who) == "" and given.station.handle({"op": "window"})["gone"] is True
+
+    def from_elsewhere():
+        op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": SESSION, "body": {"slot": "builder"}}
+        result = given.station.handle({"op": "execute", "operation": op, "issuer_id": "p_x", "session_policy": {"legacy": True}, "remote": True})
+        until = time.monotonic() + 15
+        while result["state"] in ("reserved", "started") and time.monotonic() < until:
+            time.sleep(0.05)
+            result = given.station.handle({"op": "status", "op_id": op["op_id"]})
+        return result
+    refused = from_elsewhere()
+    assert (refused["state"], refused.get("sentence")) == ("needs_local_action", "no_window") and given.station.enrolled == []
+    assert _ask(given.station)[1]["state"] == "joined", "what is started here has that window"
+    given.station.handle({"op": "set_terminal", "offers": True, "terminal": _terminal(given.tmux, pane)})
+    assert remote.published(who) == "allow" and from_elsewhere()["state"] == "joined"
+
+
+def test_nor_does_it_where_nobody_had_seen_yet_that_the_session_ended(given):
+    """No launch had come since, so nothing was marked; the agent's terminal took the place of the owner's, offer and all."""
+    pane = given.tmux.session("an-agents-own")
+    given.tmux("kill-session", "-t", "work")
+    given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, pane)})
+    assert remote.no_window(SESSION) and given.station.window_gone() == ""
+
+
+def test_the_owners_command_alone_says_that_it_offers(monkeypatch):
+    """`collab remote-launch`, of all that hand a terminal over."""
+    said = []
+    door = SimpleNamespace(_call=lambda op, **fields: said.append((op, fields)) or {}, status=lambda: {"terminal": {"automation": True}})
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: door))
+    monkeypatch.setattr("collab.launch_cli.terminal_line", lambda setting: ("", True, {"automation": True}))
+    remote_launch_cli._station(SESSION)
+    station_ipc.StationClient.ensure(SESSION, terminal={"automation": True})
+    assert [fields.get("offers") for op, fields in said if op == "set_terminal"] == [True, None]
+
+
+def test_a_terminal_that_has_ended_gives_way_though_an_agent_lives_beside_it(given, tmp_path):
+    """Its owner typed the command as they were told to, in another tmux, and it was not taken: an agent of the station
+    still ran on the old server. That one is closed through its own server in any case (`_backend_of`)."""
+    assert _ask(given.station)[1]["state"] == "joined"
+    pane = given.tmux.session("b")
+    given.station.handle({"op": "set_terminal", "offers": True, "terminal": _terminal(given.tmux, pane)})
+    second = Tmux(tmp_path / "second.sock")
+    try:
+        other = _terminal(second, second.session("new"))
+        assert given.station.handle({"op": "set_terminal", "terminal": other})["terminal_note"].startswith("kept: builder")
+        given.tmux("kill-session", "-t", "b")
+        assert given.station.window_gone()
+        assert given.station.handle({"op": "set_terminal", "offers": True, "terminal": other})["terminal_note"] == "recorded"
+        assert not remote.no_window(SESSION)
+    finally:
+        second("kill-server", check=False)
+
+
+def test_a_session_that_is_found_again_is_not_gone_any_more(given):
+    """The server's socket was taken away and put back: the next look clears it, with nobody typing anything."""
+    os.rename(given.tmux.sock, given.tmux.sock + ".away")
+    assert given.station.window_gone() and remote.no_window(SESSION)
+    os.rename(given.tmux.sock + ".away", given.tmux.sock)
+    assert given.station.window_gone() == "" and not remote.no_window(SESSION)
+
+
+def test_the_owner_reads_that_the_machine_is_off_offer_where_they_look(given, tmp_path, monkeypatch, capsys):
+    """`status`, NEEDS YOU and the listener's file had no word of it: an owner who had said «allow» believed that the
+    machine took launches, and only `collab remote-launch` typed there would have told them."""
+    from collab import cli
+    from collab.client.panels import Context, needs_you
+    from collab.config import SessionProfile
+    home = tmp_path / "home-of-ann"
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    profile = SessionProfile(session_id=SESSION, url="http://127.0.0.1:1", name="ann", host_name="h", token="t", home=str(home),
+                             participant_id="p_ann")
+    profile.save(make_current=True)
+    remote.set_mode(SESSION, "ask", "p_ann", str(home))
+
+    def seen():
+        assert cli.main(["status"]) == 0
+        row = [line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("remote launches")]
+        return row, needs_you.launches(Context(snapshot={"participants": []}, events=[], me_id="p_ann", me_name="ann", now=1.0,
+                                               status=remote.for_status(profile, waits=False)))
+    assert seen() == ([], [])
+    given.tmux("kill-server")
+    assert given.station.window_gone()
+    (row,), (line,) = seen()
+    assert "ask, but other machines can start nothing here" in row and "`collab remote-launch ask` inside tmux" in row
+    assert line == f"{remote.OFF_OFFER} · collab remote-launch ask · inside tmux" and line.command == "collab remote-launch ask"
+    assert cli.main(["status", "--json"]) == 0 and json.loads(capsys.readouterr().out)["launch_off_offer"] == "ask"
+    remote.set_mode(SESSION, "off", "")
+    assert seen() == ([], []), "nobody is told of a machine that was never opened"
+
+
+# -- the listeners, and who waits ------------------------------------------------------------
+
+def test_a_listener_that_did_not_stop_is_named_where_its_owner_looks(station, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: False)
+    station_mod._nobody_came(station, "builder", "/a/home")
+    assert station.status()["listener_left"] == ["builder"]
+
+
+def test_a_launch_that_fails_ends_no_listener_of_a_member_from_before(given, monkeypatch):
+    """That one is not of this launch's making: it may serve whoever holds the member now."""
+    stopped = []
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: stopped.append(home) or True)
+    assert _ask(given.station)[1]["state"] == "joined"
+    given.tmux("kill-pane", "-t", given.station.slots.get("builder")["window"]["pane"])
+    until = time.monotonic() + 5
+    while given.station.slots.alive(given.station.slots.get("builder")) and time.monotonic() < until:
+        time.sleep(0.05)
+
+    def refuses(self, slot, *args, **kwargs):
+        raise BackendError("tmux refused: no space for new pane")
+    monkeypatch.setattr(TmuxBackend, "open", refuses)
+    assert _ask(given.station)[1]["state"] == "failed" and stopped == [] and len(given.station.enrolled) == 1
+
+
+def test_nobody_waits_for_anothers_look_at_a_tmux_that_hangs(slow, given, monkeypatch):
+    """The look was made where requests are let in, one at a time. Three launches at once were answered after 2.0, 4.1 and
+    6.1 seconds, and an agent that took its own slot after 5.9: past the five that whoever asks waits."""
+    from collab import runtime_settings
+    from collab.client.exclusive import stamp_for
+    names = ["builder", "b2", "b3"]
+    runtime_settings.set_value("team", [{"slot": name, "agent": "codex"} for name in names])
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: True)
+    slow.flag.write_text("list-panes")
+    took = {}
+
+    def asks(name, request):
+        began = time.monotonic()
+        given.station.handle(request)
+        took[name] = time.monotonic() - began
+    ops = {name: {"op_id": schema.new_op_id(), "kind": "launch.request", "session": SESSION, "body": {"slot": name}} for name in names}
+    each = [threading.Thread(target=asks, args=(name, {"op": "execute", "issuer_id": "p_x", "session_policy": {"legacy": True},
+                                                        "operation": op})) for name, op in ops.items()]
+    each.append(threading.Thread(target=asks, args=("adopt", {"op": "adopt", "slot": "own", "participant_id": "p_own",
+                                                              "stamp": stamp_for(os.getpid()).encode()})))
+    for thread in each:
+        thread.start()
+    for thread in each:
+        thread.join()
+    slow.flag.unlink()
+    assert len(took) == 4 and max(took.values()) < 1.5, took
+    until = time.monotonic() + 20
+    while given.station._inflight and time.monotonic() < until:
+        time.sleep(0.05)
+    assert not given.station._inflight, "the launches have their ending before the test has"
+
+
+@pytest.mark.parametrize("pane_gone", [False, True])
+def test_the_person_goes_on_typing_while_an_agent_opens(given, pane_gone):
+    """The new window is opened BEHIND theirs (`-d`). In front, their next words would be typed into the agent. A real
+    client is attached, and a key goes in every five milliseconds until the agent has joined."""
+    typing = given.tmux("new-window", "-P", "-F", "#{pane_id}", "-t", "work:", "cat")
+    if pane_gone:
+        given.tmux("kill-pane", "-t", given.pane)
+    child, end = pty.fork()
+    if child == 0:
+        os.environ["TERM"] = "xterm"
+        os.environ.pop("TMUX", None)
+        os.execvp("tmux", ["tmux", "-S", given.tmux.sock, "attach", "-t", "work"])
+
+    def drain():
+        try:
+            while os.read(end, 65536):
+                pass
+        except OSError:
+            pass
+    threading.Thread(target=drain, daemon=True).start()
+    try:
+        until = time.monotonic() + 10
+        while not given.tmux("list-clients") and time.monotonic() < until:
+            time.sleep(0.05)
+        done, typed = threading.Event(), []
+
+        def keys():
+            while not done.is_set() and len(typed) < 2000:
+                os.write(end, b"x")
+                typed.append(1)
+                time.sleep(0.005)
+        fingers = threading.Thread(target=keys)
+        fingers.start()
+        _, result = _ask(given.station)
+        time.sleep(0.2)
+        done.set()
+        fingers.join()
+        time.sleep(0.3)
+        assert result["state"] == "joined" and len(typed) > 20
+        assert given.tmux("capture-pane", "-p", "-J", "-t", typing).count("x") == len(typed)
+        assert given.tmux("display-message", "-p", "-t", "work:", "#{pane_id}") == typing
+    finally:
+        os.close(end)
+        given.tmux("kill-server", check=False)
+        os.waitpid(child, 0)

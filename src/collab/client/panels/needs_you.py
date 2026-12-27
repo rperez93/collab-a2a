@@ -373,8 +373,12 @@ def launches(ctx: Context) -> list[str]:
     """Launches asked for from other machines that wait for this machine's owner (`status.json` →
     `remote_launches`): who, a slot or a kind, how long ago, and the command. The brief is not here at all."""
     from ...protocol import scrub
+    from ..remote_launch import OFF_OFFER
     rows = (ctx.status or {}).get("remote_launches")
     out = []
+    # ITS OWNER THINKS THAT IT TAKES THEM: it was off offer, and nothing but `collab remote-launch` typed there said so.
+    if (mode := (ctx.status or {}).get("launch_off_offer")) in ("ask", "allow"):
+        out.append(Asks(OFF_OFFER, f"collab remote-launch {mode}", "inside tmux"))
     for row in rows[:4] if isinstance(rows, list) else []:
         if not isinstance(row, dict) or not isinstance(row.get("op_id"), str):
             continue

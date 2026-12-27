@@ -186,12 +186,35 @@ def _believed(found: dict[str, Any], shown: dict[str, Any] | None) -> str:
 
 def no_window(session_id: str) -> bool:
     """Has this machine's station found that the terminal it was given is gone? Its own note, in the file it keeps the
-    terminal in, so it ends with the next one handed over (`collab remote-launch allow` inside tmux). Asks nobody."""
+    terminal in, so it ends as its owner types `collab remote-launch ask` or `allow` inside tmux again; a terminal that
+    another command handed over since is `held`, and ends nothing. Asks nobody."""
     from .station_ipc import station_dir
     try:
-        return _read(station_dir(session_id, create=False) / "terminal.json").get("gone") is True
+        found = _read(station_dir(session_id, create=False) / "terminal.json")
     except (OSError, ValueError, RuntimeError):
         return False
+    return found.get("gone") is True or found.get("held") is True
+
+
+def off_offer(session_id: str) -> str:
+    """The mode its owner set, where this machine is off offer all the same for want of a window; else "". For whatever
+    shows it to them: the machine was off offer, and `collab status` and the dashboard had no word of it. Asks nobody."""
+    mode = setting(session_id)["mode"]
+    return mode if mode != "off" and no_window(session_id) else ""
+
+
+def for_status(profile: Any, *, waits: bool) -> dict[str, Any]:
+    """For `status.json`, from which the dashboard draws: the requests that wait for a yes, and that this machine is off offer."""
+    out: dict[str, Any] = {}
+    if waits and (asked := asking(profile)):
+        out["remote_launches"] = asked[:8]
+    if mode := off_offer(str(profile.session_id)):
+        out["launch_off_offer"] = mode
+    return out
+
+
+#: What is said of that. The command to type goes with it.
+OFF_OFFER = "other machines can start nothing here: the tmux session for it has ended"
 
 
 def published(profile: Any) -> str:
@@ -414,5 +437,5 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             data["rows"] = rows
 
 
-__all__ = ["MODES", "admits", "approve", "asking", "begin", "believed", "for_us", "no_station", "no_window", "note", "pass_once", "proof", "published", "set_mode",
+__all__ = ["MODES", "admits", "approve", "asking", "begin", "believed", "for_status", "for_us", "no_station", "no_window", "note", "off_offer", "pass_once", "proof", "published", "set_mode",
            "setting", "waiting"]

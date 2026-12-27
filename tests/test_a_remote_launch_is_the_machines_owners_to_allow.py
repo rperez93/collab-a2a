@@ -190,6 +190,25 @@ def test_asked_it_waits_for_the_owners_yes_to_that_one(world, monkeypatch):
     assert len(seen) == 1 and "slot builder" in json.dumps(seen[0], default=str) and "ann" in json.dumps(seen[0], default=str)
 
 
+def test_a_yes_to_one_request_says_that_there_is_no_window_for_it(world, monkeypatch, capsys):
+    """«Approved; the listener starts it within seconds», with the tmux session gone: it ended `needs_local_action`, and
+    its owner had been told that it would come."""
+    _key(world, monkeypatch)
+    monkeypatch.setattr(remote_launch_cli, "_window_gone", lambda session: True)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"})
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        assert _run("approve", world.profile, op) == 1
+        printed = capsys.readouterr()
+        said = " ".join((printed.out + printed.err).split())
+        assert "there is no window to start it in" in said and "`collab remote-launch ask` inside tmux" in said and "within seconds" not in said
+        until(lambda: "joined" in world.states(op), "its ending: the stand-in has a window", 20)
+        until(lambda: not station_forward._following, "whoever follows it to have ended", 20)
+    world.run(meanwhile)
+
+
 def test_a_request_nobody_answered_ends_as_needing_the_owner(world, monkeypatch):
     def meanwhile(daemon):
         _open(world, "ask")
@@ -439,11 +458,11 @@ def test_opening_a_machine_begins_its_station_or_says_that_nothing_can_start_yet
     monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, tmux))
     running = SimpleNamespace(status=lambda: {"terminal": tmux})
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(
-        lambda cls, sid, *, terminal=None: begun.append((sid, terminal)) or running))
-    assert _run("allow", me) == 0 and begun == [("s_test", tmux)]
+        lambda cls, sid, *, terminal=None, offers=False: begun.append((sid, terminal, offers)) or running))
+    assert _run("allow", me) == 0 and begun == [("s_test", tmux, True)]
     assert "already" in (said := capsys.readouterr().out) and "NOTHING" not in said
 
-    def fails(cls, sid, *, terminal=None):
+    def fails(cls, sid, *, terminal=None, offers=False):
         raise station_ipc.StationError("it exited during start", "start_failed")
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(fails))
     assert _run("allow", me, json=True) == 0
@@ -538,7 +557,7 @@ def test_a_folder_that_cannot_be_written_is_said_and_the_setting_stands(world, m
     _key(world, monkeypatch)
     monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, {"automation": True, "stop": False}))
 
-    def full(cls, sid, *, terminal=None):
+    def full(cls, sid, *, terminal=None, offers=False):
         raise PermissionError(13, "Permission denied", "spawn.lock")
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(full))
     assert _run("allow", world.profile) == 0 and remote.published(world.profile) == "allow"

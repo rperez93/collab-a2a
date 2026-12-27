@@ -82,7 +82,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from .exclusive import Stamp, decode, stamp_for
-from .terminal_backend import (BackendError, MarkedPane, NoWindow, OpenResult, Outcome, TerminalBackend,
+from .terminal_backend import (BackendError, MarkedPane, NoWindow, OpenResult, Outcome, TerminalBackend, Unplaced,
                                WindowIdentity, valid_name)
 
 #: The whole-call deadline. Two seconds is what watch.open_tmux_pane gives a
@@ -112,9 +112,20 @@ FORMAT = "\t".join(("#{pane_id}", "#{window_id}", "#{session_id}", "#{pane_pid}"
                     "#{@collab_state}", "#{@collab_stamp}"))
 
 #: Where a pane is, so that its session is still known once the pane has gone. A NUMBER ALONE NAMES NOTHING: tmux counts
-#: `$0` and `%0` again in every server, so the session's own start and the server's pid go with it.
-WHERE = "\t".join(("#{pane_id}", "#{session_id}", "#{session_created}", "#{pid}"))
+#: `$0` and `%0` again in every server, so the session's own start goes with it, and the server's pid with ITS start: after
+#: a restart of the machine another tmux may well have the pid of the last one.
+WHERE = "\t".join(("#{pane_id}", "#{session_id}", "#{session_created}", "#{pid}:#{start_time}"))
 PLACE = ("session", "created", "server")
+
+
+def place_of(value: object) -> dict[str, str] | None:
+    """`{"session", "created", "server"}` out of a file or another process; a damaged one is none."""
+    known = isinstance(value, Mapping) and all(isinstance(value.get(k), str) and value[k] for k in PLACE)
+    return {k: value[k] for k in PLACE} if known else None
+
+
+class _Gone(BackendError):
+    """The agent's pane was SEEN gone or dead: known, where every other failure after its start is not."""
 
 #: Runs inside the new pane: change directory, then exec the agent with
 #: EXACTLY the caller's environment plus what tmux supplies for the pane.
@@ -202,7 +213,9 @@ class TmuxBackend(TerminalBackend):
         self.socket = socket
         self.session = session
         self.anchor_pane = anchor_pane
-        self.place: dict[str, str] | None = None    # what `where` said while the pane was there
+        self.place: dict[str, str] | None = None    # the pane's session, from whoever proved the pane or from `where`
+        self.proved_at = float("inf")               # when it was proved to be the caller's: `where`, with no place known
+        self.handed: object = None                  # which hand-over this is of (`Station.backend`)
         self.executable = executable
         self.timeout = timeout
         self.max_bytes = max_bytes
@@ -250,7 +263,8 @@ class TmuxBackend(TerminalBackend):
         Several commands in one invocation reach the server together, which is
         what makes «mark, then start» atomic against our own crash.
         """
-        argv = [self.executable, "-S", self.socket]
+        # `-u`: IN A C LOCALE tmux writes «_» for the tab between two fields, no list could be read, and no agent opened.
+        argv = [self.executable, "-u", "-S", self.socket]
         for index, command in enumerate(commands):
             if index:
                 argv.append(";")
@@ -406,7 +420,7 @@ class TmuxBackend(TerminalBackend):
             if not row.stamp:
                 # A launcher died between start and stamp. The pane is marked
                 # and was started by us; finish recording it.
-                return OpenResult(self._stamp(row.pane, slot), False, f"{slot} was already open")
+                return OpenResult(self._begun(row.pane, slot), False, f"{slot} was already open")
             identity = self._identity(row)
             checked = self.verify(identity)
             if not checked:
@@ -421,7 +435,7 @@ class TmuxBackend(TerminalBackend):
                   ["respawn-pane", "-k", "-t", pane, "--", "/bin/sh", "-c", TRAMPOLINE,
                    "collab-launch", cwd, *(f"{k}={v}" for k, v in env.items()), *argv],
                   mutating=True)
-        return OpenResult(self._stamp(pane, slot), True, f"opened {slot} in {window}")
+        return OpenResult(self._begun(pane, slot), True, f"opened {slot} in {window}")
 
     # --- open, in steps ----------------------------------------------------------
 
@@ -440,17 +454,22 @@ class TmuxBackend(TerminalBackend):
             if ENV_NAME.fullmatch(key) is None or "\0" in value:
                 raise ValueError(f"invalid environment entry {key!r}")
 
-    def remember(self, place: object) -> None:
-        """Where the pane was when somebody last looked. It comes from a file, so a damaged one is none."""
-        known = isinstance(place, Mapping) and all(isinstance(place.get(k), str) and place[k] for k in PLACE)
-        self.place = {k: place[k] for k in PLACE} if known else None
+    def remember(self, place: object, proved_at: object = None) -> None:
+        """Where the pane was when somebody last looked, and when it was proved to be the caller's. Both come from a file."""
+        self.place = place_of(place)
+        self.proved_at = float(proved_at) if type(proved_at) in (int, float) else 0.0
 
     def where(self) -> dict[str, str]:
         """The tmux session a new window goes to: the caller's pane's, and once that pane has gone, the session it was in.
 
         A PERSON CLOSES THE WINDOW THEY TYPED IN AND STAYS IN TMUX. Every launch after that failed with «the caller's
         pane %3 is gone», though the session stood there with room for a window: and where another machine had asked, its
-        owner sat before that very session. `NoWindow` when the session has ended too, or its server."""
+        owner sat before that very session. `NoWindow` when the session has ended too, or its server.
+
+        ONLY OF A SESSION THAT IS KNOWN. With no place noted (a tmux that did not answer at the hand-over, a file of an
+        older build) a pane that has gone says nothing of its session: that is `Unplaced`, and no word that it ended. Nor
+        is the pane's number believed then unless its server was there before the pane was proved: tmux started again
+        gives `%0` to somebody else, and the agent opened in that person's session."""
         self._require()
         try:
             out = self._run(["list-panes", "-a", "-F", WHERE], mutating=False)
@@ -461,7 +480,8 @@ class TmuxBackend(TerminalBackend):
         rows = [dict(zip(("pane", *PLACE), parts)) for line in out.splitlines()
                 if len(line) <= MAX_LINE and len(parts := line.split("\t")) == 4]
         known = self.place
-        mine = [r for r in rows if r["pane"] == self.anchor_pane and (known is None or r["server"] == known["server"])]
+        mine = [r for r in rows if r["pane"] == self.anchor_pane
+                and (r["server"] == known["server"] if known else self._older(r["server"]))]
         stands = [r for r in rows if known is not None and all(r[k] == known[k] for k in PLACE)]
         # A pane shown by a session GROUP is listed once for each: the one it was in before, where that is among them.
         found = next((r for r in mine if r in stands), None) or next(iter(mine), None) or next(iter(stands), None)
@@ -469,10 +489,18 @@ class TmuxBackend(TerminalBackend):
             # KNOWN, NEVER GUESSED: a line that cannot be read may be the very session. Taken for «ended», the machine
             # went off offer and nobody was enrolled.
             raise BackendError("tmux returned a malformed pane list")
+        if found is None and known is None:
+            raise Unplaced("the tmux window it was given has gone, and which session that was in was never noted")
         if found is None:
             raise NoWindow("the tmux session it opened windows in has ended")
         self.place = {k: found[k] for k in PLACE}
         return dict(self.place)
+
+    def _older(self, server: str) -> bool:
+        """Was that server there when the pane was proved? STRICTLY BEFORE, IN WHOLE SECONDS, which is all tmux says: one
+        started within that second may be the next one, and is not believed."""
+        began = server.rpartition(":")[2]
+        return began.isdecimal() and int(began) + 1 <= self.proved_at
 
     def _server_ended(self) -> bool:
         """Does nobody listen on its socket? ASKED OF THE SOCKET: tmux's own words for it differ by version and system."""
@@ -502,16 +530,33 @@ class TmuxBackend(TerminalBackend):
             raise BackendError("tmux did not report the new window", uncertain=True)
         return pane, window
 
+    def _begun(self, pane: str, slot: str) -> WindowIdentity:
+        """The identity of an agent whose start HAS BEEN SENT. From there on a failure is `uncertain`, a read's too: a tmux
+        slow for the one look after `respawn-pane` was taken for «nothing was started», the listener of the agent at work
+        was ended, and whoever asked was told that nobody had come. Unless its pane was seen gone, or dead."""
+        try:
+            return self._stamp(pane, slot)
+        except _Gone:
+            raise
+        except BackendError as exc:
+            raise BackendError(str(exc), uncertain=True) from exc
+
     def _stamp(self, pane: str, slot: str) -> WindowIdentity:
         row = next((r for r in self._rows() if r.pane == pane), None)
         if row is None or row.dead:
-            raise BackendError(f"{slot} exited as soon as it started")
+            raise _Gone(f"{slot} exited as soon as it started")
         stamp = stamp_for(row.pid)
         if not stamp.started:
             # Stamp trusts an empty start time, so recording one would let any
             # later process with this pid pass verification.
-            raise BackendError(f"{slot} exited before its process could be stamped")
-        self._run(["set-option", "-p", "-t", pane, "@collab_stamp", _encode_stamp(stamp)], mutating=True)
+            raise BackendError(f"{slot} exited before its process could be stamped", uncertain=stamp.alive())
+        try:
+            self._run(["set-option", "-p", "-t", pane, "@collab_stamp", _encode_stamp(stamp)], mutating=True)
+        except BackendError as exc:
+            # Refused: is its pane gone since the look above? Then it is known, and is not opened once more.
+            if not exc.uncertain and not any(r.pane == pane and not r.dead for r in self._rows()):
+                raise _Gone(f"{slot} exited as soon as it started") from exc
+            raise
         return WindowIdentity("tmux", slot, self.session, self.socket, row.window,
                               pane, row.pid, stamp.encode())
 

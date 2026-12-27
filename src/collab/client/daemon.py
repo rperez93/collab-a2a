@@ -2100,8 +2100,7 @@ class Daemon:
             out["providers"] = figures.providers(self.profile)
         with contextlib.suppress(Exception):
             from . import remote_launch
-            if self._launches_wait and (asked := remote_launch.asking(self.profile)):
-                out["remote_launches"] = asked[:8]
+            out |= remote_launch.for_status(self.profile, waits=self._launches_wait)
         # S2.10: what waits in the outbox, how long, whether the hub asked to
         # wait, whether it is full — the figures `collab status` shows too.
         with contextlib.suppress(Exception):

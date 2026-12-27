@@ -831,13 +831,29 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
     return None
 
 
+def _this_machine_alone(cfg: Any) -> bool:
+    """Does what the hub listens on answer to nobody but this machine? A name is resolved as the hub's own bind did it."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    host = urlsplit(cfg.local_url).hostname or ""
+    try:
+        found = {row[4][0] for row in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return False
+    each = [ipaddress.ip_address(one.partition("%")[0]) for one in found]
+    return all((getattr(one, "ipv4_mapped", None) or one).is_loopback for one in each)
+
+
 def _who_reaches(cfg: Any, local_ip: Any) -> str:
     """Under the link of a session with no public address: who can use it. FROM WHAT THE HUB LISTENS ON. The computer's
     own address was printed whatever that was: for a hub that hears this machine alone, which is the default, an address
     nobody could join by; and for one bound to an address, on a network with no way out, `http://127.0.0.1`."""
-    if cfg.bind in ("127.0.0.1", "localhost", "::1"):
-        return "local only: this hub listens on this machine alone; `--bind 0.0.0.0` opens it to your network"
     if cfg.bind not in ("0.0.0.0", "::", "*"):
+        # THE ADDRESS IS ASKED, not how it was spelled: this machine's own name is 127.0.1.1 on a Debian or an Ubuntu, and
+        # that was given out as «from your network».
+        if _this_machine_alone(cfg):
+            return "local only: this hub listens on this machine alone; `--bind 0.0.0.0` opens it to your network"
         return f"local only: from your network at {cfg.local_url}"
     address = local_ip()
     if address.startswith("127."):
@@ -6993,6 +7009,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     with contextlib.suppress(Exception):
         if waits := _paused_since(profile, json.loads((profile.dir / "snapshot.json").read_text())):
             payload["paused"] = waits
+    # LOOKED AT NOW, not read off the listener's file: it may have ended, and the machine is off offer all the same.
+    with contextlib.suppress(Exception):
+        from .client.remote_launch import off_offer
+        if mode := off_offer(profile.session_id):
+            payload["launch_off_offer"] = mode
     # HOW THE PUBLIC ADDRESS IS (M5.5), on the host only: the hub's own check,
     # from the roster the listener last wrote, with its age said.
     with contextlib.suppress(Exception):
@@ -7123,6 +7144,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         # OF THE LAST TIME THE HUB ANSWERED, where it does not now: somebody may have lifted it since.
         print(f"  {'paused':<16} {payload['paused']}: {PAUSE_STOPS}; `collab unpause` lifts it"
               + ("" if payload["figures_current"] else f" {dim('· when last connected')}"))
+    if off := payload.get("launch_off_offer"):
+        from .client.remote_launch import OFF_OFFER
+        print(f"  {'remote launches':<16} {c(f'{off}, but {OFF_OFFER}: type `collab remote-launch {off}` inside tmux', '33')}")
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):

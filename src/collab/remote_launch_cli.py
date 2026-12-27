@@ -46,7 +46,7 @@ NOTHING_YET = ("BUT NOTHING CAN START HERE YET: {why}. Until that is put right, 
 
 
 #: The station has a terminal, and it has ended since.
-GONE = "the tmux session its station opens windows in has ended"
+GONE = "the tmux session its station opened windows in has ended, or is not known any more"
 
 
 def _window_gone(session: str) -> bool:
@@ -71,7 +71,7 @@ def _station(session: str) -> str:
     try:
         # WITHOUT A TERMINAL NONE IS BEGUN: it could open nothing, and would stand there as though it could.
         # One that runs already may have a terminal from before.
-        client = StationClient.ensure(session, terminal=_as_data(context)) if can else StationClient.connect(session)
+        client = StationClient.ensure(session, terminal=_as_data(context), offers=True) if can else StationClient.connect(session)
         terminal = client.status().get("terminal")
     except (StationError, OSError) as error:                # the setting stands already: said, and no traceback
         if can:
@@ -263,6 +263,9 @@ def run(args: Any, profile: Any) -> int:
                          starts=_asked_for(op["body"]))
                 if not remote.approve(session, op["op_id"], digest):
                     return answer("changed", "not approved: this machine no longer asks; look again with `collab remote-launch`", 1)
+                if _window_gone(session):
+                    return answer("approved", f"approved, but there is no window to start it in: {GONE}. "
+                                              f"Type `collab remote-launch {now['mode']}` inside tmux, and have it asked for again", 1)
                 return answer("approved", "approved; the listener starts it within seconds")
             standing = hub.remote_launch() if now["mode"] == action else {}
             if (now["mode"] == action and now["participant"] == profile.participant_id

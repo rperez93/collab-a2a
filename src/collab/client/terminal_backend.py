@@ -95,6 +95,11 @@ class NoWindow(BackendError):
     Known, never guessed: a server that only did not answer in time is a `BackendError` like any other."""
 
 
+class Unplaced(BackendError):
+    """The window that was handed over has gone, and nobody noted which session it was in. NOT `NoWindow`: that session may
+    well stand, so nothing is started and nobody enrolled, but the machine is not taken off offer for it."""
+
+
 @dataclass(frozen=True)
 class WindowIdentity:
     backend: str

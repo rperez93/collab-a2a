@@ -21,6 +21,11 @@ from collab import cli, config
 @pytest.mark.parametrize("bind, mine, said, never", [
     ("127.0.0.1", "192.168.1.5", "this machine alone", "192.168.1.5"),
     ("172.30.0.2", "127.0.0.1", "http://172.30.0.2:9000", "127.0.0.1"),
+    # What this machine's own name stands for on a Debian or an Ubuntu, and the rest of 127.0.0.0/8: nobody else joins there.
+    ("127.0.1.1", "192.168.1.5", "this machine alone", "127.0.1.1"),
+    ("127.0.0.2", "192.168.1.5", "this machine alone", "127.0.0.2"),
+    ("localhost", "192.168.1.5", "this machine alone", "192.168.1.5"),
+    ("[::1]", "192.168.1.5", "this machine alone", "[::1]"),
     ("0.0.0.0", "192.168.1.5", "http://192.168.1.5:9000", "0.0.0.0"),
     ("0.0.0.0", "127.0.0.1", "could not be found out", "127.0.0.1"),
 ])

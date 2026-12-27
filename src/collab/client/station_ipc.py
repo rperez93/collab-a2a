@@ -547,8 +547,10 @@ class StationClient:
 
     @classmethod
     def ensure(cls, session_id: str, *, terminal: dict[str, Any] | None = None,
-               wait: float = START_WAIT) -> StationClient:
+               wait: float = START_WAIT, offers: bool = False) -> StationClient:
         """Start the station if absent, wait until it answers, hand it the terminal.
+
+        `offers`: typed as `collab remote-launch`, the one command that puts a machine back on offer (`Station.set_terminal`).
 
         `terminal` is the context the CLI decided in the FOREGROUND
         (`terminal_context.decide(...).to_dict()`), or None for «no terminal
@@ -574,7 +576,7 @@ class StationClient:
             finally:
                 os.close(fd)        # releases the flock
         if terminal is not None:
-            client._call("set_terminal", terminal=terminal)
+            client._call("set_terminal", terminal=terminal, **({"offers": True} if offers else {}))
         return client
 
     @classmethod

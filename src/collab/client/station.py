@@ -59,6 +59,7 @@ class Station:
         self.terminal: dict[str, Any] | None = None
         self._stopping = threading.Event()
         self._state_lock = threading.Lock()
+        self._saving = threading.Lock()                     # one writer of `terminal.json` at a time
         #: Held only while a request is CHECKED and RESERVED — milliseconds —
         #: so a reply always fits the 5 s exchange. The slow part (join, open,
         #: arm) runs on a worker per slot, serialised per slot by `_slot_lock`:
@@ -144,25 +145,40 @@ class Station:
     def _load_terminal(self) -> dict[str, Any] | None:
         from .terminal_context import TerminalContext
         try:
-            data = json.loads((self.dir / self.TERMINAL_FILE).read_text(encoding="utf-8"))
+            path = self.dir / self.TERMINAL_FILE
+            data = json.loads(path.read_text(encoding="utf-8"))
             TerminalContext.from_dict(data)
-        except (OSError, ValueError, TypeError):
+            # Written by a build that did not say when it was handed over: that build wrote it then, and never again.
+            data.setdefault("at", path.stat().st_mtime)
+        except (OSError, ValueError, TypeError, RecursionError):
             return None
         return data
 
-    def _save_terminal(self, terminal: dict[str, Any]) -> None:
+    def _save_terminal(self) -> None:
+        """What is held NOW, one writer at a time. Written as it was when somebody began to look, the terminal that had
+        ended came back over the one just handed over, and only a restart would have shown it."""
         from ..atomic import discard, scratch
         path = self.dir / self.TERMINAL_FILE
-        tmp = scratch(path)
-        try:
-            tmp.write_text(json.dumps(terminal))
-            tmp.chmod(0o600)
-            tmp.replace(path)
-        finally:
-            discard(tmp)
+        with self._saving:
+            with self._state_lock:
+                terminal = self.terminal
+            if terminal is None:
+                return
+            tmp = scratch(path)
+            try:
+                tmp.write_text(json.dumps(terminal))
+                tmp.chmod(0o600)
+                tmp.replace(path)
+            finally:
+                discard(tmp)
 
-    def set_terminal(self, terminal: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+    def set_terminal(self, terminal: dict[str, Any] | None, *, offers: bool = False) -> tuple[dict[str, Any] | None, str]:
         """Record a handed-over terminal, unless that would blind the station.
+
+        OFF OFFER UNTIL ITS OWNER TYPES `collab remote-launch` AGAIN (`offers`). Every command that starts an agent hands
+        its terminal over, and an agent's own `collab bring`, typed in a tmux of its own, put the machine back on offer:
+        the next launch from another machine opened in there. Such a terminal is taken, or its own launch would have no
+        window, and is `held` from the others.
 
         A verdict with no automation (or none at all) never replaces a
         drivable terminal: the windows the station opened are still there. A
@@ -177,18 +193,23 @@ class Station:
             current = dict(self.terminal) if self.terminal else None
         if current and current.get("automation") and not automated:
             return current, "kept: a verdict without automation never replaces a drivable terminal"
-        if (current and current.get("automation") and automated
+        if (current and current.get("automation") and automated and not current.get("gone")
                 and terminal.get("socket") != current.get("socket")):
             living = [slot for slot, e in self.slots.all().items()
                       if e.get("started_by") == "station" and self.slots.alive(e)
                       and (e.get("window") or {}).get("socket") == current.get("socket")]
             if living:
                 return current, f"kept: {', '.join(sorted(living))} still run in the current terminal"
+        if terminal is not None:
+            terminal = {**{k: v for k, v in terminal.items() if k not in ("gone", "held")}, "at": time.time()}
         with self._state_lock:
+            was = self.terminal or {}
+            if terminal is not None and not offers and (was.get("gone") or was.get("held")):
+                terminal["held"] = True
             self.terminal = terminal
         if terminal is not None:
             with contextlib.suppress(OSError):
-                self._save_terminal(terminal)
+                self._save_terminal()
         return terminal, "recorded"
 
     def run(self) -> int:
@@ -255,13 +276,19 @@ class Station:
                     TerminalContext.from_dict(terminal)
                 except ValueError as exc:
                     raise StationRefused(str(exc), "invalid") from exc
-            terminal, why = self.set_terminal(terminal)
-            self.window_gone()                              # while its pane is there: where is it?
+            offers = request.get("offers") is True
+            if terminal is not None and not offers:
+                self.window_gone()                          # is the last one still there? Ended unseen, this one took its offer
+            terminal, why = self.set_terminal(terminal, offers=offers)
+            from .tmux_backend import place_of
+            if terminal is not None and place_of(terminal.get("place")) is None:
+                self.window_gone(proved=True)               # while its pane is there: where is it?
+                terminal = self.terminal
             reconciled = self.reconcile()
             return {"terminal": terminal, "reconciled": reconciled, "terminal_note": why}
         if op == "window":
             why = self.window_gone()
-            return {"gone": bool(why), "why": why}
+            return {"gone": bool(why) or self.held(), "why": why}
         if op == "stop":
             # A worker opens its window outside _acting. Reaping its reservation now
             # loses the slot and lets the window appear after a successful stop.
@@ -326,32 +353,53 @@ class Station:
             return InPlaceBackend("no terminal was handed to the station")
         made = backend_for(TerminalContext.from_dict(terminal), session=self.session_id)
         if hasattr(made, "remember"):
-            made.remember(terminal.get("place"))
+            made.remember(terminal.get("place"), terminal.get("at"))
+            made.handed = self._which(terminal)
         return made
 
-    def window_gone(self, backend: Any = None) -> str:
+    @staticmethod
+    def _which(terminal: dict[str, Any]) -> tuple[Any, ...]:
+        """One hand-over, told from every other: the same pane of the same socket can be another's after a restart."""
+        return terminal.get("socket"), terminal.get("pane"), terminal.get("at")
+
+    def held(self) -> bool:
+        """Is what the station has now a terminal that only its own machine's launches may use (`set_terminal`)?"""
+        with self._state_lock:
+            return bool(self.terminal and self.terminal.get("held"))
+
+    def window_gone(self, backend: Any = None, *, proved: bool = False) -> str:
         """Why no window can be opened where the last CLI was, "" if one can or nobody knows. Looks, and keeps what it
         finds beside the terminal: where its session is, for when its pane has gone, and that the session has gone too,
-        which takes the machine off offer (`remote_launch.no_window`). Both end with the next terminal handed over."""
-        from .terminal_backend import BackendError, NoWindow
+        which takes the machine off offer (`remote_launch.no_window`). Both end with the next terminal handed over.
+
+        OF THE TERMINAL THAT `backend` WAS MADE FROM, and of no other: a launch looks through the one it began with, and
+        its owner may hand over the next while the agent is enrolled. The new one was marked as gone for the old one.
+        `proved`: the caller has just proved the pane. TAKES UP TO TWO SECONDS where tmux does not answer: not in `_acting`."""
+        from .terminal_backend import BackendError, NoWindow, Unplaced
         with self._state_lock:
             terminal = self.terminal
         try:
             backend = self.backend() if backend is None else backend
             if terminal is None or not hasattr(backend, "where"):
                 return ""
+            if proved:
+                backend.proved_at = float("inf")
             found, why = {"place": backend.where()}, ""
         except NoWindow as exc:
             found, why = {"gone": True}, str(exc)
+        except Unplaced as exc:
+            return str(exc)                                 # nowhere to open one, and no word that its session ended
         except BackendError:
             return ""                                       # it did not answer; nothing is known
+        if getattr(backend, "handed", None) not in (None, self._which(terminal)):
+            return why
         with self._state_lock:
             kept = {k: v for k, v in terminal.items() if k != "gone"} | found
             if self.terminal is not terminal or kept == terminal:
                 return why                                  # another was handed over meanwhile, or nothing is new
             self.terminal = kept
         with contextlib.suppress(OSError):
-            self._save_terminal(kept)
+            self._save_terminal()
         return why
 
     # -- slots taken by agents that were already running ------------------------
@@ -1368,10 +1416,6 @@ def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | Non
     if not getattr(backend, "automation", False):
         raise _Outcome("needs_local_action", "other",
                        f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200], sentence="no_window")
-    # BEFORE ANYBODY IS ENROLLED: found out only at the window, the launch had made a member of the session, with a
-    # listener, for an agent that could not come.
-    if why := station.window_gone(backend):
-        raise _Outcome("needs_local_action", "other", why, sentence="no_window")
     link, repo = _way_in(station, slot, route)
     cwd = os.path.expanduser(launch.get("cwd") or repo or str(Path.home()))
     if not os.path.isdir(cwd):
@@ -1393,6 +1437,13 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # slot since it was let in, and `off` in that time is off. Read from this machine's file; it costs nothing.
     if "still" in plan and (why := plan["still"]()):
         raise _Outcome("needs_local_action", "denied", why)
+    # BEFORE ANYBODY IS ENROLLED: found out only at the window, the launch had made a member of the session, with a
+    # listener, for an agent that could not come. AND HERE, ON THE SLOT'S OWN WORKER: asked where requests are let in, a
+    # tmux that hung had each one wait two seconds for every launch before it, and the third was past its five.
+    if why := station.window_gone(backend):
+        raise _Outcome("needs_local_action", "other", why, sentence="no_window")
+    if "still" in plan and station.held():
+        raise _Outcome("needs_local_action", "other", "its owner has not put this machine back on offer", sentence="no_window")
     previous = station.slots.get(name) or {}
     profile = None
     if previous.get("home"):
@@ -1609,6 +1660,8 @@ def may_start(station: Station, participant: str, goal: str, session_policy: dic
                 _wake_plan(station, op, {"slot": ""}, participant)
             except _Outcome as no:
                 code, why = no.error_class or no.state, no.detail
+    if not code and (why := station.window_gone()):         # outside `_acting`: it asks tmux
+        code = "other"
     return {"code": code, "why": why[:200]}
 
 
