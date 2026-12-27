@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import shlex
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -27,6 +28,9 @@ VERSIONS = ("v2.0.0", "v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0", "v2.4.1"
 #: Those that cannot come back as who they were at an address they never had: the first two have no proof to send, and
 #: 2.4.2 to 2.4.4 send it to no such address, whatever session the link names. From 2.2.0 to 2.4.1 that word was enough.
 NEWCOMERS = ("v2.0.0", "v2.1.2", "v2.4.2", "v2.4.3", "v2.4.4")
+#: Their `cli.py` holds an f-string over two lines, which Python reads from 3.12 on. They said they ran on 3.10, and from
+#: v1.26.0 to v2.1.2 no command of theirs did. That is past; `test_the_oldest_python_can_read_it` holds it for today's.
+UNREADABLE_BEFORE_312 = ("v2.0.0", "v2.1.2")
 
 
 @pytest.fixture(scope="session")
@@ -218,10 +222,13 @@ def test_a_handoff_loses_it_nothing_and_it_follows_only_an_address_that_moves(wo
 
     # BY THE NEW HOST'S LINK otherwise. It names the session, by which 2.2.0 to 2.4.1 come back as who they were, at
     # an address they never saw. The others are not given their name there, and come under another (`NEWCOMERS`).
+    if (version := request.node.callspec.params["member"]) in UNREADABLE_BEFORE_312 and sys.version_info < (3, 12):
+        pytest.skip(f"everything above held; but the `collab` command of {version} is a SyntaxError on this Python, as it was "
+                    "for whoever had it: nobody can join with it here")
     link = shlex.split(join_line(HubConfig.load("s_test", world.bob.home)))[-1]
     assert link.startswith(world.new) and "collab_session=s_test" in link
     name, own = "older", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older")
-    if (version := request.node.callspec.params["member"]) in NEWCOMERS:
+    if version in NEWCOMERS:
         assert own.returncode == 1 and "Join with a different name" in own.stderr, own.stdout + own.stderr
         assert ("collab kick older" in own.stderr) is (version in ("v2.4.2", "v2.4.3", "v2.4.4")), "and the last of them is told the other way"
         name, own = "older-2", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older-2")
