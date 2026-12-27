@@ -65,7 +65,7 @@ def answered(fault: BaseException | None) -> str:
 def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: int, how: str = "") -> dict[str, Any] | None:
     """What the listener writes into its status: `gone` seconds without a connection, `since` a wall-clock time. `ever`: it
     had one in this life; otherwise `since` is when it began to try, and nobody knows of the time before."""
-    if gone < AFTER:
+    if gone < AFTER and how not in AT_ONCE:
         return None
     said: dict[str, Any] = {"since": since, "ever": ever, "last_seq": seq, "how": how}
     try:
@@ -76,6 +76,9 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
         pass                                    # nearly no machine is a standby
     return said
 
+
+#: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
+AT_ONCE = ("by_a_proxy", "key_unread")
 
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"

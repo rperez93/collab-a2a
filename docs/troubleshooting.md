@@ -447,7 +447,8 @@ Your listener has had no connection for more than a minute. `collab status` and 
 dashboard's HEALTH say it. It is what this one machine knows, and not that the host is
 gone: a tunnel may be down, or your own network. What you send meanwhile may not reach
 the others until there is a connection again, and nobody takes the session over by
-itself.
+itself. A proxy in between and a key file that cannot be read are said at once: no
+waiting mends them.
 
 | It says | What to do |
 |---|---|
@@ -456,6 +457,9 @@ itself.
 | the address this participant knew says that the session has moved | the same; it is the word of whatever answers there, and not proved |
 | another session's hub answers where the host was | ask the host for the link as it is now |
 | the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
+| something answers where the host was that does not prove to be this session's host | nothing at first: the host may be off. If it stays so, ask its person, by another way than that address ([more](#whoever-answers-at-the-saved-address--does-not-prove-to-be-the-host)) |
+| the host's plain address is reached through a proxy | if this machine reaches the host directly, add its address to `NO_PROXY` and start the listener again; else ask the host for an `https://` link |
+| what this machine keeps of the host's key cannot be read | put right `host-term.json` in the session's folder; `daemon.log` there says what is wrong with it |
 | something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
 
 ## A launch says «needs_local_action – no terminal the station can drive»

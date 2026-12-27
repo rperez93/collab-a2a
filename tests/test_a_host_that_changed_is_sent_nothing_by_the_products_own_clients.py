@@ -9,6 +9,7 @@ As in the file beside this one, the address is loopback and is SAID to be of the
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 import socket
@@ -703,6 +704,53 @@ def test_nor_does_a_join_go_by_a_proxy(door, monkeypatch, name):
     with pytest.raises(H.HubError, match=BEHIND):
         onboard._let_in(profile.url, INVITE, name, {"focus": WORDS}, None, "main", None)
     assert host.raw and _carried(host) == []
+
+
+class Entered(Door):
+    """A host with whom one is a member after the join: it proves that it knows the token that it gave out."""
+
+    def identity_for(self, query):
+        return 200, {"session_id": MINE, "term": 1, **succession.answer(dict(parse_qsl(query)), session=MINE, term=1, key=KEY,
+                                                                        token_hash=hashlib.sha256(b"new-token").hexdigest())}
+
+
+@pytest.mark.parametrize("by_a_proxy", [True, False], ids=["by a proxy", "to nobody"])
+def test_a_first_join_by_a_proxy_says_that_the_listener_cannot_connect_that_way(tmp_path, monkeypatch, capsys, by_a_proxy):
+    """The join itself goes, since no key of the host is kept before it: refused, it would keep out whoever is on the https entrance a second later. But
+    «joined», twenty seconds of nothing and «did not report live yet» was all that was said, and the person stood in the roster and heard nobody.
+    The command as it is typed, and its own listener, in a process of its own; the address is one of nobody's."""
+    from collab import cli
+    monkeypatch.setattr(onboard, "wait_until_live", lambda profile, wait=onboard.wait_until_live: wait(profile, 6.0))
+    proxy = Entered("host")
+    for one in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "https_proxy", "HTTPS_PROXY", "HTTP_PROXY"):
+        monkeypatch.delenv(one, raising=False)
+    monkeypatch.setenv("http_proxy", proxy.url)
+    if not by_a_proxy:                                      # the join gets through, and the listener finds nothing at all
+        spawn = onboard.spawn_daemon
+        monkeypatch.setattr(onboard, "spawn_daemon", lambda profile, **more: (proxy.close(), spawn(profile, **more)))
+    try:
+        assert cli.main(["join", "http://192.0.2.7:7700#" + INVITE, "--name", "me", "--focus", WORDS, "--no-update-check", "--keep"]) == 0
+        said = " ".join("".join(capsys.readouterr()).split())
+        assert f"joined {MINE} as me" in said
+        words = ("you are in the session's roster as 'me', and YOUR LISTENER CANNOT CONNECT BY THIS WAY", "is reached through a proxy", "add its address to NO_PROXY",
+                 "ask the host for an https link")
+        assert [one in said for one in words] == [by_a_proxy] * 4, said[:1500]
+        assert ("did not report live yet" in said) is not by_a_proxy
+        capsys.readouterr()
+        if by_a_proxy:
+            assert cli.main(["status"]) == 0
+            assert "is reached through a proxy" in "".join(capsys.readouterr()), "at once, and not after a minute"
+    finally:
+        cli.main(["daemon", "stop"])
+        if by_a_proxy:
+            proxy.close()
+
+
+@pytest.mark.parametrize("how, at_once", [("by_a_proxy", True), ("key_unread", True), ("not_shown", False), ("", False)])
+def test_what_no_waiting_mends_is_said_at_the_first_try(tmp_path, how, at_once):
+    said = away.noted(tmp_path, gone=0.1, since=time.time(), ever=False, seq=0, how=how)
+    assert (said is not None) is at_once
+    assert away.noted(tmp_path, gone=away.AFTER, since=time.time(), ever=False, seq=0, how=how) is not None
 
 
 def test_one_that_keeps_no_key_goes_by_a_proxy_as_before(proxied):

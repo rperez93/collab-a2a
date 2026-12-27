@@ -1747,7 +1747,16 @@ def cmd_join(args: argparse.Namespace) -> int:
     if _is_listening(profile, status):
         ok("listening")
     elif not args.no_daemon:
-        warn("the daemon did not report live yet; check `collab status`")
+        # WHERE THE LISTENER HAS SAID WHY, that is said here. A first join goes by a proxy, since no key of the host is kept before it, and
+        # nothing after it does: «joined», and a hint to look elsewhere, was all that somebody read who stands in the roster and hears nobody.
+        from .client import away
+        if seen := away.seen(status, state=_effective(profile, status)):
+            why, _, *do = away.lines(seen, time.time())
+            warn(f"you are in the session's roster as {profile.name!r}, and YOUR LISTENER CANNOT CONNECT BY THIS WAY, so you hear nobody and the "
+                 f"others see you offline: {why}")
+            print("  " + "\n  ".join(do))
+        else:
+            warn("the daemon did not report live yet; check `collab status`")
     if args.focus:
         ok(f"announced your focus: {args.focus}")
 
