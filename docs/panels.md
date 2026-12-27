@@ -130,5 +130,12 @@ beside `config.json`. It is data: glyphs, a path and a marker for each kind of e
 most 4 KiB, 32 nodes and 8 kinds of event; it is drawn in ASCII, and a character with no ASCII form is refused. It
 cannot choose which events are shown: a message that you may not see is not in the picture. It is checked again each
 time it is loaded, under the same rule of ownership; one that is not good any more leaves the built-in, with the reason.
-`collab scene list` names the built-ins too. In the dashboard `:preview station` shows the same frame over the panels until
-Esc, and `:reset scene` goes back to the team map.
+`collab scene list` names the built-ins too, and the folder. In the dashboard `:preview station` shows the same frame over
+the panels until Esc, and `:reset scene` goes back to the team map.
+
+**To share one**, send its file: `collab file send station.json --to bob`. Whoever gets it saves it among their own
+with the id that they were shown, `collab file get f_… --output FOLDER`, where FOLDER is the one `collab scene list` names, and
+runs `check` and `use` as for one of their own. Nothing on the way looks at it: that it was good at the sender's says nothing,
+and one that is too large, holds an escape or anything to run is refused at the receiver's. What you use is your setting
+alone; sending a scene changes nobody's picture. Where files are saved so that your group may write to them, `check`
+refuses it and prints the `chmod` that mends it.

@@ -84,7 +84,8 @@ Look first (`collab layout show`): a target must be on screen, `move` is for a p
 is not, `restore` for one that is hidden. Hide first: a panel hidden later gives its share to the others. Say it was saved only when the command does.
 
 **A scene** is a small JSON file in `scenes/`: write it, `collab scene check NAME`, `collab scene preview NAME`, then
-`collab scene use NAME`.
+`collab scene use NAME`. To share one, `collab file send` its file; a scene that you were sent goes through `check` here
+too, whatever its sender says of it.
 
 ## If the user is in tmux — give them a pane
 
