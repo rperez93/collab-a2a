@@ -232,7 +232,8 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
                 found = _roster(hub)
             except (HubError, OSError) as error:
                 if not there:
-                    raise NotSent(f"who is in the session could not be read ({str(error)[:200]})") from None
+                    # WHOLE, as far as our own reasons go, as `bring --to` gives it: at 200 characters it ended in «This request was n».
+                    raise NotSent(f"who is in the session could not be read ({str(error)[:600]})") from None
             mode = ""
             if there:
                 # HOW IT ENDED CAN BE ASKED WHOEVER HAS LEFT SINCE, and whatever machine NAME says it is on now: the id is enough.
@@ -363,7 +364,7 @@ def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = N
                     if ended is not None or not more:
                         break
     except (HubError, OSError) as error:
-        say(f"collab: not known to be taken back ({str(error)[:200]}); type it again")
+        say(f"collab: not known to be taken back ({str(error)[:600]}); type it again")
         return 1
     if ended is None:
         say(f"collab: {op_id} was over already; nothing was changed")

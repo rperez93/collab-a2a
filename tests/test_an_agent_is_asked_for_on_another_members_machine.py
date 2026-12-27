@@ -724,3 +724,22 @@ def test_nothing_of_collabs_own_asks_another_machine_by_itself():
     assert not hasattr(cli.build_parser().parse_args(["start"]), "on"), "`collab start` starts here"
     assert cli.build_parser().parse_args(["bring", "x"]).on is None
     assert isinstance(cli.build_parser(), argparse.ArgumentParser)
+
+
+def test_with_the_host_away_the_whole_reason_is_given(world, monkeypatch):
+    """It was cut at 200 characters, in the middle of its last sentence: «This request was n). Nothing was sent now»; and so was
+    the reason why a request could not be taken back."""
+    from collab.client.hub_client import HubError
+    reason = "cannot reach this session's host at https://127.0.0.1:40561: " + "a reason of some length " * 10 + "This request was not sent"
+
+    def away(*_, **__):
+        raise HubError(reason)
+    monkeypatch.setattr(bring_on, "WATCH", 0.2)
+    world.opened("ask")
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == 3
+    op_id = world.ops()[0]["op_id"]
+    monkeypatch.setattr(bring_on, "_roster", away)
+    assert world.bring("--on", "cal", "--slot", "builder", "another") == 1 and f"({reason})" in world.text()
+    monkeypatch.setattr(launch_cli, "_hub", away)
+    assert world.bring("--take-back", op_id) == 1 and f"({reason})" in world.text()
+    assert len(world.ops()) == 1 and world.here == []
