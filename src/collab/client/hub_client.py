@@ -515,7 +515,11 @@ class HubClient:
         )
 
     def health(self) -> dict[str, Any]:
-        return self._request("GET", f"{EXT_PREFIX}/health")
+        """BOUNDED as every read of somebody not yet known: `collab join` asks this first where something is saved, and `collab resume` too. Read whole, an
+        answer without an end had them at 1,364 MiB and still reading; now 256 KiB, 15 s for all of it, 5 s between bytes."""
+        from ..compatibility import SESSION_ROUTES
+        path, maximum = SESSION_ROUTES[-1]
+        return self._bounded_get(f"{EXT_PREFIX}{path}", params={}, maximum=maximum, label="health")
 
     def snapshot(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/snapshot")

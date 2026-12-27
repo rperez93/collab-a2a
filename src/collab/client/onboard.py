@@ -773,7 +773,7 @@ def _held_from_the_start(client: HubClient, invite: str, hinted: dict[str, Any] 
     from ..config import session_dir
     another = check_session_id(another) if another else ""
     meant = ""
-    if in_the_open(client.base_url):
+    if in_the_open(getattr(client, "base_url", "") or ""):
         meant = (hinted or {}).get("session_id", "") or _joined_by(invite)
     if another and meant and another != meant:
         raise _another_there(client.base_url, another, meant, by_link=True)

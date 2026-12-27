@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import os
 import json
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -502,6 +504,61 @@ def test_the_hosts_own_screen_says_it_when_the_session_is_brought_back(tmp_path,
         assert json.loads((here / succession.FILE).read_text())["public"] != before["public"]
     finally:
         alice("kill")
+
+
+# -- whoever answers without an end -----------------------------------------------------------------------
+
+class Endless(Door):
+    """It answers `/health` with a body that never ends, or not at all."""
+    silent = False
+
+    def answer(self, conn, data):
+        if not data.split(b" ")[1].endswith(b"/health"):
+            return super().answer(conn, data)
+        if self.silent:
+            while self.alive:
+                time.sleep(0.02)
+            return
+        conn.sendall(b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\n\r\n")
+        while self.alive:
+            conn.sendall(b"x" * 2 ** 20)
+
+
+@pytest.mark.skipif(not Path("/proc/self/statm").exists(), reason="reads what the process holds from /proc")
+@pytest.mark.parametrize("silent, seconds", [(False, 2.0), (True, 7.0)], ids=["without an end", "silent"])
+@pytest.mark.parametrize("who", ["join", "resume"])
+def test_what_health_says_is_read_within_bounds(tmp_path, member, who, silent, seconds):  # noqa: F811
+    """A join, where something is saved here, and a resume read it before anything is known of who answers. Unbounded it was 1,364 MiB and still reading when it was
+    stopped. Measured 2026-12-27, the whole join: without an end 0.11 s, 0.05 s of processor and +3.6 MiB; silent 5.1 s (httpx's wait for a byte), 0.04 s and +0.1 MiB.
+    Without the bound it reached a limit of 4 GiB in nine seconds."""
+    somebody = Endless("host")
+    somebody.silent = silent
+    where = member("http://192.0.2.9:7700")                 # one from elsewhere: something is saved here
+    held = lambda: int(Path("/proc/self/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2 ** 20        # noqa: E731
+    most, on = [held()], [True]
+    before = most[0]
+
+    def watch():
+        while on[0]:
+            most[0] = max(most[0], held())
+            time.sleep(0.002)
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    began, used = time.monotonic(), time.thread_time()
+    try:
+        with H.HubClient(somebody.url) as client, pytest.raises(H.HubError):
+            client.health()
+        if who == "join":
+            SessionProfile(session_id=MINE, url=where.url, name="me", host_name="h", token=TOKEN, home=str(session_dir(MINE).parent.parent)).save()
+            began, used = time.monotonic(), time.thread_time()
+            with contextlib.suppress(H.HubError):
+                onboard._let_in(somebody.url, INVITE, "another", {}, None, "main", None)
+        took, used = time.monotonic() - began, time.thread_time() - used
+    finally:
+        on[0] = False
+        watcher.join()
+        somebody.close()
+    assert took < seconds + (5.0 if who == "join" and silent else 0) and used < 1.0 and most[0] - before < 16, (took, used, most[0] - before)
 
 
 # -- the file with the key (M3) --------------------------------------------------------------------------
