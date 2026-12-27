@@ -6,14 +6,15 @@ are, who hosts, how many others are there and what your agent has not read yet:
 ```
 ●  collab  v3.0.1  bob → alice  +3  ✉ 2   green  — live, 3 others, 2 unread messages
 ◐  collab  v3.0.1  bob → alice  reconnecting…   yellow — dropped, backing off
-○  collab  v3.0.1  bob → alice  offline         red    — disconnected or removed
+○  collab  v3.0.1  bob → alice  offline         red    — the listener runs and gets no further, or you were removed
 ●  collab  v3.0.1  alice (host)  +2             the host's own view
 ●  collab  v3.0.1  bob → alice  +3  ↑update     a newer collab is available
 ●  collab  daemon v3.0.0 — collab daemon stop, then start  bob → alice  +3
 ●  collab  v3.0.1  bob → alice  +3  hub v3.0.0 — the host runs collab kill, then collab resume ID
 ```
 
-Where there is no session it prints nothing.
+Where there is no session it prints nothing. With the listener stopped it prints the last line for up to a minute more, and
+then nothing.
 
 ## Install it
 
@@ -36,6 +37,23 @@ $ collab statusline install
        Codex CLI: no status line — has no status line or plugin hook
        Gemini CLI: no status line — statusline is still a feature request
 ```
+
+Then it takes effect in a new agent, and in tmux after `tmux source-file ~/.tmux.conf`.
+
+### In tmux: two lines of your own
+
+A new tmux gives its right side 40 columns, and cuts what is longer. And tmux's bar belongs to no terminal, so collab cannot tell from it who
+you are when you started with a bare `collab` or joined from a pane: it then draws nothing. Both are mended in your `~/.tmux.conf`, in
+place of `collab statusline install --agent tmux`, with the folder that `collab whoami` prints as «state» where you started:
+
+```text
+set -g status-right-length 120
+set -ag status-right " #(COLLAB_HOME=/the/state/folder timeout 8 collab-statusline --plain)"
+```
+
+If tmux does not find `collab-statusline`, write the whole path that `command -v collab-statusline` prints.
+
+### What the installer changes
 
 It changes a settings file of yours, so it is not done for you. For Claude Code the installer edits your status line script **additively**: it
 inserts a `# >>> COLLAB-STATUS-LINE` block at the top, keeps every other tool's
@@ -69,6 +87,19 @@ two version warnings ride `version`, because they are the same fact in the
 place the number would be. It is read on every render, so a change lands on the
 next prompt, and a name it does not recognise costs that segment and not the
 line. The narrow fallback for a cramped terminal keeps the same filter.
+
+## When something is wrong
+
+| What you see | It means | Do |
+|---|---|---|
+| nothing at all | no session here, or no listener | `collab statusline render --json`: `no-profile` is no session in this terminal, `no-daemon` is a stopped listener – `collab daemon start` |
+| nothing in tmux, though the line is there in the agent | tmux does not know who you are | [the two lines above](#in-tmux-two-lines-of-your-own) |
+| cut off in tmux | tmux's 40 columns | `set -g status-right-length 120` |
+| `◐ … reconnecting…` | the host is out of reach | wait; if you host, `collab resume ID` in the terminal where you started, with the dashboard closed |
+| `hub v?` beside `reconnecting…` | the hub has not been heard yet since your listener started, so its version is not known | nothing, until it answers: only then does the version say something |
+| `daemon v3.0.0 — …` | your listener is older than what you installed | `collab daemon stop`, `collab daemon start` |
+| ✉ stays | your agent has not read those messages | `collab recv`, or [see to it that it listens](listening.md) |
+| it stands still, or the bar is slow | a render that hangs is ended after five seconds | `collab logs` names it |
 
 ## What the parts mean
 
