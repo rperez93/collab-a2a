@@ -2,7 +2,7 @@
 
 **The next release, 3.0, does not work with 2.x.** The host and every guest of a session
 have to be on the same major version, or they refuse each other. This page is what 2.5.1
-does about it. **2.5.1 is the last release of 2.x.** The full page – the steps, what is kept, the way back – comes with 3.0.
+does about it. **The 2.5 releases are the last of 2.x.** The full page – the steps, what is kept, the way back – comes with 3.0.
 
 ## Update to 2.5.1 first
 
@@ -20,7 +20,7 @@ An agent asks its person before it uses `--major`.
 
 ## Staying on 2.x
 
-Be on 2.5.1, installed as `collab-a2a<3`. It gets no further releases, so stay only as long as somebody you work with does:
+Be on 2.5.1, installed as `collab-a2a<3`. Once 3.0 is out, 2.x gets no further releases, so stay only as long as somebody you work with does:
 
 ```bash
 cd / && python -m pip install --upgrade 'collab-a2a<3'
