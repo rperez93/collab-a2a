@@ -247,11 +247,11 @@ a dozen times over.
 |---|---|---|
 | Dashboard, idle CPU | 0.36–0.47% of a core | 1% |
 | … with a scene at two frames a second | 0.53–0.60% | 1% |
-| … with nobody attached to its tmux session | 0.37–0.43% | the plan: nothing |
+| … with nobody attached to its tmux session | 0.08% over eleven minutes; 0.68% in 2.5.0, side by side at load 26 | the plan: nothing; 0.2%, chosen |
 | … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
-| Each daemon, resident, reviewing, in its first minutes | 50.7–51.1 MiB (about 53 MB) | 60 MB |
+| Each daemon, resident, reviewing, in its first minutes | 45.9–46.6 MiB (about 49 MB), read again on 2026-12-27 | 60 MB |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
 | Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
@@ -259,9 +259,12 @@ a dozen times over.
 | The hub, eight messages a second to eight listeners | 4.7–5.2% of a core, no growth | 10%, chosen |
 | The proxy, the same messages sent through it | 1.7–1.8% of a core, 46 MiB | 4%, 60 MiB, chosen |
 
-**A dashboard that nobody looks at does not cost nothing**, as the plan has it: the
-viewer does not ask whether anybody is attached, and your own panels go on running.
-Close it with `q` if you do not need it.
+**A dashboard that nobody is attached to costs next to nothing**, not quite the
+plan's nothing. When its tmux session has no client it reads and paints once a minute, starts
+no script of your own panels, and has the news on the screen as soon as you attach. If you
+come from another session of the same tmux it can take five seconds, or a key.
+It cannot tell outside tmux, nor when its window is merely not the one in front:
+there it costs what one in view does. Close it with `q` if you do not need it.
 
 With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
 that change and has not been read so since,

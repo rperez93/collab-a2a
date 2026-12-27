@@ -616,6 +616,7 @@ class Runner:
         self._wanted: tuple[str, ...] = ()
         self._changed, self._cancel, self._lock = threading.Event(), threading.Event(), threading.Lock()
         self._thread: threading.Thread | None = None
+        self._resting = False
         #: Moves whenever something here would be drawn otherwise.
         self.revision = 0
 
@@ -636,6 +637,15 @@ class Runner:
                 self._thread = threading.Thread(target=self._go, daemon=True, name="collab-panels")
                 self._thread.start()
         if moved:
+            self._changed.set()
+
+    def rest(self, yes: bool) -> None:
+        """Start no script while nobody is there to read it (`looked_at`); what has come due meanwhile runs when somebody is.
+
+        Said by the viewer's loop and not by `show`: that is reached only when a frame is laid out anew, and the frame of a dashboard
+        that somebody comes back to may be the one it had."""
+        if yes != self._resting:
+            self._resting = yes
             self._changed.set()
 
     def again(self, name: str) -> bool:
@@ -683,7 +693,7 @@ class Runner:
         with self._lock:
             now = self._clock()
             waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted))
-        if not waiting:
+        if not waiting or self._resting:
             return None, 3600.0
         due, _, name = waiting[0]
         return (name, 0.0) if due <= now else (None, due - now)

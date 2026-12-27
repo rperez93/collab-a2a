@@ -627,10 +627,11 @@ def test_a_scene_at_two_frames_a_second_keeps_the_dashboard_under_one_percent(se
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
-def test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view(session8):
-    """THE PLAN SAYS «A DETACHED DASHBOARD COSTS NOTHING», AND IT DOES NOT HOLD (`NOT_MET`): the viewer does not know that nobody is
-    there, and goes on. So this holds the bound of one in view. In a tmux session that no client is attached to. Measured,
-    2026-12-24, three runs at load 4-5: 0.37-0.43% and 5 wakes a second."""
+def test_a_dashboard_that_nobody_is_attached_to_costs_next_to_nothing(session8):
+    """THE PLAN SAYS «A DETACHED DASHBOARD COSTS NOTHING», AND IT COSTS A LITTLE (`NOT_MET`): once a minute it reads and paints, for who reads
+    the pane without attaching (`looked_at`). In a tmux session that no client is attached to. Measured, 2026-12-27, over 660 s at load 26:
+    0.08%, beside 0.68% for the one before, which did not ask. It was 0.37-0.43% on a quiet machine (2026-12-24). The bound is chosen:
+    a minute holds one such turn or two, and one that goes on as before is over it at any load."""
     world, socket = session8.world, str(session8.world.root / "budget.sock")
     env = {**world.env, "COLLAB_HOME": str(session8.homes[0]), "TERM": "xterm-256color"}
 
@@ -641,12 +642,13 @@ def test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view(session
         pid = int(tmux("display-message", "-p", "#{pane_pid}"))
         world.wait(lambda: "NEEDS YOU" in tmux("capture-pane", "-p"), "the dashboard in tmux", 30)
         assert tmux("display-message", "-p", "#{session_attached}") == "0" and "dashboard" in Path(f"/proc/{pid}/cmdline").read_text()
-        time.sleep(5)
-        found = Window(pid, 30)
+        from collab.client.looked_at import TOUCHED_SECONDS
+        time.sleep(TOUCHED_SECONDS + 5)                     # its first seconds are worked as if somebody looked
+        found = Window(pid, 60)
     finally:
         subprocess.run(["tmux", "-S", socket, "kill-server"], capture_output=True, timeout=10)
     print(f"\nnobody attached: {found}")
-    assert found.cpu <= allowed(0.010, found)
+    assert found.cpu <= allowed(0.002, found)
 
 
 def test_six_panels_of_ones_own_cost_under_two_percent(session8, arranged):
@@ -853,7 +855,7 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         "test_a_standby_that_reads_nothing_holds_little_of_the_hub::test_answers_nobody_reads_do_not_pile_up_in_the_hub"),
     "hub and proxy under active traffic (the plan names no figure)": (
         f"{HERE}::test_the_hub_carries_eight_messages_a_second_to_eight_listeners", f"{HERE}::test_the_proxy_carries_eight_messages_a_second"),
-    "a detached dashboard costs nothing": (f"{HERE}::test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view",),
+    "a detached dashboard costs nothing": (f"{HERE}::test_a_dashboard_that_nobody_is_attached_to_costs_next_to_nothing",),
 }
 
 NOT_MEASURED = {
@@ -872,8 +874,8 @@ NOT_MET = {
         "tests here look at a listener a minute old, just after a handoff, and at two hours of beats of one that nobody writes to: they do not guard what "
         "comes with messages over hours (docs/performance.md)",
     "a detached dashboard costs nothing":
-        "about 0.4% of a core, as one in view: nothing in the viewer asks tmux whether anybody is attached, and panels of one's own "
-        "go on running too",
+        "0.08% of a core on a busy machine, where it was 0.68: once a minute it still reads and paints, for who reads the pane without attaching. "
+        "Only tmux tells that nobody is there: in another terminal, and in a window of an attached session that is not in front, it goes on",
 }
 
 #: Built with another figure than the plan's, on purpose, by the code's own words.

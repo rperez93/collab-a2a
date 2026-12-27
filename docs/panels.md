@@ -60,6 +60,9 @@ gauge("tasks done", 3, max=10, tone="good")
 show(every=60)                         # seconds until it is wanted again, 5 to 3600
 ```
 
+It runs while the dashboard may be seen: in a tmux session that nobody is attached to no script is started, and what has
+come due meanwhile runs when you attach.
+
 ## What it prints
 
 Plain lines, with marks if you like: `[good]`, `[bad]`, `[warn]`, `[dim]`, `[accent]`, `[bold]`, each ended by

@@ -3994,14 +3994,26 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         win.timeout(int(POLL_SECONDS * 1000))
         last_side = 0.0
         keys = KeyWait(POLL_SECONDS)
+        # The dashboard alone: `collab watch` is opened beside what one works in.
+        looked = None
+        if view == "dashboard":
+            from .looked_at import Looked
+            looked = Looked()
         while True:
-            now = time.time()
-            if now - last_side > 1.0:
-                model.refresh_side()
-                last_side = now
-            # Only while the reader is at the bottom: see poll_events.
-            model.poll_events(tui.chat.follow)
-            tui.draw(win)
+            # A TURN THAT NOBODY WOULD SEE READS AND PAINTS NOTHING, and still
+            # waits for a key the same quarter of a second, so that somebody
+            # who attaches has the news as soon as they ever had it.
+            worth = looked is None or looked.due()
+            if looked is not None and tui.dash is not None and tui.dash.scripts is not None:
+                tui.dash.scripts.rest(looked.away)          # they have a thread and a clock of their own
+            if worth:
+                now = time.time()
+                if now - last_side > 1.0:
+                    model.refresh_side()
+                    last_side = now
+                # Only while the reader is at the bottom: see poll_events.
+                model.poll_events(tui.chat.follow)
+                tui.draw(win)
 
             # EVERYTHING WAITING, THEN ONE REDRAW. A wheel notch is three key
             # events and a spin is thirty; handling each with its own repaint
@@ -4015,6 +4027,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     return GONE
                 continue
             keys.came()
+            if looked is not None:
+                looked.touched()
             win.timeout(0)
             try:
                 while key != -1:
