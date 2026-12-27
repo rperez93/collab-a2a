@@ -25,6 +25,7 @@ import time
 import venv
 import zipfile
 from pathlib import Path
+from urllib.request import url2pathname
 
 import pytest
 
@@ -35,6 +36,7 @@ NEXT = int(__version__.split('.')[0]) + 1
 ACROSS = f"{NEXT}.0.0"
 WITHIN = f"{NEXT - 1}.99.0"
 DRIVER = ("import sys; from collab import update; update.RELEASES_API = sys.argv.pop(1); "
+          "update.TAGS_API = update.RELEASES_API + '/tags/{major}'; "
           "from collab.cli import main; sys.exit(main(sys.argv[1:]))")
 
 
@@ -43,7 +45,10 @@ def releases():
     """GitHub's «latest release», as this test says it is."""
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_GET(self):                                                       # noqa: N802
-            body = json.dumps({"tag_name": f"v{server.latest}"}).encode()
+            if "/tags/" in self.path:
+                body = json.dumps([{"ref": f"refs/tags/v{t}"} for t in server.tags]).encode()
+            else:
+                body = json.dumps({"tag_name": f"v{server.latest}"}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -52,7 +57,7 @@ def releases():
         def log_message(self, *_):
             pass
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
-    server.latest = ACROSS
+    server.latest, server.tags = ACROSS, [__version__]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server
@@ -173,15 +178,16 @@ def package(tmp_path, releases, index, others):
     return machine
 
 
-@pytest.mark.parametrize("argv", [("update",), ("update", "--yes")])
-def test_a_script_or_an_agent_that_updates_stays_in_its_major_and_is_told_why(package, argv):
-    """`--yes` too: it stands in scripts from when every update was one more 2.x."""
+@pytest.mark.parametrize("argv,lacks", [(("update",), "--major and --yes"), (("update", "--yes"), "--major"), (("update", "--major"), "--yes")])
+def test_a_script_or_an_agent_stays_in_its_major_until_it_says_both_words(package, argv, lacks):
+    """`--yes` stands in scripts from when every update was one more 2.x; `--major` is what an agent reads in a
+    refusal and types. Neither is somebody's word that the session moves."""
     code, out = package.run(*argv)
     assert (code, package.installed()) == (1, __version__), out
     assert f"collab {ACROSS} is available (you have {__version__})" in out
     assert f"{NEXT}.x does not work with {NEXT - 1}.x" in out
     assert "The host and every guest of a session have to move together" in out
-    assert "Nothing was installed" in out and "collab update --major" in out
+    assert f"Nothing was installed: {lacks} missing" in out and "`collab update --major --yes`" in out
 
 
 def test_joining_a_session_never_takes_the_next_major_not_even_with_update(package):
@@ -201,8 +207,9 @@ def test_only_looking_says_what_the_step_means(package):
 def test_told_to_it_goes_and_the_way_back_it_named_works(package):
     """The way back is run as it was printed, by a shell. It leads to the newest of the old major:
     2.5.0 and older would take the next major again at the next `collab join`."""
-    code, out = package.run("update", "--major")
+    code, out = package.run("update", "--major", "--yes")
     assert (code, package.installed()) == (0, ACROSS), out
+    assert f"updated to {ACROSS}" in out
     back = re.search(r"To come back to \d+\.x afterwards: (.+)", out)[1]
     done = subprocess.run(["sh", "-c", back], env=package.env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
@@ -243,6 +250,32 @@ def test_the_sessions_open_on_this_machine_are_named_before_the_question(package
     assert "Running on this machine now: s_open (guest, as ann)" in out
 
 
+def test_when_the_next_major_is_the_newest_release_the_newest_of_this_one_is_still_reached(package, releases):
+    """«latest» names 3.0.0 from its day on. 2.5.2 was then neither taken nor mentioned by any `collab update`."""
+    releases.tags = [__version__, WITHIN, f"{WITHIN}rc1", ACROSS, "nonsense"]
+    _, out = package.run("update", "--check")
+    assert f"The newest {NEXT - 1}.x is {WITHIN}" in out and package.installed() == __version__
+    code, out = package.run("update")
+    assert (code, package.installed()) == (0, WITHIN), out
+    assert f"collab {ACROSS} is available" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out
+
+
+def test_a_join_takes_the_newest_of_this_major_and_names_the_next(package, releases):
+    releases.tags = [__version__, WITHIN]
+    _, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
+    assert package.installed() == WITHIN and f"collab {ACROSS} is available and was not installed" in out
+
+
+@pytest.mark.parametrize("latest,argv", [(f"{NEXT}.5.0", ("--major", "--yes")), (f"{NEXT - 1}.99.5", ())])
+def test_what_the_index_does_not_have_yet_is_not_said_to_be_installed(package, releases, latest, argv):
+    """GitHub names a release before PyPI has it. «updated to 3.0.0» over an unchanged 2.5.1 sends somebody to move their
+    session. Here the index has an older one than was named."""
+    releases.latest = latest
+    code, out = package.run("update", *argv)
+    assert code == 1 and f"{latest} was not installed: this is {package.installed()}" in out, out
+    assert "updated to" not in out
+
+
 # --- a checkout ----------------------------------------------------------------
 
 @pytest.fixture()
@@ -272,6 +305,9 @@ def checkout(tmp_path, releases):
         init.write_text(init.read_text().replace(f'"{__version__}"', f'"{version}"'))
         git(origin, "commit", "-q", "-a", "-m", version)
     machine.branch_goes_to = branch_goes_to
+    machine.git, machine.origin, machine.clone = git, origin, clone
+    git(origin, "tag", f"v{__version__}")
+    git(clone, "fetch", "-q", "--tags")
     machine.head = lambda: git(clone, "rev-parse", "HEAD")
     machine.there = lambda: git(origin, "rev-parse", "HEAD")
     machine.ran = lambda: (clone / "installed.log").exists()
@@ -295,13 +331,83 @@ def test_a_checkout_goes_across_when_told_to_and_inside_its_major_as_ever(checko
     assert (code, checkout.head(), checkout.ran()) == (0, checkout.there(), True), out
 
 
-def test_a_checkout_is_taken_to_the_next_major_only_by_the_flag(checkout):
+def test_a_checkout_is_taken_to_the_next_major_only_by_both_words(checkout):
     checkout.branch_goes_to(ACROSS)
     before = checkout.head()
     code, out = checkout.run("update", "--yes")
     assert (code, checkout.head()) == (1, before) and "does not work with" in out, out
+    code, out = checkout.run("update", "--major")
+    assert (code, checkout.head()) == (1, before) and "--yes missing" in out, out
     code, out = checkout.run("update", "--major", "--yes")
     assert (code, checkout.head(), checkout.ran()) == (0, checkout.there(), True), out
+
+
+def test_the_line_an_agent_is_given_for_a_checkout_has_the_guard_in_it(checkout, releases):
+    """M1 of the read: with 3.0 merged and 2.5.2 the newest release, `cd … && git pull && ./install.sh` was printed. Run as it
+    stood, it gave 3.0.0 without a word."""
+    releases.latest = WITHIN
+    checkout.branch_goes_to(ACROSS)
+    before = checkout.head()
+    for argv in (("update",), ("join", "http://127.0.0.1:9#nothing", "--name", "ann")):
+        _, out = checkout.run(*argv)
+        line = out.split("update with: ")[1].splitlines()[0]
+        assert "git" not in line and line.split()[0] == "collab"
+        code, said = checkout.run(*line.split()[1:])
+        assert (code, checkout.head()) == (1, before) and f"is at {ACROSS}" in said
+
+
+def test_the_major_of_the_branch_is_what_is_told_and_what_is_reported(checkout, releases):
+    """M2: the release list says 2.99 and the branch is at 3.0. `--major` took 3.0.0 and said «updated to 2.99.0»."""
+    releases.latest = WITHIN
+    checkout.branch_goes_to(ACROSS)
+    before = checkout.head()
+    code, out = checkout.type("n", "update", "--major")
+    assert f"go to {ACROSS} now?" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out, out
+    assert (code, checkout.head()) == (1, before)
+    code, out = checkout.run("update", "--major", "--yes")
+    assert (code, checkout.head()) == (0, checkout.there()) and f"updated to {ACROSS}" in out, out
+    assert f"updated to {WITHIN}" not in out
+
+
+def test_a_branch_that_does_not_say_its_version_is_not_pulled(checkout, releases):
+    releases.latest = WITHIN
+    init = checkout.origin / "src" / "collab" / "__init__.py"
+    init.write_text("from ._made import version as __version__\n")
+    checkout.git(checkout.origin, "commit", "-q", "-a", "-m", "elsewhere")
+    before = checkout.head()
+    code, out = checkout.run("update", "--yes")
+    assert (code, checkout.head()) == (1, before) and "does not say which version it is" in out, out
+
+
+def test_a_checkout_that_came_back_goes_on_inside_its_major(checkout, releases):
+    """The way back as it is printed, run by a shell. It leaves the checkout at a tag and on no branch, and its next
+    update said «HEAD does not point to a branch». The branch is at 3.0 for good, so it goes from tag to tag."""
+    git, origin = checkout.git, checkout.origin
+    git(origin, "checkout", "-q", "-b", "line")
+    checkout.branch_goes_to(WITHIN)
+    git(origin, "tag", f"v{WITHIN}")
+    newer = git(origin, "rev-parse", "HEAD")
+    git(origin, "checkout", "-q", "main")
+    checkout.branch_goes_to(ACROSS)
+    at_first = checkout.head()
+    code, out = checkout.run("update", "--major", "--yes")
+    assert (code, checkout.head()) == (0, checkout.there()), out
+    back = re.search(r"To come back to \d+\.x afterwards: (.+)", out)[1]
+    done = subprocess.run(["sh", "-c", back], env=checkout.env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and checkout.head() == at_first, done.stderr
+    releases.tags = [__version__, WITHIN]
+    code, out = checkout.run("update", "--yes")
+    assert (code, checkout.head()) == (0, newer) and f"updated to {WITHIN}" in out, out
+
+
+def test_a_checkout_on_no_branch_with_work_of_its_own_is_left_alone(checkout, releases):
+    releases.latest = WITHIN
+    checkout.git(checkout.origin, "tag", f"v{WITHIN}")
+    checkout.git(checkout.clone, "checkout", "-q", "--detach")
+    checkout.git(checkout.clone, "commit", "-q", "--allow-empty", "-m", "mine")
+    mine = checkout.head()
+    code, out = checkout.run("update", "--yes")
+    assert (code, checkout.head()) == (1, mine) and "commits that" in out, out
 
 
 # --- pipx and uv, which are not on every machine ---------------------------------
@@ -312,18 +418,23 @@ def _how(monkeypatch, kind, command):
 
     def run(argv, **how):
         held = how["env"].get("PIP_CONSTRAINT", "")
-        seen.append((argv, Path(held).read_text() if held else "", how["env"].get("UV_CONSTRAINT", "")))
+        assert " " not in held, "a list, split at spaces"
+        seen.append((argv, Path(url2pathname(held.removeprefix("file://"))).read_text() if held else "", how["env"].get("UV_CONSTRAINT", "")))
         return subprocess.CompletedProcess(argv, 0, "", "")
     monkeypatch.setattr(update.subprocess, "run", run)
     return seen
 
 
-def test_pipx_and_uv_are_given_the_bound_in_the_form_each_honours(monkeypatch):
+def test_pipx_and_uv_are_given_the_bound_in_the_form_each_honours(monkeypatch, tmp_path):
     """Run by hand on 2026-12-27 with uv 0.14.0 and pipx 1.22.0 (over uv and over pip) against wheels of
     2.5.1, 2.5.2 and 3.0.0: `uv tool upgrade` went to 3.0.0 past UV_CONSTRAINT and stopped at 2.5.2 with
     the specifier; `pipx upgrade` stopped at 2.5.2 with the constraint file."""
     monkeypatch.delenv("PIP_CONSTRAINT", raising=False)
     monkeypatch.delenv("UV_CONSTRAINT", raising=False)
+    # A FOLDER WITH A SPACE: as a path, both tools read it as two files, and no 2.x update went through.
+    # As this address both took it (pipx over pip and over uv, by hand on the same day).
+    (spaced := tmp_path / "a b").mkdir()
+    monkeypatch.setattr(update.tempfile, "tempdir", str(spaced))
     bound = f"collab-a2a<{NEXT}"
     seen = _how(monkeypatch, "uv", ["uv", "tool", "upgrade", "collab-a2a"])
     assert update.apply_update()[0] and update.apply_update(across=True)[0]

@@ -1784,7 +1784,7 @@ options:
   --check     only report, do not install
   --yes, -y   do not ask (never enough for a new major version)
   --major     go to a new major version too, which does not work with the one
-              you have
+              you have (without a terminal: with --yes)
 ```
 
 ## watch

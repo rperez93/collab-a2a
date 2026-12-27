@@ -547,9 +547,12 @@ collab's block.
 ## 9. Updating collab
 
 ```bash
-cd collab-a2a && git pull && ./install.sh
+.venv/bin/collab update --yes
 ```
 
+It pulls and runs `./install.sh`, and stops where the branch is at another major version:
+3.0 does not work with 2.x. Do not pull by hand instead, and never add `--major` unless
+your person says that the whole session moves.
 Safe to re-run — it reuses `.venv` and re-installs the skills. Afterwards,
 restart anything long-lived, since it is still running the old code:
 

@@ -9,6 +9,8 @@ from typing import Any
 # a guessed protocol field must not make a pre-v2 package look compatible.
 PROTOCOL_MAJOR = 2
 MINIMUM_VERSION = '2.0.0'
+#: Where the step from 2.x to 3.0 is explained; every refusal between the two names it.
+UPGRADING = 'https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md'
 PROTOCOL_HEADER = 'Collab-Protocol-Major'
 VERSION_HEADER = 'Collab-Version'
 
@@ -297,6 +299,12 @@ def advertisement() -> dict[str, Any]:
             'minimum_version': MINIMUM_VERSION}
 
 
+def other_major(peer: Any) -> int:
+    """The peer's major where it is another than ours and plainly one, else 0."""
+    major = peer.get('protocol_major') if isinstance(peer, dict) else None
+    return major if type(major) is int and 2 <= major < 1000 and major != PROTOCOL_MAJOR else 0
+
+
 def incompatibility(peer: Any, *, role: str) -> str:
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
@@ -310,10 +318,11 @@ def incompatibility(peer: Any, *, role: str) -> str:
         if role == 'guest':
             return (f'this session is hosted with Collab {ours} and this guest runs {theirs}, which do not work '
                     f"together; use {ours} for this session (the package is 'collab-a2a<{PROTOCOL_MAJOR + 1}'), or "
-                    f'upgrade the host and every guest to {theirs} together')
-        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; upgrade here '
-                f'with `collab update --major` – {ours} sessions are then out of reach – or ask for a session '
-                f'hosted with {ours}')
+                    f'upgrade the host and every guest to {theirs} together. {UPGRADING}')
+        # AN AGENT READS THIS after a join that failed, and has the command in its hands.
+        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; ask for a session '
+                f'hosted with {ours}, or upgrade this machine – {ours} sessions are then out of reach, so an agent asks its '
+                f'person first – with `collab update --major`. {UPGRADING}')
     if type(major) is int and major == PROTOCOL_MAJOR:
         from packaging.version import InvalidVersion, Version
         try:

@@ -153,7 +153,8 @@ class Door:
 
     async def _exchange(self, reader: Any, writer: Any) -> None:
         head = await reader.readuntil(b"\r\n\r\n")
-        status, doc = self.answer(head.split(b"\r\n", 1)[0])
+        line, _, headers = head.partition(b"\r\n")
+        status, doc = self.answer(line, headers)
         body = json.dumps(doc).encode()
         writer.write(b"HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
                      b"Cache-Control: no-store\r\n%sConnection: close\r\n\r\n" % (
@@ -161,13 +162,19 @@ class Door:
                          b"" if status == 200 else b"Retry-After: 30\r\n") + body)
         await writer.drain()
 
-    def answer(self, line: bytes) -> tuple[int, dict[str, Any]]:
+    def answer(self, line: bytes, headers: bytes = b"") -> tuple[int, dict[str, Any]]:
         from .compatibility import advertisement
         method, _, rest = line.partition(b" ")
         where, _, query = rest.partition(b" ")[0].partition(b"?")
         if method == b"GET" and where.endswith(f"{EXT_PREFIX}/compatibility".encode()):
             return 200, advertisement()
         nonce = succession.nonce_in(query) if method == b"GET" and where.endswith(path("").encode()) else ""
+        if nonce and (other := _of_another_major(headers)):
+            # A HOST OF ANOTHER MAJOR IS NOT TOLD THAT WE ARE ITS STANDBY. It asks
+            # before it lets anything go, takes a «no» for an address that does not lead
+            # here, and stays the host. Told yes, a released 2.x host froze its session for
+            # a machine whose every later request it refuses.
+            return 503, {"error": "incompatible", "detail": other}
         if nonce:
             if self.woken is not None and b"wake=1" in query:
                 self.woken()
@@ -184,6 +191,38 @@ class Door:
         return 503, said
 
 
+def _of_another_major(headers: bytes) -> str:
+    """Why whoever sent these cannot be this standby's host, or "" – for one who does not say, too."""
+    from .compatibility import PROTOCOL_HEADER, header_advertisement, incompatibility, other_major
+    for line in headers.split(b"\r\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == PROTOCOL_HEADER.lower().encode():
+            said = header_advertisement({PROTOCOL_HEADER: value.strip().decode("latin-1")})
+            return incompatibility(said, role="guest") if other_major(said) else ""
+    return ""
+
+
+#: How the answer of `another_major` begins, by which `handoff` tells it from an address that leads nowhere.
+OTHER_MAJOR = "it runs Collab "
+
+
+def another_major(url: str, *, deadline: float = 5.0) -> str:
+    """Why what answers at `url` can be no standby of this host's: its version. "" where it
+    fits, and where nothing says it. Bounded and without a credential, as `ask` is."""
+    from types import SimpleNamespace
+
+    from .client.light_http import LightError, _get
+    from .compatibility import PROTOCOL_MAJOR, other_major
+    try:
+        said = _get(SimpleNamespace(url=url, dir=None), f"{EXT_PREFIX}/compatibility", maximum=65536, token=None,
+                    timeout=deadline, deadline=deadline)
+    except LightError:
+        return ""
+    major = other_major(said)
+    return (f"{OTHER_MAJOR}{major}.x and this host {PROTOCOL_MAJOR}.x, which do not work together; update both, or "
+            "neither" if major else "")
+
+
 def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool = False) -> str:
     """"" when `url` leads to the machine that has `key`; otherwise why not.
 
@@ -192,8 +231,14 @@ def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool =
     from types import SimpleNamespace
 
     from .client.light_http import LightError, _get
-    nonce = os.urandom(16).hex()
+    nonce, until = os.urandom(16).hex(), time.monotonic() + deadline
+    # ITS VERSION FIRST. A standby of 2.x answers the question below as readily as one of
+    # ours, and could never fetch the last round. INSIDE THE ONE DEADLINE: a second one, for an
+    # address that accepts and is silent, was longer than the host's own command waits for its hub.
+    if not wake and (why := another_major(url, deadline=deadline)):
+        return why
     try:
+        deadline = max(0.5, until - time.monotonic())
         said = _get(SimpleNamespace(url=url, dir=None), path(""), params={"nonce": nonce, **({"wake": 1} if wake else {})}, maximum=4096,
                     token=None, timeout=deadline, deadline=deadline)
     except LightError as exc:

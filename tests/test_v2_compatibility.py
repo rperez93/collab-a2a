@@ -138,6 +138,13 @@ def test_a_newer_guest_with_a_saved_token_is_told_the_same_by_its_headers(client
     assert session['store'].max_seq() == before
 
 
+def test_a_number_no_release_will_have_is_not_put_into_a_sentence():
+    """A stranger's integer may have thousands of digits, and is said back to a person."""
+    for major in (1000, 10 ** 4000):
+        said = compatibility.incompatibility({'protocol_major': major, 'version': '3.0.0'}, role='host')
+        assert 'does not advertise a supported' in said and len(said) < 400
+
+
 @pytest.mark.parametrize('major', ['03', '+3', ' 3', '3 ', '٣', '3.0', '-3', '9999', '9' * 5000, '', 'x'])
 def test_a_header_that_is_no_plain_major_is_none(major):
     """A stranger writes it and it goes into a sentence: `int` alone would take six of these."""
@@ -157,5 +164,6 @@ def test_a_guest_at_a_newer_host_is_told_what_the_step_costs_and_sends_nothing()
             client.join('must-not-leave', 'guest', {})
     said = str(refused.value)
     assert f'this host runs Collab {NEXT}.x and this machine {NEXT - 1}.x' in said
-    assert 'collab update --major' in said and 'no invite or bearer was submitted' in said
+    assert 'an agent asks its person first – with `collab update --major`' in said, 'an agent reads this, with the command in its hands'
+    assert compatibility.UPGRADING in said and 'no invite or bearer was submitted' in said
     assert [r.method for r in requests] == ['GET'] and 'authorization' not in requests[0].headers

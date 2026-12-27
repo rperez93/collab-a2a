@@ -179,6 +179,10 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             raise Refused(403, "human_required", "only the host's human hands the session over")
         person, found, route = await asyncio.to_thread(checked, raw)
         why = await asyncio.to_thread(standby_main.ask, route["url"], session_id, found["signing"])
+        if why.startswith(standby_main.OTHER_MAJOR):
+            # SAID APART: «serve it again» is no way out of this one. A handoff that found it
+            # out after the freeze would wait for a last round that never comes.
+            raise Refused(409, "other_version", f"nothing was handed over: asked at the standby's address, {why}")
         if why:
             raise Refused(409, "route_not_reached", f"asked from this host just now, the standby's address "
                                                     f"does not lead to it: {why}")

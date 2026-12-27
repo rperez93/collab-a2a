@@ -100,10 +100,11 @@ def test_a_package_upgrades_itself_without_asking(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     ran = []
     monkeypatch.setattr(update, "apply_update",
-                        lambda: (ran.append(True), (True, ""))[1])
+                        lambda **_: (ran.append(True), (True, ""))[1])
     # THE REFRESH IS STUBBED TOO. Left real, it ran `skills install --force` for every
     # agent in the home of whoever ran this suite, and their skills pointed into
     # the tree under test from then on: dead links once that worktree was removed.
+    monkeypatch.setattr(update, "_version_now", lambda: "1.1.0")
     refreshed = []
     monkeypatch.setattr(update, "refresh_installed", lambda: refreshed.append(True) or [])
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
@@ -122,12 +123,14 @@ def test_a_clone_is_still_asked_rather_than_pulled(
     monkeypatch.setattr(update, "repo_dir", lambda: tmp_path)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(update, "apply_update",
-                        lambda: pytest.fail("it pulled somebody's checkout"))
+                        lambda **_: pytest.fail("it pulled somebody's checkout"))
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is False
     out = capsys.readouterr().out
-    assert "git pull" in out and str(tmp_path) in out
+    # OUR OWN COMMAND, which looks at the branch's version first. `git pull && ./install.sh`, as it was
+    # printed here, has no such guard.
+    assert "update with: collab update --yes" in out and "git pull" not in out
 
 
 def test_a_failed_upgrade_does_not_stop_the_session(
@@ -136,7 +139,7 @@ def test_a_failed_upgrade_does_not_stop_the_session(
     version already installed."""
     _prefix(monkeypatch, "/home/someone/.local/pipx/venvs/collab-a2a")
     monkeypatch.setattr(update, "apply_update",
-                        lambda: (False, "network unreachable"))
+                        lambda **_: (False, "network unreachable"))
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is False

@@ -183,7 +183,8 @@ def _preflight_update(args: argparse.Namespace) -> None:
         # NEVER HERE, `--update` or not. Whoever starts or joins a session means the
         # one they have, and the next major is refused by it.
         print(f"  {update.held_back(info)}")
-    elif info.available:
+        info = update.only_within(info)
+    if info.available:
         update.prompt_and_maybe_update(info, assume_yes=getattr(args, "update", False))
 
 
@@ -10814,7 +10815,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--yes", "-y", action="store_true",
                     help="do not ask (never enough for a new major version)")
     up.add_argument("--major", action="store_true",
-                    help="go to a new major version too, which does not work with the one you have")
+                    help="go to a new major version too, which does not work with the one you have (without a terminal: with --yes)")
     up.set_defaults(func=cmd_update)
 
     wa = sub.add_parser("watch", help="a readable live transcript of the conversation")

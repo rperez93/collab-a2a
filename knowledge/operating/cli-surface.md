@@ -69,7 +69,7 @@ the live parser by `tests/test_okf_bundle.py`, which extends the same list the
 | `activity` | who is working, and on what |
 | `stats` | what each agent reports about its own usage |
 | `discover` | collab sessions running on this machine |
-| `update` | check for, and install, a newer collab (later than the pin, 2.5.1: a new major version only with `--major` or a yes at the terminal) |
+| `update` | check for, and install, a newer collab (later than the pin, 2.5.1: a new major version only by a yes at the terminal or `--major --yes`) |
 | `watch` | a readable live transcript of the conversation |
 | `file` | share files and artifacts without pasting them as text |
 | `status` | connection status for this repo |

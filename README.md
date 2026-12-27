@@ -1179,12 +1179,12 @@ decision rather than a side effect of starting a session. So it tells you, and
 you run:
 
 ```bash
-cd collab-a2a
-git pull
-./install.sh
+collab update --yes
 ```
 
-`install.sh` is safe to re-run: it reuses the existing `.venv`, upgrades the
+It pulls the branch you follow and runs `install.sh`, unless that branch is at another
+major version. `git pull && ./install.sh` by hand has no such check: once 3.0 is on
+`main`, it takes you there. `install.sh` is safe to re-run: it reuses the existing `.venv`, upgrades the
 package in place, and re-installs the agent skills. Nothing about your sessions
 or settings is touched.
 
@@ -1194,9 +1194,9 @@ the host and every guest take together, between sessions. `collab host` and
 `collab join` name the new version and stay on yours, `--update` or not.
 `collab update` says what the step means, which sessions are open on this machine
 and the command that leads back, and then asks; where nobody can be asked – a
-script, an agent – it installs nothing unless it is told `collab update --major`,
-and `--yes` alone is not that. A checkout is not pulled either while the branch it
-follows is at another major. This holds from 2.5.1: 2.5.0 and older take the
+script, an agent – it installs nothing without both words, `collab update --major
+--yes`, and an agent asks its person first. If there is a newer 2.x as well, that one is
+taken as ever and 3.x is only named ([more on 3.0](docs/upgrading-to-3.md)). This holds from 2.5.1: 2.5.0 and older take the
 newest release as it comes, a package at the next `collab join`, so whoever stays
 on 2.x while 3.x is out does it on 2.5.1 or newer, or with
 `COLLAB_NO_UPDATE_CHECK=1`.
@@ -2179,7 +2179,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab stats` | what each agent reports about its usage, and when it reported it |
 | `collab dashboard` | everyone's quota windows, worker budget and shared skills, kept current by the daemon; `--json` adds reviews, open issues, disputes, waiting remote requests and held goals |
 | `collab rules [--default]` | how to behave in a session — what `host` and `join` print on arrival; `--default` is the shipped file alone, to seed a repo's `COLLAB.md` |
-| `collab update` | check for, and install, a newer collab (a new major version only with `--major`, or when you say yes to it), then re-run the installers for whatever was already installed |
+| `collab update` | check for, and install, a newer collab (a new major version only when you say yes to it, or with `--major --yes`), then re-run the installers for whatever was already installed |
 | `collab who` | roster: who is here, their repo, branch and focus |
 | `collab working "<what>" --files ...` | say what you are doing now |
 | `collab idle [note]` | say you have stopped, and are free for work |
@@ -3114,13 +3114,13 @@ collab stats --share on
 
 `collab host` and `collab join` check for a newer release first, because two
 agents on different versions can disagree about the wire format. If one exists
-in the major version you have and you are at a terminal, it offers to install it; if you are an agent running
-non-interactively it just says so and carries on.
+in the major version you have, a package installs it; a checkout offers to at a
+terminal, and only says so where nobody is there to answer.
 
 ```bash
 collab update            # check and install
 collab update --check    # only report
-collab update --major    # a new major version too: everybody in the session goes together
+collab update --major    # a new major version too: everybody in the session goes together (and --yes, without a terminal)
 collab host --no-update-check
 ```
 
