@@ -22,7 +22,7 @@ from typing import Any
 # not exist is a claim about the code that is simply untrue.
 from .. import batch as batch_progress
 from ..columns import width as _columns
-from ..config import SessionProfile, claimed_home, process_owned_home, statusline_settings
+from ..config import HomeSelectionError, SessionProfile, claimed_home, process_owned_home, statusline_settings
 from ..protocol import scrub
 # FROM daemon_files, NOT FROM daemon. The five names below read a pid file and
 # `status.json`; `client.daemon` also holds the async Daemon, and importing it
@@ -149,7 +149,8 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
             leave_unattributed(cwd, figures, [str(h) for h in _claims(cwd)])
             return
         write_stats(profile, whole_picture(figures))
-    except (OSError, ValueError):
+    except (OSError, ValueError, HomeSelectionError):
+        # Whose they are cannot be told: nobody's then. A command stops there and says so; under a prompt it would be a traceback in the line's place.
         pass
 
 
@@ -841,10 +842,9 @@ def _main(argv: list[str] | None = None) -> int:
     # conversation's proven profile (or None, never falling back to a sibling's
     # session via `SessionProfile.current`).
     resolved_profile: Any = _UNSET
-    if raw and _antigravity_payload(raw)[0]:
-        resolved_profile = _own_profile(cwd, raw)
-
     try:
+        if raw and _antigravity_payload(raw)[0]:
+            resolved_profile = _own_profile(cwd, raw)
         if args.plain:
             os.environ["NO_COLOR"] = "1"
         # DRAWN EVEN FOR `--json`, and the verdict taken from the same call.

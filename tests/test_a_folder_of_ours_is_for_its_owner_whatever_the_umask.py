@@ -520,9 +520,36 @@ def test_every_command_says_whose_the_home_is_and_none_ends_in_a_traceback(perso
         return line, done.returncode, done.stdout + done.stderr
     with ThreadPoolExecutor(6) as pool:
         say, well = (list(pool.map(ends, text.strip().splitlines())) for text in (SAYS_WHOSE, ENDS_WELL))
+    # WITH WHAT AN AGENT'S PROGRAM REALLY SENDS IT: the figures are put away first, and whose they are is asked there.
+    for sent in ({"session_id": "x", "hook_event_name": "Status", "model": {"id": "m", "display_name": "M"}, "cost": {"total_cost_usd": 1}, "context_window": {"used_percentage": 5}},
+                 {"conversation_id": "c-1", "product": "antigravity", "model": {"id": "gemini-4-hydrogen"}, "quota": {"used_percentage": 5}}):
+        for words in (["render"], ["render", "--json"]):
+            drawn = subprocess.run([sys.executable, "-c", theirs, "statusline", *words], cwd=person.folder, env=person.env, capture_output=True, text=True, timeout=60,
+                                   input=json.dumps({**sent, "cwd": str(person.folder), "workspace": {"current_dir": str(person.folder)}}))
+            assert drawn.returncode == 0 and "Traceback" not in drawn.stdout + drawn.stderr, drawn.stderr[-600:]
     whose = f"{home} belongs to another user of this machine"
     assert [(line, code, said[-200:]) for line, code, said in say if "Traceback" in said or whose not in said or code != 1] == []
     assert [(line, code, said[-200:]) for line, code, said in well if "Traceback" in said or code != 0] == []
+
+
+def test_neither_the_status_line_nor_the_dashboard_ends_where_whose_home_it_is_cannot_be_told(tmp_path, monkeypatch, capsys):
+    """Both ask it on a way of their own, for the figures that a prompt brings and before a message is sent; there the error would be a traceback in every prompt,
+    and the end of the dashboard with the draft in it."""
+    from collab import config
+    from collab.client import composer
+    from collab.statusline import render
+
+    def cannot(*a, **kw):
+        raise config.HomeSelectionError("it belongs to another user of this machine")
+    monkeypatch.delenv("COLLAB_HOME", raising=False)
+    for name in ("claimed_home", "process_owned_home", "_own_profile"):
+        monkeypatch.setattr(render, name, cannot)
+    for sent in ({"session_id": "x", "cost": {"total_cost_usd": 1}}, {"conversation_id": "c-1", "product": "antigravity"}):
+        monkeypatch.setattr(render, "_read_stdin_if_ready", lambda sent=sent: json.dumps({**sent, "cwd": str(tmp_path)}))
+        for words in ([], ["--json"]):
+            assert render._main(words) == 0
+    monkeypatch.setattr(config, "bound_home", cannot)
+    assert isinstance(composer._stranger(), str)
 
 
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):
