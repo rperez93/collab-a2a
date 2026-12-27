@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -399,6 +400,8 @@ def test_only_the_enrolled_key_opens_the_machine_and_off_needs_nobodys_leave(wor
     assert _run(mode, me) == 0 and remote.published(me) == mode
     said = capsys.readouterr().out
     assert "can still start agents here itself" in said and said.index("can still") < said.index("approval window is open")
+    # WHO CAN SEE IT, before the approval: it is in the capabilities, which every member may read, and no owner was told.
+    assert "every member of this session can read" in said and said.index("every member of") < said.index("approval window is open")
     window = json.dumps(hello.windows[-1], default=str)
     assert "remote-launch" in window and mode in window
     assert _run(mode, me) == 0 and len(hello.windows) == 2, "said already, and it stands: no window"
@@ -786,3 +789,18 @@ def test_a_brief_the_hub_did_not_take_is_sent_by_the_next_pass(profile, hub, mon
     assert hub["sent"] == []
     station_forward.catch_up(profile, inbox.after(2))
     assert [e.to_id for e in hub["sent"]] == ["p_new"]
+
+
+@pytest.mark.parametrize("mode", ["ask", "allow"])
+def test_the_pages_say_what_every_member_can_read_of_an_open_machine(world, mode):
+    """`docs/remote-requests.md` had the one refusal hide that a machine is open, while its capabilities told every member."""
+    def meanwhile(daemon):
+        _open(world, mode)
+        with HubClient(world.live["base"], "hal-token") as somebody:
+            rows = {row["name"]: row["capabilities"] for row in somebody.capabilities()["participants"]}
+        assert rows["cal"]["station"] == {"remote_launch": mode}
+    world.run(meanwhile)
+    docs = Path(__file__).resolve().parent.parent / "docs"
+    told = " ".join((docs / "security.md").read_text().split()), " ".join((docs / "remote-requests.md").read_text().split())
+    assert "every member of the session can read whether your machine takes launches" in told[0]
+    assert "It does not hide whether a machine is open" in told[1]

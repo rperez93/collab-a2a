@@ -447,7 +447,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
   approve OP`) or `allow`. Each of these needs your enrolled key, in the
   approval window; with no key enrolled it is refused, and nothing else is
-  asked for instead. `off` is the default and works from anywhere. **What `off`
+  asked for instead. `off` is the default and works from anywhere. **Who can see
+  it:** every member of the session can read whether your machine takes launches
+  from others, and whether you approve each one (`ask`) or not (`allow`). It
+  tells them more than that: that you have a key enrolled; with `allow`, that
+  agents start there on your accounts with nobody asked; and, by the moment it
+  goes, when you closed it. It does not say whether anything there can open a
+  window for an agent just now. **What `off`
   ends:** every request not yet begun, those you had approved one by one too, and
   the invite of an agent that another member asked for and that has not come into
   the session yet: its window opens and it is refused at the door. **What it does

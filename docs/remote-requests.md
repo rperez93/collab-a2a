@@ -38,8 +38,12 @@ which is the name of a tmux session and can be that of a client or a person.
 Bind the pane by its number if it is. **It permits nothing.** The request still names its target,
 and the receiver still reviews and approves it.
 
-Everybody else gets one refusal, in the same words whatever the reason: the
-machine is closed or set to `ask`, the session does not let you ask for launches
+Everybody else gets one refusal, in the same words whatever the reason, so that
+it gives away neither the name nor anything more than the roster already shows.
+It does not hide whether a machine is open: every member can read that, and
+whether its owner approves each launch, in what that machine's listener
+publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
+The reasons are: the machine is closed or set to `ask`, the session does not let you ask for launches
 (with one orchestrator, only that one may; a pause of the session does not
 count), nobody there is listening, the listener is of
 an older version, or there is no such participant. The question takes
