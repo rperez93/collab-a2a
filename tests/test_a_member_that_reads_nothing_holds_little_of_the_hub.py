@@ -45,11 +45,19 @@ def _ask_and_read_nothing(hub, count, path="/history?limit=500", said="Bearer bo
 
 @pytest.fixture(autouse=True)
 def _what_the_hub_holds_and_not_what_the_c_library_keeps(monkeypatch):
-    """ON PYTHON BEFORE 3.13 the C library keeps far more of what was given back, in arenas of the threads that made the answers.
-    On 3.12.3, on a machine with a load of 12 to 25, sixty unread answers were +214 to +629 MiB and sixty spellings +416 to
-    +643, most runs over the limits here, where 3.13.18 had +220 to +227; released 2.5.0 did the same as the tree. With two
-    arenas those of 3.12.3 were +153 to +224, in six runs. A hub that somebody runs there has no such limit: THAT MUCH IS WHAT IT MAY TAKE
-    THERE. What this file holds is that answers do not pile up, which is the same on each (2026-12-27)."""
+    """ON PYTHON 3.12 the C library keeps far more of what was given back, in the arenas of the threads that made the answers.
+    That it is the arenas was shown by turns, inside a private network and outside, on one machine with a load of 11 to 25:
+
+    | | 60 unread answers, most over the start | 60 spellings |
+    |---|---|---|
+    | 3.12.3 as it is | +214 to +629 MiB | +345 to +643 MiB, both mostly over the limits here |
+    | 3.12.3 with two arenas | +145 to +224 | +153 to +213 |
+    | 3.10.14 as it is | +228 and +230 | +231 and +236 |
+    | 3.13.18 as it is | +219 to +227 | +219 to +227 |
+
+    Released 2.5.0 did the same on 3.12.3. A hub that somebody runs there has no such setting: UP TO +643 MiB IS WHAT IT MAY
+    TAKE, kept by the C library for the hub's process and used again by it. What this file holds is that ANSWERS do not pile up,
+    and that is the same on each. 3.11 was not measured and is treated as 3.12 (2026-12-27)."""
     if sys.version_info < (3, 13):
         monkeypatch.setenv("MALLOC_ARENA_MAX", "2")
 
