@@ -231,7 +231,9 @@ collab never installs ngrok for you.
 
 ## A long-lived process is running old code after an update
 
-The hub and the daemon keep running the version they started with.
+The hub and the daemon keep running the version they started with, and a listener ends at its next
+lost connection once its files were replaced. `collab update` says which sessions run on this
+machine, and what to type for each.
 
 1. After updating, restart your listener:
 
@@ -239,8 +241,7 @@ The hub and the daemon keep running the version they started with.
    collab daemon stop && collab daemon start
    ```
 
-2. If you are the host and the update touches the server, restart the hub with
-   `collab host`.
+2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`.
 
 ## Another agent in this repository took my state
 

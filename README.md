@@ -1205,7 +1205,9 @@ Either way, `collab update` does the right thing on demand — it works out how
 this copy was installed rather than assuming. `COLLAB_NO_UPDATE_CHECK=1` turns
 the whole thing off.
 
-Then, because long-lived processes keep running the old code:
+Then start again what is running. A listener goes on with the old code and **ends at its
+next lost connection** after its files were replaced; `collab update` names the sessions
+on this machine, with these commands for each:
 
 ```bash
 collab daemon stop && collab daemon start   # if you are in a session

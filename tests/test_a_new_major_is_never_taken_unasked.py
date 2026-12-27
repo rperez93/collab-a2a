@@ -250,6 +250,63 @@ def test_the_sessions_open_on_this_machine_are_named_before_the_question(package
     assert "Running on this machine now: s_open (guest, as ann)" in out
 
 
+def _in_sessions(machine, *who):
+    """Records as a hub and a listener leave them, of a process that lives."""
+    for (session, name, role), pid in zip(who, (os.getpid(), os.getppid(), os.getpid())):   # a record is one process's
+        done = subprocess.run(
+            [machine.python, "-c", "import os; from collab import peers; peers.announce("
+             f"session_id={session!r}, name={name!r}, role={role!r}, url='http://127.0.0.1:9', repo='/work/{name}', home='/h/{name}', pid={pid})"],
+            env=machine.env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+
+
+STILL_OLD = "still runs the version from before and ends at its next lost connection"
+
+
+def test_after_an_update_each_session_here_is_named_with_the_commands_that_start_it_again(package, releases):
+    """The listener of every agent that shared the installation ended at its next lost connection, with an ImportError in its log and
+    a word to nobody. Two agents in one session on one computer are two."""
+    releases.latest = WITHIN
+    _in_sessions(package, ("s_guest", "ann", "guest"), ("s_guest", "cal", "guest"), ("s_host", "bob", "host"))
+    code, out = package.run("update")
+    assert (code, package.installed()) == (0, WITHIN), out
+    said = out[out.index("These sessions run on this machine"):]
+    assert STILL_OLD in said and out.index("updated to") < out.index(STILL_OLD)
+    assert sorted(said.strip().splitlines()[1:]) == [
+        "    s_guest, as ann, in /work/ann: `collab daemon stop`, then `collab daemon start`",
+        "    s_guest, as cal, in /work/cal: `collab daemon stop`, then `collab daemon start`",
+        "    s_host, hosted by bob, in /work/bob: `collab kill`, then `collab resume s_host`"], "and it is the last that is said"
+
+
+def test_after_the_step_to_the_next_major_it_is_said_too_and_the_question_before_agrees(package):
+    _in_sessions(package, ("s_guest", "ann", "guest"))
+    code, out = package.run("update", "--major", "--yes")
+    assert (code, package.installed()) == (0, ACROSS), out
+    before, after = out.split("updating…")
+    assert f"their listeners end at the next lost connection, and started again they meet only {NEXT}.x" in before
+    assert STILL_OLD in after and "`collab daemon stop`, then `collab daemon start`" in after
+
+
+def test_where_nobody_is_in_a_session_an_update_says_nothing_of_one(package, releases):
+    releases.latest = WITHIN
+    code, out = package.run("update")
+    assert code == 0 and "updated to" in out and "session" not in out, out
+
+
+@pytest.mark.parametrize("why", ["the index has it not", "the installer fails"])
+def test_after_an_update_that_did_not_come_nobody_is_told_to_start_anything_again(package, releases, tmp_path, why):
+    releases.latest = WITHIN
+    _in_sessions(package, ("s_guest", "ann", "guest"))
+    if why == "the index has it not":
+        (empty := tmp_path / "empty").mkdir()
+        package.env["PIP_FIND_LINKS"] = str(empty)
+    else:
+        package.env["PIP_CONSTRAINT"] = str(tmp_path / "no such file")
+    code, out = package.run("update")
+    assert code == 1 and package.installed() == __version__ and ("failed" in out or "was not installed" in out), out
+    assert STILL_OLD not in out and "daemon stop" not in out, out
+
+
 def test_when_the_next_major_is_the_newest_release_the_newest_of_this_one_is_still_reached(package, releases):
     """«latest» names 3.0.0 from its day on. 2.5.2 was then neither taken nor mentioned by any `collab update`."""
     releases.tags = [__version__, WITHIN, f"{WITHIN}rc1", ACROSS, "nonsense"]

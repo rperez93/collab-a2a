@@ -598,6 +598,43 @@ def _running_here() -> list[str]:
         return []
 
 
+#: The most sessions that are named with their commands; the others are counted.
+NAMED = 10
+
+
+def _start_again() -> list[str]:
+    """What is said when another version has been installed: which sessions run here, and how each is
+    started again. Empty where none does.
+
+    A LISTENER HOLDS THE MODULES IT HAS LOADED and takes the others from the disk when it first needs them. At its next lost
+    connection it needs one, finds the new file, and ends with an ImportError: 4 of 4 on 2026-12-27, and the same from
+    2.4.4 to 2.5.0. Nobody was told, and its agent heard nothing from there on.
+
+    EACH AGENT, and not each session as `discover` has them: two in one session on one computer are folded into one there,
+    and it is all who share the installation that lose their listener. A hub and its host's own listener are one line.
+
+    ASKED BEFORE THE FILES ARE REPLACED, for the same reason: this process is no other.
+    """
+    try:
+        from . import peers
+        from .protocol import scrub
+        here = list({(p.session_id, p.role, p.home): p for p in peers.live_records()}.values())
+        if not here:
+            return []
+        said = ["These sessions run on this machine, with listeners that were started before the update. Each that uses this "
+                "installation still runs the version from before and ends at its next lost connection; nothing said in the "
+                "session reaches its agent then. Start them again now, each by its own agent and in its folder:"]
+        for p in here[:NAMED]:
+            session, name, folder = (scrub(str(one)) for one in (p.session_id, p.name, p.repo))
+            said.append(f"  {session}, hosted by {name}, in {folder}: `collab kill`, then `collab resume {session}`" if p.role == "host" else
+                        f"  {session}, as {name}, in {folder}: `collab daemon stop`, then `collab daemon start`")
+        if len(here) > NAMED:
+            said.append(f"  and {len(here) - NAMED} more: `collab discover` lists them")
+        return said
+    except Exception:                                         # noqa: BLE001 – words about an update stop no update
+        return []
+
+
 def what_a_major_means(info: UpdateInfo) -> list[str]:
     """Said before anybody is asked, and to whoever is not."""
     new, old = major(info.latest), major(info.current)
@@ -611,7 +648,8 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
     if here := _running_here():
         lines.append(f"Running on this machine now: {', '.join(here[:5])}"
                      + (f" and {len(here) - 5} more" if len(here) > 5 else "")
-                     + f". Once restarted, they meet only {new}.x.")
+                     + ". After the update their listeners end at the next lost connection, and started again they meet "
+                     f"only {new}.x.")
     lines.append(f"To come back to {old}.x afterwards: {way_back()}")
     return lines
 
@@ -670,6 +708,7 @@ def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
     unchanged 2.5.1, to people who would then have moved their session."""
     if not said:
         print("  updating…")
+    again = _start_again()
     ok, output = apply_update(across=True, target=info.latest) if across else apply_update(target=info.latest)
     if not ok and said:
         print(f"  update failed, carrying on: {output.splitlines()[-1][:200]}" if output else "  update failed, carrying on")
@@ -685,6 +724,8 @@ def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
     print(f"  updated to {now} — re-run your command to use it")
     for note in refresh_installed():
         print(f"  {note}")
+    for line in again:                                        # LAST: it is what is left to do
+        print(f"  {line}")
     return True
 
 
