@@ -131,8 +131,9 @@ def test_a_new_server_on_the_same_socket_is_not_the_one_that_was_given(given):
 
 
 def test_an_agent_opens_from_a_station_that_was_begun_in_a_c_locale(given, monkeypatch):
-    """tmux wrote «_» for each tab there: every list was «malformed», and every launch failed after it had made a member."""
-    for name in ("LC_CTYPE", "LANG"):
+    """tmux wrote «_» for each tab there: every list was «malformed», and every launch failed after it had made a member.
+    Outside tmux: with `TMUX` set it takes the terminal for one that knows UTF-8, whatever the locale."""
+    for name in ("LC_CTYPE", "LANG", "TMUX"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LC_ALL", "C")
     assert _ask(given.station)[1]["state"] == "joined"
