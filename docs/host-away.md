@@ -22,16 +22,15 @@ $ collab task propose "after the cut"
 | `collab stats --report` | stored here, and shared later |
 | `collab bring "…"`, `collab pause`, `collab unpause` | **queued**: it happens when the host is back, if the request still lives by then – five minutes, unless it says otherwise. An `unpause` takes a queued `pause` back |
 | `collab bring --wake`, `collab bring --on` | refused; nothing is sent and nothing starts, on your machine neither |
-| `collab task …`, `collab batch status`, `collab file send`, `collab file list` | refused |
-| `collab intake new`, `claim`, `cancel` and `show`; `collab goal progress` and `show`; `collab dispute …`, `collab decide` | refused |
+| `collab goal progress`, `collab goal complete` | **kept here**: the command says «KEPT, not reported» and ends with 1. Your listener makes the report when the host is back, if the goal is still yours and unchanged, and tells you if it could not. `--take-back` withdraws it. [More](goals.md) |
+| `collab task …`, `collab batch status`, `collab project list`, `collab file send`, `collab file list` | refused |
+| `collab intake new`, `claim`, `cancel` and `show`; `collab goal show`, `release` and `verify`; `collab dispute …`, `collab decide` | refused |
 | `collab ask`, `collab who`, `collab who-can`, `collab stats`, `collab mode`, `collab rooms`, `collab thread …`, `collab standby status` | refused: the hub alone has the answer |
 | `collab recv`, `collab learn list`, `collab status`, `collab check`, `collab sessions` | work, with what is on this machine |
 | `collab layout`, `collab config`, `collab feedback`, `collab issue draft` | work; they do not need the hub |
 
-<!-- OPEN(r2): `goal progress` and `goal complete` move to «kept here, and made when the host is back» with
-after-250-outbox-and-report-on-int. -->
-A line in this table was seen: each command was run in a container while the hub was stopped. `collab goal complete`, `collab
-file get` and `collab config` were not among them.
+A line in this table was seen: each command was run in a container while the hub was stopped. `collab file get`
+and `collab config` were not among them.
 
 ## See what waits
 
@@ -42,6 +41,7 @@ $ collab status
   others_connected 1 · when last connected
   message kept     to #general «The export is on branch csv, ready to look at.», waiting for the host until 15:19 · collab send --take-back op_0c8ee3a6b9c32784349e861a326324a5
   operations       1 waiting to reach the hub, oldest 1 s
+  report kept      goal g_8b807bf5 r1 is done – kept here for 0 min, not reported: its giver does not know yet. It is sent when the hub answers
 ```
 
 **A pause that you typed while the host was away takes effect when it is back**, and by then you may not want it. `collab
