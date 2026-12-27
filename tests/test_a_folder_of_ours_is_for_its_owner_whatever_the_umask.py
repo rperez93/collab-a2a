@@ -373,8 +373,9 @@ def test_the_skills_are_installed_where_no_mode_can_be_changed_and_it_is_said_on
     linked = list((person.home / ".claude" / "skills").glob("collab-*"))
     assert done.returncode == 0 and len(linked) == 12 and "linked 12 skills" in done.stdout, done.stdout + done.stderr
     assert done.stderr.count("could not make") == 1
-    again = person(0o002, "skills", "install", "--agent", "claude-code", "--copy", "--force", program=refusing)
-    assert again.returncode == 0 and "could not make" not in again.stderr
+    shutil.rmtree(person.home / ".claude" / "skills")
+    again = person(0o002, "skills", "install", "--agent", "claude-code", program=refusing)
+    assert again.returncode == 0 and "linked 12 skills" in again.stdout and "could not make" not in again.stderr
 
 
 MALLORY = """
