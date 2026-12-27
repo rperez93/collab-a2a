@@ -413,3 +413,34 @@ def test_a_session_taken_back_that_is_still_running_proceeds(arriving, monkeypat
     assert arriving.run("") == 0
     assert looked["n"] == 2                       # looked before the plan, and again under the lock
     assert arriving.hosted == [] and arriving.joined == []
+
+
+def _slots(*names):
+    return tuple(launch_cli.SlotPlan(name, "claude-code", "launch", starts=True) for name in names)
+
+
+@pytest.mark.parametrize("over, slots, line", [
+    ({}, ("claude-1", "codex-1"), "  Starting the session, then claude-1 and codex-1 …"),
+    ({}, ("a", "b", "c"), "  Starting the session, then a, b and c …"), ({}, (), "  Starting the session …"),
+    ({"live": True, "session": "s_1"}, ("codex-1",), "  Starting codex-1 …"), ({"live": True, "session": "s_1"}, (), ""),
+    ({"live": True, "session": "s_1", "joining": True}, ("codex-1",), "  Joining the session, then codex-1 …")])
+def test_what_enter_has_begun_is_said_by_name(over, slots, line):
+    import dataclasses
+    assert launch_cli.being_started(dataclasses.replace(plan(**over), slots=_slots(*slots))) == line
+
+
+@pytest.mark.parametrize("columns, up", [(120, 2), (50, 3)])
+def test_the_word_that_nothing_has_started_goes_when_enter_is_pressed(monkeypatch, capsys, columns, up):
+    """It stood on the screen for as long as the session took to come up, 32 and 52 seconds on a slow disk, and nothing else moved. The
+    row with the keys is taken away, however many lines it had wrapped to; into a pipe the new line goes under it."""
+    import dataclasses
+    import os as system
+    made = dataclasses.replace(plan(), slots=_slots("claude-1"))
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(launch_cli.shutil, "get_terminal_size", lambda *a: system.terminal_size((columns, 40)))
+    monkeypatch.setattr(launch_cli.sys.stdout, "isatty", lambda: True, raising=False)
+    launch_cli._say_what_begins(made, print)
+    assert capsys.readouterr().out == f"\x1b[{up}A\x1b[J  Starting the session, then claude-1 …\n"
+    said = []
+    launch_cli._say_what_begins(made, said.append)
+    assert said == ["  Starting the session, then claude-1 …"]

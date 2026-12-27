@@ -178,6 +178,31 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def being_started(plan: LaunchPlan) -> str:
+    """What Enter has begun, for the line that takes the place of the keys; "" where there is only a screen to open."""
+    first = "joining the session" if plan.joining else "" if plan.live else "starting the session"
+    names = [slot.slot for slot in plan.starting]
+    then = (", ".join(names[:-1]) + " and " if len(names) > 1 else "") + names[-1] if names else ""
+    said = f"{first}, then {then}" if first and then else first or then and f"starting {then}"
+    return f"  {said[0].upper()}{said[1:]} …" if said else ""
+
+
+def _say_what_begins(plan: LaunchPlan, out: Callable[[str], None]) -> None:
+    """AT ONCE, IN PLACE OF THE KEYS. The plan stood there with «nothing has started» until the session was up – 32 and 52 seconds on a
+    new person's machine with a slow disk (2026-12-27) – so nobody could tell that Enter had been taken. Where this is no terminal, or
+    the row with the keys cannot be found again by its height, the line goes under it."""
+    line = being_started(plan)
+    if not line:
+        return
+    if out is print and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        keys = render_preview(plan).splitlines()[-1]
+        rows = 1 + -(-len(keys) // max(1, shutil.get_terminal_size().columns))         # the row where Enter was typed, and that of the keys
+        out(f"\x1b[{rows}A\x1b[J{line}")
+        sys.stdout.flush()
+    else:
+        out(line)
+
+
 def read_choice(prompt: Callable[[str], str] = input) -> str:
     """One line from the person: Enter accepts, `t` toggles the tunnel, anything else quits.
 
@@ -512,6 +537,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             no_tunnel, chosen = unsaid == "keep it local" if unsaid else bool(public), True
             continue
         break
+    _say_what_begins(plan, out)
     if adopted:
         # THE ADOPT PATH IS ASKED AGAIN TOO. Its profile was set before the
         # plan and `live` measured then, so the re-check below – which the join
