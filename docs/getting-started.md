@@ -1,11 +1,8 @@
 # Get started
 
-> Collab v2 requires both host and guest to run stable 2.x. Upgrade and restart
-> the hub before reconnecting; an old or unversioned peer is refused. After
-> upgrading, refresh installed guidance with `collab skills install`. Read
-> [the v2 migration guide](https://github.com/rperez93/collab-a2a/blob/main/docs/v2.md)
-> for state, worker, panel and telemetry changes.
-
+> **3.0 does not work with 2.x.** The host and every guest update together, then
+> the session and the listeners are started again:
+> [upgrading from 2.x](releases/3.0.md#upgrading-from-2x).
 
 This page walks you through installing collab, hosting a session, and joining
 one.
