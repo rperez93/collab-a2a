@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..private_dirs import write_as_owner
+from ..private_dirs import folder_for_another, write_as_owner
 
 BEGIN = "# >>> COLLAB-STATUS-LINE (managed by `collab statusline install`) — do not edit by hand"
 END = "# <<< COLLAB-STATUS-LINE"
@@ -258,7 +258,7 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         script = _new_script_path(scope)
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
+        folder_for_another(script.parent)
         write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
@@ -278,7 +278,7 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         script = _new_script_path(scope)
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
+        folder_for_another(script.parent)
         write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
@@ -299,7 +299,7 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         settings["statusLine"]["refreshInterval"] = DEFAULT_REFRESH_INTERVAL
         notes.append(f"set refreshInterval to {DEFAULT_REFRESH_INTERVAL}s so connection state stays current")
 
-    spath.parent.mkdir(parents=True, exist_ok=True)
+    folder_for_another(spath.parent)
     fresh = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     # Re-serialising settings.json identically is still a write: it moves the
     # mtime of a file other tools watch, on every update.
@@ -449,7 +449,7 @@ def install_antigravity(*, executable: str | None = None,
         script = _new_script_path_in(antigravity_dir())
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
+        folder_for_another(script.parent)
         write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
@@ -469,7 +469,7 @@ def install_antigravity(*, executable: str | None = None,
         script = _new_script_path_in(antigravity_dir())
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
+        folder_for_another(script.parent)
         write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
@@ -492,7 +492,7 @@ def install_antigravity(*, executable: str | None = None,
     settings["statusLine"].setdefault("type", "command")
     settings["statusLine"].setdefault("command", str(script))
 
-    spath.parent.mkdir(parents=True, exist_ok=True)
+    folder_for_another(spath.parent)
     fresh = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     if not spath.exists() or spath.read_text() != fresh:
         write_as_owner(spath, fresh)

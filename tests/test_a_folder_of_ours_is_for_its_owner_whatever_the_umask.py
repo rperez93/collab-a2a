@@ -22,8 +22,6 @@ from collab.client import workspace
 
 SRC = Path(private_dirs.__file__).resolve().parents[1]
 SECRET = ("profile.json", "hub.json", "host-signing.json", "local-tls.key", "key.json", "config.json", "agent-settings.json")
-#: A person's own; the program that has them decides who may write there.
-THEIRS = (".local", ".local/state", ".config", ".claude", ".codex")
 
 
 @pytest.fixture
@@ -31,8 +29,8 @@ def person(tmp_path):
     """Somebody with a home of their own and the umask that is asked for; `types` is the command as they type it, in a terminal of its own."""
     home, folder = tmp_path / "home", tmp_path / "shop"
     folder.mkdir()
-    for one in (".claude", ".codex"):
-        (home / one).mkdir(parents=True)
+    (home / ".codex").mkdir(parents=True)
+    (home / ".claude").mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COLLAB_", "CLAUDE", "CODEX", "XDG_", "TMUX"))}
     env |= {"HOME": str(home), "PYTHONPATH": str(SRC), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_UPDATE_CHECK": "1", "COLLAB_NO_WORKER": "1"}
 
@@ -65,7 +63,7 @@ def test_what_the_product_makes_is_private_and_another_terminal_finds_it(person,
     own = next(person.home.glob(".local/state/collab/repositories/*/agents/*/.collab"))
     person.env["COLLAB_HOME"] = str(own)
     for words in (("config", "color", "cyan"), ("config", "timezone", "auto"), ("file", "send", "a.txt"), ("learn", "add", "one fact"), ("feedback", "slow", "--last", "--note", "w"),
-                  ("skills", "install"), ("statusline", "install", "--agent", "claude-code"), ("statusline", "install", "--agent", "tmux")):
+                  ("skills", "install"), ("skills", "install", "--copy", "--force"), ("statusline", "install", "--agent", "claude-code"), ("statusline", "install", "--agent", "tmux")):
         person(umask, *words)
     del person.env["COLLAB_HOME"]
     (own / launch_cli.LAUNCHER_MARK).write_text(json.dumps({"session": (own / "current").read_text().strip()}))
@@ -76,7 +74,8 @@ def test_what_the_product_makes_is_private_and_another_terminal_finds_it(person,
     secret = {p: m for p, m in modes.items() if Path(p).name in SECRET}
     assert len(secret) >= 3 and {p: oct(m) for p, m in secret.items() if m & 0o077} == {}
     run = [p for p in (".claude/settings.json", ".claude/statusline-command.sh", ".tmux.conf") if p in modes]
-    assert len(run) == 3 and not [p for p in run if modes[p] & 0o022], "what another program runs or obeys is for nobody else to write"
+    run += [p for p in modes if p.startswith((".claude/skills", ".codex/skills"))]
+    assert len(run) > 4 and not [p for p in run if modes[p] & 0o022], "what another program runs or obeys is for nobody else to write"
     kind, said = json.loads(person(umask, program=LOOKS).stdout)
     assert (kind, said) == ("adopt", [])
 
@@ -173,9 +172,27 @@ def test_nothing_above_ours_is_changed_nor_a_folder_that_a_person_named(tmp_path
     assert plain.is_dir() and private_dirs.levels(plain) == []
 
 
+def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):
+    """A copy takes its modes from what it is of, and a checkout made under 0002 is 775 and 664."""
+    from collab import skills
+    source = tmp_path / "bundled" / "collab-x"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_text("---\nname: collab-x\n---\n")
+    source.chmod(0o775)
+    (source / "SKILL.md").chmod(0o664)
+    dest = tmp_path / "agents" / "skills" / "collab-x"
+    dest.parent.mkdir(parents=True)
+    skills.shutil.copytree(source, dest)
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o775
+    skills.copied_for_another(dest)
+    assert (stat.S_IMODE(dest.stat().st_mode), stat.S_IMODE((dest / "SKILL.md").stat().st_mode)) == (0o755, 0o644)
+    text = Path(skills.__file__).read_text(encoding="utf-8")
+    assert text.count("shutil.copytree(src, dest)") == text.count("copied_for_another(dest)") == 2
+
+
 def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
-    others = {"private_dirs.py": 3, "skills.py": 4, "statusline/install.py": 6,        # another program's folder
+    others = {"private_dirs.py": 5,
               "worker_runtime.py": 3, "client/hub_client.py": 1,                       # a scratch folder; where a person wants a download
               "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1}     # one level, with its own check
     found = {}

@@ -93,4 +93,25 @@ def write_as_owner(path: Path, text: str, **how: str) -> None:
         path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o022)
 
 
-__all__ = ["levels", "private", "tighten", "write_as_owner"]
+def folder_for_another(path: Path | str) -> Path:
+    """Make a folder where ANOTHER program looks, `~/.claude/skills` say, and what is missing above it. An agent does what a skill there tells it, so
+    those we make are for nobody else to write; for reading they are as open as the umask has them, and one that is there stays."""
+    path = Path(path)
+    for one in (*reversed(path.parents), path):
+        with contextlib.suppress(FileExistsError):
+            if not one.exists():
+                one.mkdir()
+                one.chmod(stat.S_IMODE(one.stat().st_mode) & ~0o022)
+    path.mkdir(parents=True, exist_ok=True)              # and says what a file in its place says
+    return path
+
+
+def copied_for_another(path: Path | str) -> None:
+    """The same for a tree that was copied there: a copy has the modes of what it was copied from, and a checkout made under 0002 is 775."""
+    for folder, _, files in os.walk(path):
+        for one in (folder, *(os.path.join(folder, f) for f in files)):
+            if not os.path.islink(one):
+                os.chmod(one, stat.S_IMODE(os.stat(one).st_mode) & ~0o022)
+
+
+__all__ = ["copied_for_another", "folder_for_another", "levels", "private", "tighten", "write_as_owner"]
