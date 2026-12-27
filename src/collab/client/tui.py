@@ -4077,8 +4077,9 @@ class StopKey:
             curses.endwin()
             stops()
             curses.def_shell_mode()                         # what the person set there meanwhile (`stty`) is theirs to find again
-            curses.reset_prog_mode()
             self._mark()
+            # NOTHING BETWEEN THESE THREE: at a SIGTERM there ncurses finds the screen given up, and leaves the terminal in our modes.
+            curses.reset_prog_mode()
             self.win.redrawwin()
             self.win.refresh()
 

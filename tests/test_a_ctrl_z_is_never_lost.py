@@ -42,7 +42,7 @@ def program(turn):
     pid = os.fork()
     if not pid:
         os.setpgid(0, 0); os.tcsetpgrp(0, os.getpid())
-        signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+        for number in (signal.SIGTTOU, signal.SIGHUP, signal.SIGQUIT): signal.signal(number, signal.SIG_DFL)   # whoever runs the tests may ignore them
         if os.environ.get("IGNORED"): signal.signal(signal.SIGTSTP, signal.SIG_IGN)
         if os.environ.get("PARENT") and (child := os.fork()):
             os.waitpid(child, 0); os._exit(0)
