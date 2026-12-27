@@ -28,6 +28,9 @@ MAX_ROUTE_BYTES = 16 * 1024
 #: a time costs a read for each, and with 64 KiB a listener paid 2.1 % of a core for a hub that did so.
 HEAD_BYTES = 16 * 1024
 LOCAL_DEADLINE = 0.75
+#: For the pinned entrance, asked a second time where a plain address has just answered (`select`): three tries of the system's to connect.
+#: Spent at that moment alone, and never while the host is away.
+ENTRANCE_AGAIN = 4.0
 PUBLIC_DEADLINE = 5.0
 MAX_REGISTRY_ENTRIES = 1024
 
@@ -525,8 +528,10 @@ async def _preferred_local(profile, state):
 
 
 async def select(profile):
-    """Spend at most 750 ms on local probes, then 5 s on all public fallbacks."""
+    """Spend at most 750 ms on local probes, then 5 s on all public fallbacks; and up to 4 s more where a plain address has answered."""
     import asyncio
+
+    from .peers import is_loopback
     state = load(profile)
     if not state:
         # A legacy profile still knows its session id. A reused port must not
@@ -561,8 +566,26 @@ async def select(profile):
         # it all before the original explicit URL gets a chance to recover.
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
+            # THE NETWORK IS THERE, so the pinned entrance is asked once more before a member is moved off it. After a cut the link came
+            # back while the plain address was being asked, the entrance having had its 750 ms a moment earlier: of five members cut in the
+            # stories of benchmarks/hosts three were on plain HTTP from then on, with their token, until something made them connect again.
+            # IT IS NO DEFENCE: whoever can keep the entrance from answering still has a member at the plain address it once joined by.
+            # Of a host on this machine nothing leaves it either way.
+            if candidate.startswith("http://") and not is_loopback(candidate) and await _entrance(profile, state, ENTRANCE_AGAIN):
+                return state["secure_local_url"]
             return candidate
     return await _successor(profile, state, tried=seen)
+
+
+async def _entrance(profile, state, seconds):
+    """Does the pinned entrance that this profile knows answer for the session?"""
+    secure = state.get("secure_local_url")
+    if not secure:
+        return False
+    try:
+        return await healthy(secure, profile.session_id, verify=tls_context(state.get("local_certificate")), timeout=seconds)
+    except (ValueError, ssl.SSLError):
+        return False
 
 
 async def _successor(profile, state, tried=()):
