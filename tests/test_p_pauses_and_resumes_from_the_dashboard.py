@@ -62,6 +62,7 @@ def test_without_a_reason_nothing_is_paused_and_esc_changes_nothing(desk):
     desk.press("p  ")
     desk.press(ENTER)
     assert not desk.asked and "say why" in desk.foot() and desk.dash.prompt is not None
+    assert desk.foot(80, 24).endswith("Esc: do not pause"), "how to get out of it was cut off at 80 columns"
     desk.press(ESC)
     assert desk.dash.prompt is None and desk.foot() == "nothing was changed" and not desk.asked
 

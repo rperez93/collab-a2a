@@ -94,7 +94,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
         elif (dash.prompt or "").strip():
             dash.pausing = "sure"
         else:
-            dash.notice = "say why: everybody's dashboard shows the reason beside your name · Esc: do not pause"
+            dash.notice = "say why: every dashboard shows it beside your name · Esc: do not pause"
     elif key in YES and by_itself and not covered and (dash.pausing == "sure" or dash.pausing == "resume" and not dash.prompt):
         send(tui, "pause" if dash.pausing == "sure" else "resume", " ".join((dash.prompt or "").split()))
     else:
