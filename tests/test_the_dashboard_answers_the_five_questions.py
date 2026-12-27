@@ -225,13 +225,6 @@ def test_b_filters_to_blocked_with_the_count_in_the_header(tmp_path):
     assert "T2 " not in screen and "T5 " not in screen
 
 
-def test_p_says_pause_is_not_available_and_changes_nothing(tmp_path):
-    """Pausing everybody wants a reason, so the key names the command and does nothing itself."""
-    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
-    viewer.handle(ord("p"))
-    assert 'collab pause "reason"' in _paint(viewer, 120, 40)
-
-
 def test_c_without_a_station_gives_a_reason_not_a_guess(tmp_path, monkeypatch):
     """No station, a remote agent, no selection: each is one line saying why."""
     from collab.client import station_ipc

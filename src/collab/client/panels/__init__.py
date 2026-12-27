@@ -90,6 +90,12 @@ class Context:
     asked_up: int = 0
     #: This person's own answers that wait for the hub (`answering.StillQueued`): (request, question) → (to whom, the words).
     queued_answers: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    #: Where the session stands, as the hub and this machine's own proof have it (`dashboard.poll_standing`):
+    #: `{"term", "asked", "ahead", "standby"}`, {} where nobody said; and when it was last heard.
+    standing: dict[str, Any] = field(default_factory=dict)
+    standing_at: float = 0.0
+    #: Whom this person expects from elsewhere (`team_remote`).
+    expected: list[dict[str, str]] = field(default_factory=list)
     #: The panel open over the others (`dashboard.State.over`); None for none.
     over: dict[str, Any] | None = None
 

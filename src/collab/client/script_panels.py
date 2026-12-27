@@ -685,7 +685,10 @@ class Runner:
             kept = self._panels.get(name)
             if kept is None or kept.drawing is None:
                 return name
-            old = f"old, from {time.strftime('%H:%M', time.localtime(kept.good_at))} · {_clean(kept.why, 120)}" if kept.why else ""
+            made = time.localtime(kept.good_at)
+            # WITH ITS DAY WHERE THAT IS NOT TODAY: yesterday's «from 14:31» read as an hour ago.
+            when = time.strftime("%H:%M" if made[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", made)
+            old = f"old, from {when} · {_clean(kept.why, 120)}" if kept.why else ""
             return " · ".join(part for part in (name, old, kept.drawing.title) if part)
 
     # -- on the thread -------------------------------------------------------------------

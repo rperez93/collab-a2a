@@ -48,7 +48,7 @@ a message is shown, never obeyed.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: “…” · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TEAM | who is expected from another machine (`team_remote`) and not here yet, last; and each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: “…” · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
@@ -82,7 +82,8 @@ where it took 470. All of it is per change, and never per second.
 | `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of up to about 29 MiB |
 | `:` | a layout command (below) |
 | `r` | run the focused panel again, if it is [a script of your own](panels.md) |
-| `p` | names the command that pauses new work for everybody, `collab pause`; it wants a reason, so the key does not pause by itself |
+| `p` | pause new work for everybody: it asks why, in the foot, and Enter pauses, as `collab pause` does and with its refusals. Everybody's dashboard shows the reason beside your name. While the session is paused the foot says `p resume`, and the key asks whether work may start again. Esc changes nothing. As with `a`, the Enter inside a paste does not answer it |
+| `u` | take back the last layout change, as `:undo` does |
 | `q` | quit |
 
 **A line that arrives all at once is a key for nothing.** Typed by a program, or pasted
@@ -178,6 +179,11 @@ foot goes by itself after ten seconds.
   age is always shown, and a verdict whose age the hub does not send is never
   called verified without «age not reported». It is the hub asking its own
   address, not proof that a guest elsewhere can reach it;
+- who keeps a copy of the session and how old it is: «standby: friday · its copy is 3 min old, 12 events since», from the
+  hub's answer to every member, asked once a minute (`collab standby status`). A warning where the copy lacks shared files, none
+  has arrived, nobody may be sent one, or it is over ten minutes old and lacks events. «standby: none · only the host
+  holds this session» is said only where somebody is here from another machine. An answer older than three minutes says
+  its age. Beside the host stands its term once the session has moved to another host: the highest that was proved to this machine;
 - «assignments: running», or «goals, launches and wakes: PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
 - «reviews: none yet, the first look within 60 s» – in a session's first minute;

@@ -45,6 +45,12 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
 
     from .. import scene_files
     from ..scenes import BUILTINS, SceneError, builtin, render as draw
+    if ctx.over and ctx.over.get("preview"):                # `:preview NAME`, over the panels: the command's own frame
+        from ...scene_cli import previewed
+        try:
+            return [(text, "text") for text in previewed(ctx.over["preview"], max(width, 1))][:height]
+        except SceneError as exc:
+            return [(f"{ctx.over['preview']}: {exc}", "bad")]
     name, why = scene_files.chosen(), ""
     try:
         scene = scene_files.load(name)

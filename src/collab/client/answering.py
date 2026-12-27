@@ -133,11 +133,17 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
             dash.notice = f"this came all at once: Enter again sends it to {label(dash.answer['asker'])}, Esc sends nothing"
         elif (dash.prompt or "").strip():
             send(tui, dict(dash.answer), " ".join(dash.prompt.split()))
-    elif key in (8, 127, curses.KEY_BACKSPACE):
+    else:
+        typed(dash, key, MAX_ANSWER)
+
+
+def typed(dash: Any, key: int, most: int) -> None:
+    """One key of a line that a person writes, at most `most` letters of it."""
+    if key in (8, 127, curses.KEY_BACKSPACE):
         dash.prompt = (dash.prompt or "")[:-1]
     elif key == 9 or 32 <= key < 256:
         letter = " " if key == 9 else dash.decoder.decode(bytes([key]))
-        dash.prompt = ((dash.prompt or "") + "".join(c for c in letter if c.isprintable()))[:MAX_ANSWER]
+        dash.prompt = ((dash.prompt or "") + "".join(c for c in letter if c.isprintable()))[:most]
 
 
 def said(asked: dict[str, str], text: str) -> str:

@@ -1,0 +1,124 @@
+"""HEALTH says where the session stands: who hosts it and at which term, whether another machine keeps a copy, and how old that is (H6.2).
+
+Only `collab standby status` said so. The faults: a copy that is late or lacks files drawn as fine; an age by this machine's clock of a time
+that the hub's wrote; an answer of long ago read as now; «none» as a fault where nobody could keep one; and the address that members would
+go to, on a panel."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from collab.client import dashboard as D
+from collab.client import panels as P
+from collab.client.panels import Context, health
+from test_the_dashboard_answers_the_five_questions import HERE, THERE, _isolated  # noqa: F401 – fixture
+from test_the_dashboard_shows_private_intake import hub  # noqa: F401 – fixture
+from test_the_dashboard_shows_private_intake import _viewer as hub_viewer
+
+NOW = 1_800_000_000.0
+PEOPLE = [{"id": "p_me", "name": "ann", "machine_id": HERE, "connected": True}, {"id": "p_f", "name": "friday", "machine_id": THERE, "connected": True}]
+
+
+def said(standing, *, heard=NOW - 20, people=PEOPLE, now=NOW):
+    ctx = Context(snapshot={"participants": people, "host": "ann", "paused": None}, events=[], me_id="p_me", me_name="ann", now=now,
+                  daemon_state="live", local_machine=HERE, standing=standing, standing_at=heard)
+    lines = {text.split(":")[0]: (text, tone) for text, tone in health.said(ctx)}
+    return lines["host"], lines.get("standby")
+
+
+def copy(**more):
+    return {"asked": True, "standby": {"participant": "p_f", "state": "ready", "copied_at": NOW - 200, "behind": 0, **more}}
+
+
+@pytest.mark.parametrize("standing, words, tone", [
+    (copy(), "standby: friday · its copy is 3 min old, nothing has happened since", "text"),
+    (copy(state="behind", behind=12), "standby: friday · its copy is 3 min old, 12 events since", "text"),
+    (copy(state="behind", behind=1), "standby: friday · its copy is 3 min old, 1 event since", "text"),
+    (copy(state="behind", behind=12, copied_at=NOW - 7200), "standby: friday · its copy is 2 h old, 12 events since", "warn"),
+    (copy(copied_at=NOW - 7200), "standby: friday · its copy is 2 h old, nothing has happened since", "text"),
+    (copy(state="incomplete"), "standby: friday · its copy is 3 min old, shared files are missing from it", "warn"),
+    (copy(state="empty", copied_at=None, behind=None), "standby: friday · no copy has arrived there yet", "warn"),
+    (copy(state="excluded"), "standby: friday is sent nothing: this session's policy keeps private rooms on the host", "warn"),
+    (copy(state="removed"), "standby: friday has left the session, and nobody else keeps a copy", "warn"),
+    (copy(participant="p_me"), "standby: ann (this machine) · its copy is 3 min old, nothing has happened since", "text"),
+    (copy(participant="p_gone"), "standby: somebody who left · its copy is 3 min old, nothing has happened since", "text"),
+    ({"asked": True}, "standby: none · only the host holds this session", "dim")])
+def test_who_keeps_a_copy_and_what_it_lacks(standing, words, tone):
+    assert said(standing)[1] == (words, tone)
+    assert (words in [t for t, _ in health.warnings(Context(
+        snapshot={"participants": PEOPLE}, events=[], me_id="p_me", me_name="ann", now=NOW, local_machine=HERE, standing=standing,
+        standing_at=NOW, daemon_state="live"))]) is (tone == "warn"), "what is wrong is hidden by no size"
+
+
+def test_nothing_is_said_where_nobody_said_it_or_nobody_could_keep_one():
+    assert said({})[1] is None
+    assert said({"asked": True}, people=PEOPLE[:1])[1] is None, "a session on one machine was told of a fault that is none"
+    assert said(copy(), people=PEOPLE[:1])[1] is not None, "a copy there is, is said"
+
+
+def test_the_age_is_by_the_clock_that_wrote_it():
+    """This machine's is an hour ahead of the host's: a copy of three minutes ago was an hour old."""
+    assert "3 min old" in said({**copy(copied_at=NOW - 3600 - 200), "ahead": 3600})[1][0]
+    assert "0 s old" in said({**copy(copied_at=NOW + 50)})[1][0], "nor is one from the future"
+
+
+def test_an_answer_of_long_ago_is_said_with_its_age():
+    text, tone = said(copy(), heard=NOW - 3600)[1]
+    assert text.endswith("nothing has happened since · as of 1 h ago") and tone == "warn"
+
+
+@pytest.mark.parametrize("term, words", [(None, "host: ann (you) · daemon live"), (1, "host: ann (you) · daemon live"), (4, "host: ann (you) · term 4 · daemon live")])
+def test_the_term_is_said_once_the_session_has_moved(term, words):
+    assert said({"asked": True, "term": term})[0][0] == words
+
+
+def _heard(viewer):
+    D.poll_standing(viewer)
+    until = time.monotonic() + 10
+    while viewer.dash.standing_busy and time.monotonic() < until:
+        time.sleep(0.01)
+    return " | ".join(t for t, _ in P.render("health", D.context(viewer), 400, 30))
+
+
+def test_a_real_hub_tells_every_member_and_no_panel_the_address(hub, live_server, tmp_path, monkeypatch):  # noqa: F811
+    """By the route that `collab standby status` asks; what it keeps from a member it keeps from this one."""
+    enrolment, person = live_server["app"].state.replica_enrolment, hub["people"]["hal"]
+    seq = live_server["store"].max_seq()
+    enrolment._doc["standby"] = {"participant": person["id"], "public": "x", "signing": "y", "at": time.time() - 900, "machine": "m"}
+    enrolment._doc["held"] = {"seq": seq, "missing": 0, "at": time.time() - 305}
+    enrolment._doc["route"] = {"url": "https://zq-secret.example", "until": time.time() + 900, "at": time.time()}
+    viewer = hub_viewer(hub, "dave")
+    viewer.model.profile.home = str(tmp_path)
+    from collab.client import host_term
+    from collab.succession import Term
+    monkeypatch.setattr(host_term, "known", lambda directory: Term(3) if str(directory).startswith(str(tmp_path)) else Term(0))
+    text = _heard(viewer)
+    assert "host: alice · term 3 · daemon" in text, "the term that was proved to this machine"
+    assert "standby: hal · its copy is 5 min old, nothing has happened since" in text, text
+    assert "zq-secret" not in repr(viewer.dash.standing) + text
+    # AN EQUAL ANSWER KEEPS ITS OBJECT, or each minute lays a frame out that says the same.
+    before = viewer.dash.standing
+    viewer.dash.standing_at = float("-inf")
+    _heard(viewer)
+    assert viewer.dash.standing is before
+
+
+def test_a_hub_is_asked_once_a_minute_and_one_without_the_route_never_again(hub, monkeypatch):  # noqa: F811
+    from collab.client import light_http
+    asked = []
+
+    def answer(profile, path, **_):
+        asked.append(path)
+        raise light_http.LightError("no such route", status=404) if len(asked) == 2 else light_http.LightError("no answer")
+    monkeypatch.setattr(light_http, "get_json", answer)
+    viewer = hub_viewer(hub, "ann")
+    viewer.dash.standing, viewer.dash.standing_heard = copy(), NOW
+    for _ in range(3):
+        _heard(viewer)
+    assert asked == ["/ext/collab/v1/replica"] and viewer.dash.standing == copy(), "what was last heard stays, with its age"
+    for _ in range(3):
+        viewer.dash.standing_at = min(viewer.dash.standing_at, time.monotonic() - D.STANDING_EVERY)
+        if viewer.dash.standing:
+            _heard(viewer)
+    assert len(asked) == 2 and viewer.dash.standing == {}

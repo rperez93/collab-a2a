@@ -248,8 +248,14 @@ def run_pause(args: Any, profile: Any) -> int:
     if args.pause_action == "pause" and not reason:
         fail("say why: everybody's dashboard shows the reason beside your name")
         return 1
-    return _submit(profile, _op(f"assignments.{args.pause_action}",
-                                {"reason": reason} if reason else {}), ok, fail)
+    return pause(profile, args.pause_action, reason, ok, fail)
+
+
+def pause(profile: Any, action: str, reason: str, ok, fail, also: Any = None) -> int:
+    """`action` is `pause` or `resume`. THE ONE WAY EITHER GOES, from the commands and from the dashboard's key `p` alike.
+
+    `also` is told what this withdrew; the dashboard gives its own, since a print goes across its screen."""
+    return _submit(profile, _op(f"assignments.{action}", {"reason": reason} if reason else {}), ok, fail, also=also)
 
 
 def run(args: Any, profile: Any) -> int:
@@ -803,15 +809,16 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "", said: Any = None, explained: Any = None, known: int = 0) -> int:
+            paused: str = "", said: Any = None, explained: Any = None, known: int = 0, also: Any = None) -> int:
     """`_submitted`; a goal's report not beside the listener's try to make an older one (`kept_reports.alone`)."""
     import contextlib
     from .client import kept_reports
     with kept_reports.alone(profile, kept_reports.BESIDE) if op["kind"] in kept_reports.KINDS else contextlib.nullcontext():
-        return _submitted(profile, op, ok, fail, as_json=as_json, paused=paused, said=said, explained=explained, known=known)
+        return _submitted(profile, op, ok, fail, as_json=as_json, paused=paused, said=said, explained=explained, known=known, also=also)
 
 
-def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, paused: str, said: Any, explained: Any, known: int) -> int:
+def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, paused: str, said: Any, explained: Any, known: int,
+               also: Any) -> int:
     """Through the outbox. Exit 0 only for an answer the hub recorded.
 
     `said(op, outcome)` and `explained(code, detail)` word the answer for a
@@ -850,7 +857,7 @@ def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, pau
     # happen – silence would leave them believing a pause was still coming.
     if not as_json:
         from .cli import dim
-        dim = _cleaned(dim)
+        also = also or (lambda text, dim=_cleaned(dim): print(dim(f"  {text}")))
         for gone in (queued or {}).get("withdrawn") or []:
             what = {"assignments.pause": "pause", "assignments.resume": "unpause"}.get(
                 str(gone.get("kind")), str(gone.get("kind")))
@@ -858,11 +865,11 @@ def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, pau
             # Sent once and never answered is NOT «had not reached the hub»:
             # the hub may hold it. Say only what is known either way.
             if gone.get("attempts"):
-                print(dim(f"  the {what} asked at {asked} was sent and never answered – it may "
-                          "already have reached the hub; it will not be sent again"))
+                also(f"the {what} asked at {asked} was sent and never answered – it may "
+                     "already have reached the hub; it will not be sent again")
             else:
-                print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
-                          "and will not be sent"))
+                also(f"the {what} asked at {asked} had not reached the hub; it is withdrawn "
+                     "and will not be sent")
     outcome = _send_from_outbox(profile, box, op["op_id"])
     kept = _settle_kept(profile, op, outcome, known)
     if outcome["state"] == "recorded":

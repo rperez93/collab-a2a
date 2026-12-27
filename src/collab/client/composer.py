@@ -763,10 +763,15 @@ class Composer:
             key = f"Ctrl-G types it into {receipt.anyway.split(':')[0]} all the same, this once · " if receipt.anyway else ""
             if receipt.keepable:
                 key = "Ctrl-K keeps it here until the host is back, an hour at most · "
-            self._give_back(item, receipt.state, key + receipt.detail, unknown=receipt.unknown)
-            if receipt.keepable and (self.destination, self.text) == (item.destination, item.text):
+            took = self._give_back(item, receipt.state, key + receipt.detail, unknown=receipt.unknown)
+            if not took and item.unknown and not receipt.unknown:
+                # SETTLED AS «UNKNOWN» AND REFUSED AFTER ALL: that it did not go is news. The draft is back since then, and
+                # neither key that would act on a refusal is armed for it: what stands in the line may be another by now.
+                item.state, item.detail, item.unknown = receipt.state, receipt.detail, False
+                self.notice = f"the message settled as unknown was {receipt.state} after all: {receipt.detail} · it can be sent again"
+            if took and receipt.keepable and (self.destination, self.text) == (item.destination, item.text):
                 self._keepable = (item.destination, item.text)
-            if receipt.anyway and (self.destination, self.text) == (item.destination, item.text):
+            if took and receipt.anyway and (self.destination, self.text) == (item.destination, item.text):
                 self._refused = (item.destination, item.text, receipt.anyway)
         now = time.monotonic()
         for item in self.items:
@@ -779,10 +784,10 @@ class Composer:
                 changed = True
         return changed
 
-    def _give_back(self, item: Sent, state: str, detail: str, *, unknown: bool) -> None:
-        """Mark a send as not proven, and return its draft without losing a newer one."""
+    def _give_back(self, item: Sent, state: str, detail: str, *, unknown: bool) -> bool:
+        """Mark a send as not proven, and return its draft without losing a newer one. False: it was settled before."""
         if item.state != "sending":
-            return      # already settled (a late failure after the backstop)
+            return False    # already settled (a late failure after the backstop)
         item.state, item.detail, item.failed, item.unknown = state, detail, True, unknown
         what = ("perhaps typed" if unknown else "not typed") if item.destination.kind == "pane" else (
             "outcome unknown – check the conversation before resending" if unknown else "not sent")
@@ -795,6 +800,7 @@ class Composer:
         else:
             self.unsent.append((item.destination, item.text))
             self.notice = f"{what}: {detail} · draft kept (Ctrl-R restores it)"
+        return True
 
     @property
     def busy(self) -> bool:

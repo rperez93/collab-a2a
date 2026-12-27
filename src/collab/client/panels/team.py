@@ -148,6 +148,15 @@ def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
         apart += [(f"    {text}", kind) for text, kind in ((word if word != "offline" else "", tone), (figures, "dim"), (review, "dim")) if text]
         two += [(f"{who}  {where}  {word}".rstrip(), tone), (f"    {beside}", "dim")]
         one.append((" · ".join(filter(None, (f"{who} {place} {word}".rstrip(), beside))), tone))
+    # EXPECTED FROM ELSEWHERE AND NOT HERE (`team_remote`): last, so that where rows are short they are the first to go.
+    here = {name.casefold() for name in names.values()}
+    for wanted in ctx.expected:
+        name, machine = str(wanted.get("name") or ""), str(wanted.get("machine") or "")
+        if name and name.casefold() not in here:
+            row = (f" ○ {name}  expected" + (f" from {machine}" if machine else "") + ", not here yet", "dim")
+            apart.append(row)
+            two.append(row)
+            one.append((f" ○ {name} expected", "dim"))
     for rows in (apart, two, one):
         if len(rows) <= height:
             return rows

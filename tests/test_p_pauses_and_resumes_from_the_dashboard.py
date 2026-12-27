@@ -1,0 +1,199 @@
+"""Key `p` pauses new work for everybody and lets it start again; `u` takes the last layout change back.
+
+`p` only said which command to type. The faults now: one key, or a pasted line, that stops everybody's work; a pause without a reason; an
+Enter meant for a pause that lifts somebody else's; a second way to pause, which would refuse less than the command does; and an answer
+printed across the screen."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from collab import goal_cli
+from collab.client import dashboard as D
+from collab.client import pausing
+from collab.client import tui as T
+from test_a_answers_the_question_on_the_dashboard import world  # noqa: F401 – fixture
+from test_the_dashboard_answers_the_five_questions import _isolated, _paint  # noqa: F401 – fixture
+from test_the_dashboard_shows_private_intake import hub  # noqa: F401 – fixture
+from test_the_dashboard_shows_private_intake import _viewer as hub_viewer
+
+NOW = 1_800_000_000.0
+ENTER, ESC = [10], [27]
+
+
+@pytest.fixture()
+def desk(world, monkeypatch):  # noqa: F811
+    world.asked, world.answer = [], (0, "✓ the session is paused for everybody: no new goal, launch or wake starts (policy revision 3)   [op_1234567890abcdef]")
+
+    def pause(profile, action, reason, ok, fail, also=None):
+        world.asked.append((action, reason))
+        (ok if world.answer[0] == 0 else fail)(world.answer[1])
+        return world.answer[0]
+    monkeypatch.setattr(goal_cli, "pause", pause)
+    world.model.snapshot["paused"] = None
+    world.foot = lambda width=120, height=40: _paint(world, width, height, now=NOW).splitlines()[-1].strip()
+    return world
+
+
+@pytest.mark.parametrize("size", [(120, 40), (80, 24)])
+def test_p_asks_why_and_enter_pauses(desk, size):
+    desk.press("p")
+    assert "for everybody" in desk.foot(*size) and "why?" in desk.foot(*size) and not desk.asked, "one key stopped everybody's work"
+    desk.press("release freeze, señor")
+    assert "release freeze, señor▏" in desk.foot(*size) and "Enter" in desk.foot(*size) and "Esc" in desk.foot(*size)
+    desk.press(ENTER)
+    said = desk.settled()
+    assert desk.asked == [("pause", "release freeze, señor")]
+    assert said == "paused for everybody · p lets it start again"
+    assert desk.foot(*size) == said, "its end, what the key does now, is cut off"
+
+
+def test_the_end_of_a_long_reason_stays_in_sight(desk):
+    desk.press("p" + "because of the release that " * 6 + "ENDS")
+    assert "ENDS▏ · Enter · Esc" in desk.foot(80, 24)
+    desk.press("x" * 400)
+    assert len(desk.dash.prompt) == pausing.MAX_REASON
+
+
+def test_without_a_reason_nothing_is_paused_and_esc_changes_nothing(desk):
+    desk.press("p  ")
+    desk.press(ENTER)
+    assert not desk.asked and "say why" in desk.foot() and desk.dash.prompt is not None
+    desk.press(ESC)
+    assert desk.dash.prompt is None and desk.foot() == "nothing was changed" and not desk.asked
+
+
+def test_while_it_is_paused_p_asks_whether_work_may_start_again(desk):
+    desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
+    assert "p resume" in desk.foot() and "p pause" not in desk.foot()
+    desk.press("p")
+    assert desk.foot(80, 24).endswith("start again, for everybody? Enter: yes · Esc: no") and not desk.asked
+    desk.press("no")                                            # letters answer nothing here
+    desk.press(ESC)
+    assert not desk.asked
+    desk.answer = (0, "✓ goals, launches and wakes may start again (policy revision 4)   [op_1]")
+    desk.press("p")
+    desk.press(ENTER)
+    assert desk.settled() == "new goals, launches and wakes may start again" and desk.asked == [("resume", "")]
+
+
+@pytest.mark.parametrize("now, keys, result, words", [
+    (None, b"pwhy", "the session was already paused (policy revision 3)", "it was paused already · p lets it start again"),
+    ({"by": "x"}, b"p", "the session was not paused (policy revision 3)", "it was not paused")])
+def test_an_answer_that_nothing_changed_is_said_as_that(desk, now, keys, result, words):
+    desk.model.snapshot["paused"], desk.answer = now, (0, result)
+    desk.press(list(keys))
+    desk.press(ENTER)
+    assert desk.settled() == words
+
+
+def test_pressed_again_at_once_it_goes_by_the_answer_and_not_by_the_file(desk, monkeypatch):
+    """The listener writes the roster some seconds later. In a real session the second `p` asked for the reason of another pause."""
+    now = [1000.0]
+    monkeypatch.setattr(pausing.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pausing.answering, "alone", lambda _tui: True)
+    desk.press("pfreeze")
+    desk.press(ENTER)
+    desk.settled()
+    assert desk.model.snapshot["paused"] is None
+    desk.press("p")
+    assert "start again" in desk.foot()
+    desk.press(ESC)
+    now[0] += pausing.ANSWER_S
+    desk.press("p")
+    assert "why?" in desk.foot(), "somebody lifted it since, and the file says so; and the screen asks what Enter would do"
+
+
+def test_what_it_asks_is_fixed_as_the_line_opens(desk):
+    """Somebody else pauses while the reason is being written: the Enter is for a pause and lifts nobody's."""
+    desk.press("pmine")
+    desk.model.snapshot = {**desk.model.snapshot, "paused": {"by": "friday", "reason": "theirs"}}
+    desk.press(ENTER)
+    desk.settled()
+    assert desk.asked == [("pause", "mine")]
+
+
+def test_a_line_that_comes_all_at_once_pauses_nothing(desk):
+    desk.press("stop, please pause it\n", apart=0.001)
+    assert desk.dash.prompt is None and not desk.asked, "a letter inside it is no key"
+    desk.settled()                                              # its `s` and `c` may have been
+    desk.press("please pause it\n", apart=0.001)
+    assert not desk.asked, "its first letter may open the question; its Enter does not answer it"
+    desk.press(ESC)
+    desk.press("p")
+    desk.press("all of it\nat once\n", apart=0.001)
+    assert not desk.asked and desk.dash.prompt.split() == ["all", "of", "it", "at", "once"]
+
+
+def test_refused_the_reason_is_back_in_its_line(desk):
+    desk.answer = (1, "✗ refused by the hub (human_required: ask the human)   [op_1]")
+    desk.press("pfreeze")
+    desk.press(ENTER)
+    assert desk.settled() == "NOT paused: ✗ refused by the hub (human_required: ask the human)" and desk.dash.prompt == "freeze"
+    desk.answer = (1, "✗ not answered yet: it stays queued on this machine and is sent again   [op_1]")
+    desk.press(ENTER)
+    assert "stays queued" in desk.settled() and desk.dash.prompt is None, "typed again it would be asked twice"
+
+
+def test_a_hub_that_does_not_say_is_asked_for_nothing(desk):
+    del desk.model.snapshot["paused"]
+    desk.press("p")
+    assert desk.dash.prompt is None and "does not say" in desk.foot()
+
+
+def test_the_commands_and_the_key_go_one_way(monkeypatch):
+    """With the same refusals, and what the command prints of a withdrawn one is not printed across the dashboard."""
+    from types import SimpleNamespace
+    came = []
+    monkeypatch.setattr(goal_cli, "_submit", lambda profile, op, ok, fail, **kw: came.append((op["kind"], op["body"], kw)) or 0)
+    goal_cli.run_pause(SimpleNamespace(pause_action="pause", reason=" why "), None)
+    goal_cli.run_pause(SimpleNamespace(pause_action="resume", reason=""), None)
+    goal_cli.pause(None, "pause", "why", print, print, came.append)
+    assert [c[:2] for c in came] == [("assignments.pause", {"reason": "why"}), ("assignments.resume", {}), ("assignments.pause", {"reason": "why"})]
+    assert came[0][2] == {"also": None} and came[2][2]["also"] == came.append
+
+
+def test_against_a_real_hub_it_is_paused_and_lifted_and_a_withdrawn_one_is_said(hub, tmp_path, capsys):  # noqa: F811
+    from collab.client import operations
+    viewer = hub_viewer(hub, "ann")
+    assert viewer.model.snapshot["paused"] is None
+    viewer.model.profile.home = str(tmp_path / "ann")
+    viewer.model.profile.dir.mkdir(parents=True)
+
+    def press(*keys):
+        for key in keys:
+            time.sleep(answer_gap)
+            viewer.handle(key)
+        until = time.monotonic() + 15
+        while viewer.dash.going:
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        return viewer.dash.notice
+    from collab.client.answering import APART_S
+    answer_gap = APART_S * 1.5
+    assert "paused for everybody" in press(*b"pfreeze", 10), viewer.dash.notice
+    viewer.model.snapshot = hub_viewer(hub, "hal").model.snapshot
+    assert viewer.model.snapshot["paused"]["reason"] == "freeze", "everybody reads why"
+    # ONE THAT NEVER REACHED THE HUB, withdrawn by this: its line is the notice's, and not the screen's.
+    operations.Outbox(viewer.model.profile.dir).enqueue({"op_id": "op_" + "a" * 32, "v": 1, "kind": "assignments.pause", "session": "s_test",
+                                                          "body": {"reason": "older"}})
+    said = press(ord("p"), 10)
+    assert "may start again" in said and "withdrawn" in said, said
+    assert capsys.readouterr().out == "", "printed across the screen"
+    assert hub_viewer(hub, "hal").model.snapshot["paused"] is None
+
+
+def test_u_takes_the_last_layout_change_back(tmp_path):
+    from test_the_dashboard_answers_the_five_questions import FakeModel
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    for key in b":hide health\n":
+        time.sleep(0.03 if key == 10 else 0)
+        viewer.handle(key)
+    assert "saved" in viewer.dash.notice and "health" in D.record().hidden, viewer.dash.notice
+    time.sleep(0.03)
+    viewer.handle(ord("u"))
+    assert "health" not in D.record().hidden, viewer.dash.notice
+    time.sleep(0.03)
+    viewer.handle(ord("u"))
+    assert viewer.dash.notice == "nothing to undo"

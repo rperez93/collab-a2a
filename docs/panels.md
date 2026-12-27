@@ -130,4 +130,5 @@ beside `config.json`. It is data: glyphs, a path and a marker for each kind of e
 most 4 KiB, 32 nodes and 8 kinds of event; it is drawn in ASCII, and a character with no ASCII form is refused. It
 cannot choose which events are shown: a message that you may not see is not in the picture. It is checked again each
 time it is loaded, under the same rule of ownership; one that is not good any more leaves the built-in, with the reason.
-`collab scene list` names the built-ins too.
+`collab scene list` names the built-ins too. In the dashboard `:preview station` shows the same frame over the panels until
+Esc, and `:reset scene` goes back to the team map.

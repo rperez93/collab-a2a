@@ -353,7 +353,7 @@ def test_a_failure_stands_before_the_title_and_the_time_is_that_of_what_is_shown
     runner = running()
     runner._panels["my:burn"] = P.Shown((20, 3), P.Drawing("T" * 90), "exit 1", good_at=time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
     runner._one("my:burn")                                  # there is no such file: one failure more
-    assert runner.heading("my:burn")[:26] == "my:burn · old, from 09:00 "
+    assert runner.heading("my:burn")[:37] == "my:burn · old, from 2026-12-24 09:00 "
 
 
 def test_a_panel_cannot_pass_for_one_of_collabs_own(folder, running):

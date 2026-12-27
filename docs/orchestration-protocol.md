@@ -767,7 +767,7 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | Assignments | `assignments.pause`, `assignments.resume` | Any participant in shared mode |
 | Delegation | `delegate.request`, `delegate.cancel` | Any participant; the executing daemon decides |
 | | `delegate.result` | The executing daemon |
-| Layout | `layout.propose` | Any participant; only its recipient can apply it |
+| Layout | `layout.propose` | Defined and not built: the hub refuses it. It is meant for any participant, and only its recipient could apply it |
 
 A human-only kind is not proved by a participant's token. It needs a verified
 control surface bound to that exact operation.

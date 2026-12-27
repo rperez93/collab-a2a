@@ -48,15 +48,32 @@ def run(args: Any) -> int:
         ok(f"{args.name} is a good scene")
         return 0
     if args.scene_action == "preview":
-        frame = scenes.preview(scene, max(scene.min_cols, 60), scene.rows, ascii_only=args.name not in scenes.BUILTINS)
-        print("\n".join((*frame.lines, frame.text)))
+        print("\n".join(previewed(args.name, max(scene.min_cols, 60))))
         return 0
-    from .runtime_settings import set_value
     try:
-        set_value("dashboard_scene", args.name)
-    except (KeyError, OSError, ValueError) as exc:
-        fail(f"{args.name} is good and NOT saved: {exc}")
+        ok(use(args.name))
+    except scenes.SceneError as exc:
+        fail(str(exc))
         return 1
-    ok(f"the dashboard draws {args.name}")
     print(dim("  in the SCENE panel; `collab layout \"restore scene\"` puts that on screen if it is hidden"))
     return 0
+
+
+def previewed(name: str, width: int) -> tuple[str, ...]:
+    """One frame of it against made-up events, checked first; for the command and the dashboard's `:preview`. SceneError says why not."""
+    from .client import scene_files, scenes
+    scene = scene_files.load(name)
+    frame = scenes.preview(scene, width, scene.rows, ascii_only=name not in scenes.BUILTINS)
+    return (*frame.lines, frame.text)
+
+
+def use(name: str) -> str:
+    """Draw it from now on, checked first; for the command and the dashboard's `:reset scene`. SceneError says why not."""
+    from .client import scene_files, scenes
+    from .runtime_settings import set_value
+    scene_files.load(name)
+    try:
+        set_value("dashboard_scene", name)
+    except (KeyError, OSError, ValueError) as exc:
+        raise scenes.SceneError(f"{name} is good and NOT saved: {exc}") from exc
+    return f"the dashboard draws {name}"

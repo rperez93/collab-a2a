@@ -250,6 +250,46 @@ def _route(ctx: Context) -> Line | None:
     return (f"public route: an answer this build does not know · {when}", "warn")
 
 
+#: A copy this old that also lacks something is a warning. The standby takes a new one a minute after a change, where it is up
+#: and reached (`standby.LEAST_GAP`); a few rounds that failed are not said as a fault.
+COPY_LATE_S = 600.0
+#: An answer older than this is said with its age: the hub is asked every minute (`dashboard.STANDING_EVERY`).
+STANDING_OLD_S = 180.0
+
+
+def _standing(ctx: Context) -> Line | None:
+    """Whether another machine keeps a copy of the session, and how old that is: what is lost if the host is.
+
+    By the hub's own answer to every member (`GET /replica`, `collab standby status`). None where it was not heard yet, and where
+    nobody is here from another machine: then there is none who could keep one, and «none» would be a fault that is none.
+    The age is by the hub's clock, which wrote the time of the copy."""
+    said = ctx.standing
+    if not said:
+        return None
+    late = ctx.now - ctx.standing_at
+    heard = f" · as of {_span(late)} ago" if late > STANDING_OLD_S else ""
+    found = said.get("standby")
+    people = [p for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict)]
+    if not isinstance(found, dict):
+        elsewhere = {p.get("machine_id") for p in people if p.get("machine_id")} - {ctx.local_machine}
+        return (f"standby: none · only the host holds this session{heard}", "dim") if elsewhere and ctx.local_machine else None
+    who = next((str(p.get("name") or "?") for p in people if p.get("id") == found.get("participant")), "somebody who left")
+    who += " (this machine)" if found.get("participant") == ctx.me_id else ""
+    state, copied, behind = found.get("state"), _number(found.get("copied_at")), found.get("behind")
+    if state == "removed":
+        return (f"standby: {who} has left the session, and nobody else keeps a copy{heard}", "warn")
+    if state == "excluded":
+        return (f"standby: {who} is sent nothing: this session's policy keeps private rooms on the host{heard}", "warn")
+    if copied is None:
+        return (f"standby: {who} · no copy has arrived there yet{heard}", "warn")
+    age = max(0.0, ctx.now - (_number(said.get("ahead")) or 0.0) - copied)
+    lacks = f"{behind} event{'' if behind == 1 else 's'} since" if type(behind) is int and behind > 0 else ""
+    if state == "incomplete":
+        lacks = " · ".join(filter(None, (lacks, "shared files are missing from it")))
+    return (f"standby: {who} · its copy is {_span(age)} old, {lacks or 'nothing has happened since'}{heard}",
+            "warn" if state == "incomplete" or heard or lacks and age > COPY_LATE_S else "text")
+
+
 def warnings(ctx: Context) -> list[Line]:
     """Of what the panel says, what no size may hide."""
     return [line for line in said(ctx) if line[1] in ("bad", "warn")]
@@ -276,7 +316,10 @@ def said(ctx: Context) -> list[Line]:
     online = sum(1 for p in people if p.get("connected"))
     host = snap.get("host") or "unknown"
     you_host = " (you)" if host and host == ctx.me_name else ""
-    lines: list[Line] = [(f"host: {host}{you_host} · daemon {ctx.daemon_state}",
+    # THE TERM ONLY ONCE IT TELLS SOMETHING: 1 is the host it began with. It is the highest that was PROVED to this machine.
+    term = ctx.standing.get("term")
+    moved = f" · term {term}" if type(term) is int and term > 1 else ""
+    lines: list[Line] = [(f"host: {host}{you_host}{moved} · daemon {ctx.daemon_state}",
                           "good" if ctx.daemon_state == "live" else "warn")]
     from ..away import lines as away_lines, seen
     if away := seen(ctx.status, state=ctx.daemon_state):
@@ -285,6 +328,8 @@ def said(ctx: Context) -> list[Line]:
     lines.append(_tunnel(ctx))
     if (route := _route(ctx)) is not None:
         lines.append(route)
+    if (standing := _standing(ctx)) is not None:
+        lines.append(standing)
     lines += _station(ctx)
     lines += _reviews(ctx)
     if (line := _outbox(ctx)) is not None:
