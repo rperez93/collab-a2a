@@ -223,6 +223,20 @@ def test_a_mark_goes_on_the_newest_event_that_is_on_the_screen(tmp_path):
     assert viewer.dash.feedback_seq == 71
 
 
+def test_only_what_can_be_seen_is_laid_out(tmp_path, monkeypatch):
+    """200 messages of 420 characters took 114 ms of processor for every event that came, and 28 while 50 were loaded; laid
+    out for the rows there are, 18 ms (2026-12-27). Counted here, and not timed."""
+    events = [Envelope(seq=n, ts=TS, kind=KIND_CHAT, sender="codex-1", sender_id="p_cod", room="general", text=f"message {n}") for n in range(200)]
+    viewer = T.Tui(FakeModel(tmp_path / "me", events=events), view="dashboard")
+    viewer.dash.local_machine, laid = HERE, []
+    real = T.conversation_rows
+    monkeypatch.setattr(T, "conversation_rows", lambda events, *a, **k: laid.append(len(events)) or real(events, *a, **k))
+    screen = _paint(viewer, 120, 40, now=NOW)
+    assert "message 199" in screen and laid and max(laid) <= 40, laid
+    height = len(re.findall(r"\bmessage \d", screen))
+    assert f"message {200 - height}" in screen, "the rows are full"
+
+
 def test_what_needs_somebody_is_drawn_in_the_colour_of_a_warning(tmp_path):
     viewer = T.Tui(FakeModel(tmp_path / "me", events=[op("goal.progress", {**GOAL, "stage": "blocked"})]), view="dashboard")
     viewer.dash.local_machine = HERE

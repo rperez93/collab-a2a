@@ -562,10 +562,13 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         # cache of everything loaded: the panel rule applies here too.
         from .tui import conversation_rows
         events = panels.visible(probe)
-        key = (width, events[-1].seq if events else None, len(events),
+        key = (width, height, events[-1].seq if events else None, len(events),
                tuple(p.get("name") for p in snapshot.get("participants") or [] if isinstance(p, dict)))
         if dash.conversation_key != key:
             shown, words = told.shown(probe)
+            # NO MORE THAN CAN BE SEEN: each has a row at least. All that is loaded was laid out for each new event,
+            # 114 ms of processor for 200 long messages where the last forty show.
+            shown = shown[-max(height, 1):]
             wanted = {env.seq for env in shown if told.loud(words.get(id(env)))}
             dash.conversation_rows = [(row.text, "warn" if row.seq in wanted else "text") for row in conversation_rows(
                 shown, width, profile.name, say=lambda env: words.get(id(env)))]
