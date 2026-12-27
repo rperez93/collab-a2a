@@ -419,7 +419,10 @@ class Record:
     asks first, and does nothing where a leader is heard or this machine cannot win.
 
     A LEADER THAT HEARS NO MAJORITY takes no writes and tells its followers so, that they may choose another; it goes on by
-    itself once it is heard again. Else one whose words arrive and whose answers do not would keep everybody waiting."""
+    itself once it is heard again. Else one whose words arrive and whose answers do not would keep everybody waiting.
+
+    ITS READS GO ON MEANWHILE, from a file that may be behind, also of who may read a private room, which another machine may
+    have changed since. Nothing here stops them: A HUB HAS TO, by hearing from a majority before a read that decides access."""
 
     def __init__(self, votes: Path | str, me: str, send: Callable[[str, dict[str, Any]], dict[str, Any] | None],
                  *, wait: float = WAIT, voter: Callable[..., Voter] = Voter, beat: float = BEAT, patience: float = PATIENCE,

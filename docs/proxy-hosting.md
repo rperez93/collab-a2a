@@ -221,7 +221,8 @@ a transfer, a route that expires, a voter that is revoked; and anything that a h
 would answer.
 
 *What it still takes:* a network between the voters; the hub writing through the
-record; and a way for members to believe a new host that the lost one never signed
+record, and hearing from a majority before a read that decides who may see
+something, since a machine that is cut off goes on answering reads; and a way for members to believe a new host that the lost one never signed
 for. Three more things are needed once it is used: replacing a machine that is
 lost for good, shortening the record, and taking a new version of the tables. `benchmarks/three_voters.py` is a drill on throwaway
 sessions for whoever has three machines. We have run it on one.
