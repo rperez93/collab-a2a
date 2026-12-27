@@ -2692,12 +2692,15 @@ def create_app(
             return fresh
         return c
 
+    from .a2a_old_names import use as refuse_old_names_in_the_same_words
+    rpc_routes = create_jsonrpc_routes(handler, rpc_url=RPC_PATH, enable_v0_3_compat=True)
+    refuse_old_names_in_the_same_words(rpc_routes, handler)
     add_a2a_routes_to_fastapi(
         app,
         agent_card_routes=create_agent_card_routes(
             card, card_modifier=with_current_url, card_url=AGENT_CARD_WELL_KNOWN_PATH
         ),
-        jsonrpc_routes=create_jsonrpc_routes(handler, rpc_url=RPC_PATH, enable_v0_3_compat=True),
+        jsonrpc_routes=rpc_routes,
         rest_routes=create_rest_routes(
             handler, enable_v0_3_compat=True, path_prefix=REST_PREFIX
         ),

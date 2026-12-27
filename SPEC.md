@@ -188,7 +188,9 @@ is not looked at.
 
 The 0.3 spellings (`message/send`, `message/stream`, `tasks/get`,
 `tasks/resubscribe`, …) are also accepted, since most clients in the wild still
-speak them.
+speak them. A call that is refused has the same error code by either name:
+`-32004` for one about tasks, which this hub keeps none of, `-32602` for a message
+that it does not take.
 
 ### 3.2 The extension surface
 

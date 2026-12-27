@@ -315,3 +315,36 @@ def test_removing_a_participant_frees_the_name_under_a_new_id(client, session):
     assert client.post("/ext/collab/v1/revoke", json={"name": "bob"}, headers=host).status_code == 200
     again = _join(client, session, name="bob")
     assert again["id"] != bob["id"], "a removed participant's row is never handed to a newcomer"
+
+
+@pytest.mark.parametrize("old, new, params", [
+    ("tasks/get", "GetTask", {"id": "x"}), ("tasks/cancel", "CancelTask", {"id": "x"}), ("tasks/resubscribe", "SubscribeToTask", {"id": "x"}),
+    ("tasks/pushNotificationConfig/list", "ListTaskPushNotificationConfigs", {"id": "x"}),
+    ("agent/getAuthenticatedExtendedCard", "GetExtendedAgentCard", {}),
+    ("message/send", "SendMessage", "too long"), ("message/stream", "SendStreamingMessage", "too long")])
+def test_a_call_is_refused_in_the_same_words_by_its_old_name(client, host_headers, caplog, old, new, params):
+    """By its 0.3 name each was `-32603`, «internal error», with a traceback in the hub's log: a client that asks again after
+    an internal error asked for ever, and whoever read the log looked for a fault that was none."""
+    said = {}
+    for name, version in ((old, "0.3"), (new, "1.0")):
+        asked = params
+        if params == "too long":
+            asked = {"message": {"messageId": name, "role": "user" if name == old else "ROLE_USER",
+                                 "parts": [{"text": "x" * 8001, **({"kind": "text"} if name == old else {})}]}}
+        elif new.startswith("ListTaskPush") and name == new:
+            asked = {"taskId": "x"}
+        caplog.clear()
+        r = client.post("/a2a", json={"jsonrpc": "2.0", "id": 7, "method": name, "params": asked}, headers={**host_headers, "A2A-Version": version})
+        body = r.json() if r.headers["content-type"].startswith("application/json") else __import__("json").loads(r.text.split("data: ", 1)[1].split("\r\n")[0])
+        said[name] = (body["id"], body["error"]["code"], body["error"]["message"])
+        # Of a message that is refused the SDK's own task writes two, by either name: not this module's to mend.
+        assert not [one for one in caplog.records if one.exc_info and not one.name.endswith("active_task")], "nothing broke"
+    assert said[old] == said[new] and said[old][1] in (-32004, -32003, -32602), said
+
+
+def test_a_stream_asked_for_by_its_old_name_still_has_its_one_event(client, host_headers):
+    r = client.post("/a2a", headers={**host_headers, "A2A-Version": "0.3"}, json={"jsonrpc": "2.0", "id": 7, "method": "message/stream", "params": {
+        "message": {"kind": "message", "messageId": "m", "role": "user", "parts": [{"kind": "text", "text": "by a stream"}]}}})
+    assert r.headers["content-type"].startswith("text/event-stream") and r.text.count("data: ") == 1 and '"kind":"ack"' in r.text
+    events = client.get("/ext/collab/v1/history", headers=host_headers).json()["events"]
+    assert [e["text"] for e in events if e["kind"] == "chat"] == ["by a stream"]
