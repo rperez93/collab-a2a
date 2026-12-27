@@ -363,14 +363,18 @@ def test_nor_is_one_opened_again_that_ends_between_the_looks_at_it(given, monkey
 
 
 def _proved(tmux, pane, monkeypatch, made_in=""):
-    """What `collab remote-launch allow` typed in that pane hands over: the verifier's own answer, asked of this tmux."""
+    """What `collab remote-launch allow` typed in that pane hands over: its own decision, asked of this tmux."""
     from collab.client import terminal_context
+    from collab.launch_cli import _as_data
     from collab.client.tmux_context import Target
     monkeypatch.setenv("TMUX", f"{tmux.sock},1,{made_in}" if made_in else "")
     pid = int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
-    ok, _, *place = terminal_context.verify_tmux_pane(Target(tmux.sock, pane), ancestors=[pid], tty="")
-    assert ok and len(place) == 1
-    return {**_terminal(tmux, pane), "place": place[0]}
+    made = terminal_context.decide(env={"TMUX": os.environ["TMUX"]}, detect_tmux=lambda: Target(tmux.sock, pane),
+                                   verify_tmux=lambda target: terminal_context.verify_tmux_pane(target, ancestors=[pid], tty=""))
+    handed = json.loads(json.dumps(_as_data(made)))
+    assert set(handed["place"]) == {"session", "created", "server"}
+    assert terminal_context.TerminalContext.from_dict(handed).place == handed["place"]
+    return handed
 
 
 def test_the_session_is_known_from_the_command_though_tmux_is_slow_as_it_is_handed_over(slow, station, tmux, monkeypatch):  # noqa: F811
