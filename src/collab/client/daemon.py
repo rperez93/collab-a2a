@@ -2420,7 +2420,12 @@ class Daemon:
                       else "printed nothing collab understands")
             if code != 0:
                 detail = f"exit {code}: {detail}" if said else f"exit {code}"
-            self._stats_source_error = {"at": time.time(), "command": command,
+            # SINCE THE FIRST of these failures: the time was taken anew at each,
+            # and a command that had been broken for hours read «failing since
+            # 40s ago».
+            before = self._stats_source_error or {}
+            since = before.get("at") if before.get("command") == command else None
+            self._stats_source_error = {"at": since or time.time(), "command": command,
                                         "detail": detail}
             return
         self._stats_source_error = None

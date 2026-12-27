@@ -325,42 +325,85 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     who = owner.current()
     if who is None or not who.started or not who.boot:
         return None
-    # AND THE HOMES THAT WERE NAMED BY HAND, which stand anywhere. An agent that
-    # was running before it joined can put COLLAB_HOME in front of its commands
-    # and not into its own environment, so its status line looked only among the
-    # namespaces, found nobody, and its figures reached nobody for as long as it
-    # ran. The machine registry says where such a home is; it is no proof, and
-    # the proof asked of it is the same: a held lock with this process's stamp.
-    homes = {home.resolve(): home for home in (
-        *workspace_home(cwd).glob("agents/*/.collab*"), *_announced_homes(cwd))}
-    matches = []
-    for home in homes.values():
+    def ours(home: Path) -> Path | None:
         lock = _held_by(home)
-        if lock is not None and decode(lock.owner).same_as(who):
-            matches.append(home)
-    return matches[0] if len(matches) == 1 else None
+        return home.resolve() if lock is not None and decode(lock.owner).same_as(who) else None
+
+    matches = set()
+    for home in workspace_home(cwd).glob("agents/*/.collab*"):
+        with contextlib.suppress(Exception):    # one that cannot be read is not ours, and hides none that is
+            matches.add(ours(home))
+    if not (matches := matches - {None}):
+        # THEN THE HOMES THAT WERE NAMED BY HAND, which stand anywhere. An agent that was running before it joined can put
+        # COLLAB_HOME in front of its commands and not into its own environment, so its status line looked only among the
+        # namespaces, found nobody, and its figures reached nobody for as long as it ran. The machine registry says where such
+        # a home is; it is no proof, and the proof asked of it is the same: a held lock with this process's stamp. ONLY WHERE
+        # NO NAMESPACE HAS IT: asked together, an agent that also holds a second session by hand was ambiguous and lost its
+        # figures. As a set, because one home has a record for each process that ever announced it.
+        matches = set(_of_those_that_answer(ours, _of_those_that_answer(_announced_home(str(repo_root(cwd))), _records())))
+    return matches.pop() if len(matches) == 1 else None
 
 
-def _announced_homes(cwd: Path | None = None) -> list[Path]:
-    """State homes that listeners on this machine announce for this workspace.
+#: How long one home, or one record, of somebody else's may take to be read, and all of them together. MEASURED AGAINST THE
+#: LINE'S OWN TIME: a redraw takes 0.2 to 0.3 s and its watchdog ends it at 5. A FIFO in the place of a home on a mount that
+#: died held every redraw until then, and nothing was drawn at all.
+HOME_ANSWERS_IN, HOMES_ANSWER_IN = 0.15, 0.5
 
-    READ HERE AND NOT THROUGH `peers.discover`, which folds two records of one
-    session into one and deletes the stale: this runs on a redraw, where it may
-    lose no candidate – two are what makes a match ambiguous – and may write
-    nothing.
-    """
+
+def _of_those_that_answer(ask: Callable[[Any], Any], items: Any) -> list[Any]:
+    """What `ask` says of each item, without those of which it says None, raises, or says nothing in time.
+
+    ON A THREAD, since a read that waits for a dead mount cannot be given a time. One that waits is left where it is, and
+    another goes on with the rest; it ends with the process, which is a redraw."""
+    left, said, busy = iter(list(items)), [], threading.Condition()
+    turn = [0, time.monotonic(), False]         # whose turn it is, since when it has been at one item, and whether all are asked
+
+    def work(mine: int) -> None:
+        while True:
+            with busy:
+                if turn[0] != mine:
+                    return                      # it was given up on; what it found meanwhile is dropped
+                try:
+                    item = next(left)
+                except StopIteration:
+                    turn[2] = True
+                    busy.notify()
+                    return
+                turn[1] = time.monotonic()
+            found = None
+            with contextlib.suppress(Exception):
+                found = ask(item)
+            with busy:
+                if turn[0] == mine and found is not None:
+                    said.append(found)
+
+    until = time.monotonic() + HOMES_ANSWER_IN
+    with busy:
+        while not turn[2] and (now := time.monotonic()) < until:
+            if turn[0] == 0 or now - turn[1] >= HOME_ANSWERS_IN:
+                turn[0], turn[1] = turn[0] + 1, now
+                threading.Thread(target=work, args=(turn[0],), daemon=True).start()
+            busy.wait(min(until, turn[1] + HOME_ANSWERS_IN) - now)
+        turn[0] = -1
+        return list(said)
+
+
+def _records() -> list[Path]:
     from .peers import peers_dir
-    root = str(repo_root(cwd))
-    found = []
     with contextlib.suppress(OSError):
-        for record in peers_dir().glob("*.json"):
-            try:
-                data = json.loads(record.read_text())
-                if data["repo"] == root and data["home"]:
-                    found.append(Path(data["home"]))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-    return found
+        return sorted(peers_dir().glob("*.json"))
+    return []
+
+
+def _announced_home(root: str) -> Callable[[Path], Path | None]:
+    """Of a record in the machine registry: the home it announces for this workspace.
+
+    READ HERE AND NOT THROUGH `peers.discover`, which folds two records of one session into one and deletes the stale: this
+    runs on a redraw, where it may lose no candidate – two are what makes a match ambiguous – and may write nothing."""
+    def home(record: Path) -> Path | None:
+        data = json.loads(record.read_text())
+        return Path(data["home"]) if data["repo"] == root and data["home"] else None
+    return home
 
 
 def resolve_home(name: str = "", cwd: Path | None = None) -> Path:

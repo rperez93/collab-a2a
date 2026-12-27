@@ -3817,12 +3817,14 @@ def cmd_stats(args: argparse.Namespace) -> int:
         if "quotas" in figures:
             previous = {k: v for k, v in previous.items() if k not in statmod.QUOTA_FIELDS}
             figures.setdefault("quota_observed_at", time.time())
+        # OF ITS USAGE, and not of its children alone, nor only that a figure is gone: this is what `collab check` goes by.
+        of_usage = any(v is not None for k, v in figures.items() if k not in ("subagents", "worker", "quota_observed_at"))
         if any(k not in ("subagents", "worker") for k in figures):
             figures.setdefault("observed_at", time.time())
         figures = stamp_observations(figures)
         merged = {**previous, **figures}
-        statmod.write_stats(profile, {k: v for k, v in merged.items() if v is not None})
-        statmod.note_hand_report(profile)
+        if statmod.write_stats(profile, {k: v for k, v in merged.items() if v is not None}) and of_usage:
+            statmod.note_hand_report(profile)
         if not share_stats_enabled():
             warn("recorded, but sharing is off (collab stats --share on)")
             return 0
@@ -5559,11 +5561,18 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     # command has gone, on its next beat; asked here as well so that a check
     # run in the same breath as `stats --source ''` is right at once, and so
     # that a listener started before the update is not believed for the rest
-    # of its session. Two spellings of collab's own probe are one command.
+    # of its session.
+    #
+    # BY THIS AGENT'S OWN FILE AND NOTHING ELSE, which is what `--source` writes
+    # and is the same from every shell. A command set for a KIND is seen by the
+    # listener, which has the kind, and not from a person's terminal, which has
+    # none: compared with what this process would run, a command that was
+    # failing at that moment was reported to nobody there.
+    from .config import resolve
+    chosen, layer = resolve("stats_command")
     error = block.get("source_error") if isinstance(block.get("source_error"), dict) else None
-    probed = own_probe(source)
-    if error and (failed := str(error.get("command") or "")) != source and not (
-            probed and own_probe(failed) == probed):
+    failed = str(error.get("command") or "") if error else ""
+    if error and layer == "agent" and str(chosen or "") != failed:
         error = None
 
     # Figures the status line received and could give to nobody, more recent
@@ -5580,7 +5589,7 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     by_hand = hand_report_age(profile)
     # Either side of now: a clock set back must not make a report last a day.
     carried = ((by_hand is not None and abs(by_hand) <= STATS_ARE_HISTORY)
-               or (bool(source) and not error and age is not None
+               or (bool(source or block.get("route") == "command") and not error and age is not None
                    and age <= 2 * interval + 15))
     if marker_at and marker_at > written_at and not carried:
         return (CHECK_WARN,
@@ -5620,17 +5629,17 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     if error:
         failed_at = _moment(error.get("at"))
         since = _ago_seconds(max(now - failed_at, 0.0)) if failed_at else "just now"
+        # THE COMMAND THAT FAILED, which this shell may know nothing of. And
         # A PROBE OF COLLAB'S OWN IS NAMED AS THIS COLLAB WOULD RUN IT, not by
         # the path on record: that may be an install since moved or replaced
         # (the listener names the one beside its interpreter), and there is
         # nothing in it for anybody to «fix». `--agent` writes the path anew,
         # which is what a stored one needs; the automatic one is never stored.
-        if probed:
-            stored = bool(load_config().get("stats_command"))
+        if probed := own_probe(failed):
             fix = (f"see why with `{exe} stats --probe {probed}`"
-                   + (f", set it again with {exe} stats --agent {probed}" if stored else ""))
+                   + (f", set it again with {exe} stats --agent {probed}" if layer in ("agent", "kind") and chosen else ""))
         else:
-            fix = f"fix `{source}` so it prints usage JSON"
+            fix = f"fix `{failed}` so it prints usage JSON"
         return (CHECK_WARN,
                 f"your usage command has been failing since {since}: {error.get('detail')}",
                 f"{fix}, or clear it: {exe} stats --source ''")

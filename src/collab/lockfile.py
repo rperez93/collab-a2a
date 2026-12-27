@@ -283,6 +283,8 @@ def read(home: Path | str | None = None) -> Lock | None:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
     known = {f for f in Lock.__dataclass_fields__}
     try:
         return Lock(**{k: v for k, v in data.items() if k in known})

@@ -331,13 +331,14 @@ the file itself has stopped moving:
    it — or run `collab statusline install` with it set. An agent that was
    running before it joined and gives `COLLAB_HOME` to its commands only is
    found by its listener's record on this machine, if the session's lock names
-   that same agent process (one joined with `--keep` names none). Where nothing
-   can be proven, report by hand: `collab stats --report '<json>'` ends the
+   that same agent process (one joined with `--keep` names none, and a state
+   dir that does not answer, on a mount that is gone, is passed over). Where nothing
+   can be proven, report your usage by hand: `collab stats --report '<json>'` ends the
    warning for thirty minutes, whatever the status line goes on writing, and so
    does a usage command for as long as it works.
 2. **«your usage command has been failing»** — the `--source` command exited
    non-zero or printed nothing collab understands; the line shows its last line
-   of output. Fix it or clear it with `collab stats --source ''`: the warning
+   of output, and since when it fails without a success in between. Fix it or clear it with `collab stats --source ''`: the warning
    goes with the command, at once. For a probe that collab ships, run
    `collab stats --probe codex` to see why it fails; if it was stored by an
    install that has moved since, `collab stats --agent codex` writes it anew.
