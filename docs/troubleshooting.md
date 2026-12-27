@@ -473,7 +473,7 @@ if not, close the window and ask again – a new request, not the old id.
 
 ## A request said «no answer from the hub»
 
-**Read how the line ends.** «… nothing was sent» means just that: nothing was recorded and
+**Read how the line ends.** «… This request was not sent», or «… nothing was sent», means just that: nothing was recorded and
 nothing waits on this machine. `collab goal complete`, `collab goal progress` and the
 other `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
 does not answer the questions they ask before they make a request. Run the same command again when the host
@@ -498,14 +498,14 @@ The hub moved to a new port or address, and another session's hub has taken the
 old one. Before anything that carries your token leaves, collab asks the host,
 without it, which session it is; this answer is why nothing was sent. What you
 asked for stays queued, and the listener sends it once it has found the hub –
-unless the line ends with «nothing was sent», as that of a `collab goal` command
+unless the line ends with «nothing was sent» or «This request was not sent», as that of a `collab goal` command
 does: then run it again.
 `collab status` shows what waits. If the session has ended, or the listener is
 not running, ask its host for a fresh link and join again.
 
 «Did not say which session it answers for» is the same check with no usable
 answer – a timeout, an error, or a program that is not a hub. It too leaves a
-request queued that was made, and nothing where the line says «nothing was sent». A refusal is questioned in the same way before it is believed,
+request queued that was made, and nothing where the line ends in one of those two ways. A refusal is questioned in the same way before it is believed,
 so a request is not lost because something else answered on that port.
 
 ## «The saved address is a former host of this session»

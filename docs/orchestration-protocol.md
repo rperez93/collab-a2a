@@ -200,8 +200,8 @@ not see; `committed_seq` is where the log ended when the page was read.
 making is written to the participant's outbox (`operations.db`) before it is sent.
 A command that first has to read the policy, the goal or the dispute from the hub –
 each `collab goal` command that sets, changes or reports, `collab dispute open` and
-`reopen`, `collab decide` – keeps nothing when the hub does not answer that, and says
-«nothing was sent»: run it again when the host is back. For a request that was made,
+`reopen`, `collab decide` – keeps nothing when the hub does not answer that, and says that
+the request was not sent, or that nothing was: run it again when the host is back. For a request that was made,
 the command makes one attempt; the participant's listener sends it again – the same op_id,
 backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
 the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.

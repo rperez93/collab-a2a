@@ -115,7 +115,7 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   - when the checks it lists pass, report it:
     `collab goal complete G_ID --pr <number> --commit <sha>`. Someone else
     verifies it; never verify your own;
-  - a report that ends with «nothing was sent» is NOT kept: the hub did not answer.
+  - a report that ends with «This request was not sent» or «nothing was sent» is NOT kept: the hub did not answer.
     Run the same command again when the host is back (`collab status` says when), or
     nobody learns of your work;
   - «Collab check: NAME rejected your report on goal G_ID» means the work is open
