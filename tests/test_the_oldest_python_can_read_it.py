@@ -15,6 +15,7 @@ import io
 import re
 import sys
 import tokenize
+import warnings
 from pathlib import Path
 
 import pytest
@@ -108,3 +109,29 @@ def test_a_time_that_ends_in_z_is_read_by_the_oldest_python_too():
                     and not re.search(r"\.replace\('Z', '\+00:00'\)", ast.unparse(node.args[0]))):
                 bare.append(f"{name}:{node.lineno}")
     assert not bare
+
+
+def test_a_program_in_a_string_can_be_read_by_the_oldest_python_too():
+    """Ours start small programs that stand in a string, and so do the tests: the file around one is read without it.
+    The stand-in agent of `test_a_line_typed_into_an_agent_is_submitted` was a SyntaxError on 3.10 and 3.11, never drew
+    a prompt, and over fifty cases failed as if nothing could be typed there. What does not parse is passed over as no program: so it
+    is 3.12 and later that find one here, and on the older two whoever runs the program does."""
+    found, newer = 0, []
+    for path in sorted(p for top in ("src", "tests", "benchmarks") for p in (ROOT / top).rglob("*.py")):
+        if path == Path(__file__):
+            continue                                        # the table above is of what must be refused
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str) and "\n" in node.value):
+                continue
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    body = ast.parse(node.value).body
+                except (SyntaxError, ValueError):
+                    continue                                # prose, or a template that is filled in first
+                if all(isinstance(part, ast.Expr) for part in body):
+                    continue
+                found += 1
+                if why := refused(node.value):
+                    newer.append(f"{path.relative_to(ROOT)}:{node.lineno}, {why}")
+    assert found > 100 and not newer
