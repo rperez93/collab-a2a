@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .held import SAID_FROM, TYPED_LIFETIME, length, stamp, waited
+from .held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
 from .private_dirs import private_folder
 
 MAX_TEXT = 16000
@@ -315,12 +315,13 @@ def refused_with(record: dict[str, Any], status: int) -> str:
 def past_their_hour(records: list[dict[str, Any]], state: dict[str, Any]) -> list[str]:
     """The words that a person or an agent TYPED and that have waited longer than such words may.
 
+    `typed` is what says so, and `queue_comment` and `queue_file` do not put it there: those have the mark and no hour.
     A record that collab 2.5 left does not say that it was typed; what it noted of the agent's own last messages does."""
     typed = {entry.get("id") for entry in state.get("main_sent", [])}
-    return [r["id"] for r in records if r.get("kind") not in ("file", "comment") and not r.get("recipient_id")
+    return [r["id"] for r in records if not r.get("recipient_id")
             and not r.get("identity_quarantined")
             and (r.get("typed") is True or ("kept_at" not in r and r["id"] in typed))
-            and waited(r.get("kept_at"), r.get("created_at"))[0] >= TYPED_LIFETIME]
+            and longest(r.get("kept_at"), r.get("created_at")) >= TYPED_LIFETIME]
 
 
 class Store:
@@ -949,7 +950,7 @@ class Store:
         without end. The worker's own answers have no such hour: a late answer to a question that still stands is better than
         none, and it says how late it is. TEN TO A NOTICE, since each is a turn of the agent's, AND EVERY WORD of each: the record
         goes, and what is not in the notice its author has nowhere."""
-        sure, unsure = [], []
+        sure, unsure, unheard = [], [], []
         with self._db() as db:
             state = self._state(db)
             for record_id in record_ids:
@@ -960,7 +961,12 @@ class Store:
                 db.execute("DELETE FROM records WHERE id=?", (record_id,))
                 self._mark_sent(state, record_id, "failed")
                 target = "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general")
-                (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text']!r}")
+                if data.get("reply") and not data.get("unsure"):
+                    # THE DECISION WAS CLOSED when this was typed, so nothing else says that whoever asked is still waiting.
+                    sure.append(f"your reply to {target}, where nobody has heard it: {data['text']!r}")
+                    unheard.append(target)
+                else:
+                    (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text']!r}")
             self._save(db, state)
             for ended, what in ((sure, "NOT delivered. Read what was said meanwhile, and say again only what is still true"),
                                 (unsure, "sent, and no answer came back: the session may or may not have it. Look at the "
@@ -968,6 +974,11 @@ class Store:
                 for i in range(0, len(ended), 10):
                     self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
                         f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[i:i + 10]))})
+            if unheard:
+                # The worker was told that these were «already queued, do not repeat», and would have said so to whoever asks again.
+                self._add(db, "context", {"text": _text(
+                    f"NOT delivered, and heard by nobody: the main agent's answer(s) to {', '.join(dict.fromkeys(unheard))[:1000]} that "
+                    "were queued. The main agent knows; escalate if they ask again", "context")})
 
     def enabled(self) -> bool:
         """Whether the worker is this participant's voice right now.
@@ -1052,7 +1063,8 @@ class Store:
                 # at once: through a model turn it was paraphrased, and after the
                 # hourly cap it waited up to an hour. The worker learns it as context.
                 db.execute("DELETE FROM records WHERE id=?", (escalation_id,))
-                self._add(db, "outbox", {"text": text, **target})
+                # TYPED WORDS LIKE ANY OTHER: a «go ahead» that went out five hours late did harm, whatever stood in front of it.
+                self._add(db, "outbox", {"text": text, **target, "typed": True, "reply": True})
                 self._add(db, "context", {"text": _text(
                     f"Answered for the main agent to {prompt.get('notify_to') or prompt.get('notify_room')}"
                     f" (already queued, do not repeat): {text[:2000]}", "context")})
@@ -1121,7 +1133,7 @@ class Store:
             db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(data), escalation_id))
             if not (to or room) or not (self._state(db)["config"] or {}).get("enabled"):
                 return ""
-            return self._add(db, "outbox", {"text": note, **target})
+            return self._add(db, "outbox", {"text": note, **target, "typed": True, "reply": True})
 
     def commit_turn(self, *, expected_cursor: int, cursor: int, summary: str,
                     replies: list[dict[str, Any]], escalations: list[dict[str, Any]],

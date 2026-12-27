@@ -89,8 +89,10 @@ def test_a_clock_that_is_twenty_minutes_wrong_changes_nothing(lying, monkeypatch
     _aged(lying.store, 22 * 60 + 5)
     real = time.time
     monkeypatch.setattr(held.time, "time", lambda: real() + off_by)
-    seconds = worker.held_for(lying.store.outbox()[0])["held_s"]
-    assert seconds // 60 == 22
+    said = worker.held_for(lying.store.outbox()[0])
+    assert said["held_s"] // 60 == 22
+    # Set FORWARD meanwhile, it cannot be told from a clock that stood still, and «more than» is true of both.
+    assert said.get("held_least", False) is (off_by > 0)
 
 
 def test_a_restart_of_the_machine_does_not_make_words_new(monkeypatch):
@@ -343,18 +345,75 @@ def test_an_answer_that_waited_says_so_to_whoever_asked(tmp_path, monkeypatch):
         assert given.count(MARK) == 1
 
 
-# -- a machine without a clock that counts its sleep ----------------------------------------------------------------------------
+# -- a clock that stood still ---------------------------------------------------------------------------------------------------
 
-def test_where_no_clock_counts_the_time_asleep_it_is_said_as_a_minimum(monkeypatch):
-    """Eight hours with the lid closed are three minutes to such a clock. Said as «3 min», old words were new again."""
-    monkeypatch.setattr(held, "_asleep_too", lambda: None)
+@pytest.mark.parametrize("counts_sleep", [True, False])
+def test_where_the_time_of_day_says_a_minute_more_it_is_said_as_a_minimum(monkeypatch, counts_sleep):
+    """Eight hours with the lid closed are three minutes to a clock that stands still meanwhile, and one that counts sleep counts
+    only the sleep its own system knows of. BOTH CLOCKS ARE STOOD IN FOR: no machine that was stopped from outside was tried."""
+    if not counts_sleep:
+        monkeypatch.setattr(held, "_asleep_too", lambda: None)
     kept = held.stamp()
     kept["at"] -= 180
-    kept["wall"] -= 180
-    assert held.waited(kept) in ((180, False), (181, False))
+    kept["wall"] -= 180 + 50
+    assert held.waited(kept) in ((180, False), (181, False)), "less than a minute apart is no sleep"
     kept["wall"] -= 8 * 3600
-    seconds, least = held.waited(kept)
-    assert held.mark(seconds, least) == "[written more than 3 min before it reached the session]"
+    assert held.mark(*held.waited(kept)) == "[written more than 3 min before it reached the session]"
+    assert held.longest(kept) // 3600 == 8
+
+
+def test_words_typed_before_a_machine_stood_still_for_the_night_do_not_go_out(lying):
+    lying.store.send(WORDS, to="", room="general")
+    with lying.store._db() as db:
+        db.execute("UPDATE records SET data=json_set(data,'$.kept_at.wall',json_extract(data,'$.kept_at.wall')-28800) WHERE kind='outbox'")
+    assert lying.deliver() == [] and lying.store.outbox() == []
+    assert WORDS in lying.store.pending()[0]["question"]
+
+
+# -- a reply in the agent's own words --------------------------------------------------------------------------------------------
+
+def _decision(store):
+    with store._db() as db:
+        return store._add(db, "escalation", {"question": "go?", "seq": 1, "reason": "decision", "decision_source": {
+            "sender_id": "p_ann", "sender": "ann", "room": "general", "broadcast": True}})
+
+
+@pytest.mark.parametrize("how", ["the reply", "that a human decides"])
+@pytest.mark.parametrize("unsure", [False, True])
+def test_a_reply_past_its_hour_is_not_sent_and_its_agent_knows_that_nobody_heard_it(lying, how, unsure):
+    """«GO AHEAD, deploy» went out five hours late, marked and acted on. The decision is closed when the reply is typed: without the
+    notice nothing would say that whoever asked is still waiting."""
+    words = "GO AHEAD, deploy " + "w" * 2000 + " end."
+    if how == "the reply":
+        lying.store.answer(_decision(lying.store), words, verbatim=True, notify_room="general")
+    else:
+        lying.store.await_human(_decision(lying.store), words, room="general")
+    if unsure:
+        lying.store.defer(lying.store.outbox()[0]["id"], retry_at=0, error="ReadTimeout", unsure=True)
+    _aged(lying.store, 3601)
+    assert lying.deliver() == [] and lying.store.outbox() == []
+    told = lying.store.pending()[-1]["question"]
+    assert " end." in told and ("where nobody has heard it" in told) is not unsure
+    facts = [row["text"] for row in lying.store.snapshot()["context"]]
+    assert any("NOT delivered, and heard by nobody" in fact and "#general" in fact for fact in facts) is not unsure
+
+
+def test_a_reply_within_its_hour_goes_and_is_marked(lying):
+    lying.store.answer(_decision(lying.store), "go ahead", verbatim=True, notify_room="general")
+    _aged(lying.store, 1325)
+    assert [e.words() for e in lying.deliver()] == [f"{MARK} go ahead"]
+
+
+def test_a_comment_and_a_file_have_no_hour(lying, tmp_path):
+    """Evidence that is missing from a task is worse than evidence that says it is late, and a file's private copy would be gone."""
+    lying.hub.upsert_task("T_1", title="T", state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="alice")
+    lying.store.queue_comment("task", "T_1", "tests pass")
+    (tmp_path / "n.txt").write_text("x")
+    lying.store.queue_file(tmp_path / "n.txt", room="general")
+    _aged(lying.store, 5 * 3600 + 1)
+    assert sorted((e.kind, e.mark()) for e in lying.deliver()) == [
+        (kind, "[written 5 h before it reached the session]") for kind in ("file", "task")]
+    assert lying.store.pending() == []
 
 
 # -- the user's own brief --------------------------------------------------------------------------------------------------------

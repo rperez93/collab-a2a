@@ -64,11 +64,10 @@ def waited(kept: Any, created_at: Any = None) -> tuple[int, bool]:
     kept = kept if isinstance(kept, dict) else {}
     now, at, boot = clock(), _number(kept.get("at")), kept.get("boot")
     if at is not None and isinstance(boot, str) and 0 <= now - at and not boots_differ(boot, boot_id()):
-        wall = _number(kept.get("wall"))
-        # WITHOUT SUCH A CLOCK the time asleep is missing from it. Where the time of day says a minute more, the machine slept or
-        # its clock was set, and nobody can tell which: what is known is a minimum, and is said as one.
-        slept = _asleep_too() is None and wall is not None and time.time() - wall > now - at + SAID_FROM
-        return int(now - at), slept
+        # WHERE THE TIME OF DAY SAYS A MINUTE MORE, the clock stood still for a while or somebody set the time of day, and nobody
+        # can tell which: what is known is a minimum, and is said as one. ON EVERY SYSTEM: a clock that counts sleep counts the
+        # sleep that its own system knows of, and a virtual machine that is stopped from outside may know of none.
+        return int(now - at), _by_the_day(kept, created_at) > now - at + SAID_FROM
     wall = _number(kept.get("wall"))
     wall = _number(created_at) if wall is None else wall
     # Older than this boot only if it says which boot it was of; a record of 2.5 may be of this one.
@@ -77,6 +76,20 @@ def waited(kept: Any, created_at: Any = None) -> tuple[int, bool]:
     if passed is None or passed < least:
         return max(int(least), SAID_FROM), True
     return int(passed), False
+
+
+def _by_the_day(kept: dict[str, Any], created_at: Any) -> float:
+    """The same wait by this machine's time of day; 0 where it is not known, or went backwards."""
+    wall = _number(kept.get("wall"))
+    wall = _number(created_at) if wall is None else wall
+    return 0.0 if wall is None else max(time.time() - wall, 0.0)
+
+
+def longest(kept: Any, created_at: Any = None) -> int:
+    """The LONGER of the two, for ending what was typed (`TYPED_LIFETIME`). Words typed before a machine stood still for the
+    night went out eight hours later as a few minutes old. A time of day set forward by an hour ends them early, and that is the
+    cheaper mistake: their author has them back whole and says them again."""
+    return max(waited(kept, created_at)[0], int(_by_the_day(kept if isinstance(kept, dict) else {}, created_at)))
 
 
 def refusal(value: Any) -> str:

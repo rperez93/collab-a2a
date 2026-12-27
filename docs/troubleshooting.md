@@ -502,7 +502,8 @@ a new request can be made.
 Nothing was sent, and nothing is kept unless you ask for it. If it will still be worth
 saying later, `collab send --when-back "…"` keeps it on this machine and answers
 «kept», never «sent». Your listener sends it to whoever hosts the session when
-that is back. An hour is the most it waits; then it is dropped and you are told.
+that is back. An hour is the most it waits; then it is dropped, and you are told
+with your words whole. A time of day set forward meanwhile can end it early.
 `collab status` shows it, `collab send --kept` lists every one that waits, and
 `collab send --take-back ID` takes one back. If it was on its way at that moment
 you are told that it may be in the session.

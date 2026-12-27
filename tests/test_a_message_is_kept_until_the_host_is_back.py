@@ -473,7 +473,8 @@ def _while_it_goes(world, monkeypatch, meanwhile):
 
 
 def test_taken_back_while_it_goes_it_is_never_called_unsent(world, monkeypatch):
-    """The lease was 20 s and one attempt against a slow host took 26: «taken back; it was never sent», and then it arrived."""
+    """The lease was 20 s and one attempt against a slow host took 26: «taken back; it was never sent», and then it arrived. WHAT IS
+    PROMISED: one that is on its way when it is taken back MAY arrive, and its sender is told so. Nobody can call it back from there."""
     world.send(WORDS, when_back=True)
     (op_id,) = world.ids()
     world.back()
@@ -684,3 +685,37 @@ def test_a_worker_that_is_switched_off_knows_what_may_have_arrived(world, monkey
         monkeypatch.setattr(HubClient, "send", send)
     assert cli.cmd_worker(SimpleNamespace(worker_action="off")) == 0
     assert (store.outbox()[0].get("unsure") is True) is unsure
+
+
+def test_not_sent_is_said_only_where_the_hub_has_nothing(world, monkeypatch, capsys):
+    """The host comes back right after the look that did not find it, and loses the answer to whatever is sent. The command once made
+    an attempt of its own there: the hub had the message, and «kept, NOT sent» was printed of it."""
+    import httpx
+    real_submit, real_look, looks = HubClient._submit, HubClient.check_host, []
+
+    def submit(self, path, body):
+        real_submit(self, path, body)
+        raise HubError("the answer was lost") from httpx.ReadTimeout("no answer")
+
+    def look(self, **how):
+        looks.append(1)
+        if len(looks) == 1:
+            world.back()
+            raise HubError("cannot reach the hub") from httpx.ConnectError("refused")
+        return real_look(self, **how)
+    monkeypatch.setattr(HubClient, "_submit", submit)
+    monkeypatch.setattr(HubClient, "check_host", look)
+    assert world.send(WORDS, when_back=True) == 0
+    assert "NOT sent" in capsys.readouterr().out and world.chats() == []
+
+
+def test_a_kept_message_ends_by_the_longer_of_two_clocks(world):
+    """The machine stood still for eight hours, three minutes by its own clock. Both clocks are stood in for."""
+    world.send(WORDS, when_back=True)
+    with world.box._db() as db:
+        op = json.loads(db.execute("SELECT op FROM ops").fetchone()[0])
+        op["kept_at"]["wall"] -= 8 * 3600
+        db.execute("UPDATE ops SET op=?", (json.dumps(op, separators=(",", ":"), sort_keys=True),))
+    world.back()
+    assert [o["state"] for o in world.round()] == ["expired"] and world.chats() == []
+    assert WORDS in _told(world)[0]

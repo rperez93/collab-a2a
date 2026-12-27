@@ -38,10 +38,19 @@ on its outbox, delivered even during a model turn, instead of posting directly.
 went out a minute or more after it was written says so to everybody who reads
 it, in front of its words: «[written 22 min before it reached the session]».
 The wait is measured on the sender's machine by a clock that nobody can set, so a
-wrong time of day changes nothing; the message stands where it arrived. What a
-person or an agent **typed** waits one hour at the most. Then it is dropped and
+time of day that is wrong changes nothing; the message stands where it arrived.
+If the time of day says a minute more than that clock, the clock may have stood
+still, and the mark says «written more than 3 min before». The hour ends by the longer of
+the two, so a time of day set forward by an hour ends typed words early, and their
+author has them back. This is meant for a virtual machine that is stopped from outside; it
+has been tried with stand-in clocks and not shown on such a machine. What a
+person or an agent **typed** waits one hour at the most: a message
+(`collab send`, `collab worker send`, `collab inquire`) and a reply in the agent's
+own words (`collab worker reply`, `--verbatim` or `--awaiting-human`). Then it is dropped and
 its author is told, as a pending decision (`collab worker pending`), also while the
-host is still away. A message, a comment or a file for a member who has left the
+host is still away; the notice has the words whole, and of a reply it says that
+nobody has heard it. **Comments and files have the mark and no hour**: evidence
+missing from a task is worse than evidence that says it is late. A message, a comment or a file for a member who has left the
 session ends at once, and is told the same way. The worker's own answers have no such hour – a late answer to
 a question that still stands is better than none – and carry the same mark, as
 comments and files do. The length is the sender's own word: a changed program can

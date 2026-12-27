@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..held import SAID_FROM, TYPED_LIFETIME, length, stamp, waited
+from ..held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
 
 #: Not a kind of the protocol: it is never sent to `/ops`. In the outbox it stands beside those that are.
 KIND = "chat.when_back"
@@ -81,7 +81,8 @@ def message(text: str, *, to: str = "", to_id: str = "", room: str = "", thread:
 
 
 def age(op: dict[str, Any], queued_at: Any = None) -> float:
-    return waited(op.get("kept_at"), queued_at)[0]
+    """For its hour, and so the longer of what two clocks say (`held.longest`)."""
+    return longest(op.get("kept_at"), queued_at)
 
 
 def body(op: dict[str, Any]) -> dict[str, Any]:
