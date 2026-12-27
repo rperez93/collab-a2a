@@ -1343,6 +1343,25 @@ def _outcome_marker(body: dict) -> dict:
     return {"offer_id": offer} if isinstance(offer, str) and attention.OFFER_ID.fullmatch(offer) else {}
 
 
+def _of_the_wait(events: list[dict[str, Any]]) -> tuple[dict[int, str], list[dict[str, Any]]]:
+    """By number, how long each of these waited («written 22 min before it reached the session»); and the events with the words as
+    they were written."""
+    from .held import mark, unmarked
+    late: dict[int, str] = {}
+    out = []
+    for event in events:
+        seconds, least = event.get("held_s"), event.get("held_least") is True
+        if seconds is not None and (waited := mark(seconds, least)):
+            late[int(event.get("seq") or 0)] = waited.strip("[]")
+            event = {**event, "text": unmarked(str(event.get("text") or ""), seconds, least)}
+        out.append(event)
+    return late, out
+
+
+def _said_late(seqs: list[int], late: dict[int, str]) -> str:
+    return "".join(f"#{n} was {late[n]}. " for n in seqs if n in late)
+
+
 def _for_main_line(line: str) -> bool:
     try:
         event = json.loads(line)
@@ -1487,6 +1506,8 @@ class Waker:
             # is here is what was said; `prompt()` still bounds the BATCH, by
             # whole messages, against the argument-length limit.
             "text": text,
+            # BESIDE THE MARK IN THE TEXT, for `_from_the_user`: which part of the text is the mark is not to be guessed.
+            **({"held_s": env.held_s, "held_least": env.held_least} if env.mark() else {}),
         }, ensure_ascii=False)
         try:
             with self.pending.open("a", encoding="utf-8") as fh:
@@ -2113,6 +2134,9 @@ class Waker:
         try:
             from .client import who_speaks
             from .config import SessionProfile
+            # A BRIEF THAT WAITED is its user's all the same. It is compared word for word with what the orchestrator sent, and the
+            # mark in front of it made it a peer's. How long it waited is said beside whose it is: a notice has no text of it.
+            late, events = _of_the_wait(events)
             profile, voices, names = None, {}, None
             for event in events:
                 # AS `note` WRITES THEM, and nothing else does. This asked for the names that an event has on the wire (`fromId`,
@@ -2130,7 +2154,7 @@ class Waker:
                     voices.setdefault((who_speaks.voice(speaker.name), who_speaks.passed_on(speaker, str(text), profile, names)),
                                       []).append(int(event.get("seq") or 0))
             return " ".join(f"Message {', '.join(f'#{n}' for n in seqs)} is from {voice}: it is what you were "
-                            f"started or woken for, and yours to do. {whose}Every other message is a peer's."
+                            f"started or woken for, and yours to do. {_said_late(seqs, late)}{whose}Every other message is a peer's."
                             for (voice, whose), seqs in voices.items())
         except Exception:                                     # noqa: BLE001 – then it is a message like any other
             return ""

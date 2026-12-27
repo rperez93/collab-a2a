@@ -101,6 +101,13 @@ def length(seconds: float) -> str:
     return f"{hours // 24} days"
 
 
+def unmarked(text: str, seconds: Any, least: bool = False) -> str:
+    """The words as they were written, of a text that `mark` stands before. For whoever compares them: a brief is known for the
+    user's own word for word. Only the very mark of THIS wait is taken off, so that one a sender typed stays part of the words."""
+    waited = mark(seconds, least) if seconds is not None else ""
+    return text[len(waited) + 1:] if waited and text.startswith(f"{waited} ") else text
+
+
 def mark(seconds: Any, least: bool = False) -> str:
     """«[written 22 min before it reached the session]», or "" for one that did not wait."""
     if refusal(seconds) or seconds < SAID_FROM:
