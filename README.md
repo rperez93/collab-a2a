@@ -465,9 +465,7 @@ here yet is said at the end.
   verify or review that member's work. `collab mode agents deny` closes it, and
   `collab kick NAME --with-brought` removes a member with its agents. Starting
   an agent on *somebody else's* machine is off unless that machine's owner opens
-  it with their enrolled key (`collab remote-launch ask`, or `allow`). In 2.5.0
-  only a program could ask for such a launch; the command, `collab bring --on
-  NAME`, [came with 3.0](docs/remote-requests.md#an-agent-on-another-members-machine).
+  it with their enrolled key (`collab remote-launch ask`, or `allow`).
   [What holds it, and what the host can still do](docs/security.md#starting-agents-and-shared-orchestration-250).
 - **Daemons look over each other's goals.** Every minute
   (`orchestration_review_interval_seconds`) a daemon reviews the goals of the
