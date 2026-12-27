@@ -420,7 +420,8 @@ class HubClient:
             raise SessionUnproven()
         if proof.named and known is not None:
             kept = known(proof.named)
-            proof.session, proof.known = proof.named, kept if getattr(kept, "key", "") else 0
+            proof.session = proof.named
+            proof.keep(kept)
             if proof.fault:
                 raise StaleHost() if proof.fault == "stale" else SessionUnproven(proof.why)
         return proof.named
@@ -453,7 +454,9 @@ class HubClient:
     def _failed(self, exc: Exception, said: str) -> HubError:
         """An httpx failure as what it is here: on a connection that did not say it is this session's hub's nothing was
         sent, and an operation waits for the next try (`WrongSession`)."""
-        from .asks_first import NotShown, NotSaid, WrongHub
+        from .asks_first import Former, NotShown, NotSaid, WrongHub
+        if isinstance(exc.__cause__, Former):
+            return StaleHost(self.state_dir)
         if isinstance(exc.__cause__, NotShown):
             return SessionUnproven(str(exc.__cause__))
         if isinstance(exc.__cause__, NotSaid):

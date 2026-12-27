@@ -69,6 +69,9 @@ class Term(int):
     """A term, with the signing key of the host that proved it."""
 
     key: str = ""
+    #: Where it is kept, and why that could not be read (`client/host_term.known`): then nobody can be held to the key in it.
+    file: str = ""
+    unread: str = ""
 
     def __new__(cls, term: int, key: str = "") -> "Term":
         made = super().__new__(cls, term)

@@ -102,11 +102,19 @@ NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, 
              'If it stays so, ask its person whether the session runs there')
 
 
+#: Said at a plain address of the network where a key of the host is kept and cannot be read (`host_term.known`).
+KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file cannot be used ({why}). Whoever answers at the saved address, a plain '
+              'one on the network, cannot be held to it, so nothing was sent. Put the file right; delete it only if you know that '
+              'the host is at that address now, since whoever answers next is then taken for it')
+
+
 def in_the_open(address: str) -> bool:
     """Does what is sent to `address` cross a network where anybody can read it, and answer in its place?
 
     http, and neither loopback nor an address of this machine's own: a hub bound to the network is gone to there by its own host too, and that
-    never leaves the machine. WHETHER IT IS OUR OWN is asked of the system, which lets nobody listen at an address that is not."""
+    never leaves the machine. WHETHER IT IS OUR OWN is asked of the system: from which address would it send to that one? To one of its own, from that very
+    one. A datagram socket is «connected» for it and nothing is sent. NOT «can it be bound»: with `net.ipv4.ip_nonlocal_bind`, which
+    machines with a floating address set, any can, and every host on the network was taken for this machine."""
     from .peers import is_loopback
     if address[:7].lower() != 'http://' or is_loopback(address):
         return False
@@ -115,9 +123,11 @@ def in_the_open(address: str) -> bool:
     from urllib.parse import urlsplit
     try:
         host = ipaddress.ip_address((urlsplit(address).hostname or '').partition('%')[0])
-        with socket.socket(socket.AF_INET6 if host.version == 6 else socket.AF_INET, socket.SOCK_STREAM) as own:
-            own.bind((str(host), 0))
-        return host.is_unspecified
+        if host.is_unspecified:
+            return True
+        with socket.socket(socket.AF_INET6 if host.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as own:
+            own.connect((str(host), 9))
+            return ipaddress.ip_address(own.getsockname()[0].partition('%')[0]) != host
     except (OSError, ValueError):           # not ours, or a name, or not known: then it is asked for a proof
         return True
 
@@ -169,14 +179,21 @@ class HostProof:
     def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None, base: str = '') -> None:
         from .succession import Question
         # A term without its host's key is one that was only ever claimed.
-        self.session, self.known = session, known if getattr(known, 'key', '') else 0
+        self.session, self.base = session, base
+        self.keep(known)
         self.named, self.term, self.silent = '', None, False
         self.question, self.token, self.said = Question(token), token, {}
-        self.must_show = bool(self.known) and in_the_open(base)
         #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
         self.refused_for_number, self.named_wait = False, None
         #: The try before this one, whose refusal is still the reason where this one had no answer at all.
         self.before = before if before is not None and before.too_often else None
+
+    def keep(self, known: Any) -> None:
+        """What is kept of the host. TOGETHER WITH WHAT IT ASKS FOR: a join learns the session's name first and puts the term in afterwards, and
+        with the demand worked out before that, from 0, it gave the saved token to whoever named the session."""
+        self.known = known if getattr(known, 'key', '') else 0
+        self.unread, self.file = getattr(known, 'unread', ''), getattr(known, 'file', '')
+        self.must_show = bool(self.known or self.unread) and in_the_open(self.base)
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
@@ -222,6 +239,8 @@ class HostProof:
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
+        if self.unread and self.must_show:
+            return KEY_UNREAD.format(file=self.file, why=self.unread)
         if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
             import time
             then = time.strftime('%H:%M:%S', time.localtime(time.time() + (refused.named_wait or ALL_FREE_AGAIN) + 1))
@@ -230,12 +249,14 @@ class HostProof:
             return SESSION_UNPROVEN
         from .ed25519_check import cannot
         # NOT THE HOST'S FAULT, and a fresh link would not help: said here, since nothing else says it to whoever ran a command.
-        return CANNOT_CHECK.format(why=why) if (why := cannot()) else NOT_SHOWN if self.must_show and (self.term or 1) == 1 else UNPROVEN_HOST
+        return CANNOT_CHECK.format(why=why) if (why := cannot()) else NOT_SHOWN if self.must_show and (self.term or 1) <= max(1, self.known) else UNPROVEN_HOST
 
     @property
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
+        if self.unread and self.must_show:
+            return 'unproven'
         if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'
         if self.term is None and self.must_show and self.known == 1:

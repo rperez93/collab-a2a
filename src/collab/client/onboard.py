@@ -353,6 +353,9 @@ def _resume_proof(client: HubClient, name: str) -> str:
     except StaleHost as exc:
         raise HubError(f"nothing was joined: {host_term.said(where[-1] if where else None)}") from exc
     except WrongSession as exc:
+        from ..compatibility import SESSION_UNPROVEN
+        if str(exc) != SESSION_UNPROVEN:                # it did say which session, and why that is not enough is known
+            raise HubError(f"nothing was joined, and the saved proof that you are {name!r} was not sent: {exc}") from exc
         raise HubError("the host did not say which session it answers for, so the saved proof "
                        f"that you are {name!r} was not sent; nothing was joined – try again") from exc
 
@@ -705,17 +708,49 @@ def _give_way(profile: SessionProfile) -> None:
         _save(profile)
 
 
+def _held_to_its_key(client: HubClient, named: str) -> None:
+    """A SESSION THAT WE WERE IN BEFORE, WHATEVER THE NAME WE JOIN IT BY NOW, is one whose host's key is kept here: at a plain address of the
+    network it has to be shown before the invite goes, which is good at the real hub, and what one says of oneself. Under another
+    name than the saved one nothing was asked, and both went to whoever had the host's address and named the session.
+
+    The client is given the session and the folder with the key; `join` asks for the proof with them, and so does every connection
+    it opens. Of several memberships kept, the one from this address. `named` empty: it names no session, at an address where
+    one of ours was. A host that names ANOTHER session than ours is a stranger as any first host is, and is not held to a key."""
+    from types import SimpleNamespace
+
+    from . import host_term
+    from ..compatibility import NOT_SHOWN, in_the_open
+    if not in_the_open(client.base_url):
+        return
+    here, found = _place(client.base_url), []
+    for where in _folders():
+        for folder in (where, *_kept_in(where)):
+            known, one = host_term.known(folder), SessionProfile.load_from(folder)
+            if known.key or known.unread:
+                recorded = _recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url)) if one else ()
+                found.append((where.name, folder, here is not None and any(_place(address) == here for address in recorded)))
+    if not named:
+        if any(from_here for _, _, from_here in found):
+            raise HubError(f"nothing was joined: {NOT_SHOWN}")
+        return
+    ours = sorted((row for row in found if row[0] == named), key=lambda row: not row[2])
+    if ours:
+        client.session, client.state_dir = named, ours[0][1]
+
+
 def _before_joining(client: HubClient, wanted: str) -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
-    if not _saved():
+    if not _saved() and not any(map(_kept_in, _folders())):
         return
     try:
         said = client.health()
         named = check_session_id(said.get("session_id") if isinstance(said, dict) else None)
     except (HubError, ValueError):
+        _held_to_its_key(client, "")
         return
+    _held_to_its_key(client, named)
     _not_over_a_host(named)
     _not_over_one_that_hears(client, named, wanted)
     if profile := _elsewhere(client, named):
@@ -816,6 +851,8 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
             # NAMED TO THE CLIENT from here on: the token is in the join's body, and a connection opened for it asks.
             client.session = (back.parent.name if back is not None else
                               next(p.session_id for p in _saved() if p.token == resume and p.name == wanted))
+            # AND WITH WHAT IS KEPT OF ITS HOST: without it the connection that carries the join was asked which session it is, and no more.
+            client.state_dir = back if back is not None else session_dir(client.session)
             if back is None:
                 _not_over_one_that_hears(client, client.session, wanted)        # before the saved token is shown there
                 _takes(session_dir(client.session))
@@ -825,6 +862,8 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
             if room_for_it is not None:
                 with contextlib.suppress(OSError):
                     room_for_it.rmdir()
+            if isinstance(exc, WrongSession):
+                raise HubError(f"nothing was joined: {exc}") from exc
             # The commonest way here is one's own name: a session at an address that its host does not sign is not
             # known to be the same, and the hub cannot know who asks.
             if resume or "belongs to a participant who is offline" not in str(exc):

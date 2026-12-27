@@ -199,16 +199,17 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, in_the_open, named_session, named_term,
+        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, in_the_open, named_session,
                                      request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
         path, maximum = SESSION_ROUTES[-1]
-        proof = None
-        if getattr(self.question.known, "key", "") and in_the_open(self.question.base):
-            from ..succession import Question
-            proof = Question(self.question.token)
-            path, maximum = "/identity" + proof.query, SESSION_ROUTES[0][1]
+        proof, known = None, self.question.known
+        if (getattr(known, "key", "") or getattr(known, "unread", "")) and in_the_open(self.question.base):
+            proof = HostProof(self.question.session, known, self.question.token, base=self.question.base)
+            if proof.unread:
+                raise LightError(proof.why)
+            path, maximum = proof.asked("/identity"), SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on
             where = "/" + where.partition("://")[2].partition("/")[2]
@@ -232,8 +233,13 @@ class _Asked:
             raise _Unsaid(f"{SESSION_UNPROVEN} ({f'it answered {status}' if status != 200 else 'its answer names no session'})")
         if named != self.question.session:
             raise LightError(WRONG_SESSION)
-        if proof is not None and ((term := named_term(said)) is None or not proof.shown(said, named, term, self.question.known)):
-            raise LightError(NOT_SHOWN)
+        if proof is not None:
+            proof.take(status, said)
+            if proof.fault == "stale":
+                from . import host_term
+                raise LightError(host_term.said_of(known))
+            if proof.fault:
+                raise LightError(proof.why)
 
 
 class _Plain(_Asked, http.client.HTTPConnection):

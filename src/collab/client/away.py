@@ -28,10 +28,10 @@ AFTER = 60.0
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "too_often", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "not_shown", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
-    from ..compatibility import ASKED_TOO_OFTEN
+    from ..compatibility import ASKED_TOO_OFTEN, KEY_UNREAD, NOT_SHOWN, STALE_HOST
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -41,7 +41,7 @@ def answered(fault: BaseException | None) -> str:
         name, said = type(fault).__name__, str(fault)
         if name in ("WrongHub", "WrongSession") or said == WRONG_SESSION:
             return "another_session"
-        if name == "StaleHost":
+        if name in ("StaleHost", "Former") or said.startswith(STALE_HOST):
             return "moved"
         code = getattr(getattr(fault, "response", None), "status_code", 0)
         if code in (401, 403) or said.startswith("hub rejected our token"):
@@ -50,6 +50,10 @@ def answered(fault: BaseException | None) -> str:
             return "unreadable"                 # it speaks another version
         if said.startswith(ASKED_TOO_OFTEN):
             return "too_often"
+        if said.startswith(NOT_SHOWN):
+            return "not_shown"
+        if said.startswith(KEY_UNREAD.partition("{")[0]):
+            return "key_unread"
         if type(fault) is RuntimeError and said.startswith("host "):
             return "unreadable"                 # `compatibility`: too long, compressed, no JSON, no version that fits
         fault = fault.__cause__ or fault.__context__
@@ -81,6 +85,11 @@ ANSWERS = {
     "says_moved": ("the address this participant knew says that the session has moved", NEW_HOST),
     "too_often": ("the host is there and is asked too often from this address, so that it could not prove itself",
                   "nothing: this participant comes back by itself, within a minute of its being asked less"),
+    "not_shown": ("something answers where the host was that does not prove to be this session's host, and is sent nothing",
+                  "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person "
+                  "whether the session runs at that address"),
+    "key_unread": ("what this machine keeps of the host's key cannot be read, so nothing is sent to the plain address it answers at",
+                   "put right the file `host-term.json` in this session's folder; `daemon.log` there says what is wrong with it"),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),
