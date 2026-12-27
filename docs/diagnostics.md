@@ -90,7 +90,7 @@ $ collab feedback list
 fb_1f33b261c6a8  slow      seq 2  (note)
 ```
 
-Your words need `--note` in front of them. Without it they are not kept, and no «(note)» stands in the list.
+Your words need `--note` in front of them; without it the command refuses, and nothing is marked.
 
 The kinds are `helpful`, `slow`, `incorrect`, `redundant` and `missed`. The mark is a kind
 and a pointer to the event; your words stay in a private file of their own and never go
