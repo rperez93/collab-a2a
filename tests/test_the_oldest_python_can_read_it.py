@@ -91,3 +91,20 @@ def test_what_the_oldest_python_reads_is_known_on_every_other(source, readable):
     if (3, 10) < sys.version_info[:2] < (3, 12) and source.startswith("try"):
         pytest.skip("3.11 reads «except*» itself, and `feature_version` is what is asked about it there")
     assert bool(refused(source)) is not readable, refused(source)
+
+
+def test_a_time_that_ends_in_z_is_read_by_the_oldest_python_too():
+    """`datetime.fromisoformat` takes the «Z» that every hub's stamp ends in from 3.11 on. Two places gave it one as it
+    came and took the refusal for «no time»: on 3.10 an offer to work here was dropped for good where two clocks lay
+    30 seconds apart, and the host could not read what became of its own. On a later Python both are right, so no test
+    of what they do sees it there: the call itself is looked at. A place that makes the zone in another way is named."""
+    by_another_way = {"src/collab/stats.py"}
+    bare = []
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        name = str(path.relative_to(ROOT))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "fromisoformat"
+                    and ast.unparse(node.func.value).endswith("datetime") and name not in by_another_way
+                    and not re.search(r"\.replace\('Z', '\+00:00'\)", ast.unparse(node.args[0]))):
+                bare.append(f"{name}:{node.lineno}")
+    assert not bare

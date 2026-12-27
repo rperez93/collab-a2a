@@ -648,11 +648,12 @@ def wire_text(offer):
 
 
 def _arrived(envelope):
-    """When the hub stamped this message, in seconds, or None."""
+    """When the hub stamped this message, in seconds, or None. The «Z» it ends in is read by Python from 3.11 on: on
+    3.10 this was always None, and an offer was judged by this machine's clock alone (`receive`)."""
     from datetime import datetime
     try:
-        return datetime.fromisoformat(envelope.ts).timestamp()
-    except (TypeError, ValueError, OverflowError, OSError):
+        return datetime.fromisoformat(envelope.ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
         return None
 
 
