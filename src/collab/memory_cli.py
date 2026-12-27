@@ -282,7 +282,9 @@ def a_person() -> bool:
     half of the hour's reasoning turns (`client/explain.py`)."""
     from . import owner
     from .launch_cli import stdio_is_a_terminal
-    return all(stdio_is_a_terminal()) and owner.current() is None
+    # `nobody_above` AND NOT `current() is None`: that is also the answer where one above did not say what it is, and in a turn
+    # that a daemon of ours started.
+    return all(stdio_is_a_terminal()) and owner.nobody_above()
 
 
 def explain(question: str, found: dict[str, Any], profile: Any) -> Any:

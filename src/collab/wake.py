@@ -421,7 +421,8 @@ def runs_claude_code(target: str, what: str, runner=None) -> bool:
     file it was started from, and started by its full path that is `2.1.355`, or whatever a link of the person's own
     is called. It then got the line and its Enter in one call, unlooked at (review R21b-5). Started by a script that
     waits for it, it is the script's shell: then whatever that has running in front is asked (R21c-1). Only behind a
-    shell: another agent may run Claude Code for a while, and is no less another agent."""
+    shell: another agent may run Claude Code for a while, and is no less another agent. `process_reads.Unread` where one of
+    them does not say: whoever types then types nothing."""
     if what.strip().lower() == LOOKED_AT:
         return True
     try:
@@ -434,19 +435,21 @@ def runs_claude_code(target: str, what: str, runner=None) -> bool:
 
 
 def _is_claude_code(pid: int) -> bool:
-    program = os.readlink(f"/proc/{pid}/exe")
-    script = Path(f"/proc/{pid}/cmdline").read_bytes()[:4096].decode("utf-8", "replace").split("\0")[1:3]
+    from . import process_reads
+    program = process_reads.program(pid)
+    script = process_reads.read(pid, "cmdline", limit=4096).decode("utf-8", "replace").split("\0")[1:3]
     return ("/claude/versions/" in program or Path(program).name == LOOKED_AT
             or any("/@anthropic-ai/claude-code/" in part for part in script))
 
 
 def _in_front(group: int) -> Iterable[int]:
     """The other processes of this group whose program can be read."""
+    from .process_reads import program
     for entry in os.listdir("/proc"):
         with contextlib.suppress(OSError, ValueError, IndexError):
             if entry.isdigit() and int(entry) != group and int(
                     Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()[2]) == group:
-                os.readlink(f"/proc/{entry}/exe")
+                program(int(entry))
                 yield int(entry)
 
 
@@ -624,7 +627,12 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
                      or "not an agent" in what)
         return (TRY_AGAIN if transient else NOT_SENT), what
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
-    code, said = send_keys(target, line, program=LOOKED_AT if runs_claude_code(target, what, runner) else what, runner=runner)
+    from .process_reads import Unread
+    try:
+        program = LOOKED_AT if runs_claude_code(target, what, runner) else what
+    except Unread as exc:
+        return TRY_AGAIN, f"what is in front in {target} cannot be told: {exc}"
+    code, said = send_keys(target, line, program=program, runner=runner)
     if code != 0:
         return code, said
     return 0, f"typed into {target} (running {what})"
@@ -854,7 +862,12 @@ def _not_to_the_agent(tty: str) -> str:
     ONLY OVER AN AGENT KNOWN HERE. A wake can be armed for any program that sits in a terminal; one that is not known
     would be its own «other» for ever, and never woken again."""
     from .client import pane_front
-    front = pane_front.look(tty)
+    from .process_reads import Unread
+    try:
+        front = pane_front.look(tty)
+    except Unread as exc:
+        # NO GUESS HERE: something is in front that does not say what it is, and the next look is a moment away.
+        return f"{NOT_FREE}; what is in front in its pane cannot be told ({exc})"
     if front is None or not front.agents:
         return ""
     if front.other is not None:

@@ -300,6 +300,20 @@ yours (`collab lock` in each directory says who claimed it). Commands that only
 show something keep answering from the default directory, and a single agent
 in a repository is never asked.
 
+## A command says it «cannot tell which agent runs this command»
+
+Collab looks at the processes above a command to know whose it is. One of them is there and did not say what it is within a second:
+the machine is very busy, or that process stands in the kernel and may never answer. The message names its number.
+
+- **A command that would have to guess whose state it uses stops.** Name the directory with `COLLAB_HOME=…` in front of the command, or
+  with `--home`; then nothing has to be told.
+- **One that says «It goes on as one that nobody runs» did its work.** Only a listener that it started does not follow your agent: stop
+  it yourself with `collab daemon stop` when you are done.
+- **An approval at your terminal is refused**, since what does not answer could be an agent. Open another terminal, and type it there.
+
+If the same number is named again and again, that process is stuck. Restart the machine, or on Windows WSL (`wsl --shutdown`), once
+your work is saved.
+
 ## The second agent joined into the first agent's `.collab`
 
 New defaults isolate state outside the repository, using the canonical repo

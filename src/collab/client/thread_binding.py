@@ -359,15 +359,16 @@ _WALK_LIMIT = 64
 
 
 def _process(pid: int) -> tuple[int, str, list[str]] | None:
-    """(parent pid, comm, argv) for `pid`, or None once it has gone."""
+    """(parent pid, comm, argv) for `pid`, or None once it has gone. `process_reads.Unread` where it is there and does not say."""
+    from .. import process_reads
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
         comm = stat[stat.index("(") + 1:stat.rindex(")")]
         parent = int(stat.rsplit(")", 1)[1].split()[1])
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        argv = process_reads.words(pid)
     except (OSError, ValueError, IndexError):
         return None
-    return parent, comm, [a for a in argv if a]
+    return parent, comm, argv
 
 
 def _agent_name(comm: str, argv: list[str]) -> str:
@@ -399,8 +400,12 @@ def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str
     here = os.getpid() if start is None else start
     passed: list[str] = []
     found: tuple[int, str] | None = None
+    from ..process_reads import Unread
     for _ in range(_WALK_LIMIT):
-        seen = _process(here)
+        try:
+            seen = _process(here)
+        except Unread:
+            return "unseen", 0, "", passed
         if seen is None:
             return "unseen" if _running(here) else _outside(pane_pid), 0, "", passed
         parent, comm, argv = seen
@@ -446,7 +451,11 @@ def _outside(pane_pid: int) -> str:
     where the pane's process can be seen from here: tmux has just named it, so
     one that cannot be is in another namespace (a sandboxed tool shell) or
     behind a restricted /proc, and where this runs is not known."""
-    return "not_inside" if _process(pane_pid) is not None else "unseen"
+    from ..process_reads import Unread
+    try:
+        return "not_inside" if _process(pane_pid) is not None else "unseen"
+    except Unread:
+        return "unseen"
 
 
 def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,

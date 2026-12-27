@@ -119,9 +119,10 @@ def test_an_agent_is_told_to_read_the_rows(asking, capsys, monkeypatch):
     assert "for a person at their own terminal; read the rows" in out and "goal.revise" in out and not asked
     from collab import launch_cli
     monkeypatch.setattr(launch_cli, "stdio_is_a_terminal", lambda: (True, True))
-    monkeypatch.setattr(owner, "current", lambda: object())     # an agent that was given one
+    monkeypatch.setattr(owner, "started_by_a_daemon", lambda chain: False)
+    monkeypatch.setattr(owner, "owner_in", lambda chain: object())     # an agent that was given one
     assert not memory_cli.a_person()
-    monkeypatch.setattr(owner, "current", lambda: None)
+    monkeypatch.setattr(owner, "owner_in", lambda chain: None)
     assert memory_cli.a_person()
 
 

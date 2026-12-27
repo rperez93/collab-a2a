@@ -37,7 +37,15 @@ def _checked(value, label, maximum=200):
 
 
 def operator_chain():
-    """Fail closed when ancestry is hidden, truncated or agent-controlled."""
+    """Fail closed when ancestry is hidden, truncated, silent or agent-controlled."""
+    from .process_reads import Unread
+    try:
+        return _operator_chain()
+    except Unread as exc:
+        raise ConsentRefused(f'cannot verify the complete operator ancestry: {exc}') from exc
+
+
+def _operator_chain():
     chain = []
     pid = os.getpid()
     while pid > 1:

@@ -25,7 +25,7 @@ for _elsewhere in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COLLAB_AGENT_HOME", "ANTI
                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(_elsewhere, None)          # each names a folder of theirs, whatever HOME says
 
-from collab import config, themes
+from collab import config, process_reads, themes
 from collab.client import tui
 from collab.config import SessionProfile
 from collab.server.app import create_app
@@ -368,6 +368,8 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     config._KIND_CACHE.clear()
     config.WRITE_MACHINE.update(on=False, key=None)
     config.WRITE_KIND.update(on=False, key=None, kind=None)
+    # A `ps` that did not answer in one test is not asked for five seconds, which the next test is not to notice.
+    process_reads._PS["until"] = 0.0
     yield
     config._CACHE.clear()
     config._AGENT_CACHE.clear()

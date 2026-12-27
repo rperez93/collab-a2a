@@ -449,30 +449,33 @@ def argv(pid: int) -> list[str]:
     permission but never grant it, so where it cannot be read nothing is
     signalled that would not have been signalled anyway. It does not carry the
     weight `started_at` does and must not be given it.
+
+    [] IS «NONE», AND `process_reads.Unread` IS «IT DID NOT SAY»: one that is
+    there and does not answer within a second. Whoever looks for an agent above
+    it must not take the second for the first.
     """
+    from .. import process_reads
     if not _HAVE_PROC:
-        return _ps_argv(pid)
+        said = _ps_argv(pid)
+        if not said and process_reads.ps_rests():
+            raise process_reads.Unread(pid, "its command line")
+        return said
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            return [part.decode("utf-8", "replace")
-                    for part in fh.read().split(b"\0") if part]
+        return process_reads.words(pid)
     except OSError:
         return []
 
 
 def _ps_argv(pid: int) -> list[str]:
-    import shlex
-    from ..source_command import run
-
+    from .. import process_reads
     # COLUMNS=80 truncated even a 95-byte owned daemon command before its
     # module/session markers. The 64 KiB cap is over 200 times the measured
     # 275-byte long-interpreter command. Ask the actual ps host for wide output,
     # but cap the whole exchange: an oversized or stalled response proves no
     # identity. The shared runner bounds both pipes and reaps its own group.
     try:
-        out = run("exec " + shlex.join(["ps", "-ww", "-p", str(pid), "-o", "command="]),
-                  timeout=2, max_bytes=64 * 1024)
-    except (OSError, subprocess.SubprocessError):
+        out = process_reads.ps("-ww", "-p", str(pid), "-o", "command=")
+    except (OSError, process_reads.Unread):
         return []
     return out.stdout.split() if out.returncode == 0 else []
 
@@ -492,13 +495,13 @@ def environ(pid: int) -> dict[str, str]:
 
     Must be read while the process is alive; a dead pid has no environ, and
     reading it after signalling something answers nothing about what was
-    signalled.
+    signalled. `process_reads.Unread` where it is there and does not say.
     """
     if not _HAVE_PROC:
         return {}
+    from .. import process_reads
     try:
-        with open(f"/proc/{pid}/environ", "rb") as fh:
-            raw = fh.read()
+        raw = process_reads.read(pid, "environ")
     except OSError:
         return {}
     out: dict[str, str] = {}
@@ -564,10 +567,10 @@ def started_at(pid: int) -> str:
 
 
 def _ps_started_at(pid: int) -> str:
+    from .. import process_reads
     try:
-        out = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
-                             capture_output=True, text=True, timeout=2, check=False)
-    except (OSError, subprocess.SubprocessError):
+        out = process_reads.ps("-p", str(pid), "-o", "lstart=")
+    except (OSError, process_reads.Unread):
         return ""
     # Collapsed: `ps` pads the day of the month, so one instant comes back
     # spelled two ways depending on the date, and a stamp that compares unequal

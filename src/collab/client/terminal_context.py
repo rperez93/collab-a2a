@@ -379,9 +379,11 @@ def _process_name(pid: int) -> str:
 
 
 def _ps_parent_and_name(pid: int) -> tuple[int, str]:
-    from ..source_command import run
-    response = run("exec " + shlex.join(["ps", "-o", "ppid=,comm=", "-p", str(pid)]),
-                   timeout=.5, max_bytes=4096)
+    from .. import process_reads
+    try:
+        response = process_reads.ps("-o", "ppid=,comm=", "-p", str(pid), within=.5, most=4096)
+    except process_reads.Unread as exc:
+        raise OSError(str(exc)) from exc
     parent, _, name = response.stdout.strip().partition(" ")
     return int(parent), name.strip()
 

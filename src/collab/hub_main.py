@@ -676,6 +676,7 @@ def _own_session_children() -> list[tuple[int, str]]:
     names and still calls the supervisor's own stop. It raised, the caller
     suppressed it, and both of those were skipped with it (R6-14).
     """
+    from . import process_reads
     me, found = os.getpid(), []
     try:
         entries = os.listdir("/proc")
@@ -688,12 +689,15 @@ def _own_session_children() -> list[tuple[int, str]]:
             fields = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
             if int(fields[1]) != me or int(fields[3]) != int(entry):
                 continue
-            argv = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")
+            argv = process_reads.words(int(entry))
         except (OSError, ValueError, IndexError):
             continue
-        if b"collab.proxy_main" in argv:
+        except process_reads.Unread as exc:
+            logger.warning("a process that this hub started is left as it is, for it may be the shared proxy: %s", exc)
             continue
-        found.append((int(entry), " ".join(a.decode("utf-8", "replace") for a in argv[:3])))
+        if "collab.proxy_main" in argv:
+            continue
+        found.append((int(entry), " ".join(argv[:3])))
     return found
 
 

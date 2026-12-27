@@ -53,12 +53,10 @@ def _parent_of(pid: int) -> int | None:
     except (OSError, ValueError, IndexError):
         pass
     try:
-        import subprocess
+        from . import process_reads
 
-        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)],
-                             capture_output=True, text=True, timeout=2, check=False)
-        return int(out.stdout.strip())
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return int(process_reads.ps("-o", "ppid=", "-p", str(pid)).stdout.strip())
+    except (OSError, ValueError, process_reads.Unread):
         return None
 
 

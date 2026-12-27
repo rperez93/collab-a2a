@@ -187,7 +187,13 @@ def agent_key() -> str:
             return hashlib.sha256(f"{key}:{value}".encode()).hexdigest()
     from . import owner
     from .client.exclusive import stamp_for
-    who = owner.current()
+    from .process_reads import Unread
+    try:
+        who = owner.current(or_raise=True)
+    except Unread as exc:
+        # NOT AS A PLAIN TERMINAL: that is another identity, and the command would act out of whatever state that one has.
+        raise HomeSelectionError(f"cannot tell which agent runs this command: {exc}. Name its state directory with "
+                                 "COLLAB_HOME, or with --home, and nothing has to be told") from exc
     if who is not None:
         identity = "owner:" + who.encode()
     else:

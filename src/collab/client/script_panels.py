@@ -329,9 +329,10 @@ class Memory:
                             self._known[int(entry.name)] = fields[19]
 
     def _by_group(self) -> int:
+        from .. import process_reads
         try:
-            rows = subprocess.run(["ps", "-axo", "pgid=,rss="], capture_output=True, text=True, timeout=1.0, stdin=subprocess.DEVNULL).stdout
-        except (OSError, subprocess.SubprocessError):
+            rows = process_reads.ps("-axo", "pgid=,rss=", within=1.0, most=1024 * 1024).stdout
+        except (OSError, process_reads.Unread):
             return 0                                        # not known is not over: the seconds still hold
         return sum(int(parts[1]) * 1024 for row in rows.splitlines()
                    if len(parts := row.split()) == 2 and parts[0] == str(self.pid) and parts[1].isdigit())

@@ -274,12 +274,16 @@ def _names_itself_our_daemon(pid: int, profile: SessionProfile) -> bool:
     accident: it withholds a signal, which is the direction this whole
     function exists to fail in.
     """
-    words = exclusive.argv(pid)
-    if DAEMON_MODULE not in words or profile.session_id not in words:
-        return False
-    # Read while it is alive — a dead pid has no environ, and asking after the
-    # signal answers nothing about what was signalled.
-    home = exclusive.environ(pid).get("COLLAB_HOME", "")
+    from ..process_reads import Unread
+    try:
+        words = exclusive.argv(pid)
+        if DAEMON_MODULE not in words or profile.session_id not in words:
+            return False
+        # Read while it is alive — a dead pid has no environ, and asking after the
+        # signal answers nothing about what was signalled.
+        home = exclusive.environ(pid).get("COLLAB_HOME", "")
+    except Unread:
+        return False                        # not shown to be ours: nothing is signalled
     # Compared, not resolved. `Path(a) == Path(b)` already settles a trailing
     # slash, a doubled separator and a dot segment; a parent hop, a symlinked
     # parent and a bind mount compare unequal, and that daemon is then left

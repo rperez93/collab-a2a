@@ -53,7 +53,9 @@ by rewriting `agent.lock`, which the daemon reads on its next beat.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -211,9 +213,7 @@ def _table(chain: list[int]) -> dict[int, list[str]]:
     Empty on failure, which sends the caller to the per-pid route rather than to
     a wrong answer. On Linux it is never called at all.
     """
-    import shlex
-    import subprocess
-    from .source_command import run
+    from . import process_reads
 
     if not chain:
         return {}
@@ -221,11 +221,9 @@ def _table(chain: list[int]) -> dict[int, list[str]]:
         # COLUMNS=80 also cut the shared ancestry table before -m/session
         # markers. Match the per-pid wide request and its bounded group runner;
         # a stalled/flooding ps must not retain unlimited stdout or children.
-        done = run("exec " + shlex.join(["ps", "-ww", "-o", "pid=,comm=,command=", "-p",
-                                       ",".join(str(p) for p in chain)]),
-                   timeout=2, max_bytes=64 * 1024)
-    except (OSError, subprocess.SubprocessError):
-        return {}
+        done = process_reads.ps("-ww", "-o", "pid=,comm=,command=", "-p", ",".join(str(p) for p in chain))
+    except (OSError, process_reads.Unread):
+        return {}                       # and the per-pid route is told at once that `ps` does not answer
     if done.returncode != 0:
         return {}  # partial output from a failed process proves no identity
     out: dict[int, list[str]] = {}
@@ -272,6 +270,9 @@ def owner_in(chain: list[int]) -> Stamp | None:
     above their own process and differ only in which they meet first — the same
     reasoning `lockfile.claimed_by` uses for its distance. Measured with three
     agents at once on 2026-09-07: each found itself, none found a sibling.
+
+    `process_reads.Unread` where a nearer one did not say what it is: it may
+    be the agent, and whoever is found above it is then another one.
     """
     from .client import exclusive
 
@@ -357,7 +358,17 @@ def started_by_a_daemon(chain: list[int]) -> bool:
         # row in it looked like a complete answer — so a daemon in a missing row
         # read as «no daemon», which is the direction that costs a session.
         chain = [pid for pid in chain if pid not in table]
-    return any(_is_a_daemon(exclusive.argv(pid)) for pid in chain)
+    from .process_reads import Unread
+    silent: Unread | None = None
+    for pid in chain:
+        try:
+            if _is_a_daemon(exclusive.argv(pid)):
+                return True
+        except Unread as exc:
+            silent = silent or exc          # asked on: one further up that says it is a daemon settles it
+    if silent is not None:
+        raise silent
+    return False
 
 
 def _is_a_daemon(words: list[str]) -> bool:
@@ -389,14 +400,54 @@ def _is_a_daemon(words: list[str]) -> bool:
     return own_python.module(words) == DAEMON_ARGV
 
 
-def current() -> Stamp | None:
-    """The agent running this command, or None if none can be named."""
+def current(*, or_raise: bool = False) -> Stamp | None:
+    """The agent running this command, or None if none can be named.
+
+    WHERE ONE ABOVE US DOES NOT SAY WHAT IT IS, nobody is named, and that is
+    said once on this process's standard error: it may be the agent, or the
+    daemon whose turn this is. Following nobody costs a listener that is left
+    running; following the wrong one ends a session. `or_raise`: for a caller
+    to whom that is not nothing (`process_reads.Unread`).
+    """
     from . import lockfile
+    from .process_reads import Unread
 
     chain = lockfile.ancestry()
-    if started_by_a_daemon(chain):
+    try:
+        return None if started_by_a_daemon(chain) else owner_in(chain)
+    except Unread as exc:
+        if or_raise:
+            raise
+        _say_once(exc)
         return None
-    return owner_in(chain)
+
+
+_SAID: list[bool] = []
+
+
+def _say_once(why: Exception) -> None:
+    if not _SAID:
+        _SAID.append(True)
+        with contextlib.suppress(OSError, ValueError):
+            print(f"collab could not tell which agent runs this: {why}. It goes on as one that nobody runs", file=sys.stderr)
+
+
+def nobody_above() -> bool:
+    """Is there no agent and no daemon of ours above this command, all the way up, by what each of them says? False where one
+    does not say, where one shows no command line at all, or where the way up ends early: that is not «nobody»."""
+    from . import lockfile
+    from .client import exclusive
+    from .process_reads import Unread
+
+    chain = lockfile.ancestry(64)
+    if not chain or lockfile._parent_of(chain[-1]) not in (0, 1):
+        return False
+    try:
+        # AN EMPTY ONE IS REFUSED TOO, as `consent` does: every process on the way up from a terminal was started with words, so
+        # none means that they could not be had (a `ps` that was refused, one that has just ended), and an agent has them too.
+        return all(exclusive.argv(pid) for pid in chain) and not started_by_a_daemon(chain) and owner_in(chain) is None
+    except Unread:
+        return False
 
 
 def spawn_env(base: dict[str, str] | None = None) -> dict[str, str]:

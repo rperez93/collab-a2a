@@ -209,7 +209,11 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         return 1, why
     # BY ITS PROGRAM AND NOT BY ITS NAME: Claude Code started through a link called `agy` was typed to as agy is, in one
     # call and unlooked at, and at an open permission question `/compact` ran the command (review R21f-1).
-    program = wake.LOOKED_AT if wake.runs_claude_code(pane.target, pane.command, runner) else pane.command
+    from .process_reads import Unread
+    try:
+        program = wake.LOOKED_AT if wake.runs_claude_code(pane.target, pane.command, runner) else pane.command
+    except Unread as exc:
+        return 1, f"nothing was typed: what is in front in {pane.target} cannot be told ({exc})"
     line, why = what_to_type(program, action)
     if not line:
         return 1, why
