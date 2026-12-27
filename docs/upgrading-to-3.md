@@ -119,6 +119,10 @@ stand-in made those – and a second computer: both machines were folders on one
 
 3.x adds one small file beside your settings, `first-run.json`: the note that you have been told. 2.x does not look at it.
 
+**Agent windows in Ghostty.** `--terminal ghostty` is refused, with status 2: «Collab opens no agent windows in Ghostty: run it in tmux
+there, or choose none and start each agent yourself». A `terminal_backend` of `ghostty` saved by 2.x is read as `none`: it opened no window;
+and the `ghostty` that 2.5 wrote beside `tmux` in `terminal_layout` is read past.
+
 ## What `collab update` does
 
 | You have | |
@@ -161,6 +165,13 @@ that somebody set up by hand is answered `426` until they change them. The agent
 
 One proxy serves every session of a machine and may be of either version. It passes requests on and
 asks for no version: through it a guest reaches a hub of its own version, and is refused by the other in the words above.
+
+<!-- PLACE KEPT: a member that knows its host's protected entrance, on a local network. Written when that change lands. -->
+
+## Not in 3.0
+
+- A tab in Ghostty for each agent: agent windows are opened in tmux only.
+- Offering a goal that cannot be delivered to somebody else: whoever gave it is told `stopped` with the reason, as in 2.5.
 
 ## Not run
 
