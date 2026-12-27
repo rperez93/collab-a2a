@@ -167,31 +167,9 @@ def _shared(hub, megabytes):  # noqa: F811
     return r.json().get("id") or r.json()["file"]["id"]
 
 
-#: Not strict: the hub is wrong here, and it shows only where the reader's system says «room» in large steps.
-CUT_THOUGH_IT_READS = pytest.mark.xfail(strict=False, raises=AssertionError, reason=(
-    "the hub asks every 20 s whether what waits for a reader became less; one that takes 12 KB/s with a receive buffer of 1 MiB "
-    "shows nothing for longer than that on some networks, and is cut off after about 5 of 10 MB; 3.0 mends it"))
-
-
-@pytest.mark.parametrize("rate", [45_000, pytest.param(12_000, marks=CUT_THOUGH_IT_READS)])
+@pytest.mark.parametrize("rate", [45_000, 12_000])
 def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hub, rate):  # noqa: F811
-    """Review R10R-1: with 1 MiB of room of its own it was cut between 20 and 40 s, reading without a pause.
-
-    AT 12 KB/s IT STILL IS, on some networks. `Crowd.timed` asks every `STALLED` seconds whether the bytes that wait for
-    the reader became fewer. The reader's system tells the hub of new room only now and then: in a private network 3.04 MB
-    stood there unchanged for 20 s while the reader took 12 KB of them every second, and the connection was ended. It then
-    got the 4.5 MB that were on their way, and the end: about 5 of 10 MB. On this machine's own loopback the hub is told
-    every 8 to 12 s, and the same reader gets its file. Seen in a private network here and on GitHub's runners, on Python
-    3.10 to 3.13; so it is neither the Python nor the 6 MB below. Which reader is cut, in a private network, one run each:
-
-    | receive buffer it asks for | 12 KB/s | 20 KB/s | 30 KB/s | 45 KB/s |
-    |---|---|---|---|---|
-    | 1 MiB, as here | cut | whole | whole | whole |
-    | none, the system's own | whole | whole | whole | whole |
-    | 4 MiB | whole | whole | whole | whole |
-
-    With 1 MiB, 16 KB/s was whole too. Measured 2026-12-27 (Linux, Python 3.13). Marked and not made easier: 3.0 mends it.
-    """
+    """Review R10R-1: with 1 MiB of room of its own it was cut between 20 and 40 s, reading without a pause."""
     path = f"{V1}/files/{_shared(hub, 10)}/content"
     with socket.socket() as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
