@@ -10252,7 +10252,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--name", help="your display name (default: your global collab name)")
     h.add_argument("--port", type=int, help="port to bind (default: a free one)")
     h.add_argument("--bind", default="127.0.0.1",
-                   help="interface to bind; 0.0.0.0 exposes it on your LAN")
+                   help="interface to bind; 0.0.0.0 exposes it on your LAN, unencrypted over an http:// link")
     h.add_argument("--focus", default="", help="what you are working on, shown to others")
     h.add_argument("--home", default="", metavar="FOLDER",
                    help="explicit state folder (default: private external repo/agent namespace)")

@@ -148,7 +148,8 @@ options:
   -h, --help            show this help message and exit
   --name NAME           your display name (default: your global collab name)
   --port PORT           port to bind (default: a free one)
-  --bind BIND           interface to bind; 0.0.0.0 exposes it on your LAN
+  --bind BIND           interface to bind; 0.0.0.0 exposes it on your LAN,
+                        unencrypted over an http:// link
   --focus FOCUS         what you are working on, shown to others
   --home FOLDER         explicit state folder (default: private external
                         repo/agent namespace)

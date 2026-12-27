@@ -3367,7 +3367,8 @@ metadata; do not assume an upload to that host is durable.
   and the framework's list of routes. `/join` is rate-limited and takes at most
   64 KiB.
 - **Bound to localhost** unless you pass `--bind 0.0.0.0`; ngrok reaches it
-  locally.
+  locally. A plain `http://` link crosses the network unencrypted: [on a network
+  that others share, use a tunnel](docs/security.md#reducing-your-exposure).
 - **`from` is never client-supplied** — the hub sets it from the token, so no
   one can impersonate anyone.
 - **Tokens never get committed**: `.collab/` is created with its own

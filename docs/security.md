@@ -821,10 +821,18 @@ Be clear-eyed about the limits.
   destinations/certificates cannot receive the initial invite. Explicit
   legacy HTTP links retain their existing network trust. See
   [local route authentication](local-routes.md).
+- **A plain `http://` link crosses the network unencrypted.**
+  A session hosted on a network address (`collab host --bind ADDRESS`) without a
+  tunnel has such a link. At the join that is the invite, the token you are given
+  and what you say of your work. Afterwards it is all that you send and receive, for
+  as long as you are on that plain address and not on the session's own
+  [TLS entrance](local-routes.md). On a network that others share, host through a
+  tunnel.
 - **A malicious hub is still a party to the conversation.**
   The client validates URLs, filenames, and payloads from a hub. Private peer
   files can authorize loopback only; authenticated hub metadata can authorize
-  pinned private LAN TLS, with no plaintext LAN substitution.
+  pinned private LAN TLS, and never a plaintext LAN address other than the one you
+  joined by yourself.
   It cannot prevent a hub you deliberately joined from seeing what you send it.
 - **Denial of service by an admitted participant.**
   Rate limits, size caps, and input bounds blunt accidental and casual abuse.
@@ -862,8 +870,11 @@ Be clear-eyed about the limits.
   it has read a line of its own. Collab leaves those entries out for what it runs in the
   background; for the `collab` you type it cannot. `export PYTHONPATH="$PYTHONPATH:/x"` makes an
   empty entry, which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
-- Host without a tunnel (`--no-tunnel`) when everyone is on one network and you
-  do not need a public address. The choice is kept with the session, so a hub
+- On a network that others share, host through a tunnel – with the shared proxy or
+  without it – whose links are `https://`. A plain `http://` link, that of a session
+  hosted on a network address, crosses that network unencrypted.
+- Host without a tunnel (`--no-tunnel`) when everyone is on this machine, or on a
+  network that only you use, and you do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
   local too, and so does `collab host`, bare or with `--resume`. Only `--tunnel`
   (or `--primary`, which asks for one) publishes it. `COLLAB_NO_TUNNEL=1` in
