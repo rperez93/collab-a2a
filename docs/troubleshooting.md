@@ -479,10 +479,10 @@ if not, close the window and ask again – a new request, not the old id.
 ## A request said «no answer from the hub»
 
 **Read how the line ends.** «… This request was not sent», or «… nothing was sent», means just that: nothing was recorded and
-nothing waits on this machine. `collab goal complete`, `collab goal progress` and the
-other `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
+nothing waits on this machine. `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
 does not answer the questions they ask before they make a request. Run the same command again when the host
-is back; until then your report is nowhere but on your screen.
+is back. A report on a goal of your own, `collab goal complete` or `collab goal progress`, is the exception: it is
+[kept](#a-goals-report-said-kept) where this machine knows the goal as yours.
 
 «… it stays queued» is the other case. The request may or may not have been recorded. It stays in this machine's outbox and
 the listener keeps sending it – the same id – until the hub answers, so it may
@@ -490,12 +490,10 @@ still start on its own. To find out now, repeat the SAME request with the
 `--request <id>` it printed: the same id never starts anything twice, and the
 answer tells you which it was.
 
-**«no answer from the hub …; nothing was sent»** is the other case: the command could not read what it needed, so
-there is no request and nothing waits. Run it again when the hub is back.
-
 ## A goal's report said «KEPT»
 
-The hub did not answer, and the report is on your machine. Whoever gave you the goal does not know of it yet.
+The hub did not answer, and the report is on your machine. Whoever gave you the goal does not know of it yet, or,
+where the line says «not known to be reported», may not.
 Your listener makes it when the hub is back, however long that takes; `collab status` shows it as `report kept`
 until then. You need not run the command again. If the goal was changed, cancelled, given away or sent back
 meanwhile, the report is not made, and you are told which it was and what to run. If the work is not done after
