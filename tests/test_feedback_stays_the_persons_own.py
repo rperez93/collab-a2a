@@ -61,6 +61,43 @@ def test_a_missing_event_is_a_time_window_around_the_time_it_names(tmp_path):
     assert F.note_of(tmp_path, entry["id"])["note"].startswith("expected a reply")
 
 
+def _typed(tmp_path, monkeypatch, capsys, *argv):
+    """(status, what it printed) of `collab feedback …`, by the command's own parser."""
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_profile", lambda args: SimpleNamespace(dir=tmp_path))
+    status = cli.main(["feedback", *argv])
+    said = capsys.readouterr()
+    return status, said.out + said.err
+
+
+@pytest.mark.parametrize("argv", [("slow", "the list felt stuck", "--seq", "7"), ("slow", "the list felt stuck", "--last"),
+                                  ("missed", "the list felt stuck", "--missing", "a reply around 10:40"), ("draft", "the list felt stuck"),
+                                  ("list", "the list felt stuck")])
+def test_words_without_their_option_are_refused_and_not_dropped(tmp_path, monkeypatch, capsys, argv):
+    """`collab feedback slow "the list felt stuck" --last` recorded the mark without the words, said «your note stays in its own
+    file» and ended with 0: they went into the place of `remove`'s id, which nothing else reads."""
+    status, said = _typed(tmp_path, monkeypatch, capsys, *argv)
+    assert status == 2 and "the list felt stuck" in said and "Nothing was recorded" in said
+    assert ("--note 'the list felt stuck'" in said) == (argv[0] in F.KINDS)
+    assert F.entries(tmp_path) == []
+
+
+def test_a_note_is_spoken_of_only_where_there_is_one(tmp_path, monkeypatch, capsys):
+    """A mark without a word was told «your note stays in its own file» as well, so that sentence proved nothing."""
+    status, said = _typed(tmp_path, monkeypatch, capsys, "slow", "--seq", "7")
+    assert status == 0 and "recorded slow" in said and "your note" not in said
+    status, said = _typed(tmp_path, monkeypatch, capsys, "slow", "--seq", "7", "--note", "felt stuck")
+    assert status == 0 and "your note stays in its own file" in said
+    assert F.note_of(tmp_path, F.entries(tmp_path)[-1]["id"])["note"] == "felt stuck"
+
+
+def test_a_note_beside_what_was_missing_is_kept_with_it(tmp_path, monkeypatch, capsys):
+    """`--missing TEXT` is itself the note, and a `--note` beside it was dropped without a word."""
+    status, _said = _typed(tmp_path, monkeypatch, capsys, "--missing", "a reply around 10:40", "--note", "twice this week")
+    assert status == 0
+    assert F.note_of(tmp_path, F.entries(tmp_path)[0]["id"])["note"].split() == "a reply around 10:40 twice this week".split()
+
+
 def test_the_draft_carries_allowlisted_records_and_never_a_trace_secret(tmp_path):
     """Records around the mark pass the export's closed vocabularies; the probes stay home."""
     now = time.time()
