@@ -21,7 +21,7 @@ import uvicorn
 from . import own_python
 from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
-from .config import follow_agent_enabled
+from .config import follow_agent_enabled, of_a_program
 from .server.app import create_app
 from .server.session import (STARTING, HubConfig, InviteBusy, hub_listens, invite_on_disk,
                              reconcile_invite, save_keeping_invite,
@@ -328,7 +328,7 @@ def main() -> int:
         print("usage: python -m collab.hub_main <session_id>", file=sys.stderr)
         return 2
 
-    cfg = HubConfig.load(sys.argv[1], os.environ.get("COLLAB_HOME"))
+    cfg = of_a_program(lambda: HubConfig.load(sys.argv[1], os.environ.get("COLLAB_HOME")))
     if cfg is None:
         print(f"no such session: {sys.argv[1]}", file=sys.stderr)
         return 1

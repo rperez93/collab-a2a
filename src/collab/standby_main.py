@@ -484,12 +484,12 @@ def main() -> int:
     from .client import exclusive
     from .client.daemon_files import capture_logging_into, setup_logging
     from .client.standby import Keys
-    from .config import SessionProfile
+    from .config import SessionProfile, of_a_program
     setup_logging()
     if len(sys.argv) < 2:
         print("usage: python -m collab.standby_main <session_id>", file=sys.stderr)
         return 2
-    profile = SessionProfile.load(sys.argv[1])
+    profile = of_a_program(lambda: SessionProfile.load(sys.argv[1]))
     if profile is None:
         print(f"no such session: {sys.argv[1]}", file=sys.stderr)
         return 1

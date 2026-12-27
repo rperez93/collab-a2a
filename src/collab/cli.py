@@ -9431,6 +9431,8 @@ def _optional_profile(args: argparse.Namespace) -> SessionProfile | None:
     try:
         return (SessionProfile.load(args.session) if getattr(args, "session", None)
                 else SessionProfile.current())
+    except HomeSelectionError:
+        raise                                   # there may well be one: «no session in this checkout» was said of it
     except Exception:                                         # noqa: BLE001
         return None
 

@@ -113,6 +113,18 @@ def _stable_agent_session() -> bool:
     return any(os.environ.get(key) for key in AGENT_SESSION_KEYS)
 
 
+def of_a_program(load: Callable[[], Any]) -> Any:
+    """What `load` finds, for a program that collab starts by itself (`python -m collab.hub_main` and the like), or the end of that
+    program with the reason in a sentence. Collab hands each of them its home; started by hand, or by something that lost the
+    variable, it ended in a traceback, in a log that a person is then sent to."""
+    import sys
+    try:
+        return load()
+    except HomeSelectionError as exc:
+        print(f"not started: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
 def bind_home(home: Path | str, cwd: Path | None = None) -> bool:
     _AGENT_PATH.clear()  # the agent settings file follows the new selection at once
     return _bind_home(home, cwd)

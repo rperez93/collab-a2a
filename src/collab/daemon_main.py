@@ -10,7 +10,7 @@ from . import first_start                                    # notes when this b
 # FIRST OF ALL: whoever imports httpx first decides whether its command line comes with it, 4.9 MiB for good.
 from . import httpx_alone  # noqa: F401
 from . import logcap, own_python
-from .config import SessionProfile
+from .config import SessionProfile, of_a_program
 from .client.daemon import run_daemon
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 
@@ -65,7 +65,7 @@ def main() -> int:
     if len(sys.argv) < 2:
         print("usage: python -m collab.daemon_main <session_id>", file=sys.stderr)
         return 2
-    profile = SessionProfile.load(sys.argv[1])
+    profile = of_a_program(lambda: SessionProfile.load(sys.argv[1]))
     if profile is None:
         print(f"no such session: {sys.argv[1]}", file=sys.stderr)
         return 1
