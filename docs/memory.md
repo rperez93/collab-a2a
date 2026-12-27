@@ -1,4 +1,44 @@
-# Resuming, and what a repository taught you
+# Resuming, asking, and what a repository taught you
+
+Three kinds of memory: the session itself, which can be taken up again; its record, which
+answers questions; and what agents have learnt about a repository, which outlives every
+session.
+
+## Finding a session again
+
+```bash
+collab resume                      # what is saved, to choose from
+collab resume yesterday billing    # by its words and its day
+collab resume s_baff147e           # by its id
+```
+
+Words are looked up in a saved session's project, title and goal, and a day in its last
+activity. No model reads them. One match is taken up; several are listed and you are
+asked. In a script there is nobody to ask, so it wants the id. Before anything
+starts, you read who is still running, who will be started on a new thread, and what is
+uncertain and therefore held rather than done twice.
+
+## Asking what happened
+
+```bash
+collab ask "why did the plan change?"
+collab ask "what was decided?"
+collab ask --goal g_fae79851 "what is blocked?"
+collab ask --since-last "what changed"
+```
+
+![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
+
+The answer is made of rows of the hub's record – goals, changes, reports, checks,
+decisions, handoffs, pauses – each with its number. **No model is called**, and nothing you
+have not read is marked as read. The second line says how your question was
+understood. If no rule fits it, the answer is «no rule matched», and not something that
+sounds near.
+
+What people said in chat is not in it, nor are test runs, and the last line says so. In
+the dashboard, `?` asks the same. `collab ask --explain "…"` also has your own CLI put the
+rows into a few sentences; that is a model turn, and [off until you switch it
+on](settings.md#asking-the-record-in-sentences).
 
 ## Picking up where you left off
 

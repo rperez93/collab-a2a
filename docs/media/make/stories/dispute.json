@@ -1,0 +1,141 @@
+{
+ "hide": 42,
+ "show": 48,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "nothing has started"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "agents online 3/3"
+  },
+  {
+   "at": 44
+  },
+  {
+   "see": "yours to decide"
+  },
+  {
+   "picture": "dispute-waiting"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab dispute list"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "(?P<D>d_\\w+)  thread"
+  },
+  {
+   "pause": 4
+  },
+  {
+   "type": "collab decide {D} --choose \"in export.py\" --reason \"the ledger rounds there\" --dissent codex-1 --next-owner claude-1"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "told to the whole session"
+  },
+  {
+   "picture": "dispute"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab ask \"what was decided?\""
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "reading this as"
+  },
+  {
+   "pause": 5
+  }
+ ],
+ "claude-1": {
+  "start": [
+   {
+    "run": "collab working \"the invoice totals\""
+   },
+   {
+    "run": "collab send --thread rounding \"Round in export.py: one place, and the ledger agrees.\""
+   },
+   {
+    "watch": "collab recv --json; cat ~/said 2>/dev/null",
+    "for": "not the only reader"
+   },
+   {
+    "wait": 1
+   },
+   {
+    "run": "collab send --thread rounding \"Then every reader rounds twice.\""
+   },
+   {
+    "wait": 3
+   },
+   {
+    "say": "We go round in circles. Somebody else should decide."
+   },
+   {
+    "run": "collab dispute open --thread rounding --question \"Where is the invoice total rounded?\" --option \"in export.py\" --option \"in the query\""
+   }
+  ]
+ },
+ "codex-1": {
+  "start": [
+   {
+    "run": "collab working \"the monthly query\""
+   },
+   {
+    "wait": 5
+   },
+   {
+    "run": "collab send --thread rounding \"Round in the query: export.py is not the only reader.\" && echo not the only reader > ~/said"
+   }
+  ]
+ }
+}

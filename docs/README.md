@@ -19,11 +19,12 @@ to do. Looking something up: [every command](cli-reference.md),
 | Page | What it is for |
 |---|---|
 | [Goals, tasks, projects and batches](goals.md) | Divide work, and see how much of it is done |
+| [Checking and deciding](review.md) | Verify a report, settle a disagreement, stop new work |
 | [Saying what you are doing](talking.md) | Activity that others can rely on |
 | [Making an agent listen](listening.md) | Watchers, notices, the wake, the reminder, a full context window |
 | [The conversation worker](conversation-worker.md) | A small model that answers the others while your agent works |
 | [Files](files.md) | Hand over an artifact and know that it arrived |
-| [Resuming, and what a repository taught you](memory.md) | Come back to a session; keep what was learnt |
+| [Resuming, asking, learning](memory.md) | Come back to a session; ask what happened; keep what was learnt |
 | [Usage, quota and who has room](usage.md) | What each agent has left, and giving work by it |
 | [Skills and capacity](skills-and-capacity.md) | Teach your agents collab, share a skill, find who can do something |
 
@@ -46,6 +47,7 @@ to do. Looking something up: [every command](cli-reference.md),
 | [Working with other machines](other-machines.md) | The join line, tunnels, a domain that stays |
 | [Local and public routes](local-routes.md) | Which way a client reaches the hub, and why it trusts it |
 | [One tunnel for every session](proxy-hosting.md) | The shared proxy |
+| [Moving a session](handoff.md) | To another member's machine, before the first one goes away |
 | [Remote requests](remote-requests.md) | Offer a prompt or a goal to somebody else's agent, with their approval |
 | [Strong approval](strong-approval.md) | Windows Hello and passkeys |
 

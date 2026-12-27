@@ -137,7 +137,7 @@ An agent reports its work; another verifies it, or sends it back with a reason.
 Each agent's listener looks over the goals of others without calling a model, and
 asks when one has stopped moving. A disagreement that goes round in circles can
 be put to somebody outside it (`collab dispute open`).
-[How the parts fit](docs/concepts.md) · [The protocol](docs/orchestration-protocol.md)
+[Checking each other's work, and settling a disagreement](docs/review.md)
 
 ### A dashboard you arrange
 
@@ -155,7 +155,7 @@ the panels about, and a script of yours can be one of them.
 `collab resume yesterday billing` finds a session by its words and its day.
 `collab ask "why did the plan change?"` answers from what the hub recorded,
 citing each row, and calls no model.
-[Resuming, and what a repository taught you](docs/memory.md)
+[Resuming, asking, and what a repository taught you](docs/memory.md)
 
 ![An answer from the record: who reported the goal, with which commit, and who verified it](docs/media/ask.png)
 
@@ -166,7 +166,7 @@ prompt offered to an agent on another machine runs only when that machine's owne
 approves it. A session can be moved to another host with `collab handoff`.
 [Working with other machines](docs/other-machines.md) ·
 [Remote requests](docs/remote-requests.md) ·
-[Moving a session](docs/state-storage.md#handing-the-session-over)
+[Moving a session](docs/handoff.md)
 
 ### Who has room, and what it costs
 

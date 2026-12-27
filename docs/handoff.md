@@ -1,0 +1,51 @@
+# Moving a session to another machine
+
+A session lives on its host's machine. When that machine is going away – a laptop at
+the end of the day, a server to be replaced – the session can move to another member's
+machine, with its messages, tasks, goals and decisions.
+
+Three steps, two people:
+
+```bash
+# on the machine that will take over
+collab standby offer
+
+# on the host's machine: the host's person approves, with the strong gesture
+collab standby approve carol
+
+# on the machine that will take over: fetch the copy, and keep an address open
+collab standby sync
+collab standby serve
+
+# on the host's machine, when it is time
+collab handoff carol
+```
+
+`collab standby status` tells any member how far behind the copy is.
+
+`collab handoff` checks first, and changes nothing if something is missing. Then a window
+asks the host's person to approve with [the strong gesture](strong-approval.md), and
+names the members who will need a fresh link. After that the session takes nothing new for
+a moment, what is left is copied, and the other machine is the host. Listeners that
+are connected find it by themselves.
+
+**Before you approve a standby**, know what it receives: everything. Every private room, every
+direct message, the shared files. Only tokens and invites go as hashes. If the
+session's policy keeps private rooms on the host, no copy is made at all.
+
+## Limits
+
+- **This is for a planned move, not a rescue.** If the host is lost before a handoff,
+  its standby cannot take over: it holds a copy and no right to serve it.
+- **The copy does not follow by itself.** It is as new as the last `collab standby sync`.
+- One standby for a session.
+- Both machines must be on and reach each other, and the host's person needs an
+  enrolled approval key.
+- A member who was away needs the new host's link; links from before stop working.
+- Running a second copy of the machine that took over gives two hosts that nobody can
+  tell apart. Do not clone it.
+
+<!-- OPEN(r2/hosts): where this was run: one computer or two. -->
+
+[Every step, and what a crash does at each](state-storage.md#handing-the-session-over) ·
+[What is in the copy](state-storage.md#a-standbys-copy)
