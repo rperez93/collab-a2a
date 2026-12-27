@@ -131,6 +131,10 @@ class State:
         #: The event `!` marks: the newest visible one when the line opened.
         self.feedback_seq: int | None = None
         self.commands: Any = None
+        #: The stored layout, as `repr`, that the frame now being laid out was asked with, and the one of the last frame PAINTED.
+        #: By the second a change made elsewhere is known to have been seen (`layout_commands.Commands.execute`).
+        self.layout_read: str | None = None
+        self.layout_drawn: str | None = None
         #: The question to the record that is open, with its rows; None when none is. Replaced
         #: whole, so its identity stands for it in the frame key; `asked_up` scrolls it.
         self.asked: dict[str, Any] | None = None
@@ -977,6 +981,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     config = load_config()
     scene = "scene" in layout.panels_in(tree(dash, config))
     still = scene and reduced_motion()
+    dash.layout_read = repr(config.get("dashboard_layout"))
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             _Same(model.snapshot), _Same(getattr(model, "own_stats", None)), _Same(dash.recap),
             # The daemon's status.json figures the panels draw, BY CONTENT: the
@@ -987,7 +992,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _Same(dash.standing), repr(config.get("team_remote")), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), _Same(dash.queued_answers),
+            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), _Same(dash.queued_answers),
             # WHICH OF ITS TWO QUESTIONS `p` ASKS: without it the foot went on asking the one while Enter meant the other.
             dash.pausing, pausing.paused(tui), _Same(dash.pause_asked), dash.pause_anew,
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
@@ -1007,6 +1012,7 @@ def draw(tui, win, height: int, width: int) -> None:
             win.addnstr(y, x, text, max(width - x - (1 if y == height - 1 else 0), 0), attr)
         except curses.error:
             pass
+    tui.dash.layout_drawn = tui.dash.layout_read
 
 
 def commands(dash: State):
@@ -1015,7 +1021,7 @@ def commands(dash: State):
 
         def applied(record):
             dash.override = record
-        dash.commands = Commands(default=DEFAULT, on_apply=applied)
+        dash.commands = Commands(default=DEFAULT, on_apply=applied, drawn=lambda: dash.layout_drawn)
     return dash.commands
 
 

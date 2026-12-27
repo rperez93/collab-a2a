@@ -358,9 +358,12 @@ class Commands:
     def __init__(self, *, read: Callable[[], Any] = _read_stored,
                  write: Callable[[Any], None] = _write_stored,
                  default: LayoutRecord | None = None, history: History | None = None,
-                 on_apply: Callable[[LayoutRecord | None], None] | None = None) -> None:
+                 on_apply: Callable[[LayoutRecord | None], None] | None = None,
+                 drawn: Callable[[], str | None] | None = None) -> None:
         self.read, self.write, self.on_apply = read, write, on_apply or (lambda record: None)
         self.default = default
+        #: The saved setting that the last painted frame was laid out from, as `repr`; None where there is no screen.
+        self.drawn = drawn
         self.baseline = self.read()
         self.session: LayoutRecord | None = None
         self.history = history or (_history() if read is _read_stored else History())
@@ -402,6 +405,11 @@ class Commands:
             pending, self.pending = self.pending, ()
             self.baseline, self.session = self.read(), None
             return self.execute(*pending)
+        if self.session is None and self.drawn is not None and repr(now := self.read()) == self.drawn():
+            # IT IS ON THE SCREEN ALREADY, whoever saved it, and the change is made on what is saved: nothing of theirs is lost.
+            # Measured from this dashboard's own last change, a `collab layout` of the same person's agent, long since drawn, had
+            # the next `:` line refused until a `:reload`. One that is not drawn yet is refused as ever: nobody has seen it.
+            self.baseline = now
         if change.op == "undo":
             if self.session is not None:
                 # THE LAST CHANGE WAS OF THIS SESSION ONLY, and saved nowhere: that one goes, and not the saved one under it as well.

@@ -87,6 +87,54 @@ def test_an_open_dashboard_is_told_and_does_not_overwrite_what_the_command_saved
     assert open_one.run("merge") == "layout saved for every terminal" and "scene" in stored(config).hidden
 
 
+@pytest.fixture
+def screen(config, tmp_path, monkeypatch):
+    """A dashboard with a layout change of its own behind it, and `paint`, which puts a frame of it on the screen."""
+    import curses
+    from types import SimpleNamespace
+
+    from collab.client import tui as T
+    from test_the_dashboard_answers_the_five_questions import FakeModel
+    monkeypatch.setattr(curses, "color_pair", lambda pair: 0)
+    viewer = T.Tui(FakeModel(tmp_path), view="dashboard")
+    commands = D.commands(viewer.dash)
+    paint = lambda: D.draw(viewer, SimpleNamespace(addnstr=lambda *a: None), 40, 120)      # noqa: E731
+    paint()
+    assert commands.run("resize team 45%") == "layout saved for every terminal"
+    return SimpleNamespace(run=commands.run, paint=paint)
+
+
+def test_a_change_goes_on_top_of_one_from_outside_that_is_on_the_screen(screen, config, capsys):
+    """The next `:` line was refused until a `:reload`, of a change that the person had before their eyes."""
+    assert say(capsys, "hide scene")[0] == 0
+    screen.paint()
+    assert screen.run("hide tasks") == "layout saved for every terminal"
+    assert {"scene", "tasks"} <= set(stored(config).hidden), "both"
+    screen.paint()
+    assert screen.run("undo") == "layout restored for every terminal" and "scene" in stored(config).hidden
+
+
+def test_one_that_is_not_on_the_screen_yet_is_still_refused(screen, config, capsys):
+    screen.paint()
+    assert say(capsys, "hide scene")[0] == 0
+    theirs = config.read_text()
+    assert "NOT applied" in screen.run("hide tasks") and config.read_text() == theirs
+    screen.paint()
+    assert screen.run("hide tasks") == "layout saved for every terminal", "and once it has been drawn it is no question"
+
+
+def test_behind_a_layout_for_this_session_theirs_is_not_on_the_screen(screen, config, capsys):
+    assert "this session only" in screen.run("resize team 60% for this session")
+    assert say(capsys, "hide scene")[0] == 0
+    screen.paint()
+    theirs = config.read_text()
+    assert "NOT applied" in screen.run("hide tasks") and config.read_text() == theirs
+
+
+def test_two_changes_with_no_frame_between_them_are_both_made(screen):
+    assert screen.run("hide tasks") == screen.run("hide scene") == "layout saved for every terminal"
+
+
 def test_a_person_undoes_in_the_dashboard_what_their_agent_saved(config, capsys):
     before = stored(config)
     say(capsys, "hide scene")
