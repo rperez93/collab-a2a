@@ -84,7 +84,7 @@ Measurements, decisions and checks, kept as they were made. They are evidence an
 [Whether A2A stays](a2a-decision.md) · [Issue validation](issue-validation.md) ·
 [Adopting strong approval for remote requests](remote-strong-adoption.md) ·
 [The move from 1.x to 2.0](v2.md) · [The plan, and what was built](plan-vs-built.html) ·
-[How the pictures are made](screenshots.md) · [Release notes](../CHANGELOG.md)
+[How the pictures are made](screenshots.md) · [Run it between hosts that share no file](two-hosts.md) · [Release notes](../CHANGELOG.md)
 
 ## For an agent
 
