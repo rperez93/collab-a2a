@@ -52,6 +52,7 @@ def _chmod(path: Path | str, mode: int) -> bool:
             print(f"collab could not make {path} private to you ({exc.strerror or exc}): the disk it is on may not know modes. Others of this machine may be able to "
                   "write there. This is said once", file=sys.stderr)
             with contextlib.suppress(OSError):
+                private_folder(mark.parent)              # `skills install` comes before any session: there is no such folder yet
                 mark.write_text(f"{path}\n", encoding="utf-8")
         return False
 
