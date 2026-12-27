@@ -419,10 +419,16 @@ async def test_a_feed_that_drops_for_a_moment_is_still_presence_and_one_that_sta
 
 
 def test_listing_disputes_stays_cheap_with_many_open(world):
-    """One roster for the whole list, not one per dispute. Measured
-    2026-12-21: 16–20 ms of CPU for 800 open disputes and five members. This
-    THREAD's CPU: the process's counts the test hub's other threads too, and
-    once read 276 ms."""
+    """One roster for the whole list, not one per dispute, and one reading of who
+    brought in whom. THE SECOND WAS LOST ON 2026-12-22: read for each dispute, it took the
+    list from 16–20 ms of CPU (measured 2026-12-21, 800 open disputes and five
+    members) to 31–33 ms (2026-12-27, load 0.5, 2.5.0 too), and a bound of 150 ms
+    said nothing. So the readings are COUNTED: 2,406 for one list then, 6 now, three of them the roster's own. And the
+    clock has three times what it costs now, 22.6–25.1 ms (2026-12-27, load 15, by turns
+    with the code before: 34.2–37.9); what is left over that first figure is the rules'
+    own, for private rooms and one ticket a party. The BEST of five, since a loaded machine
+    makes any one of them slow. This THREAD's CPU: the process's counts the test hub's
+    other threads too, and once read 276 ms."""
     import time
     with world.store._lock:
         db = world.store._db
@@ -432,9 +438,20 @@ def test_listing_disputes_stays_cheap_with_many_open(world):
                        [(f"pr_{n:012x}", world.goal, world.id("ann"), world.id("bob"), payload)
                         for n in range(800)])
         db.commit()
-    began = time.thread_time()
-    listed = decisions.readable(world.store, world.id("ann"))
-    spent = time.thread_time() - began
+    spent = []
+    for _ in range(5):
+        began = time.thread_time()
+        listed = decisions.readable(world.store, world.id("ann"))
+        spent.append(time.thread_time() - began)
     assert len(listed) == decisions.MAX_LISTED
-    print(f"{spent * 1000:.1f} ms for 801 open disputes")
-    assert spent < 0.15
+    read = []
+    with world.store._lock:
+        db.set_trace_callback(lambda sql: read.append(sql) if "launched" in sql else None)
+    try:
+        assert decisions.readable(world.store, world.id("ann")) == listed
+    finally:
+        with world.store._lock:
+            db.set_trace_callback(None)
+    assert len(read) <= 6, f"who brought in whom was read {len(read)} times for one list"
+    print(f"{min(spent) * 1000:.1f} ms for 801 open disputes")
+    assert min(spent) < 0.075
