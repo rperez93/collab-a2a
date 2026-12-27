@@ -109,10 +109,12 @@ def line(row: dict[str, Any]) -> str:
     return f"to {row['target']} «{row['text']}», waiting for the host until {until} · collab send --take-back {row['op_id']}"
 
 
-def send(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
-    """On disk first, then this process's one attempt; the listener makes the others. `operations.submit`'s outcome."""
-    from .operations import submit
-    return submit(profile, op)
+def keep(profile: Any, op: dict[str, Any]) -> None:
+    """On disk, and no attempt here: whoever keeps a message has just seen that the host is not there. A second look cost as much
+    as the first, and in a cut that says nothing the command took 10.5 s to answer. The listener tries at once when the host is
+    back. Raises `operations.Backpressure`."""
+    from .operations import Outbox
+    Outbox(profile.dir).enqueue(op)
 
 
 def tell_the_worker(root: Path, op: dict[str, Any]) -> None:
@@ -129,6 +131,14 @@ def tell_the_worker(root: Path, op: dict[str, Any]) -> None:
         logging.getLogger(__name__).warning("the worker was not told of the kept message %s", op["op_id"])
 
 
+def may_have_arrived(client: Any, exc: Exception) -> bool:
+    """Does this failure of a request through `client` leave open whether the hub has what was sent? A hub that failed (a 5xx) may
+    have stored it first, and so may one whose answer was lost."""
+    import httpx
+    status = getattr(exc, "status", 0)
+    return (status >= 500 and status != 503) or (isinstance(exc.__cause__, httpx.HTTPError) and not unreached(client, exc))
+
+
 def take_back(profile: Any, op_id: str) -> tuple[bool, str]:
     """(taken back?, what is so now)."""
     from .operations import Outbox
@@ -143,7 +153,11 @@ def take_back(profile: Any, op_id: str) -> tuple[bool, str]:
             return False, "it is being sent at this moment; ask again in a few seconds"
         if state == "recorded":
             return False, f"too late: the hub has it, as #{row['answer'].get('seq')}"
-        return False, "it was taken back before" if state == "withdrawn" else "it was not delivered, and will not be"
+        if state == "withdrawn":
+            return False, "it was taken back before"
+        if row["answer"].get("code") == "expired_unanswered":
+            return False, "it is over, and may or may not be in the session: it was sent and no answer came back. Look at the conversation"
+        return False, "it was not delivered, and will not be"
     if row["attempts"]:
         return True, ("taken back, and it may be in the session all the same: it was sent, and no answer came back. "
                       "Look at the conversation")
@@ -158,9 +172,13 @@ WHY = {"recipient_gone": "they are not in the session any more", "recipient_rena
 
 def describe(op: dict[str, Any], state: str, answer: dict[str, Any]) -> str:
     """One line for its sender: what became of it, and why."""
+    from ..names import quoted
     from ..protocol import scrub
-    head = f"Collab request: your message to {scrub(target(op))}, kept until the host was back, "
-    said = f": «{scrub(str(op.get('text') or ''))[:200]}»"
+    # MARKED AS A NAME: whoever it was for chose it, and this line is typed before the agent in collab's own voice.
+    whom = quoted(op["to"]) if op.get("to") else scrub(target(op))
+    head = f"Collab request: your message to {whom}, kept until the host was back, "
+    # WHOLE: a message is 8,000 characters at the most, and what is cut here its sender has nowhere else.
+    said = f": «{scrub(str(op.get('text') or ''))}»"
     if state == "expired":
         if answer.get("code") == "expired_unanswered":
             return (f"{head}waited {length(TYPED_LIFETIME)} and may or may not be in the session, since it was sent and no answer came back. "

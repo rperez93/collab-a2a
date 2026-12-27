@@ -17,7 +17,7 @@ import pytest
 
 import collab
 from collab import names, protocol, wake
-from collab.client import followup_notices, goal_delivery, intake_notices, native_goal, who_speaks
+from collab.client import followup_notices, goal_delivery, intake_notices, kept, native_goal, who_speaks
 from collab.protocol import Envelope
 
 HOSTILE = [
@@ -79,6 +79,7 @@ OURS = {
     "a goal of the user's": lambda: _goal(who_speaks.voice(_NAME[0]), f"by {intake_notices._name({'p': _NAME[0]}, 'p')}"),
     "a rejection": _rejected,
     "a goal given natively": lambda: native_goal.text({"goal_id": "g_1", "revision": 1, "brief": json.dumps({"objective": "o"})}, who_speaks.voice(_NAME[0])),
+    "a kept message not delivered": lambda: kept.describe({"to": _NAME[0], "text": "is it on main"}, "expired", {}),
     "what a goal waits for was cancelled": lambda: followup_notices._left_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7, "waited_for": "g_1"}),
     "a goal cut into parts": lambda: followup_notices._split_line(
@@ -169,6 +170,7 @@ MADE_BY = {
     "client/followup_notices.py:_split_line": ("a goal cut into parts",),
     "client/followup_notices.py:_cancelled_line": ("a goal taken back",),
     "client/followup_notices.py:_changed_line": ("a goal's words changed", "a report taken back"),
+    "client/kept.py:describe": ("a kept message not delivered",),
     "client/followup_notices.py:_debate_line": ("a debate that waits for somebody", "a debate that is decided")}
 
 

@@ -693,10 +693,11 @@ class HubClient:
         return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
                                      authenticated=authenticated, deadline=deadline, tried=tried + 1)
 
-    def submit_message(self, body: dict[str, Any]) -> dict[str, Any]:
+    def submit_message(self, body: dict[str, Any], leaving: Callable[[], bool] | None = None) -> dict[str, Any] | None:
         """One kept message (`client/kept.py`), under its delivery key, with `submit_op`'s bounds and its rule of what is an
         answer. Returns the hub's `{"seq", "ts"}`. `NotSent` where nothing left: whoever is told later that it «may or may
-        not» have arrived goes and looks, and there was nothing to look for."""
+        not» have arrived goes and looks, and there was nothing to look for. `leaving` is asked when the host has been looked at,
+        the moment before the message goes: a False from it, and nothing is sent and None returned."""
         import httpx
         try:
             self.check_host()
@@ -704,6 +705,8 @@ class HubClient:
             raise
         except HubError as exc:
             raise NotSent(str(exc)) from exc
+        if leaving is not None and not leaving():
+            return None
         try:
             answer = self._submit(f"/messages{'/by-id' if body.get('to_id') else ''}", body)
         except HubError as exc:

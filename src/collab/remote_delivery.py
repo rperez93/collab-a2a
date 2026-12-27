@@ -158,12 +158,15 @@ async def deliver(profile, prepared):
 
 def _waited(row):
     """How long an answer lay here, by now (`collab.held`): without it one kept through a cut read as given that minute."""
+    from .held import HELD_MAX
     from .worker import held_for
     try:
         kept = json.loads(row['kept_at'] or 'null')
     except ValueError:
         kept = None
-    return held_for({'kept_at': kept, 'created_at': row['updated']})
+    waited = held_for({'kept_at': kept, 'created_at': row['updated']})
+    # NO LONGER THAN THE HUB BELIEVES: refused for that, one answer would hold up every one behind it (`flush`).
+    return {'held_s': HELD_MAX, 'held_least': True} if waited.get('held_s', 0) > HELD_MAX else waited
 
 
 def flush(profile, client):

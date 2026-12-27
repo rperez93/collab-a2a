@@ -24,11 +24,13 @@ def _outbox(ctx: Context) -> Line | None:
     age = whole(box.get("oldest_age_s"))
     size = whole(box.get("queued_bytes"))
     kept = box.get("messages")
-    if isinstance(kept, list) and kept and isinstance(kept[0], dict) and len(kept) == queued:
+    if isinstance(kept, list) and kept and isinstance(kept[0], dict):
         # WHAT ITS PERSON ASKED TO HAVE SAID LATER, by its words: they may no longer want it said.
         from ..kept import line
         try:
-            return ("message " + line(kept[0]) + (f" · and {len(kept) - 1} more" if len(kept) > 1 else ""), "warn")
+            n = max(whole(box.get("messages_waiting")) or 0, len(kept))
+            return ("message " + line(kept[0]) + (f" · and {n - 1} more: collab send --kept" if n > 1 else "")
+                    + (f" · {queued - n} waiting for the hub beside" if queued > n else ""), "warn")
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             pass
     return (f"outbox: {queued} waiting for the hub" + (f" · oldest {age}s" if age else "")

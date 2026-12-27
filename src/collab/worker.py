@@ -878,7 +878,7 @@ class Store:
             return self._add(db, "outbox", {"kind": "comment", "subject": subject,
                                             "subject_id": subject_id, "text": text})
 
-    def reject(self, record_id: str, *, reason: str) -> None:
+    def reject(self, record_id: str, *, reason: str, unsure: bool | None = None) -> None:
         """A send the hub refused for good: drop it and tell the main agent.
 
         Retrying a 4xx forever only filled the outbox (and MAX_PENDING) with
@@ -889,6 +889,8 @@ class Store:
             if row is None:
                 return
             data = json.loads(row[0])
+            if unsure is not None:              # of the attempts BEFORE the one that was refused (`leaving`)
+                data["unsure"] = unsure
             db.execute("DELETE FROM records WHERE id=?", (record_id,))
             _drop_stash(row)
             state = self._state(db)
@@ -910,21 +912,43 @@ class Store:
                 # An earlier attempt may have been stored, and its answer lost.
                 self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
                     f"Your message to {target} may or may not have been delivered: it was sent once and no answer came back, and now "
-                    f"it is refused ({reason}). It is not tried again: {data['text'][:300]!r}")})
+                    f"it is refused ({reason}). It is not tried again: {data['text']!r}")})
                 return
             if data.get("recipient_id"):
                 detail = "Remote offer withheld; review its recipient and consent capability before retrying."
             else:
-                detail = f"{data['text'][:300]!r}. Resend it to a valid address or drop it."
+                detail = f"{data['text']!r}. Resend it to a valid address or drop it."
             self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
                 f"Your message to {target} could not be delivered ({reason}): " + detail)})
+
+    def leaving(self, record_id: str) -> bool:
+        """This one goes to the hub NOW: from here on nobody can say that it did not arrive, until an answer does. RETURNS what was
+        so before it, for `defer` and `reject` to put back where nothing arrived.
+
+        BEFORE AND NOT AFTER: a listener that is stopped while it waits for the answer runs nothing more, and an hour later its
+        agent was told «NOT delivered, say it again» of what the session had."""
+        with self._db() as db:
+            row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+            if row is None:
+                return False
+            data = json.loads(row[0])
+            db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps({**data, "unsure": True}), record_id))
+            return data.get("unsure") is True
+
+    def did_not_leave(self, record_id: str, was: bool) -> None:
+        """`leaving` was said, and nothing arrived: what was so before it (`was`) is so again."""
+        with self._db() as db:
+            row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+            if row is not None:
+                db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps({**json.loads(row[0]), "unsure": was}), record_id))
 
     def expire(self, record_ids) -> None:
         """Words that somebody typed, past their hour: dropped, and whoever typed them is told, where a refused one is told.
 
         Without it they went out whenever the host was back, hours later; and a message to a member who had left was tried
         without end. The worker's own answers have no such hour: a late answer to a question that still stands is better than
-        none, and it says how late it is. ONE NOTICE FOR ALL that end together: each is a turn of the agent's."""
+        none, and it says how late it is. TEN TO A NOTICE, since each is a turn of the agent's, AND EVERY WORD of each: the record
+        goes, and what is not in the notice its author has nowhere."""
         sure, unsure = [], []
         with self._db() as db:
             state = self._state(db)
@@ -936,15 +960,14 @@ class Store:
                 db.execute("DELETE FROM records WHERE id=?", (record_id,))
                 self._mark_sent(state, record_id, "failed")
                 target = "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general")
-                (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text'][:300]!r}")
+                (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text']!r}")
             self._save(db, state)
             for ended, what in ((sure, "NOT delivered. Read what was said meanwhile, and say again only what is still true"),
                                 (unsure, "sent, and no answer came back: the session may or may not have it. Look at the "
                                          "conversation before you say it again")):
-                if ended:
-                    more = f" … and {len(ended) - 10} more" if len(ended) > 10 else ""
+                for i in range(0, len(ended), 10):
                     self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
-                        f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[:10]) + more)})
+                        f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[i:i + 10]))})
 
     def enabled(self) -> bool:
         """Whether the worker is this participant's voice right now.
@@ -1282,8 +1305,9 @@ class Store:
                         f"until `collab file list` shows the host kept it.")})
         _drop_stash(row)
 
-    def defer(self, record_id: str, *, retry_at: float, error: str, unsure: bool = False) -> bool:
-        """Defer one reply without holding up unrelated peers' conversations. `unsure`: this attempt may have stored it."""
+    def defer(self, record_id: str, *, retry_at: float, error: str, unsure: bool | None = None) -> bool:
+        """Defer one reply without holding up unrelated peers' conversations. `unsure`: may the hub have it, by this
+        attempt or an earlier one? None leaves that as it is."""
         if not isinstance(retry_at, (int, float)) or not math.isfinite(retry_at) or retry_at < 0:
             raise ValueError("outbox retry time must be a finite non-negative timestamp")
         bounded_error = str(error).encode("utf-8", errors="replace")[:MAX_TEXT].decode("utf-8", errors="ignore")
@@ -1292,7 +1316,7 @@ class Store:
             if row is None:
                 return False
             record = json.loads(row[0])
-            record.update(retry_at=retry_at, error=bounded_error, **({"unsure": True} if unsure else {}))
+            record.update(retry_at=retry_at, error=bounded_error, **({} if unsure is None else {"unsure": unsure}))
             db.execute("UPDATE records SET data=? WHERE id=? AND kind='outbox'", (json.dumps(record), record_id))
             return True
 

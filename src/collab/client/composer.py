@@ -323,13 +323,9 @@ def _keep(profile, text: str, to: str, to_id: str, room: str) -> Receipt:
     from .operations import Backpressure
     try:
         op = kept.message(text, to=to, to_id=to_id, room=room or profile.room or "general")
-        outcome = kept.send(profile, op)
+        kept.keep(profile, op)
     except (kept.CannotKeep, Backpressure, OSError) as exc:
         return Receipt(False, "not kept", str(exc))
-    if outcome["state"] == "recorded":
-        return Receipt(True, f"stored by hub #{outcome['seq']}")
-    if outcome["state"] != "queued":
-        return Receipt(False, "not sent", kept.describe(op, outcome["state"], outcome))
     try:
         onboard.ensure_daemon(profile, wait=False)
     except Exception:  # noqa: BLE001 – on disk; the listener sends it when it runs again

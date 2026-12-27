@@ -53,7 +53,7 @@ def world(live_server, tmp_path, monkeypatch, nowhere):
 
     def send(*words, **flags):
         return cli.cmd_send(SimpleNamespace(**{"text": list(words), "room": None, "to": None, "thread": None, "when_back": False,
-                                               "take_back": None, **flags}))
+                                               "take_back": None, "kept": False, **flags}))
 
     def round_(back=True):
         """What the listener does in one pass of its outbox."""
@@ -458,3 +458,229 @@ def test_collab_2_5_reads_what_this_one_leaves(world, monkeypatch, tmp_path, rel
         assert op_id in told and "was not run" in told
     finally:
         old.close()
+
+
+# -- an attempt, and what may be said of it ---------------------------------------------------------------------------------------------
+
+def _while_it_goes(world, monkeypatch, meanwhile):
+    """`meanwhile` runs when the message is on its way and before the hub has it; then the hub stores it."""
+    real = HubClient._submit
+
+    def submit(self, path, body):
+        meanwhile()
+        return real(self, path, body)
+    monkeypatch.setattr(HubClient, "_submit", submit)
+
+
+def test_taken_back_while_it_goes_it_is_never_called_unsent(world, monkeypatch):
+    """The lease was 20 s and one attempt against a slow host took 26: «taken back; it was never sent», and then it arrived."""
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    said = []
+
+    def meanwhile():
+        said.append(kept.take_back(world.profile, op_id))
+        with world.box._db() as db:                  # however long the lease is, once it is over
+            db.execute("UPDATE ops SET lease_until=0")
+        said.append(kept.take_back(world.profile, op_id))
+    _while_it_goes(world, monkeypatch, meanwhile)
+    world.round()
+    assert said[0] == (False, "it is being sent at this moment; ask again in a few seconds")
+    assert said[1][0] and "may be in the session" in said[1][1] and "never sent" not in said[1][1]
+    assert len(world.chats()) == 1
+
+
+def test_taken_back_while_the_host_is_looked_at_it_does_not_go(world, monkeypatch):
+    """Between the claim and the sending lies the look at the host, up to half a minute long."""
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    real, said = HubClient.check_host, []
+
+    def looks(self, **how):
+        real(self, **how)
+        if not said:
+            with world.box._db() as db:
+                db.execute("UPDATE ops SET lease_until=0")
+            said.append(kept.take_back(world.profile, op_id))
+    monkeypatch.setattr(HubClient, "check_host", looks)
+    assert [o["state"] for o in world.round()] == ["withdrawn"]
+    assert said == [(True, "taken back; it was never sent")] and world.chats() == []
+
+
+def test_the_lease_is_kept_for_as_long_as_the_message_may_take(world, monkeypatch):
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    until = []
+
+    def meanwhile():
+        with world.box._db() as db:
+            until.append(db.execute("SELECT lease_until, attempts FROM ops").fetchone())
+    _while_it_goes(world, monkeypatch, meanwhile)
+    world.round()
+    assert until[0][0] - time.time() > 45 and until[0][1] == 1
+
+
+@pytest.mark.parametrize("after", ["taken back", "its hour"])
+def test_a_listener_killed_before_it_wrote_the_answer_down_leaves_it_open(world, monkeypatch, nowhere, after):
+    """SIGKILL runs no handler. The hub had it and the row said that no attempt was ever made. Killed here by an exception that
+    nothing in `send` sees."""
+    class Killed(BaseException):
+        pass
+
+    def dies(self, *args, **how):
+        raise Killed
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    with monkeypatch.context() as patch:
+        patch.setattr(kept, "tell_the_worker", dies)
+        patch.setattr(operations.Outbox, "unanswered", lambda *a, **k: None)
+        with pytest.raises(Killed):
+            world.round()
+    assert len(world.chats()) == 1 and world.box.get(op_id)["attempts"] == 1
+    world.profile.url = nowhere
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET lease_until=0")
+    if after == "taken back":
+        said = kept.take_back(world.profile, op_id)[1]
+    else:
+        _aged(world, held.TYPED_LIFETIME)
+        world.round()
+        (said,) = _told(world)
+        assert "may or may not be in the session" in kept.take_back(world.profile, op_id)[1], "and asked later, the same"
+    assert "never sent" not in said and "NOT delivered" not in said and "may" in said
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_host_that_said_not_now_has_not_had_it(world, monkeypatch, status):
+    from collab.client.hub_client import NotAuthority, OpDeferred
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    answer = OpDeferred(30) if status == 429 else NotAuthority("frozen")
+    monkeypatch.setattr(HubClient, "_submit", lambda *a: (_ for _ in ()).throw(answer))
+    world.round()
+    assert world.box.get(op_id)["attempts"] == 0
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET lease_until=0")
+    assert kept.take_back(world.profile, op_id) == (True, "taken back; it was never sent")
+
+
+def test_the_hour_is_measured_by_its_own_stamp_and_not_by_the_time_of_day(world):
+    """The row's `queued_at` is a time of day: with the clock put right by two hours meanwhile it ended at once, or lived for three."""
+    world.send(WORDS, when_back=True)
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET queued_at=queued_at-7200")
+    assert [o["state"] for o in world.round()] == ["queued"]
+    _aged(world, held.TYPED_LIFETIME)
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET queued_at=?", (time.time(),))
+    assert [o["state"] for o in world.round()] == ["expired"]
+
+
+# -- what its sender sees -------------------------------------------------------------------------------------------------------------------
+
+def test_it_answers_after_one_look_at_a_host_that_is_not_there(world, monkeypatch):
+    """Each look costs up to five seconds in a cut that says nothing, and the command looked twice: 10.5 s across two hosts."""
+    looks, real = [], HubClient.check_host
+    monkeypatch.setattr(HubClient, "check_host", lambda self, **how: looks.append(1) or real(self, **how))
+    assert world.send(WORDS, when_back=True) == 0
+    assert len(looks) == 1 and len(world.ids()) == 1
+
+
+def test_long_words_that_end_come_back_whole(world):
+    text = "w" * 7980 + " the end."
+    world.send(text, when_back=True)
+    _aged(world, held.TYPED_LIFETIME)
+    world.round()
+    assert text in _told(world)[0]
+
+
+def test_every_kept_message_can_be_found_and_taken_back(world, capsys):
+    """`figures` has the first ten, and the ids of the rest were nowhere; and the panel named none as soon as a request waited too."""
+    from collab.client.panels import Context, health
+    for n in range(14):
+        world.send(f"number {n}.", when_back=True)
+    world.box.enqueue({"op_id": "op_" + "a" * 32, "kind": "launch.request", "body": {}})
+    capsys.readouterr()
+    assert world.send(kept=True) == 0
+    listed = capsys.readouterr().out
+    assert all(f"number {n}." in listed for n in range(14)) and listed.count("--take-back op_") == 14
+    figures = world.box.figures()
+    text, _ = health._outbox(Context(snapshot={}, events=[], me_id="", me_name="", now=0.0, status={"operations": figures}))
+    assert "number 0." in text and "13 more: collab send --kept" in text and "1 waiting for the hub beside" in text
+
+
+def test_status_shows_what_waits(world, capsys, monkeypatch, tmp_path):
+    from collab.config import SessionProfile
+    from collab.client.operations import Outbox
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "h"))
+    mine = SessionProfile(session_id="s_1", url=world.profile.url, name="bob", host_name="ann", token="t", home=str(tmp_path / "h"), participant_id=world.bob.id)
+    mine.save()
+    for n in range(12):
+        Outbox(mine.dir).enqueue(kept.message(f"number {n}.", to="ann", to_id=world.ann.id))
+    assert cli.main(["status"]) == 0
+    said = capsys.readouterr().out
+    assert said.count("--take-back op_") == 10 and "to @ann «number 0.»" in said and "and 2 more: collab send --kept" in said
+
+
+def test_a_send_whose_answer_was_lost_is_not_called_failed(world, capsys, monkeypatch):
+    """Said again on «failed», it is in the session twice. The composer has said «outcome unknown» of the same since it was made."""
+    import httpx
+    world.back()
+
+    def lost(self, env):
+        self.check_host()
+        raise HubError("cannot reach the hub") from httpx.ReadTimeout("no answer")
+    monkeypatch.setattr(HubClient, "send", lost)
+    assert world.send(WORDS) == 1
+    said = capsys.readouterr()
+    assert "outcome unknown" in said.out + said.err and "othing was sent" not in said.out + said.err
+
+
+# -- what `worker off` sends, through the real client ------------------------------------------------------------------------------------------
+
+@pytest.mark.usefixtures("claude_code_participant")
+def test_whatever_a_worker_that_is_switched_off_sends_says_how_long_it_lay(world, tmp_path):
+    """To a room, to one member, a file and a comment: four ways through `HubClient`, and each had to carry it by itself."""
+    from collab import worker
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    world.hub.upsert_task("T_1", title="T", state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="alice")
+    (tmp_path / "n.txt").write_text("x")
+    store.send("to the room", to="", room="general")
+    store.send("to ann", to="ann", to_id=world.ann.id)
+    store.queue_file(tmp_path / "n.txt", room="general")
+    store.queue_comment("task", "T_1", "tests pass")
+    with store._db() as db:
+        for row in db.execute("SELECT id,data FROM records WHERE kind='outbox'").fetchall():
+            data = json.loads(row["data"])
+            data["kept_at"]["at"] -= 1325
+            db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(data), row["id"]))
+    world.back()
+    assert cli.cmd_worker(SimpleNamespace(worker_action="off")) == 0
+    late = [e for e in world.hub.history(viewer=None, limit=50) if e.held_s]
+    assert sorted((e.kind, e.held_s // 60) for e in late) == [("chat", 22), ("chat", 22), ("file", 22), ("task", 22)]
+    assert store.outbox() == []
+
+
+@pytest.mark.usefixtures("claude_code_participant")
+@pytest.mark.parametrize("lost, unsure", [(True, True), (False, False)])
+def test_a_worker_that_is_switched_off_knows_what_may_have_arrived(world, monkeypatch, lost, unsure):
+    import httpx
+    from collab import worker
+    store = worker.Store(world.root)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.send(WORDS, to="ann", to_id=world.ann.id)
+    if lost:
+        world.back()
+
+        def send(self, env):
+            self.check_host()
+            raise HubError("cannot reach the hub") from httpx.ReadTimeout("no answer")
+        monkeypatch.setattr(HubClient, "send", send)
+    assert cli.cmd_worker(SimpleNamespace(worker_action="off")) == 0
+    assert (store.outbox()[0].get("unsure") is True) is unsure

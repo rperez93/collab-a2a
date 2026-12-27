@@ -282,7 +282,7 @@ options:
 
 ```text
 usage: collab send [-h] [--room ROOM] [--to TO] [--thread THREAD]
-                   [--when-back] [--take-back ID] [--session SESSION]
+                   [--when-back] [--take-back ID] [--kept] [--session SESSION]
                    [text ...]
 
 positional arguments:
@@ -296,6 +296,7 @@ options:
   --when-back        if the host is out of reach, keep it here and send it
                      when the host is back, an hour at most
   --take-back ID     do not send a kept message any more
+  --kept             list the messages that wait here for the host
   --session SESSION  act on this session id instead of the current one
 ```
 

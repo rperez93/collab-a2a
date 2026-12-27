@@ -1842,6 +1842,17 @@ def cmd_send(args: argparse.Namespace) -> int:
         done, what = kept.take_back(profile, take_back)
         (ok if done else fail)(what)
         return 0 if done else 1
+    if getattr(args, "kept", False):
+        if args.text:
+            fail("--kept only lists what waits")
+            return 2
+        from .client.operations import Outbox
+        rows = Outbox(profile.dir).messages()
+        for row in rows:
+            print(f"  {scrub(kept.line(row))}")
+        if not rows:
+            print(dim("  no message waits for the host here"))
+        return 0
     _to_here(profile, args)
     text = " ".join(args.text).strip()
     if not text:
@@ -1961,15 +1972,9 @@ def _keep_until_back(profile: SessionProfile, args: argparse.Namespace, text: st
     try:
         op = kept.message(text, to=args.to or "", to_id=kept.last_known_id(profile, args.to) if args.to else "",
                           room=args.room or profile.room or "general", thread=args.thread or "")
-        outcome = kept.send(profile, op)
+        kept.keep(profile, op)
     except (kept.CannotKeep, Backpressure) as exc:
         fail(str(exc))
-        return 1
-    if outcome["state"] == "recorded":          # it came back between the two looks
-        ok(f"sent to {kept.target(op)}")
-        return 0
-    if outcome["state"] != "queued":
-        fail(kept.describe(op, outcome["state"], outcome))
         return 1
     try:
         onboard.ensure_daemon(profile, wait=False)
@@ -6980,6 +6985,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         for kept_one in waiting.get("messages") or ():
             from .client.kept import line as kept_line
             print(f"  {'message kept':<16} {scrub(kept_line(kept_one))}")
+        if (more := int(waiting.get("messages_waiting") or 0) - len(waiting.get("messages") or ())) > 0:
+            print(f"  {'':<16} and {more} more: collab send --kept")
         if waiting.get("full"):
             op_line += " · " + c("FULL", "33")
         print(f"  {'operations':<16} {op_line}")
@@ -8211,6 +8218,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
             # Queued main-agent sends are delivered before the worker stops:
             # left behind, a later start posted them stale and out of order.
             # Not what is past its hour: that is dropped, and said, as the listener does it.
+            from .client.kept import may_have_arrived
             from .worker import past_their_hour, refused_with
             if over := past_their_hour(store.outbox(), store.snapshot()):
                 store.expire(over)
@@ -8220,14 +8228,17 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 try:
                     with _client(profile) as client:
                         for record in queued:
+                            was = store.leaving(record["id"])       # a command that is killed here says nothing more
                             try:
                                 _deliver_queued(client, store, record, profile)
                             except HubError as exc:
+                                if not may_have_arrived(client, exc):
+                                    store.did_not_leave(record["id"], was)
                                 if getattr(exc, "status", 0) != 404 or not record.get("to_id"):
                                     raise
                                 # AS THE LISTENER DOES: whom it was for has left, and everything behind it waited for that.
                                 client.recheck_session()
-                                store.reject(record["id"], reason=refused_with(record, 404))
+                                store.reject(record["id"], reason=refused_with(record, 404), unsure=was)
                                 warn("one was for a member who has left; `collab worker pending` has it")
                 except HubError as exc:
                     left = len(store.outbox())
@@ -10500,6 +10511,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--when-back", action="store_true",
                    help="if the host is out of reach, keep it here and send it when the host is back, an hour at most")
     s.add_argument("--take-back", metavar="ID", help="do not send a kept message any more")
+    s.add_argument("--kept", action="store_true", help="list the messages that wait here for the host")
     add_session_flag(s)
     s.set_defaults(func=cmd_send)
 

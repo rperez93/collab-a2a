@@ -150,7 +150,9 @@ def _surfaces(env, tmp_path, monkeypatch):
         yield "listen --json", json.loads(cli._format(followed, True))["text"]
     finally:
         inbox.close()
-    yield "who", Envelope.from_dict(env.for_reader()).render_line()
+    yield "a JSON line printed twice", Envelope.from_dict(env.for_reader()).render_line()
+    drawn = scene.scene_events(Context(snapshot={}, events=[env], me_id="p_bob", me_name="bob", now=0.0, status={}))
+    yield "the scene", " ".join(str(value) for value in vars(drawn[0]).values())
     yield "watch", watch.format_event(env, me="bob", width=200)
     yield "dashboard, bubbles", " ".join(row.text for row in tui.event_rows(env, 200, "bob"))
     yield "dashboard, plain", " ".join(row.text for row in tui.classic_rows(env, 200, "bob"))
@@ -167,7 +169,9 @@ def test_every_reader_is_told_in_the_words_themselves(tmp_path, monkeypatch):
     place that shows a message is the one that will forget."""
     env = Envelope(kind="chat", sender="ann", sender_id="p_ann", to="bob", to_id="p_bob", text=WORDS, seq=5, held_s=1325)
     for where, given in _surfaces(env, tmp_path, monkeypatch):
-        assert MARK in given and given.index(MARK) < given.index("the build"), where
+        # The scene has room for forty characters, and those are the mark's.
+        assert (MARK if where != "the scene" else MARK[:40]) in given, where
+        assert where == "the scene" or given.index(MARK) < given.index("the build"), where
         assert given.count("[written") == 1, f"{where} says it twice"
 
 
@@ -378,3 +382,188 @@ def test_a_brief_that_waited_is_still_its_users_and_says_how_long(me, ann, deliv
     waited = f"#3 was written {said} before it reached the session. " if said else ""
     assert f"Message #3 is from {VOICE}: it is what you were started or woken for, and yours to do. {waited}Whether" in given
     assert not any(f"#{n} is from" in given or f"#{n} was" in given for n in (4, 5, 6))
+
+
+# -- the places that show a message, and no test had looked at ---------------------------------------------------------------------
+
+LATE = [Envelope(kind="file", sender="ann", seq=1, held_s=1325, body={"action": "shared", "id": "f_1", "name": "n.txt", "size": 3}),
+        Envelope(kind="task", sender="ann", seq=2, held_s=1325, text="tests pass", body={"action": "comment", "id": "T_1", "text": "tests pass"}),
+        Envelope(kind="system", sender="collab", seq=3, held_s=1325, text='Remote request: answered. Answer: "pass"', body={"event": "remote-outcome"})]
+
+
+@pytest.mark.parametrize("env", LATE, ids=lambda env: env.kind)
+def test_what_is_no_chat_says_it_everywhere_too(env):
+    """TIMELINE had «ann commented on T_1: tests pass» of a comment that had waited 22 minutes: the walk above was of a chat alone."""
+    from collab.client import tui, watch
+    from collab.client.panels import Context, timeline
+    (row,) = timeline.render(Context(snapshot={}, events=[env], me_id="p_b", me_name="bob", now=0.0, status={}), 200, 20)
+    for where, given in {"TIMELINE": row[0], "recv": env.render_line(), "watch": watch.format_event(env, width=200),
+                         "dashboard": " ".join(r.text for r in tui.event_rows(env, 200, "bob"))}.items():
+        assert given.count(MARK) == 1, where
+
+
+def test_whoever_joins_is_shown_it_in_what_was_said_last(client, session, host_headers):
+    session["store"].append(Envelope(kind="chat", sender="ann", sender_id="p_ann", text=WORDS, held_s=1325))
+    recent = client.get(f"{API}/snapshot", headers=host_headers).json()["recent"]
+    assert f"{MARK} {WORDS}" in [row.get("text") for row in recent]
+
+
+@pytest.mark.asyncio
+async def test_the_feed_that_status_names_to_an_agent_says_it():
+    from collab.client.bridge import Bridge
+    heard = []
+
+    class Monitor:
+        async def send(self, payload):
+            heard.append(json.loads(payload))
+    bridge = Bridge(port=0)
+    bridge._clients.add(Monitor())
+    await bridge.broadcast(Envelope(kind="chat", sender="ann", text=WORDS, seq=1, held_s=1325))
+    assert [row["text"] for row in heard] == [f"{MARK} {WORDS}"]
+
+
+def test_the_model_that_sums_up_a_debate_is_told(tmp_path):
+    from collab.client.debate_summary import Summing
+    inbox = Inbox(tmp_path)
+    inbox.record(Envelope(kind="chat", sender="ann", sender_id="p_ann", text=WORDS, seq=1, thread="t", held_s=1325))
+    inbox.close()
+    summing = Summing.__new__(Summing)
+    summing.profile = SimpleNamespace(dir=tmp_path)
+    assert summing._said("general", "t") == [(1, f"ann: {MARK} {WORDS}")]
+
+
+def test_the_message_quoted_beside_a_decision_says_it(tmp_path):
+    inbox = Inbox(tmp_path)
+    try:
+        inbox.record(Envelope(kind="chat", sender="ann", sender_id="p_ann", text=WORDS, seq=1, held_s=1325))
+        shown = Conversation(SimpleNamespace(profile=SimpleNamespace(dir=tmp_path), inbox=inbox))._source({"question": "go?", "seq": 1})
+    finally:
+        inbox.close()
+    assert shown["source"]["text"] == f"{MARK} {WORDS}"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -5, "1325", True, [1], 1e300])
+def test_a_wait_that_cannot_be_is_no_wait_to_a_reader(value):
+    """From a hub that let it through: as a NaN or a string it would have reached every place that shows a message."""
+    env = Envelope.from_dict({"kind": "chat", "text": WORDS, "held_s": value})
+    assert env.held_s == 0 and env.words() == WORDS
+    assert held.refusal(value)
+
+
+def test_the_clock_of_another_boot_is_not_read_as_this_ones(monkeypatch):
+    """A machine up for LONGER than when the words were kept: its clock is past the stamp, and the difference is no wait at all."""
+    from collab.client import exclusive
+    monkeypatch.setattr(exclusive, "boot_id", lambda: "this-boot")
+    monkeypatch.setattr(held, "clock", lambda: 600.0)
+    assert held.waited({"boot": "another-boot", "at": 100.0, "wall": time.time() - 7200})[0] in (7200, 7201)
+
+
+# -- what the listener knows of an attempt ---------------------------------------------------------------------------------------------
+
+def _attempt(lying, handler):
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            lying.daemon._http = http
+            await Conversation(lying.daemon)._flush_outbox_only(lying.store, lying.store.snapshot()["generation"])
+    asyncio.run(go())
+
+
+def _raises(exc):
+    def handler(request):
+        raise exc
+    return handler
+
+
+@pytest.mark.parametrize("handler, unsure", [
+    (_raises(httpx.ReadTimeout("no answer")), True), (_raises(httpx.RemoteProtocolError("cut")), True),
+    (lambda request: httpx.Response(500), True), (_raises(httpx.ConnectError("refused")), False),
+    (_raises(httpx.ConnectTimeout("nobody")), False), (lambda request: httpx.Response(503), False),
+    (lambda request: httpx.Response(429), False)])
+def test_only_an_attempt_that_may_have_arrived_is_called_so(lying, handler, unsure):
+    """Called «NOT delivered», words that the session has are said twice; called «may or may not», ones that never left are looked
+    for in vain."""
+    lying.store.send(WORDS, to="", room="general")
+    _attempt(lying, handler)
+    assert (lying.store.outbox()[0].get("unsure") is True) is unsure
+    # What an earlier attempt left open, a later one that reaches nobody does not settle.
+    with lying.store._db() as db:
+        db.execute("UPDATE records SET data=json_set(data,'$.retry_at',0,'$.unsure',json('true'))")
+    _attempt(lying, handler)
+    assert lying.store.outbox()[0]["unsure"] is True
+
+
+def test_a_listener_stopped_while_it_waits_for_the_answer_does_not_say_undelivered(lying, session):
+    """The hub had stored it. A stop is no exception that `except Exception` sees, and a kill runs nothing at all: an hour later
+    the agent was told «NOT delivered, say it again»."""
+    hub = httpx.ASGITransport(app=session["app"])
+
+    class Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await hub.handle_async_request(request)
+            stored.set()
+            await asyncio.sleep(60)
+
+    async def go():
+        async with httpx.AsyncClient(transport=Slow()) as http:
+            lying.daemon._http = http
+            sending = asyncio.create_task(Conversation(lying.daemon)._flush_outbox_only(lying.store, lying.store.snapshot()["generation"]))
+            await asyncio.wait_for(stored.wait(), 30)
+            sending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sending
+    stored = asyncio.Event()
+    lying.store.send(WORDS, to="", room="general")
+    asyncio.run(go())
+    _aged(lying.store, 3601)
+    lying.store.expire(worker.past_their_hour(lying.store.outbox(), lying.store.snapshot()))
+    (told,) = lying.store.pending()
+    assert "may or may not have it" in told["question"] and "NOT delivered" not in told["question"]
+
+
+def test_a_first_attempt_that_is_refused_is_plainly_refused(lying):
+    """Written down before it went, «may have arrived» stood there when the refusal came, and was told in its place."""
+    lying.store.send(WORDS, to="bob", to_id="p_gone")
+    assert lying.deliver() == []
+    assert "could not be delivered (they are not in the session any more)" in lying.store.pending()[0]["question"]
+
+
+# -- nobody loses their words ----------------------------------------------------------------------------------------------------------
+
+def test_words_that_end_are_given_back_whole(lying):
+    """Three hundred characters of each came back, of ten of them, and the record was gone: the rest was nowhere."""
+    for n in range(12):
+        lying.store.send(f"{n}:" + "w" * 1990 + f" end-of-{n}.", to="", room="general")
+    _aged(lying.store, 3601)
+    lying.deliver()
+    told = [row["question"] for row in lying.store.pending()]
+    assert len(told) == 2 and all(f"end-of-{n}." in "".join(told) for n in range(12))
+    lying.store.send("w" * 1990 + " refused.", to="bob", to_id="p_gone")
+    lying.deliver()
+    assert " refused." in lying.store.pending()[-1]["question"]
+
+
+def test_an_offer_has_a_life_of_its_own_and_no_hour_here():
+    offer = {"id": "o_1", "recipient_id": "p_b", "text": "x", "created_at": time.time() - 9000}
+    assert worker.past_their_hour([offer], {"main_sent": [{"id": "o_1"}]}) == []
+    assert worker.past_their_hour([{**offer, "recipient_id": ""}], {"main_sent": [{"id": "o_1"}]}) == ["o_1"]
+
+
+# -- a remote request's answer, from where it lay --------------------------------------------------------------------------------------
+
+def test_the_listener_says_how_long_an_answer_lay_and_one_bad_clock_stops_nobody(tmp_path, monkeypatch):
+    """The hub refuses a wait of over thirty days, and `flush` ends its pass there: an answer kept before the machine's clock was
+    set held up every one behind it."""
+    from collab import remote_delivery
+    from collab.client import approval
+    kept = held.stamp()
+    kept["at"] -= 1325
+    rows = [{"id": "a" * 8, "key": "k", "answer": "one", "updated": 5.0, "kept_at": ""},
+            {"id": "b" * 8, "key": "k", "answer": "two", "updated": time.time(), "kept_at": json.dumps(kept)}]
+    sent = []
+    monkeypatch.setattr(approval, "ApprovalClient", lambda client: SimpleNamespace(_call=lambda method, route, body: sent.append(body)))
+    monkeypatch.setattr(remote_delivery, "Inbox", lambda root: SimpleNamespace(
+        path=SimpleNamespace(exists=lambda: True), owed=lambda: ([], rows), sent=lambda *a, **k: None))
+    assert remote_delivery.flush(SimpleNamespace(dir=tmp_path), None) == 2
+    assert [(body["answer"], body["held_s"], body.get("held_least", False)) for body in sent] == [
+        ("one", held.HELD_MAX, True), ("two", 1325, False)]
+    assert not any(held.refusal(body["held_s"]) for body in sent)

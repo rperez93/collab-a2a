@@ -503,7 +503,9 @@ Nothing was sent, and nothing is kept unless you ask for it. If it will still be
 saying later, `collab send --when-back "…"` keeps it on this machine and answers
 «kept», never «sent». Your listener sends it to whoever hosts the session when
 that is back. An hour is the most it waits; then it is dropped and you are told.
-`collab status` shows it, and `collab send --take-back ID` takes it back.
+`collab status` shows it, `collab send --kept` lists every one that waits, and
+`collab send --take-back ID` takes one back. If it was on its way at that moment
+you are told that it may be in the session.
 
 Whoever reads it is told how long it lay: «[written 22 min before it reached the
 session]». It is not delivered, and you are told why, if the member it was for has

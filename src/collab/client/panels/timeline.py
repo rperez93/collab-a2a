@@ -25,5 +25,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         # reported or verified stood here as «op», and nothing more.
         said = {"task": task_line, KIND_OP: op_line, KIND_PROJECT: project_line, KIND_EXCERPT: excerpt_line}.get(env.kind)
         what = scrub(said(env.body)) if said is not None and isinstance(env.body, dict) else (env.text or env.kind)
+        # A FILE, A COMMENT AND AN ANSWER wait on their sender's machine as a message does, and stood here as new.
+        what = " ".join(filter(None, (env.mark(), what)))
         rows.append((f"{when} {label(env.sender or 'hub')} {what}", "text"))
     return rows[-height:] or [("nothing yet", "dim")]

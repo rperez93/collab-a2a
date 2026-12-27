@@ -273,12 +273,21 @@ class _Lazy:
 CONVERSATIONS = 256
 
 
+class _Answered(RuntimeError):
+    """An upload that the hub did not take, by the status it gave."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"upload answered {status}")
+        self.status = status
+
+
 def _may_have_arrived(exc: Exception) -> bool:
     """Did this attempt leave it open whether the hub has the message? A hub that could not be reached has it not; one that
     failed (a 5xx) may have stored it first, and so may one whose answer was lost or did not come in time."""
     import httpx
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500 and exc.response.status_code != 503
+    if isinstance(exc, (httpx.HTTPStatusError, _Answered)):
+        status = exc.status if isinstance(exc, _Answered) else exc.response.status_code
+        return status >= 500 and status != 503
     return (isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TransportError))
             and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
 
@@ -692,7 +701,7 @@ class Conversation:
         async with self.flushing:
             await self._flush_locked(store, generation)
 
-    async def _reject(self, store, message, status: int) -> None:
+    async def _reject(self, store, message, status: int, was: bool = False) -> None:
         """Give a send up for good – once the host that refused it has shown that
         it is this session's hub.
 
@@ -714,10 +723,12 @@ class Conversation:
                              # Never sent: without it a host that only CLAIMS a term is
                              # taken at its word where none is remembered yet.
                              token=getattr(self.daemon.profile, "token", "") or "")
-        store.reject(message["id"], reason=worker.refused_with(message, status))
+        store.reject(message["id"], reason=worker.refused_with(message, status), unsure=was)
 
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:
         attempts = 0
+        if over := worker.past_their_hour(store.outbox(), store.snapshot()):
+            store.expire(over)              # together, and not one notice each as the pass comes to them
         for message in store.outbox():
             if message.get("identity_quarantined"):
                 continue
@@ -731,6 +742,7 @@ class Conversation:
                 store.expire([message["id"]])
                 continue
             attempts += 1
+            was = message.get("unsure") is True
             try:
                 if message.get("to") and not message.get("to_id"):
                     # Old explicit sends and old human answers were persisted
@@ -748,11 +760,12 @@ class Conversation:
                 # a total deadline also bounds slow trickles, not only silence.
                 timeout = setting("worker_delivery_timeout")
                 if message.get("kind") == "file":
+                    was = store.leaving(message["id"])
                     status = await self._upload(message, timeout=setting("worker_delivery_timeout") * 8)
                     if 400 <= status < 500 and status not in (401, 408, 425, 429):
-                        await self._reject(store, message, status)
+                        await self._reject(store, message, status, was)
                     elif status >= 400:
-                        raise RuntimeError(f"upload answered {status}")
+                        raise _Answered(status)
                     else:
                         store.acknowledge(message["id"], retention_note=message.get("retention_note", ""))
                     if attempts >= setting("worker_delivery_batch"):
@@ -801,10 +814,11 @@ class Conversation:
                             return response.status_code
                         response.raise_for_status()
                         return 0
+                was = store.leaving(message["id"])
                 # wait_for retains the total deadline on supported Python 3.10.
                 refused = await asyncio.wait_for(acknowledge(), timeout=timeout)
                 if refused:
-                    await self._reject(store, message, refused)
+                    await self._reject(store, message, refused, was)
                 else:
                     store.acknowledge(message["id"])
             except asyncio.CancelledError:
@@ -814,7 +828,7 @@ class Conversation:
                 # its outbox entry. Keep the entry, retry later, and report it.
                 response = getattr(exc, 'response', None)
                 throttled = getattr(response, 'status_code', None) == 429
-                store.defer(message["id"], unsure=_may_have_arrived(exc), retry_at=time.time() +
+                store.defer(message["id"], unsure=was or _may_have_arrived(exc), retry_at=time.time() +
                             (max(60, setting("worker_retry_delay")) if throttled else setting("worker_retry_delay")),
                             error='delivery rate exceeded (HTTP 429)' if throttled else type(exc).__name__)
             if attempts >= setting("worker_delivery_batch"):
