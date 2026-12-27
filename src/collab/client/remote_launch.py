@@ -184,14 +184,31 @@ def _believed(found: dict[str, Any], shown: dict[str, Any] | None) -> str:
     return found["mode"] if shown is not None and shown.get("mode") == found["mode"] else "off"
 
 
+def no_window(session_id: str) -> bool:
+    """Has this machine's station found that the terminal it was given is gone? Its own note, in the file it keeps the
+    terminal in, so it ends with the next one handed over (`collab remote-launch allow` inside tmux). Asks nobody."""
+    from .station_ipc import station_dir
+    try:
+        return _read(station_dir(session_id, create=False) / "terminal.json").get("gone") is True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def published(profile: Any) -> str:
-    """What this participant's capability document says: "" for all but the one it was given to. Blocking."""
+    """What this participant's capability document says of it: "" for all but the one it was given to, and for a machine
+    that has no window left to start in. ON OFFER ALL THE SAME, it was the one the hub chose, for one request after
+    another that could only fail there. Blocking."""
+    return "" if no_window(str(profile.session_id)) else believed(profile)
+
+
+def believed(profile: Any) -> str:
+    """What the setting and the owner's yes come to for this participant: "" for all but the one it was given to. Blocking."""
     session_id = str(profile.session_id)
     found = setting(session_id)
     if found["mode"] == "off" or found["participant"] != profile.participant_id:
         return ""
-    believed = _believed(found, proof(session_id, kept=PROOF_KEPT))
-    return believed if believed != "off" else ""
+    mode = _believed(found, proof(session_id, kept=PROOF_KEPT))
+    return mode if mode != "off" else ""
 
 
 def admits(session_id: str, op: dict[str, Any], shown: dict[str, Any] | None) -> str:
@@ -397,5 +414,5 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             data["rows"] = rows
 
 
-__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "no_station", "note", "pass_once", "proof", "published", "set_mode",
+__all__ = ["MODES", "admits", "approve", "asking", "begin", "believed", "for_us", "no_station", "no_window", "note", "pass_once", "proof", "published", "set_mode",
            "setting", "waiting"]

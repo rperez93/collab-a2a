@@ -76,12 +76,13 @@ import os
 import re
 import secrets
 import shlex
+import socket as sockets
 import subprocess
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from .exclusive import Stamp, decode, stamp_for
-from .terminal_backend import (BackendError, MarkedPane, OpenResult, Outcome, TerminalBackend,
+from .terminal_backend import (BackendError, MarkedPane, NoWindow, OpenResult, Outcome, TerminalBackend,
                                WindowIdentity, valid_name)
 
 #: The whole-call deadline. Two seconds is what watch.open_tmux_pane gives a
@@ -109,6 +110,11 @@ MINIMUM_VERSION = (3, 0)
 FORMAT = "\t".join(("#{pane_id}", "#{window_id}", "#{session_id}", "#{pane_pid}",
                     "#{pane_dead}", "#{@collab_session}", "#{@collab_slot}",
                     "#{@collab_state}", "#{@collab_stamp}"))
+
+#: Where a pane is, so that its session is still known once the pane has gone. A NUMBER ALONE NAMES NOTHING: tmux counts
+#: `$0` and `%0` again in every server, so the session's own start and the server's pid go with it.
+WHERE = "\t".join(("#{pane_id}", "#{session_id}", "#{session_created}", "#{pid}"))
+PLACE = ("session", "created", "server")
 
 #: Runs inside the new pane: change directory, then exec the agent with
 #: EXACTLY the caller's environment plus what tmux supplies for the pane.
@@ -196,6 +202,7 @@ class TmuxBackend(TerminalBackend):
         self.socket = socket
         self.session = session
         self.anchor_pane = anchor_pane
+        self.place: dict[str, str] | None = None    # what `where` said while the pane was there
         self.executable = executable
         self.timeout = timeout
         self.max_bytes = max_bytes
@@ -433,14 +440,54 @@ class TmuxBackend(TerminalBackend):
             if ENV_NAME.fullmatch(key) is None or "\0" in value:
                 raise ValueError(f"invalid environment entry {key!r}")
 
+    def remember(self, place: object) -> None:
+        """Where the pane was when somebody last looked. It comes from a file, so a damaged one is none."""
+        known = isinstance(place, Mapping) and all(isinstance(place.get(k), str) and place[k] for k in PLACE)
+        self.place = {k: place[k] for k in PLACE} if known else None
+
+    def where(self) -> dict[str, str]:
+        """The tmux session a new window goes to: the caller's pane's, and once that pane has gone, the session it was in.
+
+        A PERSON CLOSES THE WINDOW THEY TYPED IN AND STAYS IN TMUX. Every launch after that failed with «the caller's
+        pane %3 is gone», though the session stood there with room for a window: and where another machine had asked, its
+        owner sat before that very session. `NoWindow` when the session has ended too, or its server."""
+        self._require()
+        try:
+            out = self._run(["list-panes", "-a", "-F", WHERE], mutating=False)
+        except BackendError as exc:
+            if self._server_ended():
+                raise NoWindow("the tmux server it opened windows in has ended") from exc
+            raise
+        rows = [dict(zip(("pane", *PLACE), parts)) for line in out.splitlines()
+                if len(line) <= MAX_LINE and len(parts := line.split("\t")) == 4]
+        known = self.place
+        mine = [r for r in rows if r["pane"] == self.anchor_pane and (known is None or r["server"] == known["server"])]
+        stands = [r for r in rows if known is not None and all(r[k] == known[k] for k in PLACE)]
+        # A pane shown by a session GROUP is listed once for each: the one it was in before, where that is among them.
+        found = next((r for r in mine if r in stands), None) or next(iter(mine), None) or next(iter(stands), None)
+        if found is None:
+            raise NoWindow("the tmux session it opened windows in has ended")
+        self.place = {k: found[k] for k in PLACE}
+        return dict(self.place)
+
+    def _server_ended(self) -> bool:
+        """Does nobody listen on its socket? ASKED OF THE SOCKET: tmux's own words for it differ by version and system."""
+        try:
+            with sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM) as probe:
+                probe.settimeout(self.timeout)
+                probe.connect(self.socket)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return True
+        except OSError:
+            return False
+        return False
+
     def _placeholder(self, slot: str) -> tuple[str, str]:
-        anchor = next((r for r in self._rows() if r.pane == self.anchor_pane), None)
-        if anchor is None:
-            raise BackendError(f"the caller's pane {self.anchor_pane} is gone")
+        tmux_session = self.where()["session"]
         nonce = f"collab-{secrets.token_hex(6)}"
-        target = f"{anchor.tmux_session}:={nonce}"
+        target = f"{tmux_session}:={nonce}"
         out = self._run(
-            ["new-window", "-d", "-P", "-F", "#{pane_id}\t#{window_id}", "-t", f"{anchor.tmux_session}:",
+            ["new-window", "-d", "-P", "-F", "#{pane_id}\t#{window_id}", "-t", f"{tmux_session}:",
              "-n", nonce, "--", "/bin/sh", "-c", f"sleep {PLACEHOLDER_SECONDS}"],
             ["set-option", "-p", "-t", target, "@collab_session", self.session],
             ["set-option", "-p", "-t", target, "@collab_slot", slot],

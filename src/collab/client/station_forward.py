@@ -116,6 +116,10 @@ def status_operation(op: dict[str, Any], result: dict[str, Any]) -> dict[str, An
         # It started nobody: whoever asked from another machine is not to brief an
         # agent that was at work already as though it had come for this (L7).
         body["detail"] = ALREADY_RUNNING
+    if body["state"] == "needs_local_action" and result.get("sentence") == "no_window":
+        # BY A MARK, never by the station's own detail, which may name a pane, a folder or a program: every member can
+        # read this. The sentence says what its owner types; «needs_local_action» alone had whoever asked guess at it.
+        body["detail"] = NO_WINDOW
     if body["state"] not in ("reserved", "started", "joined") and result.get("class") in schema.ERROR_CLASSES:
         body["class"] = result["class"]
     return schema.validate({"op_id": status_op_id(op["op_id"], body["state"]),

@@ -38,9 +38,24 @@ MEANS = {
 }
 
 
+ALLOWED = {"ask": "allowed once you approve each request", "allow": "allowed"}
+
 #: Said where nothing here can open a window.
 NOTHING_YET = ("BUT NOTHING CAN START HERE YET: {why}. Until that is put right, whoever asks is answered `unavailable`. "
                "Type `collab remote-launch {mode}` again inside tmux")
+
+
+#: The station has a terminal, and it has ended since.
+GONE = "the tmux session its station opens windows in has ended"
+
+
+def _window_gone(session: str) -> bool:
+    """Asked of the station, which looks now and keeps what it finds. One from an older build does not know the question."""
+    from .client.station_ipc import StationClient, StationError
+    try:
+        return StationClient.connect(session)._call("window").get("gone") is True
+    except (StationError, OSError, AttributeError):
+        return False
 
 
 def _station(session: str) -> str:
@@ -64,7 +79,7 @@ def _station(session: str) -> str:
         return "no station runs, and " + (f"this terminal could not be told for certain ({unclear})" if unclear else
                                           "this command is not typed in a terminal that can open a window for one")
     if isinstance(terminal, dict) and terminal.get("automation"):
-        return ""
+        return GONE if _window_gone(session) else ""
     return "the station that runs has no terminal in which it could open a window"
 
 
@@ -178,7 +193,8 @@ def run(args: Any, profile: Any) -> int:
     now, found = remote.setting(session), remote.asking(profile)
     if action == "show":
         if as_json:
-            print(json.dumps({**{k: now[k] for k in ("mode", "participant")}, "yours": bool(remote.published(profile)),
+            print(json.dumps({**{k: now[k] for k in ("mode", "participant")}, "yours": bool(remote.believed(profile)),
+                              **({"window": False} if now["mode"] != "off" and _window_gone(session) else {}),
                               "waiting": found}))
             return 0
         print(f"remote launches: {now['mode']}  ·  {MEANS[now['mode']]}")
@@ -190,6 +206,9 @@ def run(args: Any, profile: Any) -> int:
             print(c.dim("  the hub could not be asked for your approval just now; while it cannot, nothing starts for another machine"))
         if now["mode"] != "off" and remote.no_station(session):
             print(c.dim(f"  no station runs here, so NOTHING STARTS: type `collab remote-launch {now['mode']}` inside tmux to begin one"))
+        elif now["mode"] != "off" and _window_gone(session):
+            print(c.dim(f"  {ALLOWED[now['mode']]}, but there is no window to start in: {GONE}. "
+                        f"Type `collab remote-launch {now['mode']}` inside tmux to give it one"))
         names = _names(profile)
         if now["mode"] != "off" and now["participant"] != profile.participant_id:
             print(c.dim(scrub(f"  carried out by {names.get(now['participant']) or now['participant']}, not by this participant")))

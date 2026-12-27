@@ -90,6 +90,11 @@ class BackendError(RuntimeError):
         self.uncertain = uncertain
 
 
+class NoWindow(BackendError):
+    """There is no place left to open a window in: the tmux session a person handed over has ended, or its server has.
+    Known, never guessed: a server that only did not answer in time is a `BackendError` like any other."""
+
+
 @dataclass(frozen=True)
 class WindowIdentity:
     backend: str

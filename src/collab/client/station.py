@@ -130,6 +130,8 @@ class Station:
         A launch it could not see (no drivable terminal) or whose pane runs
         but was never stamped may have an agent at work; its listener is left
         and named in `status()["listener_left"]`."""
+        with contextlib.suppress(Exception):
+            self.window_gone()                              # a terminal kept by a build that did not note where it was
         settled = self.reconcile()
         with contextlib.suppress(Exception):
             self.listener_left = sorted(set(self.listener_left) | set(
@@ -254,8 +256,12 @@ class Station:
                 except ValueError as exc:
                     raise StationRefused(str(exc), "invalid") from exc
             terminal, why = self.set_terminal(terminal)
+            self.window_gone()                              # while its pane is there: where is it?
             reconciled = self.reconcile()
             return {"terminal": terminal, "reconciled": reconciled, "terminal_note": why}
+        if op == "window":
+            why = self.window_gone()
+            return {"gone": bool(why), "why": why}
         if op == "stop":
             # A worker opens its window outside _acting. Reaping its reservation now
             # loses the slot and lets the window appear after a successful stop.
@@ -318,7 +324,35 @@ class Station:
             terminal = dict(self.terminal) if self.terminal else None
         if not terminal:
             return InPlaceBackend("no terminal was handed to the station")
-        return backend_for(TerminalContext.from_dict(terminal), session=self.session_id)
+        made = backend_for(TerminalContext.from_dict(terminal), session=self.session_id)
+        if hasattr(made, "remember"):
+            made.remember(terminal.get("place"))
+        return made
+
+    def window_gone(self, backend: Any = None) -> str:
+        """Why no window can be opened where the last CLI was, "" if one can or nobody knows. Looks, and keeps what it
+        finds beside the terminal: where its session is, for when its pane has gone, and that the session has gone too,
+        which takes the machine off offer (`remote_launch.no_window`). Both end with the next terminal handed over."""
+        from .terminal_backend import BackendError, NoWindow
+        with self._state_lock:
+            terminal = self.terminal
+        try:
+            backend = self.backend() if backend is None else backend
+            if terminal is None or not hasattr(backend, "where"):
+                return ""
+            found, why = {"place": backend.where()}, ""
+        except NoWindow as exc:
+            found, why = {"gone": True}, str(exc)
+        except BackendError:
+            return ""                                       # it did not answer; nothing is known
+        with self._state_lock:
+            kept = {k: v for k, v in terminal.items() if k != "gone"} | found
+            if self.terminal is not terminal or kept == terminal:
+                return why                                  # another was handed over meanwhile, or nothing is new
+            self.terminal = kept
+        with contextlib.suppress(OSError):
+            self._save_terminal(kept)
+        return why
 
     # -- slots taken by agents that were already running ------------------------
 
@@ -611,13 +645,15 @@ class _Outcome(Exception):
     would have been started, if a member that is new to the session could enter from here."""
 
     def __init__(self, state: str, error_class: str = "", detail: str = "",
-                 needs_invite: dict[str, str] | None = None) -> None:
+                 needs_invite: dict[str, str] | None = None, sentence: str = "") -> None:
+        """`sentence`: which of `station_forward.SENTENCES` says it to another machine, which never sees `detail`."""
         super().__init__(detail)
+        self.sentence = sentence
         self.state, self.error_class, self.detail, self.needs_invite = state, error_class, detail, needs_invite
 
 
 def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
-    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running", "needs_invite")
+    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running", "needs_invite", "sentence")
     return {"op_id": op_id, **{k: receipt[k] for k in keep if receipt.get(k) not in (None, "")}}
 
 
@@ -863,7 +899,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             except _Outcome as outcome:
                 receipt = {"state": outcome.state, "class": outcome.error_class,
                            "detail": outcome.detail[:200], "slot": progress["slot"],
-                           **({"needs_invite": outcome.needs_invite} if outcome.needs_invite else {})}
+                           **({"needs_invite": outcome.needs_invite} if outcome.needs_invite else {}),
+                           **({"sentence": outcome.sentence} if outcome.sentence else {})}
                 _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
                 # Traced only once the journal holds the ending (review a): a crash
                 # between the two must leave no failure on file for an op whose
@@ -942,7 +979,9 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
                          attempt=attempt)
     except _Outcome as outcome:
         _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
-                    effect=progress["effect"])
+                    effect=progress["effect"], sentence=outcome.sentence)
+        if outcome.state != "uncertain" and progress.get("enrolled"):
+            _nobody_came(station, name, progress["enrolled"])
         # After the journal settled it (review a), as launch.started follows
         # mark(acknowledged): the trace never runs ahead of the record.
         op_trace.failed(op_id, op_trace.since(began), outcome.state, outcome.error_class, attempt=attempt)
@@ -960,17 +999,32 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
 
 
 def _record_end(station: Station, op_id: str, slot: str, state: str, error_class: str,
-                detail: str, *, effect: bool) -> None:
+                detail: str, *, effect: bool, sentence: str = "") -> None:
     earlier = {}
     with contextlib.suppress(Exception):
         earlier = getattr(station.journal.get(op_id), "receipt", None) or {}
     receipt = {**{k: earlier[k] for k in ("backend", "socket", "home", "auto") if k in earlier},
-               "state": state, "class": error_class, "detail": detail[:200], "slot": slot}
+               "state": state, "class": error_class, "detail": detail[:200], "slot": slot, **({"sentence": sentence} if sentence else {})}
     _settle(station, op_id, state, receipt, error_class)
     entry = station.slots.get(slot) or {}
     if entry.get("op_id") == op_id and not station.slots.alive(entry):
         station.slots.put(slot, {**entry, "state": state, "class": error_class,
                                  "detail": detail[:200]})
+
+
+def _nobody_came(station: Station, slot: str, home: str) -> None:
+    """End the listener this launch began, its agent never having come. THE MEMBER STAYS, and is offline: with its
+    listener left running it stood on the roster as present, was given messages, and nobody was there to read them. The
+    next launch of the slot is that same member again, and starts the listener (`_start_slot`)."""
+    if station.slots.alive(station.slots.get(slot) or {}):
+        return
+    try:
+        stopped = _stop_listener(home, station.session_id)
+    except Exception as exc:                                  # noqa: BLE001 – the launch has its ending already
+        logger.warning("the listener of %s was not stopped (%s)", slot, type(exc).__name__)
+        stopped = False
+    if stopped is False:
+        station.listener_left = sorted({*station.listener_left, slot})
 
 
 def _settings() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -1234,6 +1288,8 @@ def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[
         result = backend.open(slot, argv, env=env, cwd=cwd)
     except BackendError as exc:
         if not exc.uncertain:
+            if why := station.window_gone(backend):     # closed since `_resolve` looked
+                raise _Outcome("needs_local_action", "other", why, sentence="no_window") from exc
             raise _Outcome("failed", "other", str(exc)[:200]) from exc
         try:
             result = backend.open(slot, argv, env=env, cwd=cwd)
@@ -1310,8 +1366,12 @@ def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | Non
         raise _Outcome("unavailable", "missing_cli", f"{argv[0]} is not installed on this machine")
     backend = station.backend()
     if not getattr(backend, "automation", False):
-        raise _Outcome("needs_local_action", "",
-                       f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200])
+        raise _Outcome("needs_local_action", "other",
+                       f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200], sentence="no_window")
+    # BEFORE ANYBODY IS ENROLLED: found out only at the window, the launch had made a member of the session, with a
+    # listener, for an agent that could not come.
+    if why := station.window_gone(backend):
+        raise _Outcome("needs_local_action", "other", why, sentence="no_window")
     link, repo = _way_in(station, slot, route)
     cwd = os.path.expanduser(launch.get("cwd") or repo or str(Path.home()))
     if not os.path.isdir(cwd):
@@ -1328,6 +1388,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     from . import workspace
     slot, backend = plan["slot"], plan["backend"]
     name = slot["slot"]
+    enrolled_before = False
     # THE OWNER'S SETTING ONCE MORE, the last thing before anything begins (review R14-7): it can have waited for its
     # slot since it was let in, and `off` in that time is off. Read from this machine's file; it costs nothing.
     if "still" in plan and (why := plan["still"]()):
@@ -1336,6 +1397,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     profile = None
     if previous.get("home"):
         profile = SessionProfile.load_from(Path(previous["home"]) / "sessions" / station.session_id)
+        enrolled_before = profile is not None
     # The receipt names the slot AND the terminal server, so a reconciliation
     # after a crash looks for the pane where it was opened, not wherever the
     # next CLI happens to be.
@@ -1362,6 +1424,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         enrolling = time.monotonic()
         # BY THE NAME THE INVITE IS FOR, where there is one: the hub takes no other.
         called = plan["name"] or _called(station, name)
+        progress["enrolled"] = str(home)
         try:
             profile = _enrol(station, called, home, plan["link"], enrol_env, plan["cwd"])
         except _Outcome as refused:
@@ -1399,7 +1462,9 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     if isinstance(waited, int):
         op_trace.waited(op_id, "provider", waited)
     workspace.record(profile, source="station")
-    if plan.get("start_daemon"):
+    # OF A MEMBER THAT WAS ONE BEFORE, a launch too: its join began no listener now, and the last one may have been ended
+    # with a launch that came to nothing (`_nobody_came`).
+    if plan.get("start_daemon") or enrolled_before:
         from .daemon_files import is_running
         if not is_running(profile):
             try:
