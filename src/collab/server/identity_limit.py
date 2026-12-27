@@ -23,12 +23,16 @@ from typing import Callable, Iterable
 from .. import diagnostics, succession
 from .auth import RateLimiter
 
-#: A minute: of one member at one address, and of all at one address that name nobody.
-EACH = 60
-#: A minute: of all members at one address. SET AGAINST TWELVE LISTENERS IN THE MINUTE AFTER A HANDOFF, each with a message every five seconds: 12 × 32 = 384.
-#: WHERE IT STOPS in that one minute: at the thirtieth listener of one address by its own twenty questions, at the eighteenth that sends messages so as well.
-#: In any other minute a listener asks five times, and a hundred and twenty fit.
-ALL_OF_ONE_ADDRESS = 600
+#: A minute: of all at one address that name nobody.
+OF_NOBODY = 60
+#: A minute: of one member at one address. SIXTY SINCE A PLAIN ADDRESS OF THE NETWORK ASKS FOR A PROOF ON EACH CONNECTION was one member that runs commands one after the
+#: other: of 70 `collab send` in 35 s 24 were refused (2026-12-27). A command asks once, and takes 0.3 s at the least, so one after the other they are 200 a minute.
+EACH = 300
+#: A minute: of all members at one address. SET AGAINST TWELVE AGENTS ON ONE COMPUTER, each with a command every two seconds, which is 360, and its listener's five; and
+#: four times that for an office behind one address. AND AGAINST WHAT A FLOOD COSTS: one proof was 3.4 ms of the hub's processor, nearly all of it to read who is a member,
+#: so all of these are 5 s in a minute, a twelfth of one processor, for somebody who holds five members' digests; a refused one is 0.5 ms. In the minute after a handoff a
+#: listener asks twenty times: it is seventy-five of them at one address then, or forty-six that each send a message every five seconds too; and three hundred in any other.
+ALL_OF_ONE_ADDRESS = 1500
 #: Members are read again for a name not known here, at most so often in seconds. A stranger's made-up names cost one read a second, not one each.
 READ_AGAIN = 1.0
 
@@ -40,7 +44,7 @@ class Questions:
         self._read_at, self._reading = float("-inf"), None
         self._each = RateLimiter(limit=EACH, window=60.0)
         self._all = RateLimiter(limit=ALL_OF_ONE_ADDRESS, window=60.0)
-        self._nobody = RateLimiter(limit=EACH, window=60.0)
+        self._nobody = RateLimiter(limit=OF_NOBODY, window=60.0)
         self._noted: dict[str, float] = {}
 
     async def _read(self) -> None:

@@ -111,6 +111,12 @@ OP_DEADLINE = 15.0
 #: that asks and sends pays the question once, and the four a minute a long-held
 #: client can add are far below the hub's 60.
 VERIFIED_SECONDS = 15.0
+#: Seconds that a request waits in all for a host that is asked too often from here, before it is refused. A BURST OF COMMANDS MET THE COUNT, and a script that does not read
+#: exit codes lost what the refused ones carried. Ten for whatever has something else to do meanwhile; a command that a person or an agent waits for has `AS_LONG_AS_IT_TAKES`.
+PATIENCE = 10.0
+#: A host counts by the minute, so nobody is told to wait for longer. Of 70 messages in 35 s to a 2.5.0 host, which answers sixty a minute, the first that is refused is told
+#: some 30 s: ten were too few there.
+AS_LONG_AS_IT_TAKES = 62.0
 
 
 #: Said when the saved address answers for another session (review L8). Never
@@ -285,6 +291,12 @@ class HubClient:
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
                                     verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
         self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
+        self.be_patient(PATIENCE if timeout > PATIENCE else 0.0)        # who wants an answer soon wants a refusal soon too
+
+    def be_patient(self, seconds: float, told: Callable[[float], None] = lambda seconds: None) -> None:
+        """Wait so long in all, and no longer, for a host that is asked too often from here to prove itself, before a request is refused; `told` hears of each wait."""
+        if self._asks is not None:
+            self._asks.patience, self._asks.told = seconds, told
 
     def _known(self) -> Any:
         from . import host_term
@@ -306,6 +318,11 @@ class HubClient:
         if authenticated and self.token:
             self.check_host()
         return request_headers(self.token if authenticated else None, extra)
+
+    def _waited(self) -> float:
+        """How long this client has waited in all for a host that is asked too often. NONE OF A REQUEST'S OWN TIME: it begins as a connection is opened, so with the
+        clock already running, and one that had waited fifteen seconds for its turn was ended for being late."""
+        return self._asks.waited if self._asks is not None else 0.0
 
     def check_host(self, *, force: bool = False) -> None:
         import time
@@ -626,7 +643,7 @@ class HubClient:
         import httpx
 
         # One deadline for the read AND for asking it again.
-        deadline, wait = deadline or time.monotonic() + 15, 0
+        deadline, wait, waited = deadline or time.monotonic() + 15, 0, self._waited()
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
@@ -635,6 +652,7 @@ class HubClient:
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise HubError(f"hub sent compressed {label} despite identity encoding")
+                deadline += self._waited() - waited
                 data = bytearray()
                 # No chunk_size: waiting to fill a large chunk lets a peer
                 # dribble bytes forever without returning to the clock check.
@@ -689,7 +707,7 @@ class HubClient:
         import json
         import time
 
-        deadline = time.monotonic() + OP_DEADLINE
+        deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
             with self._client.stream(
                 "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
@@ -698,6 +716,7 @@ class HubClient:
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise HubError("hub sent a compressed operation answer")
+                deadline += self._waited() - waited
                 data = bytearray()
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
@@ -769,13 +788,14 @@ class HubClient:
         import json
         import time
 
-        deadline = time.monotonic() + OP_DEADLINE
+        deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", json=body,
                 headers=self._headers({"Accept-Encoding": "identity"}),
                 timeout=waits, follow_redirects=False,
             ) as response:
+                deadline += self._waited() - waited
                 data = bytearray()
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import time
 from typing import Any, Callable, Generator
 
@@ -66,6 +67,14 @@ class NotShown(NotSaid):
     but the question was sent, and it is not put twice: this was an answer."""
 
 
+class TooOften(NotShown):
+    """It is asked too often from here to prove itself, and says in how many seconds it would."""
+
+    def __init__(self, why: str, wait: int) -> None:
+        super().__init__(f"{why}. It answers again in {wait} s")
+        self.wait = wait
+
+
 class Ends(NotShown):
     """It proved itself, and ended that connection. AT A PLAIN ADDRESS OF THE NETWORK THE NEXT ONE IS NOT USED UNASKED, as it is elsewhere: «milliseconds lie
     between», but a name has as many addresses as somebody gives it, and the token went to the second. Put once more: a hub that ends just then does this too."""
@@ -93,8 +102,8 @@ class _Proof:
 
     def refused(self, status: int) -> str:
         """Why such a status is no proof, for a person; "" for one that `_settle` speaks of itself."""
-        from ..compatibility import ASKED_TOO_OFTEN, not_shown
-        return ASKED_TOO_OFTEN if status == 429 else not_shown(self.judged.file) if status == 404 else ""
+        from ..compatibility import not_shown
+        return not_shown(self.judged.file) if status == 404 else ""
 
     def given(self, said: dict[str, Any]) -> Any:
         """The term that is proved, with its key; else `Former`, or `NotShown` with the reason. JUDGED WHERE EVERY OTHER READER HAS IT
@@ -113,9 +122,9 @@ class WrongHub(httpcore.ConnectError):
     """ANOTHER SESSION'S HUB: its answer names one that is not ours. Nothing but the question was sent."""
 
 
-def _exchange(base: str, path: str = "/health") -> Generator[bytes | None, bytes, tuple[int, bytes, bool]]:
+def _exchange(base: str, path: str = "/health") -> Generator[bytes | None, bytes, tuple[int, bytes, bool, str]]:
     """The question over any stream: yields what to write, or None for «read», and returns (status, body, may it be used
-    again). h11 is what httpcore itself speaks."""
+    again, in how many seconds to ask again where it says so). h11 is what httpcore itself speaks."""
     import h11
     import httpx
 
@@ -126,7 +135,7 @@ def _exchange(base: str, path: str = "/health") -> Generator[bytes | None, bytes
     yield (talk.send(h11.Request(method="GET", target=url.raw_path.partition(b"?")[0].rstrip(b"/") + (EXT_PREFIX + path).encode(), headers=[
         ("Host", url.netloc), *request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"}).items()]))
         or b"") + (talk.send(h11.EndOfMessage()) or b"")
-    status, body, taken = 0, bytearray(), 0
+    status, body, taken, wait = 0, bytearray(), 0, ""
     while True:
         event = talk.next_event()
         if event is h11.NEED_DATA:
@@ -138,19 +147,24 @@ def _exchange(base: str, path: str = "/health") -> Generator[bytes | None, bytes
             talk.receive_data(data)
         elif isinstance(event, h11.Response):
             status = event.status_code
+            wait = next((value.decode("ascii", "replace") for name, value in event.headers if name == b"retry-after"), "")
         elif isinstance(event, h11.Data):
             body += event.data
             if len(body) > MOST:
                 raise ValueError("too long")
         elif isinstance(event, h11.EndOfMessage):
-            return status, bytes(body), talk.our_state is h11.DONE and talk.their_state is h11.DONE and not talk.trailing_data[0]
+            return status, bytes(body), talk.our_state is h11.DONE and talk.their_state is h11.DONE and not talk.trailing_data[0], wait
         elif not isinstance(event, h11.InformationalResponse):
             raise ValueError("no answer")
 
 
-def _settle(answer: tuple[int, bytes, bool], session: str, proof: _Proof | None = None, shown: Callable[[Any], None] | None = None) -> bool:
+def _settle(answer: tuple[int, bytes, bool, str], session: str, proof: _Proof | None = None, shown: Callable[[Any], None] | None = None) -> bool:
     """Is it this session's? Then whether the connection can be used; else `WrongHub`, or `NotSaid` with what was seen."""
-    status, body, again = answer
+    status, body, again, wait = answer
+    if proof is not None and status == 429:
+        from ..compatibility import ASK_AGAIN, ASKED_TOO_OFTEN
+        # Somebody else's word: a small number, or a guess.
+        raise TooOften(ASKED_TOO_OFTEN, min(60, max(1, int(wait))) if wait.isascii() and wait.isdigit() and len(wait) < 5 else ASK_AGAIN)
     if proof is not None and (why := proof.refused(status)):
         raise NotShown(why)
     if status != 200:
@@ -183,6 +197,8 @@ class _Asks:
                  token: Callable[[], str] | None = None) -> None:
         self.inner, self.base, self.session, self.known, self.token = inner, base, session, known, token
         self._shown: tuple[str, Any, float] | None = None
+        #: How many seconds in all a request waits for a host that is asked too often, and who is told that it does. NONE FOR A LISTENER, which tries again by itself.
+        self.patience, self.told, self.waited = 0.0, lambda seconds: None, 0.0
         #: Set where a connection that was asked is of no use afterwards (`prove`): it is asked, and the next one used.
         self.apart = False
 
@@ -226,6 +242,21 @@ class Asks(_Asks, httpcore.NetworkBackend):
         return _Tls(self, stream, connect, base, session) if tls else self.asked(stream, connect, base, session)
 
     def asked(self, stream, connect, base, session):
+        patient = time.monotonic() + self.patience
+        while True:
+            try:
+                return self._asked(stream, connect, base, session)
+            except TooOften as exc:
+                # A LITTLE LATER THAN IT SAYS, and not all at once: whoever was refused with this one was told the same second.
+                wait = exc.wait + random.random()
+                if time.monotonic() + wait > patient:
+                    raise
+            self.told(wait)
+            time.sleep(wait)
+            self.waited += wait
+            stream = connect()
+
+    def _asked(self, stream, connect, base, session):
         until = time.monotonic() + SECONDS
         try:
             return self._ask(stream, connect, base, session, until)
@@ -463,7 +494,7 @@ async def by_a_request(client: Any, base: str, session: str) -> None:
                 body.extend(chunk)
                 if len(body) > MOST:
                     break
-        _settle((response.status_code, bytes(body), True), session)
+        _settle((response.status_code, bytes(body), True, ""), session)
 
     async def twice() -> None:
         try:

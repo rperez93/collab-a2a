@@ -32,6 +32,7 @@ from test_a_planned_handoff_loses_nothing import V1, _until, no_real_prompt, wor
 SRC = str(Path(collab.__file__).resolve().parents[1])
 MEMBERS = [(f"p_{n}", f"{n:064x}") for n in range(12)]
 NAMES = [succession.who(hashed) for _, hashed in MEMBERS]
+EACH, ALL = identity_limit.EACH, identity_limit.ALL_OF_ONE_ADDRESS
 
 
 # --- the hub's count ----------------------------------------------------------------------------------
@@ -50,20 +51,20 @@ def test_a_stranger_takes_nothing_from_a_member_and_has_the_sixty_it_had():
     questions = identity_limit.Questions(lambda: MEMBERS)
     flood = _ask(questions, "10.0.0.1", times=500)
     assert _answered(flood) == 60 and all(1 <= w <= 60 for w in flood[60:])
-    assert _answered(_ask(questions, "10.0.0.1", NAMES[0], 70)) == 60, "a member at the stranger's own address"
+    assert _answered(_ask(questions, "10.0.0.1", NAMES[0], EACH + 10)) == EACH, "a member at the stranger's own address"
     assert _answered(_ask(questions, "10.0.0.2", times=70)) == 60, "and a stranger elsewhere"
 
 
 def test_a_copied_name_takes_nothing_from_its_member_elsewhere():
     """A former host and whoever listened on plain http has it. Counted by the member alone, it would have shut that member out from anywhere."""
     questions = identity_limit.Questions(lambda: MEMBERS)
-    assert _answered(_ask(questions, "6.6.6.6", NAMES[0], 1000)) == 60
-    assert _answered(_ask(questions, "10.0.0.1", NAMES[0], 60)) == 60
+    assert _answered(_ask(questions, "6.6.6.6", NAMES[0], EACH + 1000)) == EACH
+    assert _answered(_ask(questions, "10.0.0.1", NAMES[0], EACH)) == EACH
 
 
 def test_one_address_with_many_copied_names_has_a_ceiling_and_takes_nothing_elsewhere():
     questions = identity_limit.Questions(lambda: MEMBERS)
-    assert sum(_answered(_ask(questions, "6.6.6.6", name, 200)) for name in NAMES) == identity_limit.ALL_OF_ONE_ADDRESS < 60 * len(NAMES)
+    assert sum(_answered(_ask(questions, "6.6.6.6", name, EACH + 100)) for name in NAMES) == ALL < EACH * len(NAMES)
     assert _answered(_ask(questions, "10.0.0.1", NAMES[-1], 20)) == 20
 
 
@@ -89,23 +90,24 @@ def test_a_member_that_joined_just_now_is_known_within_a_second(monkeypatch):
     questions = identity_limit.Questions(lambda: here)
     _ask(questions, "a", NAMES[0])
     here = MEMBERS[:2]
-    assert _answered(_ask(questions, "a", NAMES[1], 100)) == 60, "counted with the address, as somebody unknown"
+    assert _answered(_ask(questions, "a", NAMES[1], EACH + 40)) == 60, "counted with the address, as somebody unknown"
     clock[0] += identity_limit.READ_AGAIN
-    assert _answered(_ask(questions, "a", NAMES[1], 100)) == 60, "and now for itself"
+    assert _answered(_ask(questions, "a", NAMES[1], EACH + 40)) == EACH, "and now for itself"
 
 
-def test_where_the_ceiling_stops():
-    """By what listeners were counted to ask: twenty times each in the minute after a handoff, five in any other. The thirteenth and the twentieth have theirs in both, and
-    one command every six seconds beside it. It ends at the thirty-first in that one minute, and at the hundred and twenty-first after it."""
-    many = [(f"p_{n}", f"{n:064x}") for n in range(140)]
+def test_where_the_numbers_stop():
+    """By what was counted, 2026-12-27. A listener asks twenty times in the minute after a handoff and five in any other. A command asks once, at a plain address of the network in any
+    minute: twelve agents on one computer, each with a command every two seconds, were 352 in a minute there and none was refused; one agent that runs one after the other
+    comes to some 200, and at sixty it was refused 24 of 70."""
+    many = [(f"p_{n}", f"{n:064x}") for n in range(320)]
     names = [succession.who(hashed) for _, hashed in many]
 
-    def served(listeners, each):
+    def served(members, each):
         questions = identity_limit.Questions(lambda: many)
-        return sum(_answered(_ask(questions, "10.0.0.1", name, each)) == each for name in names[:listeners])
-    assert [served(n, 20 + 10) for n in (12, 13, 20)] == [12, 13, 20]
-    assert served(30, 20) == 30 == served(31, 20)
-    assert served(120, 5) == 120 == served(121, 5)
+        return sum(_answered(_ask(questions, "10.0.0.1", name, each)) == each for name in names[:members])
+    assert served(12, 5 + 30) == 12 and served(48, 30) == 48, "four times the commands of the twelve"
+    assert served(1, 5 + 200) == 1
+    assert [served(n, 20) for n in (75, 76)] == [75, 75] and [served(n, 5) for n in (300, 301)] == [300, 300]
 
 
 @pytest.mark.parametrize("peer, said, counted", [
@@ -159,18 +161,18 @@ def test_those_who_come_while_the_names_are_read_wait_for_that_read():
 
 def test_a_question_that_is_refused_is_counted_nowhere():
     """Each count is looked at before any is added to. A member that the ceiling refused lost its own sixty; the other way round one member's surplus would use up
-    the six hundred of all."""
+    what all of them have."""
     questions = identity_limit.Questions(lambda: MEMBERS)
     for name in NAMES[:10]:
-        _ask(questions, "a", name, 100)                      # sixty each: the ceiling, and four hundred refused
+        _ask(questions, "a", name, EACH + 40)                # the ceiling is met by the fifth of them, and the others are refused
     assert _answered(_ask(questions, "a", NAMES[10], 70)) == 0
     questions._all._hits.clear()                             # the minute is over for the ceiling
-    assert _answered(_ask(questions, "a", NAMES[10], 70)) == 60
+    assert _answered(_ask(questions, "a", NAMES[10], EACH + 10)) == EACH
     questions = identity_limit.Questions(lambda: MEMBERS)
     _ask(questions, "a", NAMES[0], 5000)
-    assert _answered(_ask(questions, "a", NAMES[1], 70)) == 60
+    assert _answered(_ask(questions, "a", NAMES[1], EACH + 10)) == EACH
     _ask(questions, "a", times=5000)                         # nobody's questions are none of theirs
-    assert len(questions._all._hits["a"]) == 120
+    assert len(questions._all._hits["a"]) == 2 * EACH
 
 
 def test_a_failed_read_is_no_refusal_and_is_not_tried_at_each_question(client, session, monkeypatch):
@@ -201,7 +203,7 @@ def test_the_hosts_person_can_see_it_and_a_flood_is_no_flood_of_lines(monkeypatc
 
     def flood():
         for name in NAMES:
-            _ask(questions, "6.6.6.6", name, 100)
+            _ask(questions, "6.6.6.6", name, EACH + 40)
         _ask(questions, "6.6.6.6", times=5000)
     flood()
     assert [(e, m["count"]) for e, m in lines] == [("identity_limit", w) for w in ("member", "address", "nobody")]
@@ -469,8 +471,8 @@ def test_a_member_whose_name_somebody_uses_up_at_its_own_address_is_told_the_tru
         client.snapshot()
     assert host_term.known(cal.dir) == 2
     name = succession.who(hashlib.sha256(cal.token.encode()).hexdigest())
-    codes = [httpx.get(f"{world.new}{V1}/identity?who={name}").status_code for _ in range(70)]
-    assert codes.count(200) >= 50 and codes[-1] == 429
+    codes = [httpx.get(f"{world.new}{V1}/identity?who={name}").status_code for _ in range(EACH + 20)]
+    assert codes.count(200) >= EACH - 10 and codes[-1] == 429
     before = world.ask("bob", "GET", "/health", base=world.new).json()["seq"]
     done = subprocess.run([sys.executable, "-m", "collab.cli", "send", "is anybody there"], env=_env(cal, tmp_path / "os-cal"), cwd=tmp_path,
                           capture_output=True, text=True, timeout=60)

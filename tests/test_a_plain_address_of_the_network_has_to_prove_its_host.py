@@ -9,6 +9,7 @@ import contextlib
 import json
 import socket
 import threading
+import time
 from urllib.parse import parse_qsl
 
 import httpx
@@ -26,7 +27,7 @@ ANOTHER = succession.new_signing_key()
 
 def _said(host, conn, body, status=200):
     out = json.dumps(body).encode()
-    ends = "Connection: close\r\n" if host.ends_each else ""
+    ends = ("Connection: close\r\n" if host.ends_each else "") + (f"Retry-After: {host.free_in}\r\n" if status == 429 and host.free_in else "")
     conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\n{ends}\r\n".encode() + out)
 
 
@@ -51,6 +52,8 @@ class Host(StandIn):
                 "says that it knows of no such question": (404, {"detail": "Not Found"}),
                 "is asked too often": (429, {"detail": "slow down"})}[self.how]
 
+    #: In how many seconds it says that it answers again, where it is asked too often; None for a host that does not say.
+    free_in = None
     #: Does it end each connection after one answer, as something in front of a hub may? A hub does not.
     ends_each = False
 
@@ -200,6 +203,89 @@ def test_the_status_lines_own_read_asks_on_its_connection(at, member):
     with pytest.raises(light_http.LightError, match="whoever answers"):
         light_http._get(profile, "/ext/collab/v1/participants", maximum=65536, token=profile.token, timeout=5, deadline=5)
     assert not somebody.leaked()
+
+
+def _busy(host, times, says=1):
+    """The host refuses the first so many questions for their number."""
+    class Busy(type(host)):
+        free_in = says
+
+        def identity_for(self, query):
+            self.refused = getattr(self, "refused", 0) + 1
+            return (429, {"detail": "slow down"}) if self.refused <= times else super().identity_for(query)
+    host.__class__ = Busy
+    return host
+
+
+@pytest.mark.parametrize("says", [1, None, "soon"])
+def test_a_command_waits_for_a_host_that_is_asked_too_often(at, member, monkeypatch, says):
+    """One member that sent 70 messages in 35 seconds had 24 of them refused, and a script that does not read exit codes lost what they said. It waits as long as the host says,
+    or a guess where it does not, tells whoever is there, and the request then goes once."""
+    monkeypatch.setattr(compatibility, "ASK_AGAIN", 1)
+    host, told = _busy(at("host"), 2, says), []
+    profile = member(host.url)
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+        hub.be_patient(20.0, told.append)
+        hub._request("POST", "/ext/collab/v1/messages", json={"text": "x"})
+    assert len(told) == 2 and all(1 <= one < 2 for one in told), "a little later than it says, and not all at the same moment"
+    assert sum(b"/messages" in raw for raw in host.raw) == 1
+
+
+def test_it_does_not_wait_for_ever_and_then_says_when_to_come_back(at, member):
+    host = _busy(at("host"), 10 ** 6, 2)
+    profile, began = member(host.url), time.monotonic()
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+        hub.be_patient(3.5)
+        with pytest.raises(H.HubError, match="asked too often.*nothing was sent.*It answers again in 2 s"):
+            hub.participants()
+    assert 2 <= time.monotonic() - began < 3.5 and not host.leaked()
+
+
+def test_a_wait_that_is_longer_than_it_has_is_not_begun(at, member):
+    host = _busy(at("host"), 10 ** 6, 40)
+    profile, began = member(host.url), time.monotonic()
+    with pytest.raises(H.HubError, match="It answers again in 40 s"):
+        _by_a_command(profile)
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.parametrize("asked", ["_bounded_get", "_coded", "submit_op"])
+def test_the_wait_is_none_of_the_requests_own_time(at, member, monkeypatch, asked):
+    """Each clock for a whole answer begins before the connection does: what had waited its fifteen seconds was then ended for being late, one of 70 messages to
+    a 2.5.0 host, and the person was told to upgrade it. Here the time jumps by as much in the wait."""
+    host = _busy(at("host"), 1, 1)
+    profile, real, ahead = member(host.url), time.monotonic, [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: real() + ahead[0])
+    monkeypatch.setattr(asks_first.time, "sleep", lambda seconds: ahead.__setitem__(0, ahead[0] + 40.0))
+    monkeypatch.setattr(asks_first.random, "random", lambda: 39.0)
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+        hub.be_patient(60.0)
+        with contextlib.nullcontext() if asked != "submit_op" else pytest.raises(H.HubError, match="has no outcome"):       # one was had, and in time
+            {"_bounded_get": lambda: hub._bounded_get("/x", params={}, maximum=65536, label="it"), "_coded": lambda: hub._coded("GET", "/x"),
+             "submit_op": lambda: hub.submit_op({"op_id": "op_1", "kind": "x"})}[asked]()
+    assert ahead == [40.0] and host.leaked()
+
+
+def test_a_listener_does_not_wait_in_there(at, member):
+    """It tries again by itself, and does other things meanwhile."""
+    host = _busy(at("host"), 10 ** 6, 1)
+    began = time.monotonic()
+    with pytest.raises((httpx.HTTPError, RuntimeError), match="asked too often"):
+        _by_the_listener(member(host.url))
+    assert time.monotonic() - began < 0.9
+
+
+def test_a_typed_command_waits_as_long_as_a_host_can_ask_for(member, capsys):
+    from collab import cli
+    from collab.server.identity_limit import Questions
+    with cli._client(member("http://192.0.2.7:1")) as hub:
+        assert hub._asks.patience == H.AS_LONG_AS_IT_TAKES > Questions(list)._each.window
+        hub._asks.told(30.2)
+        hub._asks.told(1.0)
+    out, err = capsys.readouterr()
+    assert not out and err.count("\n") == 1 and "waiting 30 s" in err, "what a command answers stays what it was"
+    with H.HubClient("http://192.0.2.7:1", TOKEN, timeout=3.0, session=MINE) as hub:
+        assert hub._asks.patience == 0, "who wants an answer soon wants a refusal soon too"
 
 
 @pytest.mark.parametrize("first", [0, 1], ids=["the host first", "the stranger first"])

@@ -640,8 +640,8 @@ keep that from becoming «a teammate can run a command on my computer»:
 
 - **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
   `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
-  per address – and for a question that names a member, 60 for that member at that
-  address and 600 for all members there. A member that sends a random number gets the host's signature over it,
+  per address – and for a question that names a member, 300 for that member at that
+  address and 1,500 for all members there. A member that sends a random number gets the host's signature over it,
   too; a stranger that sends one gets an answer of the same shape that
   proves nothing to it (`docs/state-storage.md`,
   «How a member knows the host»). The hub asks it of its own public address – with no
@@ -657,8 +657,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   network that is not yours, host with an `https://` address and give out that link.
 - **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
   asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
-  computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 60 there for as long as they go on.
-  Your commands are then refused, with the reason and the time to try again; nothing is sent and nothing is lost without a word, and your listener comes
+  computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 300 there for as long as they go on.
+  A command then waits for its turn, for about a minute at the most, and says so; after that it is refused, with the reason and the time to try again; nothing is sent and nothing is lost without a word, and your listener comes
   back by itself when they stop. From any other address they take nothing from you. The hub's diagnostics say when a count is used up, at most
   three lines a minute. Somebody who has such a digest can also learn from the limit whether it is still a member's; it cannot be guessed.
   Which address it is, the hub knows from the connection, and from this computer's tunnel by the LAST address in `X-Forwarded-For`: a tunnel that passes on what

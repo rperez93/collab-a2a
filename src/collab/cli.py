@@ -292,8 +292,17 @@ def _client(profile: SessionProfile) -> HubClient:
     # session's host accept its token under is kept beside the profile, and a
     # host that answers for the right session with a lower one is a former
     # host – it is sent nothing.
-    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
-                     state_dir=getattr(profile, "dir", None), **options(profile))
+    from .client.hub_client import AS_LONG_AS_IT_TAKES
+    client = HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile))
+    client.be_patient(AS_LONG_AS_IT_TAKES, _says_it_waits)
+    return client
+
+
+def _says_it_waits(seconds: float) -> None:
+    """On the error stream, so that what a command answers stays what it was."""
+    if seconds >= 2:
+        print(f"the host is asked too often from here just now: waiting {seconds:.0f} s, and then this goes on by itself", file=sys.stderr, flush=True)
 
 
 def _skill_list_notice() -> None:
