@@ -422,6 +422,25 @@ def test_the_spare_counts_and_a_stale_one_is_cleared(tmp_path):
     assert not logcap.spare_for(path).exists()
 
 
+def test_the_records_of_trims_that_were_killed_are_cleared_and_a_live_ones_is_not(tmp_path):
+    """1,000 trims killed at random left 17 `.1.start.<pid>` beside one log, and nothing ever removed one."""
+    path = tmp_path / "hub.log"
+    path.write_bytes(b"a\n" * 10)
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    dead, live, no_pid = (tmp_path / f"hub.log.1.start.{end}" for end in (gone.pid, os.getppid(), "notes"))
+    for one in (dead, live, no_pid):
+        one.write_text("3 4")
+    logcap._start_path(path).write_text("2 7")
+    with open(path, "rb") as fh:
+        assert logcap._lock(fh)
+        logcap._clear_stale_spares([path])
+        assert dead.exists(), "a trim is under way: nothing is touched"
+    logcap._clear_stale_spares([path])
+    assert not dead.exists() and live.exists() and no_pid.exists()
+    assert logcap._read_rotation(path) == (2, 7), "the record itself is not a leftover"
+
+
 def test_a_filesystem_without_flock_is_still_capped(tmp_path, monkeypatch):
     """Every `flock` error was read as «another trimmer holds it», so on a
     mount that does not implement it (ENOLCK, EOPNOTSUPP) nothing was ever

@@ -1027,18 +1027,36 @@ def _clear_stale_spares(paths: Iterable[Path]) -> None:
     """Remove a `.1.tmp` a trim left behind when its process was killed.
 
     Only under the trim lock, so a trim in progress in another process keeps
-    its spare.
+    its spare. AND THE RECORDS IT WAS WRITING, `.1.start.<pid>`: nothing else
+    removed them, and 1,000 trims killed at random left 17.
+
+    WHOSE ONE IS: a record is written and renamed under the lock, so with the
+    lock held none is a live trimmer's. Where the filesystem has no locks that
+    says nothing (`_lock`), so one whose pid lives, and is not ours, stays too;
+    it is a few bytes, and goes when a later pass finds that pid gone.
     """
+    from .lockfile import process_alive
+
     for path in paths:
+        prefix = path.name + ".1.start."
+        try:
+            left = [one for one in path.parent.iterdir() if one.name.startswith(prefix) and one.name[len(prefix):].isdigit()]
+        except OSError:
+            left = []
+        left = [one for one in left if (pid := int(one.name[len(prefix):])) == os.getpid() or not process_alive(pid)]
         spare = spare_for(path)
-        if not spare.exists():
+        if spare.exists():
+            left.append(spare)
+        if not left:
             continue
         try:
             with open(path, "rb") as fh:
                 if _lock(fh):
-                    _discard(spare)
+                    for one in left:
+                        _discard(one)
         except FileNotFoundError:
-            _discard(spare)
+            for one in left:
+                _discard(one)
         except OSError:
             pass
 
