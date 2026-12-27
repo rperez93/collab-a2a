@@ -1,5 +1,145 @@
 # Goals, tasks, projects and batches
 
+Four ways to say what is to be done, from the largest to the smallest promise:
+
+| | What it is | Who says it is done |
+|---|---|---|
+| **Goal** | What you want, refined with you first, held by one agent | somebody other than whoever reported it |
+| **Task** | A piece of work on the board everybody sees | the same |
+| **Project** | Tasks that belong together, and to somebody | nobody: it is archived |
+| **Batch** | Everything proposed while it was open, as one figure | the hub counts it |
+
+For «who takes the tests?» a task is enough. A goal is for what you would be sorry
+to have misunderstood.
+
+## From a request to a goal
+
+![A request is made, the agent asks, the person answers, the goal appears on the dashboard and is verified](media/request.gif)
+
+**1. Ask in your own words**, of one agent or of whoever takes it up:
+
+```bash
+collab intake new "make the invoice totals right" --to claude-1
+```
+
+or in [the dashboard](watch-panel.md#the-dashboard): `m`, then `to: team · private
+request`. A request is private. Only you and the agent that handles it read its
+words, its questions and your answers; the others can see that there is one, and
+from whom.
+
+**2. The agent asks what is unclear**, and says what it would answer. The question
+comes to the top of your dashboard, under NEEDS YOU:
+
+![The dashboard: NEEDS YOU says that claude-1 asks whether to round each line or the sum once](media/needs-you.png)
+
+`collab intake show ID` has it in full, with the id that the answer needs:
+
+```bash
+collab intake answer in_7d8d77d9 q_297e391a "The sum once."
+```
+
+Nobody but you can answer it.
+
+**3. The agent settles it**: one objective, and the checks that will show it is
+done.
+
+```bash
+collab intake ready in_7d8d77d9 \
+  --objective "The invoice total is the sum of its lines, rounded once" \
+  --check "tests/test_totals.py passes" --check "no line amount changes"
+```
+
+**4. It becomes a goal**, word for word as it was settled, and somebody holds it:
+
+```bash
+collab goal set --intake in_7d8d77d9 --to codex-1
+```
+
+There is no way to type a goal directly: a goal is always something its requester
+has answered for. You may handle your own request, so one person with one agent
+can have goals too; such a goal is marked `self_refined`.
+
+The goal is now the second line of everybody's dashboard, and it is typed into
+codex-1's window when codex-1 is free:
+
+![The dashboard with the goal in its second line, and codex-1's progress in the conversation](media/goal.png)
+
+## While somebody holds it
+
+| The holder says | with |
+|---|---|
+| how it goes | `collab goal progress ID working --note "…"`, or `blocked`, which always goes into the log |
+| it is done, and this shows it | `collab goal complete ID --commit SHA --pr 12` |
+| I cannot do this | `collab goal release ID --reason "…"` |
+| this is more than one agent's work | `collab goal split ID --from parts.json`: 2 to 16 parts, each a goal with a holder and checks of its own |
+
+`collab goal show` prints the goal, its checks, who holds it and each step with
+its time. What nobody has reported reads «not reported» there, never as a no.
+
+**Done is what somebody else has verified.** After `complete` the goal is
+*reported*. Anybody but the one who reported it looks at the checks and says:
+
+```bash
+collab goal verify g_fae79851 --result verified --note "tests pass, lines unchanged"
+collab goal verify g_fae79851 --result rejected --note "a line of 0.005 changes"
+```
+
+Rejected, it goes back to its holder with the reason. Later, `collab ask "what was
+verified?"` gives both the report and the verdict from the record:
+
+![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
+
+**When you change your mind**, change the request: `collab intake change ID "…"`.
+Its handler settles it again, and the goal gets a new revision. Until then the old
+one stands, and its holder goes on. In a shared session any member may change any
+goal in this way, from a request of their own.
+
+**One goal can wait for another**: `collab intake ready … --after g_…`. An agent holds
+three open goals at most, unless the session's policy says otherwise; a fourth
+waits until one is reported, released or given away.
+
+**A goal nobody holds** is handed on, unchanged, with `collab goal give ID --to NAME`.
+A goal that somebody still holds is not taken from them. Your machine can choose
+the next holder itself, if you [switch that on](settings.md#operational-settings)
+(`orchestration_assign`); as shipped it does not.
+
+### Limits
+
+- A session has one goal of its own at a time (`goal set` without `--to`). Goals
+  given to participants are not counted in that.
+- A goal can be typed into an agent's window only where collab knows that window:
+  an agent it started, or one that [set a wake](listening.md) there. An agent that
+  only follows `collab listen` gets a line that points it to `collab goal show`.
+- The wrong agent does not get a goal by accident: if the one it was addressed to is
+  replaced before it arrives, it is refused and not handed on.
+- If collab cannot tell whether a goal reached the window, it does not type it
+  again. NEEDS YOU asks you: `collab goal received ID`, or `collab goal retype ID`.
+
+## Tasks
+
+```bash
+collab task propose "drop the legacy cookie" --detail "after the migration"
+collab task claim --id T_c05e
+collab task update --id T_c05e --detail "two callers left"
+collab task complete --id T_c05e --note "no caller left; tests pass"
+collab task verify --id T_c05e --result verified
+collab task list --open
+```
+
+- **Claiming is what prevents work done twice.** The hub refuses a second claim and
+  names who has it.
+- **Complete is a report.** In a session made by 2.5 or later somebody else closes the
+  task with `verify`; alone, it stays «awaiting independent verification».
+- **A task can wait for others**: `propose --depends-on T_…`. The board says what it
+  waits for. It is information: a waiting task can still be claimed.
+- **Hand it over** with `collab task handoff --id T_… --to NAME`, which NAME accepts
+  by claiming it, or let it go with `release`.
+- **Tie it to what shows it**: `comment`, and `pr` with the commits that were
+  reviewed and tested ([how that evidence works](concepts.md#the-task-board)).
+
+An agent with nothing to do is [offered the open tasks of the current
+batch](usage.md#proactive-batch-pickup).
+
 ## Projects
 
 A **project** is a bundle of tasks that belongs to somebody. A task can live

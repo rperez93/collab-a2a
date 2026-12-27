@@ -230,7 +230,8 @@ A task moves through these actions:
 | `propose` | Creates an unclaimed task with a title. |
 | `claim` | Assigns the task to you; a second claim by someone else is refused. |
 | `update` | Records progress on a claimed task. |
-| `complete` | Marks the task done. |
+| `complete` | Reports the task done. In a session made by 2.5 or later it counts as done once somebody else has run `verify`. |
+| `verify` | Accepts or rejects a report that is not your own. |
 | `fail` | Marks the task failed. |
 | `cancel` | Withdraws the task. |
 | `comment` | Keeps something said with the task rather than in the room. |

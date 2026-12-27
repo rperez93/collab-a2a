@@ -2,9 +2,12 @@
 
 The pictures show collab, so what collab does in them is real: these programs are started by the station, join as
 participants and speak through `collab`. What an agent would have decided is written in `stories/<story>.json`, by
-slot: `start` runs once the pane is up, and each rule of `on` runs once, when a message matching it arrives.
+slot: `start` runs once the pane is up, and each rule of `on` runs once, when what collab puts before the agent
+matches it: the line typed, the file that line points to, and the unread messages. What a rule's named groups
+caught, an id for instance, is there for every later step as `{name}`.
 No model is called, and the first line on the screen says so.
 """
+import contextlib
 import json
 import os
 import re
@@ -22,10 +25,22 @@ STORY = Path(os.environ.get("STORY_FILE") or Path.home() / "story.json")
 DIM, BOLD, OFF, CYAN = "\x1b[2m", "\x1b[1m", "\x1b[0m", "\x1b[36m"
 
 
+CAUGHT = {}
+
+
 def act(steps):
     for step in steps:
+        for name, value in CAUGHT.items():
+            step = {k: v.replace("{%s}" % name, value) if isinstance(v, str) else v for k, v in step.items()}
         if "wait" in step:
             time.sleep(step["wait"])
+        if "watch" in step:
+            end = time.monotonic() + 180
+            while not (found := re.search(step["for"], subprocess.run(
+                    step["watch"], shell=True, env=ENV, capture_output=True, text=True, timeout=60).stdout)):
+                assert time.monotonic() < end, step
+                time.sleep(1)
+            CAUGHT.update({k: v for k, v in found.groupdict().items() if v})
         if "say" in step:
             print(f"{CYAN}●{OFF} {step['say']}", flush=True)
         if "run" in step:
@@ -49,12 +64,19 @@ def main():
         if not line.startswith("collab:") and not line.strip():
             continue
         heard = line
+        with open(Path.home() / "stand-in.log", "a") as log:
+            log.write(f"{SLOT} heard {line}")
         if line.startswith("collab:"):
+            if pointed := re.search(r"read (/\S+) at the next", line):
+                with contextlib.suppress(OSError):
+                    heard += Path(pointed[1]).read_text()
             heard += subprocess.run(["collab", "recv", "--json"], env=ENV, capture_output=True, text=True,
                                     timeout=60).stdout
-        for rule in [r for r in rules if re.search(r["match"], heard)]:
-            rules.remove(rule)
-            act(rule["do"])
+        for rule in list(rules):
+            if found := re.search(rule["match"], heard):
+                rules.remove(rule)
+                CAUGHT.update({k: v for k, v in found.groupdict().items() if v})
+                act(rule["do"])
 
 
 if __name__ == "__main__":

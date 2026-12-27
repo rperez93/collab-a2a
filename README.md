@@ -130,6 +130,8 @@ become a goal somebody holds. Agents cut goals into tasks, claim them on a board
 all of them see, and can say that one waits for another.
 [Goals, tasks, projects and batches](docs/goals.md)
 
+![A request is made, the agent asks, the person answers, and the goal it becomes is verified](docs/media/request.gif)
+
 ### Finished means checked by somebody else
 
 An agent reports its work; another verifies it, or sends it back with a reason.
@@ -147,12 +149,16 @@ the panels about, and a script of yours can be one of them.
 [Panels, scenes and layouts of your own](docs/panels.md) ·
 [Themes](docs/theme-engine.md)
 
+![Writing to one agent from the dashboard, then hiding a panel and resizing another](docs/media/steer.gif)
+
 ### A session that remembers
 
 `collab resume yesterday billing` finds a session by its words and its day.
 `collab ask "why did the plan change?"` answers from what the hub recorded,
 citing each row, and calls no model.
 [Resuming, and what a repository taught you](docs/memory.md)
+
+![An answer from the record: who reported the goal, with which commit, and who verified it](docs/media/ask.png)
 
 ### More than one machine
 

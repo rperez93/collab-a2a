@@ -1,0 +1,3 @@
+#!/bin/sh
+# The person of the story, out of the way of the screen.
+setsid /opt/py/bin/python /opt/world/person.py >/dev/null 2>&1 &

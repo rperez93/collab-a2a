@@ -1,0 +1,56 @@
+"""Record one story: `record.py STORY` writes STORY.gif and its pictures into the current folder.
+
+A story (`stories/STORY.json`) has the person's steps, each stand-in's, and three numbers of seconds: `hide`, how
+much of the start is left out of the clip; `show`, how long the clip is; and, for the plan's other size, `rows` and
+`columns`. The person's step `{"picture": "name"}` asks for a picture and holds still for four seconds.
+
+vhs has a command that waits for words on the screen. Here it stopped seeing the screen after the first full-screen
+program had ended, and timed out in front of the words. So a picture is taken every second, and the one that falls
+into the four seconds is kept.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+#: A cell of DejaVu Sans Mono at 14 points in this recorder, in pixels, and the margin on both sides.
+CELL, MARGIN = (9.2, 16.4), 22
+LEAD = 4.0          # seconds from the first key until the story starts
+
+
+def main(name: str) -> None:
+    story = json.loads(Path(f"/make/stories/{name}.json").read_text())
+    columns, rows = story.get("columns", 120), story.get("rows", 40) + 1        # one for tmux's bar
+    tape = [f"Output {name}.gif", "Set Shell bash", 'Set FontFamily "DejaVu Sans Mono"', "Set FontSize 14",
+            f"Set Width {int(columns * CELL[0]) + MARGIN}", f"Set Height {int(rows * CELL[1]) + MARGIN + 2}",
+            "Set Padding 10", 'Set Theme "Catppuccin Mocha"', "Set TypingSpeed 5ms",
+            "Hide", f'Type "play {name}"', "Enter", f"Sleep {LEAD}s",
+            'Type "stty size > ~/size; collab name ann; person; clear"', "Enter", f"Sleep {story['hide']}s", "Show"]
+    for shot in range(story["show"]):
+        tape += ["Sleep 1s", f"Screenshot shot-{shot:03d}.png"]
+    Path("it.tape").write_text("\n".join(tape) + "\n")
+    done = subprocess.run(["vhs", "it.tape"], capture_output=True, text=True)
+    log = Path.home() / "stand-in.log"
+    if log.exists():
+        shutil.copy(log, f"{name}.log")
+    if done.returncode:
+        raise SystemExit(done.stdout[-2000:])
+    size = (Path.home() / "size").read_text().split()
+    if size != [str(rows - 1), str(columns)]:
+        raise SystemExit(f"the terminal was {size}, not {rows - 1} by {columns}")
+    marks = json.loads((Path.home() / "marks.json").read_text())
+    for picture, at in marks["pictures"].items():
+        shot = round(at - story["hide"] + 1.5)
+        if not 0 <= shot < story["show"]:
+            raise SystemExit(f"{picture} was {at:.0f} s in, outside of what is shown")
+        shutil.copy(f"shot-{shot:03d}.png", f"{picture}.png")
+    if marks["ended"] > story["hide"] + story["show"]:
+        raise SystemExit(f"the story ended {marks['ended']:.0f} s in, after the clip")
+    print(f"{name}: ended {marks['ended']:.0f} s in; pictures {marks['pictures']}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

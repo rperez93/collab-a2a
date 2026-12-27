@@ -7,7 +7,7 @@ them again.
 
 ```bash
 docs/media/make/make.sh /tmp/collab-pictures          # all of them
-docs/media/make/make.sh /tmp/collab-pictures docs/media/make/start.tape   # one
+docs/media/make/make.sh /tmp/collab-pictures start   # one story
 ```
 
 It needs Docker and nothing else on your machine; `DOCKER=NAME` names
@@ -35,10 +35,14 @@ show what its page says?
 | File in `docs/media/make/` | What it is |
 |---|---|
 | `Dockerfile` | The terminal recorder [vhs](https://github.com/charmbracelet/vhs), pinned by its digest, with tmux and what collab depends on |
-| `world/` | A scratch project, a team of two, the stand-ins |
-| `stories/*.json` | What each stand-in does at its start, and what it does when a message matches |
-| `*.tape` | One recording each: what is typed, the waits, the moments a picture is taken |
-| `make.sh` | Builds the image and runs the recordings |
+| `stories/*.json` | One clip each: what the person types, what each stand-in does at its start and when something reaches it, and where a picture is taken |
+| `world/record.py` | Records a story, and keeps the pictures it asks for |
+| `world/person.py` | Types the person's part, reading ids off the screen as a person would |
+| `world/stand_in.py` | The agents |
+| `make.sh` | Builds the image and records the stories |
+
+A clip runs somewhat faster than life: on a busy machine the recorder leaves out
+frames. The start of the team is cut off where a clip is about something else.
 
 The terminal is 120 columns wide. tmux takes one row for its bar, so the dashboard
 has 40.

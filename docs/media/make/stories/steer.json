@@ -1,4 +1,101 @@
 {
+ "hide": 48,
+ "show": 52,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "nothing has started"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "agents online 3/3"
+  },
+  {
+   "see": "before the sum"
+  },
+  {
+   "at": 49
+  },
+  {
+   "key": "m"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "Keep the old header row, two customers parse it."
+  },
+  {
+   "picture": "compose"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 3
+  },
+  {
+   "key": "Escape"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "type": ":hide health"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 3
+  },
+  {
+   "type": ":resize team 45%"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "picture": "layout"
+  },
+  {
+   "type": ":undo"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 2
+  }
+ ],
  "claude-1": {
   "start": [
    {
