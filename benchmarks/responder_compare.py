@@ -298,7 +298,8 @@ class Bench:
                "COLLAB_STATE_DIR": str(home / "states"), "COLLAB_PEERS_DIR": str(home / "peers"), "COLLAB_NO_UPDATE_CHECK": "1"}
         if self.real:                                       # the login is under the real home; the settings are not
             env.update({k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG") if k in os.environ})
-        child = subprocess.Popen([sys.executable, "-P", str(Path(__file__).resolve()), "--participant", json.dumps(spec)],
+        from collab import own_python                       # Python 3.10 has no `-P`
+        child = subprocess.Popen(own_python.argv(str(Path(__file__).resolve()), "--participant", json.dumps(spec)),
                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if child.stdout.readline().strip() != "ready":
             child.kill()
