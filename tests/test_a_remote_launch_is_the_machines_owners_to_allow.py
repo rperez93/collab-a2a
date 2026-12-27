@@ -852,6 +852,10 @@ def test_whoever_is_asked_for_a_yes_sees_how_old_the_request_is_and_what_it_is_f
             assert _run("approve", world.profile, op) == 0
         said = capsys.readouterr().out
         assert "asked 42 min ago" in said and said.index("«look at the reports»") < said.index("approval window is open")
+        # THE YES BEGAN A LAUNCH, which is not what this looks at, and its end is waited for all the same: left running, it
+        # reported to a hub that was closing and outlived the test, 7 times in 32 on a busy machine.
+        until(lambda: "joined" in world.states(op), "the launch it said yes to", 20)
+        until(lambda: not station_forward._following, "whoever follows it to have ended", 20)
         from collab.client.panels import Context, needs_you
         lines = needs_you.launches(Context(snapshot={"participants": []}, events=[], me_id="p", me_name="cal", now=1e9 + 42 * 60,
                                            status={"remote_launches": [{"op_id": op, "issuer": "x", "slot": "builder", "asked_at": 1e9,

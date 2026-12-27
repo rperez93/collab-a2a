@@ -192,10 +192,13 @@ def test_a_member_that_gives_anns_machine_as_its_own_has_nothing_started_on_it(t
     ann = Asker(host, guest)
     _open(guest, ann)
     for _ in range(2):
-        for _ in range(30):                                 # his own listener says the true one again now and then
+        # HIS OWN LISTENER SAYS THE TRUE ONE AGAIN now and then, and in between is his real machine asked: that one is not
+        # on offer yet, and the hub knows of nobody there (`no_executor`). Once in a run of thirty files it was taken for
+        # the answer to the lie.
+        for _ in range(30):
             assert _run(guest, LIE).stdout.strip() == "said"
             done = host.shell("bring", "--on", "gus", "--agent", "codex", "read the reports", home=host.home)
-            if "stale_policy" not in done.stdout:
+            if "stale_policy" not in done.stdout and "no_executor" not in done.stdout:
                 break
         assert done.returncode == 1 and "could not be established" in done.stdout, done.stdout
     # ONE THAT REALLY IS HERE still starts one here.
