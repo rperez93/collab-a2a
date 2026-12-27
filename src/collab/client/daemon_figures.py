@@ -134,6 +134,11 @@ def providers(profile: Any) -> dict[str, Any]:
     error = str(state.get("error") or "")
     worker = {"agent": config.get("agent") or "", "enabled": bool(config.get("enabled")),
               "held": bool(state.get("held")), "state": "ok"}
+    if not worker["enabled"] and not worker["held"]:
+        # NOTHING THAT IS OFF IS FAILING. For a person at a terminal, who is no coding agent, a worker was never set up, and why stands in its
+        # file as an error for whoever asks (`collab worker status`). Taken for a failure it was the first thing that a new person was
+        # told to act on: «worker failing; messages wait for it» (a clean machine, 2026-12-27).
+        return {"worker": {**worker, "state": "off"} if config else None}
     if state.get("held"):
         worker["state"] = "held"
     elif error:

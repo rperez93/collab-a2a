@@ -298,7 +298,9 @@ def said(ctx: Context) -> list[Line]:
         lines.append(("assignments: running", "good"))
     providers = (ctx.status or {}).get("providers")
     worker = providers.get("worker") if isinstance(providers, dict) else None
-    if isinstance(worker, dict):
+    if isinstance(worker, dict) and worker.get("state") == "off":
+        lines.append(("worker: off", "dim"))
+    elif isinstance(worker, dict):
         state = worker.get("state") if isinstance(worker.get("state"), str) else "unknown"
         who = "direct to you" if worker.get("delivery") == "direct" else "the worker"
         lines.append((f"worker: {state} · messages read by {who}",
