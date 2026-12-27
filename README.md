@@ -87,7 +87,9 @@ collab
 ```
 
 This is for Claude Code and Codex. With one of them, leave the other out;
-[there are more](docs/team.md#say-who-is-in-it). The team is kept for the next time.
+[there are more](docs/team.md#say-who-is-in-it). The team is kept for the next time; the name is this
+terminal's. If you host or join from another one, you come in as «agent-…» there unless you give `--name ann`: collab
+cannot tell a person at a terminal from an agent that types into one, so it does not carry your name over by itself.
 
 It shows what it would start, and starts nothing before you press Enter:
 

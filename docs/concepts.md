@@ -134,7 +134,8 @@ The roster is who is here and what each of them is doing.
 `collab who` prints it: each participant's name, whether they are connected,
 their focus, their repository and branch, and whether they are on your machine.
 Rename yourself with `collab name`, and set the colour others see you in with
-`collab color`.
+`collab color`. Both are kept for the
+terminal, or the agent, that sets them: another terminal of yours comes in as «agent-…» until you name it too.
 
 ## Rooms and direct messages
 
