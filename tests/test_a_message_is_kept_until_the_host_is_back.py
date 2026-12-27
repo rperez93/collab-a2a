@@ -284,7 +284,7 @@ def test_its_sender_sees_it_wait_and_how_to_take_it_back(world):
 def test_kept_messages_stay_inside_the_outboxs_bounds(world):
     """THE BOUNDS ARE THE OPERATIONS' (1,000 of them, 4 MiB) AND THE MESSAGES TAKE FROM THEM. The longest message is 8,000
     characters, and 96 KB in JSON if each is an emoji: by number alone 1,000 of those would be 94 MiB.
-    MEASURED on 2026-12-27: 1,000 of a hundred characters are 516 KiB on disk; of the longest, 43 fit, 4.05 MiB; the 1,043 kept in
+    MEASURED on 2026-12-27 at a load of about 15 on 14 processors: 1,000 of a hundred characters are 516 KiB on disk; of the longest, 43 fit, 4.05 MiB; the 1,043 kept in
     13 s of wall and 1.3 s of processor."""
     began, cpu = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
     for n in range(operations.MAX_QUEUED + 1):
