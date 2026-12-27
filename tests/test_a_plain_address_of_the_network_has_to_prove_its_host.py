@@ -44,20 +44,23 @@ class Host(StandIn):
 
     def _one(self, conn):
         with conn:
-            data = self.whole(conn)
-            if not data:
-                return
-            self.raw.append(data)
-            path, _, query = data.split(b" ")[1].decode().partition("?")
-            status, body = 200, {"participants": [], "tasks": []}
-            if path.endswith("/compatibility"):
-                body = {**advertisement(), "orchestration": {"versions": [1], "kinds": []}}
-            elif path.endswith("/identity"):
-                status, body = self.identity_for(query)
-            elif path.endswith("/health"):
-                body = {"status": "ok", "session_id": MINE}
-            out = json.dumps(body).encode()
-            conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
+            if data := self.whole(conn):
+                self.raw.append(data)
+                self.answer(conn, data)
+
+    def answer(self, conn, data):
+        """To one request that was read. What a kind of host does otherwise is said HERE, by the request it is given: put in for a moment in place of
+        `whole`, on the object that every connection shares, it answered the next connection by the request of the one before, now and then."""
+        path, _, query = data.split(b" ")[1].decode().partition("?")
+        status, body = 200, {"participants": [], "tasks": []}
+        if path.endswith("/compatibility"):
+            body = {**advertisement(), "orchestration": {"versions": [1], "kinds": []}}
+        elif path.endswith("/identity"):
+            status, body = self.identity_for(query)
+        elif path.endswith("/health"):
+            body = {"status": "ok", "session_id": MINE}
+        out = json.dumps(body).encode()
+        conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
 
 
 NO_PROOF = ["names no key", "names the key, which anybody can read", "signs with a key of its own", "names the key and signs with its own",

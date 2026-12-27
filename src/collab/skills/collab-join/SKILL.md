@@ -40,6 +40,10 @@ Read the returned roster and shared work snapshot before proposing duplicate
 work. If a batch offer appears and you are ready within the accepted goal, inspect
 dependencies and claim suitable unowned work immediately; do not wait for the lead.
 
+A join refused because the address «answers for another session now» sent nothing.
+Tell your person. Never add `--another-session` by yourself: it says that a new
+session is meant there, which only somebody who has asked its host can know.
+
 After joining succeeds, run `collab watch --tmux` when already inside tmux;
 otherwise tell the user to run `collab watch` in a separate terminal.
 

@@ -1695,6 +1695,7 @@ def cmd_join(args: argparse.Namespace) -> int:
             url, name=args.name, focus=args.focus,
             start_daemon=not args.no_daemon,
             follow=not _keeping(args),
+            **({"another_session": said} if (said := getattr(args, "another_session", "")) else {}),
         )
     except (ValueError, HubError) as exc:
         fail(str(exc))
@@ -10312,6 +10313,9 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--home", default="", metavar="FOLDER",
                    help="explicit state folder (default: private external repo/agent namespace)")
     j.add_argument("--no-daemon", action="store_true", help="do not start listening")
+    j.add_argument("--another-session", default="", metavar="ID",
+                   help="a new session, this one, is meant at a plain address where you are a member of another; "
+                        "for a person to say after asking its host")
     j.add_argument("--keep", action="store_true",
                    help="leave it running when this agent quits")
     j.add_argument("--no-update-check", action="store_true",

@@ -508,6 +508,27 @@ answer – a timeout, an error, or a program that is not a hub. It too leaves a
 request queued that was made, and nothing where the line ends in one of those two ways. A refusal is questioned in the same way before it is believed,
 so a request is not lost because something else answered on that port.
 
+## A join says «answers for another session now, and you are a member of …»
+
+You joined a session at this address before, by plain `http://` on a network, and
+its host proved itself then by a key that is kept here. Whoever answers now names
+another session. Neither the invite nor a word of yours was sent. Ask the person
+who hosts it which session runs there: `collab status` on that machine says so.
+
+- **It is still your session**: then something else has the host's address. Wait
+  until the host is there again, and join by the same link.
+- **They have begun a new session there**: join by its own link, and say so with
+  the id that the message names, `--another-session ID`. That is needed once. It is for
+  a person to say who has asked, and not for an agent to add by itself.
+
+The link you joined by is never sent to another session's host, whatever you add:
+a new session has a new link. `collab` knows it again by a digest kept beside your
+membership, from the first join made with this version on.
+
+The **first** join by a plain link cannot be protected so: no key of that host is
+kept yet, and whoever answers at the address is taken for it. Where the network is not
+yours, ask for an `https://` link.
+
 ## «The saved address is a former host of this session»
 
 A session that is handed to another host gets a higher **term**, and this

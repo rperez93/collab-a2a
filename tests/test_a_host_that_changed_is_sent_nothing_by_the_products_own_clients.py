@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
@@ -59,21 +60,13 @@ class Feeding(Host):
     """A host whose feed stays open, which `let_go` ends."""
     let_go = False
 
-    def _one(self, conn):
-        data = self.whole(conn)
-        path = data.split(b" ")[1].decode().partition("?")[0] if data else ""
-        if self.how == "host" and path.endswith("/events"):
-            with conn:
-                self.raw.append(data)
-                conn.sendall(b"HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: here\n\n")
-                while not self.let_go:
-                    time.sleep(0.02)
-            return
-        self.whole, whole = (lambda _conn: data), self.whole
-        try:
-            super()._one(conn)
-        finally:
-            self.whole = whole
+    def answer(self, conn, data):
+        if self.how == "host" and data.split(b" ")[1].partition(b"?")[0].endswith(b"/events"):
+            conn.sendall(b"HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: here\n\n")
+            while not self.let_go:
+                time.sleep(0.02)
+        else:
+            super().answer(conn, data)
 
 
 def test_the_listener_asks_again_while_its_feed_has_not_noticed_and_after_it_has(tmp_path, member, monkeypatch):  # noqa: F811
@@ -141,6 +134,11 @@ def test_the_approval_windows_client_asks_again(at, member):  # noqa: F811
 
 # -- the join (M1) ---------------------------------------------------------------------------------------
 
+def _said(conn, body):
+    out = json.dumps(body).encode()
+    conn.sendall(f"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
+
+
 class Door(Host):
     """A host that lets one in; `becomes`: who is there from the first question for the session's proof that was answered."""
     becomes = ""
@@ -151,20 +149,11 @@ class Door(Host):
             self.how, self.becomes = self.becomes, ""
         return answer
 
-    def _one(self, conn):
-        data = self.whole(conn)
-        if data and data.split(b" ")[1].endswith(b"/join"):
-            with conn:
-                self.raw.append(data)
-                out = json.dumps({"session_id": MINE, "name": json.loads(data.partition(b"\r\n\r\n")[2])["name"], "host": "h", "token": "new-token",
-                                  "id": "p_1", "snapshot": {"seq": 0}}).encode()
-                conn.sendall(f"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
-            return
-        whole, self.whole = self.whole, lambda _conn: data
-        try:
-            super()._one(conn)
-        finally:
-            self.whole = whole
+    def answer(self, conn, data):
+        if not data.split(b" ")[1].endswith(b"/join"):
+            return super().answer(conn, data)
+        _said(conn, {"session_id": MINE, "name": json.loads(data.partition(b"\r\n\r\n")[2])["name"], "host": "h", "token": "new-token",
+                     "id": "p_1", "snapshot": {"seq": 0}})
 
 
 @pytest.fixture
@@ -251,6 +240,172 @@ def test_the_saved_token_is_not_even_chosen_for_a_stranger(door, how):
 def test_a_first_contact_is_joined_as_before(door):
     """With no key kept of that session there is nothing to hold anybody to."""
     assert _join(door("names no key", key=""), "another")[0].token == "new-token"
+
+
+# -- a join, by one who names another session (the second read) ---------------------------------------------
+
+OTHER = "s_0badc0de"
+
+
+class Caller(Door):
+    """Somebody who knows of no key: `says` are the sessions it names to one question after another, the last one from then on; None names none."""
+    says: list = [OTHER]
+    lets_in_to = OTHER
+
+    def answer(self, conn, data):
+        path, body = data.split(b" ")[1].decode().partition("?")[0], {}
+        if path.endswith("/compatibility"):
+            body = {**compatibility.advertisement(), "orchestration": {"versions": [1], "kinds": []}}
+        elif path.endswith("/join"):
+            body = {"session_id": self.lets_in_to, "name": "x", "host": "h", "token": "new-token", "id": "p_1", "snapshot": {"seq": 0}}
+        elif path.endswith(("/identity", "/health")):
+            named = self.says[0]
+            self.says = self.says[1:] or self.says
+            body = {"status": "ok", **({"session_id": named, "term": 1} if named else {})}
+        _said(conn, body)
+
+
+def _typed(somebody, name, *more, link="{}#" + INVITE):
+    """`collab join`, as it is typed."""
+    from collab import cli
+    return cli.main(["join", link.format(somebody.url), "--name", name, "--focus", WORDS, "--no-daemon", "--no-update-check", *more])
+
+
+@pytest.fixture
+def caller(door, monkeypatch):
+    def one(*says, beside=False):
+        monkeypatch.setitem(globals(), "Door", Caller)
+        somebody = door("host", beside=beside)
+        somebody.says = list(says)
+        return somebody
+    return one
+
+
+@pytest.mark.parametrize("link", ["{}#" + INVITE, "{}/?collab_session=" + MINE + "#" + INVITE], ids=["the link of a plain address", "a link with the session"])
+@pytest.mark.parametrize("beside", [False, True], ids=["saved", "kept beside"])
+@pytest.mark.parametrize("name", ["me", "another"])
+@pytest.mark.parametrize("says", [(None,), (OTHER,), (MINE, OTHER), (MINE, MINE, OTHER), (MINE, None)],
+                         ids=["none", "another", "ours and then another", "ours twice and then another", "ours and then none"])
+def test_whoever_names_another_session_where_ours_was_is_given_nothing(caller, capsys, says, name, beside, link):
+    """THE LAST WAY LEFT, and the easiest: it knew nothing at all and named any id, was taken for a first host, and had the invite of the
+    real session and the person's words. With the session in the link it was enough to say the right id to the first question."""
+    somebody = caller(*says, beside=beside)
+    assert _typed(somebody, name, link=link) == 1
+    said = capsys.readouterr()
+    assert somebody.raw and _carried(somebody) == []
+    assert "nothing was joined" in said.out + said.err or "no invite was submitted" in said.out + said.err
+
+
+def test_the_person_reads_whose_address_it_was_and_how_to_say_that_a_new_session_is_meant(caller, capsys):
+    assert _typed(caller(OTHER), "me") == 1
+    said = "".join(capsys.readouterr())
+    for words in (f"answers for {OTHER} now", f"you are a member of {MINE} at that address", f"--another-session {OTHER}", "not for an agent to add by itself"):
+        assert words in said, words
+
+
+def test_a_new_session_there_is_joined_on_the_persons_word(caller):
+    """A host who begins anew on the same port is honest, and nothing here can tell. The membership that was there is left as it is."""
+    somebody = caller(OTHER)
+    assert _typed(somebody, "me", "--another-session", OTHER) == 0
+    assert _carried(somebody) == ["invite", "words"]
+    assert SessionProfile.load_from(session_dir(MINE)).token == TOKEN and SessionProfile.load_from(session_dir(OTHER)).token == "new-token"
+
+
+@pytest.mark.parametrize("says", [("s_third001",), (OTHER, "s_third001"), (OTHER, OTHER, "s_third001"), (None,)])
+def test_that_word_is_for_the_one_session_it_names(caller, says):
+    """So that it cannot be passed by habit, and the whole join is held to it."""
+    somebody = caller(*says)
+    assert _typed(somebody, "me", "--another-session", OTHER) == 1
+    assert somebody.raw and _carried(somebody) == []
+
+
+def test_what_it_let_us_in_to_has_to_be_that_session(caller):
+    somebody = caller(OTHER)
+    somebody.lets_in_to = "s_third001"
+    assert _typed(somebody, "me", "--another-session", OTHER) == 1
+    assert not (session_dir("s_third001") / "profile.json").exists()
+
+
+@pytest.mark.parametrize("more", [(), ("--another-session", OTHER)], ids=["", "with the word for another"])
+@pytest.mark.parametrize("beside", [False, True], ids=["saved", "kept beside"])
+def test_the_invite_one_joined_by_goes_to_that_sessions_host_alone(door, capsys, beside, more):
+    """A NEW SESSION HAS A NEW INVITE. The one of ours is known by its digest: at a name for the address that is not on record it was given away
+    still, and the word for a new session, which an agent adds because it read of it, would have given it too."""
+    host = door("host")
+    _typed(host, "me")
+    kept = session_dir(MINE)
+    assert INVITE not in (kept / onboard.JOINED_BY).read_text() and host_term.known(kept).key == KEY[1]
+    if beside:
+        folder = kept / "before-20260101-000000"
+        folder.mkdir()
+        for file in [one for one in kept.iterdir() if one != folder]:
+            shutil.move(file, folder / file.name)
+        # A stranger's join took its place, by another link and with no key.
+        SessionProfile(session_id=MINE, url="http://192.0.2.9:7700", name="x", host_name="h", token="t", home=str(kept.parent.parent)).save()
+    capsys.readouterr()
+    stranger = Caller("host")
+    try:
+        assert _typed(stranger, "another", *more, link=_by_name(stranger)) == 1
+        assert _carried(stranger) == [] and f"this link is for {MINE}" in "".join(capsys.readouterr())
+        assert bool(stranger.raw) is not bool(more), "two links that contradict each other need nobody to be asked"
+    finally:
+        stranger.close()
+
+
+def _by_name(somebody, session=""):
+    """The link with a name for the address, which is on no record here."""
+    return somebody.url.replace("127.0.0.1", "localhost") + (f"/?collab_session={session}" if session else "") + "#" + INVITE
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
+@pytest.mark.parametrize("says", [(MINE, OTHER), (MINE,), (MINE, None, None, MINE), (MINE, None, None, None, MINE), (MINE, None, None, None, None, MINE)])
+def test_a_link_that_names_the_session_holds_every_question_of_the_join_to_it_and_to_its_key(caller, says, name):
+    """At an address that no membership here is from: the link's word is all there is, and the key that is kept of that session."""
+    somebody = caller(*says)
+    assert _typed(somebody, name, link=_by_name(somebody, MINE)) == 1
+    assert somebody.raw and _carried(somebody) == []
+
+
+@pytest.mark.parametrize("ours_first", [False, True], ids=["", "ours until the first proof, where no connection can be asked"])
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_nor_is_it_given_to_the_proven_host_of_another_session_of_ours(door, capsys, monkeypatch, name, ours_first):
+    """Somebody we do know, at the address of a host that is off: the invite is none of theirs."""
+    from collab.client import asks_first
+    if ours_first:
+        monkeypatch.setattr(asks_first, "install", lambda *args: None)
+
+    class Known(Caller):
+        says = [OTHER]
+        still_ours = ours_first
+
+        def answer(self, conn, data):
+            path, _, query = data.split(b" ")[1].decode().partition("?")
+            if not path.endswith("/identity"):
+                return super().answer(conn, data)
+            session, key = (MINE, KEY) if self.still_ours else (OTHER, ANOTHER)
+            self.still_ours = False
+            _said(conn, {"session_id": session, "term": 1, **succession.answer(dict(parse_qsl(query)), session=session, term=1, key=key)})
+    assert _typed(door("host"), "me") == 0
+    known = Known("host")
+    try:
+        theirs = SessionProfile(session_id=OTHER, url=known.url, name="me", host_name="h", token="token-of-the-other", home=str(session_dir(OTHER).parent.parent))
+        theirs.save(make_current=False)
+        host_term.remember(theirs.dir, succession.Term(1, ANOTHER[1]), known.url)
+        capsys.readouterr()
+        assert _typed(known, name) == 1
+        assert _carried(known) == [] and not any(b"token-of-the-other" in raw for raw in known.raw)
+        said = "".join(capsys.readouterr())
+        assert "nothing was joined" in said and (not ours_first or f"answers for {OTHER} now, and this link is for {MINE}" in said)
+    finally:
+        known.close()
+
+
+def test_the_host_itself_is_joined_again_by_that_invite(door):
+    host = door("host")
+    assert _typed(host, "me") == 0
+    host.raw.clear()
+    assert _typed(host, "me") == 0
+    assert _carried(host) == ["invite", "words"], "and with the token it gave the last time"
 
 
 # -- the file with the key (M3) --------------------------------------------------------------------------
