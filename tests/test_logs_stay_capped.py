@@ -227,7 +227,7 @@ def test_the_watcher_looks_as_often_as_the_observed_rate_requires(tmp_path,
 def test_a_sustained_flood_stays_inside_the_budget(tmp_path):
     """The real watcher, its real defaults, and the worst start: `.1` full, the
     live file just under its cap, and then a writer in another process
-    appending 3 MB/s for five seconds. The peak, sampled every 5 ms across the
+    appending 15 MB at 3 MB/s, five seconds of it. The peak, sampled every 5 ms across the
     live file, `.1` and the spare, stays under 10 MB — plus what the writer
     adds while the watcher thread is woken late, which is measured. Before the interval was
     derived from the rate the reviewer measured 15.2 MB at 2 MB/s.
@@ -258,8 +258,9 @@ def test_a_sustained_flood_stays_inside_the_budget(tmp_path):
                  "import sys,time\n"
                  "line='E'*99+'\\n'\n"
                  "block=line*300\n"                     # 30 KB
-                 "end=time.monotonic()+5\n"
-                 "while time.monotonic()<end:\n"
+                 # SO MANY BLOCKS, 15 MB, and not so many seconds: five seconds on a machine under a load of 30 held less than
+                 # two rotations' worth, and the test failed for want of the flood it is about.
+                 "for _ in range(500):\n"
                  "    t=time.monotonic(); sys.stdout.write(block); sys.stdout.flush()\n"
                  "    time.sleep(max(0, 0.01-(time.monotonic()-t)))\n"],
                 stdout=fh)
