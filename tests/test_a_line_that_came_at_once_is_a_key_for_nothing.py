@@ -230,13 +230,17 @@ def refresh():
     if os.path.exists("slow"):
         os.rename("slow", "slow-now"); time.sleep(.6)
 m.refresh_side = refresh
-draw, frame = tui.Tui.draw, float(sys.argv[1])
+draw, frame, typed = tui.Tui.draw, float(sys.argv[1]), []
 def drawn(self, win):
     draw(self, win); time.sleep(frame)
+    if typed and os.path.exists("hold"):                    # one frame, right behind a key
+        os.rename("hold", "held"); time.sleep(.4)
+    typed.clear()
 tui.Tui.draw = drawn
 hand = tui.Tui.handle
 def handled(self, key):
     stays = hand(self, key)
+    typed.append(key)
     note("key", key=key, at=time.monotonic(), notice=self.dash.notice, text=self.dash.prompt if self.dash.prompt is not None else
          self.composer.text if self.composer is not None and self.composer.is_open else None)
     return stays
@@ -376,6 +380,22 @@ def test_a_paste_right_into_what_a_person_opened_is_whole_whatever_its_first_let
     one.type("m", .5, "\t", .1, "quite many words, stop", .4)
     assert one.last()["text"] == "quite many words, stop"
     assert one.did() == [] and one.proc.poll() is None
+
+
+def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
+    """The rest comes 25 ms after the first letter, while the one frame between them takes 0.4 s. By the time since the opening key it
+    was a person's text, and sent (review, M4). A paste of theirs is kept once a frame has shown nothing behind the key."""
+    one = screen()
+    for line in (["m", .025, "y words\rgo on\r"], [":", .1, "preview it\r"], ["?", .06, "who did it\r"]):
+        (one.root / "hold").touch()
+        one.type(*line, .9)
+        assert (one.root / "held").exists() and one.did() == [] and one.last()["text"] is None and one.last()["notice"] == SAID, line
+        (one.root / "held").unlink()
+        one.type("j", .3)
+    one.type(":", .4)
+    one.held_up()
+    one.type("preview team-map", 1.0)
+    assert one.last()["text"] == "preview team-map", "it waited behind a slow screen, long after the key"
 
 
 def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):

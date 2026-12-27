@@ -92,8 +92,8 @@ the foot, and an Enter behind it leaves that standing. To know such a line by it
 act – `m a : ! ? s c r q` – wait 20 ms for another behind them, so each of them answers that much later. What you
 paste into a composer or a line that you opened yourself is taken as text, from 0.2 s after the key that opened it. Keys that
 only show or move something – the arrows, a held one too – are never asked. What it cannot know: a program that types as
-slowly as a hand, a line that is held up for longer than 0.2 s after its first letter, and two keys of your own that wait together
-behind a slow screen, which are dropped, and you are told.
+slowly as a hand, a line that is held up for longer than 0.2 s after its first letter, which reads as a paste of yours; and two keys of your own that wait together
+behind a slow screen, or a paste made while it stands still, which are dropped, and you are told.
 
 **NEEDS YOU** lists what is waiting for you, and nothing else. Each line is drawn
 only when the daemon reports its figure, so an older daemon draws nothing

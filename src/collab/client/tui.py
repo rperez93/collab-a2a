@@ -4131,7 +4131,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         # answers a keystroke the moment it arrives.
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
-        from .answering import APART_S, drop
+        from .answering import APART_S, drop, just_opened
         from .dashboard import doubtful, writing
         tui.timed = True
         last_side = 0.0
@@ -4171,13 +4171,17 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             # travelling after it stopped. Drained in one go, a spin moves the
             # pane once, by the whole distance.
             keys.ask()
-            key, on = -1, False
-            if tui.dash is not None and tui.dash.dropping:
-                # THE LINE GOES ON WHILE A KEY IS THERE ALREADY WHEN THE FRAME IS DONE. By the clock each key of a program that
-                # types every 12 ms stood alone behind a frame of 30, and took away what the person was told of the line.
+            key, waited = -1, False
+            if tui.dash is not None and (tui.dash.dropping or tui.dash.undo_open is not None):
+                # WAS IT THERE ALREADY WHEN THE FRAME WAS DONE? Then the clock says nothing of when it came. Behind a key that
+                # opened something it may be the rest of that key's line (`just_opened`). And a line that is dropped goes on with
+                # it: each key of a program that types every 12 ms stood alone behind a frame of 30, by the clock, and took away
+                # what the person was told of the line.
                 win.timeout(0)
-                on = (key := win.getch()) != -1
+                waited = (key := win.getch()) != -1
                 win.timeout(int(POLL_SECONDS * 1000))
+                if not waited and not just_opened(tui.dash):
+                    tui.dash.undo_open = None               # nothing came: from now on it is the person's, whatever a frame takes
             if key == -1:
                 key = win.getch()
             if key == -1:
@@ -4187,7 +4191,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             keys.came()
             win.timeout(0)                      # and so «what is waiting» below is asked, and not waited for
             somebody = False
-            tui.together = on
+            tui.together = waited and tui.dash.dropping
             try:
                 while key != -1:
                     if focus.on and (told := focus.read(key)) is not None:
@@ -4217,7 +4221,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                             _on_resize(win)
                         key = win.getch()                   # what waited behind a new size or a click waited behind no key
                         continue
-                    if tui.dash is not None and not tui.together and doubtful(tui, key):
+                    if tui.dash is not None and not tui.together and doubtful(tui, key, waited):
                         # MORE BEHIND A KEY THAT ACTS: the first letter of a line, and «q» cannot be taken back. Whatever only
                         # moves is not looked behind, nor is what goes into an open line.
                         tui.together = more_behind(win, focus, APART_S)

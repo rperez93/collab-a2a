@@ -1003,12 +1003,12 @@ def writing(tui) -> bool:
     return tui.dash.prompt is not None or composer is not None and composer.is_open
 
 
-def doubtful(tui, key: int) -> bool:
+def doubtful(tui, key: int, waited: bool = False) -> bool:
     """Is it to be looked at what comes behind this key, before it is anybody's? A key that acts, while nothing is open; any key
     right after the one that opened something. AND NEVER ONE THAT GOES INTO WHAT IS OPEN SINCE LONGER: a paste into it is text,
     and one that began with «p» or «s» closed the line that a person had just opened for it (2026-12-27, in a real terminal)."""
     from . import answering
-    return answering.just_opened(tui.dash) if writing(tui) else key in ACTS
+    return answering.just_opened(tui.dash, waited) if writing(tui) else key in ACTS
 
 
 def taken(tui, key: int) -> bool:

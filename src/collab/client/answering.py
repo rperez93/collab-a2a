@@ -53,10 +53,10 @@ def opened(tui: Any, undo: Any) -> None:
     tui.dash.undo_open = undo
 
 
-def just_opened(dash: Any) -> bool:
-    """Is what stands open that of the last key, moments ago? Measured from that key to now, so whatever a person types behind a
-    screen that takes longer than this to paint is theirs: a line cut in two there cannot be told from it."""
-    return dash.undo_open is not None and time.monotonic() - dash.key_at < OPENING_S
+def just_opened(dash: Any, waited: bool = False) -> bool:
+    """Is what stands open that of the last key, moments ago? `waited`: the key that comes now was there already when the frame
+    behind that one was done. By the time alone a line cut in two was sent where that one frame took 0.3 s (review, M4)."""
+    return dash.undo_open is not None and (waited or time.monotonic() - dash.key_at < OPENING_S)
 
 
 def opened_by_a_line(tui: Any, by_itself: bool) -> bool:
