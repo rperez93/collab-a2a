@@ -87,6 +87,7 @@ def _own_agents(limits: Any) -> str:
 def _for_whom(hub) -> list[str]:
     """Of whose agents the stated bound does not hold, a line for each kind of reason. FROM WHAT EACH PUBLISHED: one that says
     nothing (nobody is there, or its CLI is not known) is not vouched for either."""
+    from .client.own_agents import published
     from .names import label
     try:
         people = hub.capabilities(since=0, limit=200).get("participants") or []
@@ -96,11 +97,11 @@ def _for_whom(hub) -> list[str]:
     for one in people:
         doc = one.get("capabilities") if isinstance(one, dict) and one.get("state") != "withdrawn" else None
         if isinstance(doc, dict):
-            held = (doc.get("delegation") or {}).get("bound")
-            found.setdefault(str(held or "not known"), []).append(f"{label(str(one.get('name') or ''))} ({doc.get('cli') or 'unknown'})")
+            found.setdefault(published(doc) or "not known", []).append(f"{label(str(one.get('name') or ''))} ({doc.get('cli') or 'unknown'})")
     return [f"{why}: {', '.join(found[key])}" for key, why in (
         ("unsupported", "unsupported, collab has no way to hand it to that CLI, so it does NOT hold for"),
         ("not_applied", "not applied, started by their person or before it was set, so it does NOT hold for"),
+        ("applied", "launched with it, by their own machine's word"),
         ("not known", "not known whether it holds for")) if key in found]
 
 

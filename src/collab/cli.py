@@ -2874,12 +2874,20 @@ def _bounds_that_do_not_hold(profile: SessionProfile, snapshot: dict[str, Any]) 
     """Under the roster: whose agents a stated bound on sub-agents does not hold for (R3.10), as each published it."""
     from .client import capabilities
     from .names import label
+    from .client.own_agents import published
     cached = capabilities.cached(profile.dir)["participants"]
-    for held, why in (("unsupported", "unsupported by their CLI"), ("not_applied", "not applied: started by their person, or before it was set")):
-        names = [label(scrub(str(p.get("name") or ""))) for p in snapshot.get("participants") or [] if isinstance(p, dict)
-                 and (((cached.get(p.get("id")) or {}).get("capabilities") or {}).get("delegation") or {}).get("bound") == held]
-        if names:
-            print(dim(f"  the session's bound on sub-agents does not hold for {', '.join(names)} ({why})"))
+    found: dict[str, list[str]] = {}
+    for p in snapshot.get("participants") or []:
+        doc = (cached.get(p.get("id")) or {}).get("capabilities") if isinstance(p, dict) else None
+        if isinstance(doc, dict):
+            found.setdefault(published(doc), []).append(label(scrub(str(p.get("name") or ""))))
+    if found.keys() <= {""}:
+        return                              # nobody published one: there is none that anybody stated, or no build here that says
+    for held, said in (("unsupported", "does not hold for {} (unsupported by their CLI)"),
+                       ("not_applied", "does not hold for {} (not applied: started by their person, or before it was set)"),
+                       ("applied", "was given to {} at the launch, by their own machine's word"), ("", "is not known to hold for {}")):
+        if names := found.get(held):
+            print(dim("  the session's bound on sub-agents " + said.format(", ".join(names))))
 
 
 def cmd_rooms(args: argparse.Namespace) -> int:

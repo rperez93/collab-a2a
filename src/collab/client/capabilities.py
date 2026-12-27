@@ -117,7 +117,7 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
     from . import own_agents
     if cli != "unknown":
         doc["delegation"] = {"native": cli in own_agents.NATIVE}
-        if held := own_agents.state(cli, getattr(profile, "home", ""), _bounds(profile)):
+        if held := own_agents.state(cli, getattr(profile, "home", ""), _bounds(profile), own_agents.alive(profile)):
             doc["delegation"]["bound"] = held
     # WHETHER THIS DAEMON REVIEWS (R3.1), from the setting its schedule keeps to:
     # what makes the participant a reviewer in the rule everybody computes.

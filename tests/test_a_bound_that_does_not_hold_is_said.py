@@ -35,10 +35,12 @@ def test_every_cli_answers_for_a_bound_and_none_is_silent(tmp_path, cli):
 def test_of_an_agent_that_was_launched_it_goes_by_what_it_was_launched_with(tmp_path, launched, persons, state):
     """Set before the bound was, or with a wider figure of its person's own, it is not held to it, and that is said."""
     O.note_bounds(tmp_path, O.bounds("claude-code", launched, persons))
-    assert O.state("claude-code", tmp_path, LIMITS) == state
+    assert O.state("claude-code", tmp_path, LIMITS, True) == state
+    for gone in (False, None):
+        assert O.state("claude-code", tmp_path, LIMITS, gone) == O.NOT_APPLIED, "vouched for by the launch of another"
     for junk in ("", "[]", '{"children_per_agent": "2"}', '{"children_per_agent": true, "delegation_depth": 1}'):
         (tmp_path / O.BOUND).write_text(junk)
-        assert O.state("claude-code", tmp_path, LIMITS) == O.NOT_APPLIED, "not known is not applied"
+        assert O.state("claude-code", tmp_path, LIMITS, True) == O.NOT_APPLIED, "not known is not applied"
 
 
 @pytest.mark.parametrize("cli, bound, native", [("codex", "unsupported", True), ("gemini", "unsupported", False), ("claude-code", "not_applied", True)])
@@ -69,7 +71,23 @@ def test_the_policy_and_the_machines_own_number_are_both_a_bound(profile, monkey
 def test_an_agent_that_the_station_launches_is_vouched_for_by_that_launch(station, monkeypatch, doc, here, state):  # noqa: F811
     """Through a whole launch, with what the policy said at that moment; the session says 2 and 1 afterwards."""
     launched_with(station, monkeypatch, doc, here=here)
-    assert O.state("claude-code", station.slots.get("writer")["home"], LIMITS) == state
+    assert O.state("claude-code", station.slots.get("writer")["home"], LIMITS, True) == state
+
+
+def test_what_it_was_launched_with_says_nothing_of_the_next_agent_in_that_home(profile, monkeypatch):
+    """collab launched one with the bound and it ended; its person then starts Claude Code there by hand, which has neither variable. By the
+    document that is published, and by the station's record of the launched one's process."""
+    from pathlib import Path
+    monkeypatch.setattr(capabilities, "_cli", lambda p: "claude-code")
+    monkeypatch.setattr(capabilities, "_bounds", lambda p: LIMITS)
+    home = Path(profile.home)
+    home.mkdir(parents=True, exist_ok=True)
+    O.note_bounds(home, O.bounds("claude-code", LIMITS, {}))
+    for lives, bound in ((True, O.APPLIED), (False, O.NOT_APPLIED), (None, O.NOT_APPLIED)):
+        monkeypatch.setattr(O, "alive", lambda p, lives=lives: lives)
+        assert capabilities.build(profile, skills_count=0, wake_armed=False)["delegation"]["bound"] == bound
+    O.forget(home)
+    assert O.state("claude-code", home, LIMITS, True) == O.NOT_APPLIED, "a new launch that notes nothing has the last one's"
 
 
 class Hub:
@@ -87,15 +105,16 @@ def _one(name, cli, bound=None, state="shared"):
 
 
 def test_whoever_reads_the_policy_reads_of_whom_it_does_not_hold(capsys):
-    """Whoever set it reads the same command. Those it holds for are not a line."""
+    """Whoever set it reads the same command. ONE THAT SAYS «applied» IS NAMED, as its own word; of a CLI that collab hands no bound to it
+    is not taken."""
     current = {"mode": "shared", "revision": 4, "policy": {"limits": LIMITS}}
     hub = Hub([_one("ann", "claude-code", "applied"), _one("bob", "codex", "unsupported"), _one("your user", "agy", "unsupported"),
-               _one("cal", "claude-code", "not_applied"), _one("dan", "claude-code"), _one("gone", "codex", "unsupported", "withdrawn")])
+               _one("cal", "claude-code", "not_applied"), _one("dan", "claude-code"), _one("eve", "codex", "applied"), _one("gone", "codex", "unsupported", "withdrawn")])
     assert mode_cli._show(current, hub, print, str) == 0
     said = capsys.readouterr().out
     assert "at most 2 at once, at most 1 deep" in said
     assert 'does NOT hold for: bob (codex), "your user" (agy)' in said and "not applied, started by their person" in said and "for: cal (claude-code)" in said
-    assert "not known whether it holds for: dan (claude-code)" in said and "ann" not in said and "gone" not in said
+    assert "not known whether it holds for: dan (claude-code), eve (codex)" in said and "by their own machine's word: ann (claude-code)" in said and "gone" not in said
     mode_cli._show(current, Hub(None), print, str)
     assert "could not be asked" in capsys.readouterr().out
     mode_cli._show({**current, "policy": {}}, hub, print, str)
@@ -105,10 +124,15 @@ def test_whoever_reads_the_policy_reads_of_whom_it_does_not_hold(capsys):
 def test_the_roster_says_it_too(profile, capsys):
     from collab import cli
     (profile.dir / capabilities.CACHE).write_text(json.dumps({"roster_rev": 1, "participants": {
-        "p_b": _one("bob", "codex", "unsupported"), "p_a": _one("ann", "claude-code", "applied")}}))
-    cli._bounds_that_do_not_hold(profile, {"participants": [{"id": "p_a", "name": "ann"}, {"id": "p_b", "name": "bob"}]})
+        "p_b": _one("bob", "codex", "unsupported"), "p_a": _one("ann", "claude-code", "applied"), "p_d": _one("dan", "claude-code"),
+        "p_e": _one("eve", "codex", "applied")}}))
+    people = [{"id": f"p_{name[0]}", "name": name} for name in ("ann", "bob", "dan", "eve")]
+    cli._bounds_that_do_not_hold(profile, {"participants": people})
     said = capsys.readouterr().out
-    assert "does not hold for bob (unsupported by their CLI)" in said and "ann" not in said
+    assert "does not hold for bob (unsupported by their CLI)" in said and "given to ann at the launch, by their own machine's word" in said
+    assert "is not known to hold for dan, eve" in said
+    cli._bounds_that_do_not_hold(profile, {"participants": [people[2]]})
+    assert capsys.readouterr().out == "", "nobody published one: no bound is stated, as far as is known here"
 
 
 @pytest.mark.parametrize("native, answer", [(False, "unsupported"), (True, None), (None, None)])

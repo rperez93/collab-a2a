@@ -99,16 +99,27 @@ def stated(limits: Any) -> dict[str, int]:
     return {key: n for key in CLAUDE if type(n := limits.get(key)) is int and n > 0}
 
 
-def state(cli: str, home: Any, limits: Any) -> str:
-    """What becomes of the bounds that are stated now for this agent; "" where nobody stated one."""
+def state(cli: str, home: Any, limits: Any, lives: bool | None = None) -> str:
+    """What becomes of the bounds that are stated now for this agent; "" where nobody stated one.
+
+    `lives`: does the agent that collab launched there still run (`alive`)? THE FILE IS OF THAT PROCESS and of no other: it stays when
+    the agent ends, and one that its person then started by hand in the same home was vouched for by it, with neither variable."""
     wanted = stated(limits)
     if not wanted:
         return ""
     if cli != "claude-code":
         return UNSUPPORTED
-    held = _read(Path(home) / BOUND) if home else {}
+    held = _read(Path(home) / BOUND) if home and lives is True else {}
     # AS TIGHT OR TIGHTER: its person's own figure is handed on, and one that is wider than the session's is not the session's.
     return APPLIED if all(0 < held.get(key, 0) <= n for key, n in wanted.items()) else NOT_APPLIED
+
+
+def published(doc: Any) -> str:
+    """What a capability document says of the bound, for whoever reads it; "" for one that says nothing that can be so. THEIR OWN WORD:
+    `applied` of a CLI that collab hands no bound to is no knowledge."""
+    doc = doc if isinstance(doc, dict) else {}
+    held = (doc.get("delegation") or {}).get("bound")
+    return "" if held == APPLIED and doc.get("cli") != "claude-code" else str(held or "")
 
 
 def words(limits: Any) -> str:
@@ -197,7 +208,7 @@ def running(home: Any) -> int:
 
 def forget(home: Any) -> None:
     """A new start of the agent: what its last process left has been said."""
-    for name in (FILE, SHOWN):
+    for name in (FILE, SHOWN, BOUND):
         with contextlib.suppress(OSError):
             (Path(home) / name).unlink()
 
@@ -264,7 +275,7 @@ def main(argv: list[str], stdin: Any) -> int:
 
 
 __all__ = ["APPLIED", "NATIVE", "NOT_APPLIED", "UNSUPPORTED", "alive", "bounds", "forget", "hook_command", "hooked", "line", "main",
-           "note_bounds", "running", "said", "state", "stated", "take", "words"]
+           "note_bounds", "published", "running", "said", "state", "stated", "take", "words"]
 
 
 if __name__ == "__main__":
