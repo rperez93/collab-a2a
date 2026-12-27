@@ -4436,6 +4436,19 @@ def _after_resume(session_id: str, home: Path) -> None:
     public_route.after_resume(session_id, home, lambda line: print(dim("  " + line), flush=True))
 
 
+def _not_this_machines(address: str) -> str:
+    """`address` where nothing here can listen on it because it is another's or nobody's; else "". Any other error is not
+    this question's."""
+    import errno
+    import socket
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM) as one:
+            one.bind((address, 0))
+    except OSError as exc:
+        return address if exc.errno == errno.EADDRNOTAVAIL else ""
+    return ""
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
@@ -4559,6 +4572,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
                      f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
                 return 1
             local = local or (cfg.no_tunnel and not args.tunnel)
+            if gone := _not_this_machines(cfg.bind):
+                # SAID, AND NOT BOUND ELSEWHERE by itself: a host chose that address, and the next one may be open to more
+                # people. After a change of network the hub died with «cannot assign requested address», and no way out.
+                fail(f"this session was hosted on the address {gone}, which is not this machine's any more; nothing was started. "
+                     f"`collab host --resume {args.session_id}` brings it back on this machine alone, and with `--bind ADDRESS` on "
+                     "another address of it. Members who came by the old one need the new link")
+                return 1
             # Written before the host starts: it saves the whole record on its way, and one that failed there would
             # have left the default as if somebody had chosen it. `--tunnel` is left for the host to write, which
             # says that a session was kept local until now by what is still on record.

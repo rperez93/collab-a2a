@@ -102,6 +102,7 @@ class Crowd:
 
             late: Any = None
             since, owner, host = 0.0, "", False
+            shows = False                       # nobody's yet, and has shown a token that nobody has looked at (the proxy)
             carried = False                     # its request changes something and has arrived whole (`carries`)
             ends: Any = None
             cut = False                         # ended by a rule here, and not by its peer
@@ -124,7 +125,7 @@ class Crowd:
                 before = self.cycle
                 super().data_received(data)
                 if self.cycle is not before:    # a new request: nobody's until its token was read
-                    self.since, self.owner, self.host, self.carried = self.loop.time(), "", False, False
+                    self.since, self.owner, self.host, self.carried, self.shows = self.loop.time(), "", False, False, False
                 self.expect()
 
             def expect(self) -> None:
@@ -211,7 +212,7 @@ class Crowd:
 
     def make_room(self, new: Any) -> None:
         """End one that is nobody's, where there are too many: the longest without a
-        request, else the oldest whose request is nobody's.
+        request, else the oldest whose request is nobody's, those that show a token after those that show none.
 
         One that came in this moment is not «without a request» yet: what comes in one
         turn of the loop would each end the one before it, a member's among them. For
@@ -220,8 +221,8 @@ class Crowd:
         for c in self.here.values():
             if c is new or (c.owner or c.carried) and not c.waits():
                 continue
-            rank = 1 if not c.waits() else 0 if now - c.since >= NEW else 2
-            if rank < 2 or full:
+            rank = (2 if c.shows else 1) if not c.waits() else 0 if now - c.since >= NEW else 3
+            if rank < 3 or full:
                 rows.append((rank, c.since, id(c), c))
         if rows:
             self.end(min(rows)[3])
@@ -241,12 +242,17 @@ class Crowd:
         self.end(min(ends, key=lambda c: c.since))
         return True
 
-    def admit(self, connection: object, member: str, host: bool = False) -> bool:
+    def owned(self, connection: object, member: str) -> None:
+        """The request on it turned out to be a participant's after it was let in: the proxy hears it of the hub."""
+        if connection in self.here:
+            self.here[connection].owner = member
+
+    def admit(self, connection: object, member: str, host: bool = False, shows: bool = False) -> bool:
         """Whether this request, `member`'s or nobody's (""), is answered at all."""
         one = self.here.get(connection)
         if one is None:
             return True                         # served by something else, a test's client
-        one.owner, one.host = member, host
+        one.owner, one.host, one.shows = member, host, shows
         if len(self.here) <= self.most:
             return True
         self.make_room(one)

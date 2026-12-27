@@ -22,6 +22,9 @@ import uvicorn
 from collab import proxy_main
 from collab.server import connections
 
+#: A way whose answer only a participant gets: by it the proxy knows a token for one that the hub has taken.
+WAY = "/s/s_1/ext/collab/v1"
+
 
 @pytest.fixture()
 def door(monkeypatch):
@@ -32,7 +35,7 @@ def door(monkeypatch):
     async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"first", "more_body": True})
-        while scope["path"] in ("/feed", "/slow") and not go.is_set():
+        while scope["path"].endswith(("/feed", "/slow")) and not go.is_set():
             await asyncio.sleep(0.01)
         await send({"type": "http.response.body", "body": b"last"})
     listener = socket.create_server(("127.0.0.1", 0), backlog=256)
@@ -60,7 +63,7 @@ def door(monkeypatch):
 
 def _get(door, token=""):
     with contextlib.suppress(httpx.HTTPError):
-        return httpx.get(f"http://127.0.0.1:{door.port}/", timeout=10, headers={"Authorization": f"Bearer {token}"} if token else {}).status_code
+        return httpx.get(f"http://127.0.0.1:{door.port}{WAY}/rooms", timeout=10, headers={"Authorization": f"Bearer {token}"} if token else {}).status_code
 
 
 def _until_last(s):
@@ -83,10 +86,10 @@ def test_connections_that_say_nothing_are_let_go_and_keep_nobody_out(door):
 
 
 def test_strangers_requests_end_no_members_feed_and_keep_no_member_out(door):
-    feeds = [door.connect("/feed", "tok") for _ in range(10)]
+    feeds = [door.connect(f"{WAY}/feed", "tok") for _ in range(10)]
     time.sleep(0.3)
     for _ in range(100):
-        door.connect("/slow")
+        door.connect(f"{WAY}/slow")
     time.sleep(0.3)
     assert [_get(door, "tok") for _ in range(10)] == [200] * 10
     door.go.set()
@@ -95,7 +98,7 @@ def test_strangers_requests_end_no_members_feed_and_keep_no_member_out(door):
 
 def test_where_every_place_is_a_members_the_next_is_told_so(door):
     for _ in range(20):
-        door.connect("/feed", "tok")
+        door.connect(f"{WAY}/feed", "tok")
     time.sleep(0.3)
     assert _get(door, "tok") == 503
     door.go.set()

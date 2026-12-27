@@ -33,8 +33,9 @@ from a2a.server.routes import (
 )
 from a2a.server.tasks import InMemoryTaskStore
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.datastructures import UploadFile as Upload
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.authentication import AuthenticationError
 from starlette.requests import ClientDisconnect
@@ -218,6 +219,10 @@ _PUBLIC = frozenset({AGENT_CARD_WELL_KNOWN_PATH, "/openapi.json", "/docs", "/doc
 #: the hub keeps of one is 24 values of 500 characters, 48 KB at the very most; an
 #: ordinary one is under 1 KB.
 JOIN_BYTES, JOIN_SECONDS = 64 * 1024, 10.0
+
+#: What the hub's own description says of an upload, which reads its body itself.
+ONE_FILE = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
 
 
 async def _join_body(request: Request) -> dict[str, Any]:
@@ -2199,13 +2204,28 @@ def create_app(
     def _download_url(file_id: str) -> str:
         return f"{live_url().rstrip('/')}{EXT_PREFIX}/files/{file_id}/content"
 
-    @app.post(f"{EXT_PREFIX}/files", tags=["collab"])
-    @app.post(f"{EXT_PREFIX}/files/by-id", tags=["collab"])
-    async def upload_file(request: Request, file: UploadFile = File(...),
+    @app.post(f"{EXT_PREFIX}/files", tags=["collab"], openapi_extra=ONE_FILE)
+    @app.post(f"{EXT_PREFIX}/files/by-id", tags=["collab"], openapi_extra=ONE_FILE)
+    async def upload_file(request: Request,
                           to: str | None = None, room: str | None = None,
                           delivery: str | None = None, to_id: str | None = None,
                           keep: bool | None = None, source: str = '') -> dict[str, Any]:
         user = _require(request)
+        # ONE FILE AND NOTHING BESIDE IT, read here and not by the framework: that keeps the FIELDS of a form in memory, a
+        # thousand of 1 MiB each, where a file goes to the disk. Sixty uploads of fields that never ended were 609 MiB of
+        # one participant's, and in no count (a reader of the bounds, 2026-12-27). None of ours sends any.
+        if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
+        form = await request.form(max_files=1, max_fields=0)
+        try:
+            if not isinstance(file := form.get("file"), Upload):
+                raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
+            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source)
+        finally:
+            await form.close()
+
+    async def _take_file(request: Request, user: Any, file: Upload, to: str | None, room: str | None, delivery: str | None,
+                         to_id: str | None, keep: bool | None, source: str) -> dict[str, Any]:
         try:
             source = durable_source(source)
         except ValueError as exc:

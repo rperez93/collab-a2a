@@ -685,7 +685,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   write is never refused for them (`server/paced.py`).
 - **Bodies that never end.** What a member sends is read whole before anything is
   done of it. A file may weigh 10 MB and anything else 4, and some of it has to
-  arrive in every minute. Of those that have not arrived whole one participant has
+  arrive in every minute. A file goes to the disk as it comes, but for its first
+  megabyte. Of what has not arrived whole and is in memory one participant has
   at most 32 MiB, and all together 128; a request up to 64 KiB is always taken.
 - **Connections that say nothing.** Each is a file descriptor, and a hub without
   one left answers nobody. A connection has 20 seconds for the head of each
@@ -718,8 +719,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   closes what comes beyond them: a stranger on that network who keeps it full
   leaves its members the public route.
   The shared proxy keeps 4,000 for all the sessions behind it by the same rule. It
-  does not know who is asking, but sees whether a token is shown: a request
-  without one is a stranger's and makes room first. A flood of requests costs it
+  does not know who is asking: a request without a token is a stranger's and makes
+  room first, one that shows a token after it, and one whose token the hub has
+  taken never for a stranger. A flood of requests costs it
   more than it costs a hub, and delays everybody while it lasts.
 - **What a hub tells a stranger.** Without a token `/health` says that the hub is
   there, which session it serves – every client asks that before its token goes

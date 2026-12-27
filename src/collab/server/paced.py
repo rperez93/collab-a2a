@@ -87,6 +87,9 @@ WAITING, WAIT = 256, 10.0
 #: of 200 MB, the last part never sent, were 2 GB of the hub's memory (review R32-3).
 FILE_BODY, BODY = MAX_FILE_BYTES + 1024 ** 2, 4 * 1024 ** 2
 
+#: What of a file is in memory before the framework begins to write it to the disk.
+IN_MEMORY = 1024 ** 2
+
 #: Seconds in which some more of a member's body arrives. Its line may be slow.
 ARRIVING = 60.0
 
@@ -225,7 +228,7 @@ class PacedAnswers:
     async def _received(self, scope: Any, receive: Any, send: Any, member: str, asked: _Asked, wanted: Any) -> None:
         """`_answer`, with a body that arrives in its time and is no larger than it may be."""
         until, whole, said, refused, size = time.monotonic() + STRANGER, False, False, False, 0
-        a_file = scope.get("path", "").startswith(EXT_PREFIX + "/files")
+        a_file = scope.get("method") == "POST" and scope.get("path", "") in (EXT_PREFIX + "/files", EXT_PREFIX + "/files/by-id")
         most = FILE_BODY if a_file else BODY
 
         async def no_more(status: int, detail: str) -> dict[str, Any]:
@@ -246,7 +249,9 @@ class PacedAnswers:
             asked.moved = time.monotonic()
             if message["type"] == "http.request" and member:
                 size += (more := len(message.get("body") or b""))
-                kept = self.arrived.get(member, 0) + (0 if a_file else more)     # a file goes to the disk as it comes
+                if a_file:                      # goes to the disk as it comes, after the first of it
+                    more = max(0, min(size, IN_MEMORY) - (size - more))
+                kept = self.arrived.get(member, 0) + more
                 # WHAT IS SMALL ALWAYS PASSES: whoever fills the total keeps nobody's messages out.
                 if size > most or size > PIECE and (kept > CALLER or sum(self.arrived.values()) + more > ALL):
                     said_why = (f"the request is over {(MAX_FILE_BYTES if a_file else BODY) // 1024 ** 2} MB" if size > most else
@@ -260,7 +265,7 @@ class PacedAnswers:
                             break
                         size, asked.moved = size + len(message.get("body") or b""), time.monotonic()
                     return await no_more(413, said_why)
-                if more and not a_file:
+                if more:
                     self.arrived[member] = kept
                     asked.kept += more
             if asked.cut and not asked.carried:

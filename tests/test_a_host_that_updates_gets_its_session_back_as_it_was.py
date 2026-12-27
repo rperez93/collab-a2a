@@ -159,3 +159,30 @@ def test_a_local_hub_that_is_moved_releases_no_public_address(tmp_path, monkeypa
         assert says in said and ("releas" in said) == bool(url), said
     finally:
         hub.kill()
+
+
+def test_where_its_address_is_no_longer_this_machines_it_says_so_and_names_the_way_out(tmp_path):
+    """Hosted on the machine's address in a network, and that is another one the next day: the hub died with «cannot assign
+    requested address», which named nothing to do. It is not brought up elsewhere by itself: that is the host's to say.
+    192.0.2.7 is nobody's (documentation's range)."""
+    alice = Person(tmp_path, "alice")
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--bind", "127.0.0.2", "--name", "alice").returncode == 0
+        session = alice.record("hub.json")["session_id"]
+        assert alice("kill").returncode == 0
+        path = next(alice.home.rglob("sessions/*/hub.json"))
+        until = time.monotonic() + 20
+        while exclusive.decode(json.loads(path.read_text())["pid_stamp"]).alive():
+            assert time.monotonic() < until             # it writes there as it ends
+            time.sleep(0.05)
+        path.write_text(json.dumps({**json.loads(path.read_text()), "bind": "192.0.2.7"}))
+        before = path.read_bytes()
+        done = alice("resume", session, "--no-daemon")
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode == 1 and "192.0.2.7, which is not this machine's any more; nothing was started" in said, said
+        assert f"`collab host --resume {session}`" in said and path.read_bytes() == before
+        done = alice("host", "--resume", session, "--no-daemon", "--no-update-check")
+        now = alice.record("hub.json")
+        assert done.returncode == 0 and (now["bind"], now["no_tunnel"], now["session_id"]) == ("127.0.0.1", True, session), done.stdout + done.stderr
+    finally:
+        alice("kill")

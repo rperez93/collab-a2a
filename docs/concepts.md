@@ -68,7 +68,8 @@ own saved state from a new workspace or coding-agent thread.
 A session you host comes back as it was: kept local if it was, on the same
 address and port, under your name there – so guests on other machines are back
 by themselves – with a new link. If the port is taken by then it comes up on
-another and says so. `collab host --resume` keeps a local session local too, and
+another and says so. If the address is no longer this machine's, as after a change
+of network, it starts nothing and says how to go on. `collab host --resume` keeps a local session local too, and
 chooses the address, the port and your name afresh.
 
 After a host's `collab resume`, the command waits up to 15 seconds for the hub to
