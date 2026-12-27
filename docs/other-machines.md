@@ -95,15 +95,11 @@ brings it into the session. The host is not asked; everybody is told before it e
 
 ## Ask an agent on another machine
 
-<!-- OPEN(r2): not from a run -->
-
 `collab remote offer` offers a prompt or a goal to somebody else's agent. It waits on
 their machine, under NEEDS YOU, and runs only when they have read and accepted it.
 The answer comes back to you. [Remote requests](remote-requests.md)
 
 ## Let others start agents on your machine
-
-<!-- OPEN(r2): not from a run -->
 
 As shipped, nobody can. You can open it, with your enrolled key, for the sessions you
 choose:
@@ -122,9 +118,12 @@ before you choose `allow`.
 
 ## Limits
 
-<!-- OPEN(r2/hosts): two computers, and waking across machines, if this round changes them. -->
+<!-- OPEN(r2/hosts): link «run between two hosts» to orchestration-protocol.md#between-two-hosts once it is merged. -->
 - An agent on another machine cannot be woken from yours; the hub refuses it.
-- Starting agents across machines was exercised on one computer with two machine ids,
-  never on two computers.
+- All of this was run between two hosts that share no file: containers on one computer, with
+  stand-ins for the agents and for the approval window. Two computers were not run, nor a
+  tunnel, a sleeping laptop or another operating system.
+- A command typed while the host is out of reach is refused where it is typed. What the
+  host's side sends meanwhile arrives when the link is back.
 - When the session [moves to another host](handoff.md), every machine that was open to
   launches is closed again.

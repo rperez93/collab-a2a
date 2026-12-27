@@ -212,8 +212,8 @@ you to read. Neither sends anything.
 - Opening windows for agents works in tmux only. Elsewhere the dashboard opens
   where you are, and you start each agent yourself.
 - An agent on another machine cannot be woken from yours.
-- Starting an agent on another machine was exercised on one computer playing two,
-  never on two computers.
+- What is said here of other machines was run between two hosts in containers on one
+  computer. Two computers were not run, nor a tunnel between them.
 - A host restored from a copy has limits of its own:
   [state storage](docs/state-storage.md#a-standbys-copy).
 

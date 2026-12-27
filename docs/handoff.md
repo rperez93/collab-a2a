@@ -4,7 +4,6 @@ A session lives on its host's machine. When that machine is going away – a lap
 the end of the day, a server to be replaced – the session can move to another member's
 machine, with its messages, tasks, goals and decisions.
 
-<!-- OPEN(r2): not from a run -->
 Three steps, two people:
 
 ```bash
@@ -41,13 +40,15 @@ session's policy keeps private rooms on the host, no copy is made at all.
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy does not follow by itself.** It is as new as the last `collab standby sync`.
 - One standby for a session.
+- During the freeze a command is refused where it is typed: run it again. In one run between two
+  containers on one computer a third member went on talking through a handoff: of 54 messages 47
+  were taken, none of those was lost or came twice, and 7 were refused. Two computers were not run, nor a real approval window.
 - Both machines must be on and reach each other, and the host's person needs an
   enrolled approval key.
 - A member who was away needs the new host's link; links from before stop working.
 - Running a second copy of the machine that took over gives two hosts that nobody can
   tell apart. Do not clone it.
 
-<!-- OPEN(r2/hosts): where this was run: one computer or two. -->
 <!-- OPEN(r2/hub-ordered-record): point the link above at the heading «Automatic promotion is not built» once it is there. -->
 
 [Every step, and what a crash does at each](state-storage.md#handing-the-session-over) ·
