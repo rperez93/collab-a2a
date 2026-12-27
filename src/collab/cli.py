@@ -8508,8 +8508,13 @@ def cmd_worker(args: argparse.Namespace) -> int:
             target_id = ""
             _to_here(profile, args)
             if args.to:
-                with _client(profile) as client:
-                    target_id = client.resolve_recipient(args.to)
+                try:
+                    with _client(profile) as client:
+                        target_id = client.resolve_recipient(args.to)
+                except HubError as exc:                     # it ended in a traceback
+                    from .client.intake import whom
+                    fail(whom(args.to, exc))
+                    return 1
             record_id = store.send(args.text, to=args.to, to_id=target_id, room=args.room or '')
             onboard.ensure_daemon(profile)
             ok(f"message queued for worker delivery: {record_id}")

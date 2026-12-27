@@ -109,3 +109,18 @@ def test_a_board_with_everything_done_is_not_an_empty_one(ann, capsys):
         assert _runs(capsys, "task", ends, "--id", row["id"])[0] == 0
     assert "no open tasks; 2 closed — `collab task list` has them" in _runs(capsys, "task", "list", "--open")[1]
     assert "tidy up" in _runs(capsys, "task", "list")[1]
+
+
+# -- the worker's own sending --------------------------------------------------------------------------------------
+
+def test_a_message_through_the_worker_to_a_name_that_is_not_there_is_refused_in_words(ann, capsys, monkeypatch):
+    """`collab worker send --to zoe` ENDED IN A TRACEBACK. It is the one subcommand of the worker's that asks the hub and did not take its refusal
+    (`off` asks too, and does). Status 1, as its other refusals, and nothing waits in the outbox."""
+    from collab import worker
+    monkeypatch.setattr(worker.Store, "enabled", lambda self: True)
+    status, *said = _runs(capsys, "worker", "send", "--to", "zoe", "x")
+    assert status == 1 and "nobody here is called zoe: `collab who` names those who are; nothing was sent or queued" in "".join(said)
+    ann.url = "http://127.0.0.1:9"
+    status, *said = _runs(capsys, "worker", "send", "--to", "bob", "x")
+    assert status == 1 and "cannot look up bob (" in "".join(said)
+    assert worker.Store(ann.dir).outbox() == []
