@@ -40,6 +40,11 @@ class HostAway(HubError):
     (`unreached`), and the request that waited for it did not leave."""
 
 
+class NoSuchMember(HubError):
+    """The hub answered with its roster, and nobody in it has that name. Every other failure of `resolve_recipient` leaves
+    open whether somebody has: a hub out of reach was asked and said nothing."""
+
+
 class OpRefused(HubError):
     """The hub answered an operation and refused it, with a stable `code`.
 
@@ -523,6 +528,8 @@ class HubClient:
         if not isinstance(rows, list) or len(rows) > 4096:
             raise HubError("cannot establish the intended recipient identity; nothing queued")
         found = [row.get("id") for row in rows if isinstance(row, dict) and row.get("name") == name]
+        if not found:
+            raise NoSuchMember("cannot establish the intended recipient identity; nothing queued")
         if (len(found) != 1 or not isinstance(found[0], str) or not found[0]
                 or len(found[0]) > 128 or "\0" in found[0]):
             raise HubError("cannot establish the intended recipient identity; nothing queued")
