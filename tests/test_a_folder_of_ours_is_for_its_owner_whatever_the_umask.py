@@ -416,6 +416,115 @@ def test_with_a_real_second_user_no_command_takes_their_folder_for_ones_own(pers
     assert [x for x in lines if not x.startswith("held")] == []
 
 
+#: Every entry that looks for the current home, and has to say whose it is; the word after `|` stands for the session's link or id.
+SAYS_WHOSE = """
+(nothing)
+status
+who
+whoami
+resume
+resume |id
+sessions
+join |link
+join --local
+host
+start
+bring hello
+kill
+kill --all
+url
+watch
+dashboard
+dashboard --json
+daemon start
+daemon stop
+daemon status
+check
+wake show
+wake set --yes
+wake off
+name bob
+color #00cccc
+config color #00cccc
+send hi
+recv
+listen
+learn list
+learn add x
+task list
+project list
+rooms
+file list
+stats
+worker status
+worker stats
+remind show
+mode
+pause because
+ask why
+feedback slow --last
+issue draft
+standby status
+handoff bob
+capacity
+compact
+new
+activity
+working x
+idle
+lock
+remote targets
+intake list
+intake new x
+dispute list
+goal show
+"""
+#: These answer without it, or draw in another program: they end well and say nothing of it.
+ENDS_WELL = """
+statusline render
+statusline status
+statusline install --agent claude-code
+statusline install --agent tmux
+skills install
+skills status
+config
+config color
+name
+color
+logs
+discover
+rules
+theme
+panel list
+agent list
+update --check
+"""
+
+
+def test_every_command_says_whose_the_home_is_and_none_ends_in_a_traceback(person):
+    """Two entries ended in a traceback where the home was another user's: the bare command, and `collab name bob`. All of them, through `cli.main`."""
+    from concurrent.futures import ThreadPoolExecutor
+    assert person(0o022, "host", "--name", "ann", "--keep").returncode == 0
+    home = next(person.home.glob(".local/state/collab/repositories/*/agents/*/.collab"))
+    sid = (home / "current").read_text().strip()
+    link = re.search(r"http\S+", person(0o022, "url").stdout)[0].strip("'")
+    theirs = ("import os, sys\nreal = os.lstat\n"
+              "def lstat(path, *a, **kw):\n"
+              "    f = real(path, *a, **kw)\n"
+              f"    return os.stat_result((*f[:4], f.st_uid + 1, *f[5:10])) if str(path) == {str(home)!r} else f\n"
+              "os.lstat = lstat\nfrom collab.cli import main\nsys.exit(main())")
+
+    def ends(line):
+        words = [] if line == "(nothing)" else [{"|id": sid, "|link": link}.get(w, w) for w in line.split()]
+        done = subprocess.run([sys.executable, "-c", theirs, *words], cwd=person.folder, env=person.env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        return line, done.returncode, done.stdout + done.stderr
+    with ThreadPoolExecutor(6) as pool:
+        say, well = (list(pool.map(ends, text.strip().splitlines())) for text in (SAYS_WHOSE, ENDS_WELL))
+    whose = f"{home} belongs to another user of this machine"
+    assert [(line, code, said[-200:]) for line, code, said in say if "Traceback" in said or whose not in said or code != 1] == []
+    assert [(line, code, said[-200:]) for line, code, said in well if "Traceback" in said or code != 0] == []
+
+
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):
     """A copy takes its modes from what it is of, and a checkout made under 0002 is 775 and 664."""
     from collab import skills

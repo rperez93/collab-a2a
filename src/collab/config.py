@@ -935,6 +935,7 @@ def _save_locked(cfg: dict[str, Any], machine_path: Path, agent_path: Path | Non
         if key not in cfg and key not in base:
             continue
         if to_agent and agent_path is None:
+            collab_home()         # says why itself, where the home is another user's: `collab name bob` ended in a traceback there
             raise ValueError(f"cannot tell which agent `{key}` belongs to here; select this "
                              "agent's state with --home, or use --machine for the shared default")
         if key in cfg:
