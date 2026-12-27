@@ -4022,7 +4022,10 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                         # A BARE Esc, with nothing behind it, is the person
                         # closing the composer. Only then: the first byte of
                         # a sequence must not throw their draft's view away.
-                        if not tail and tui.composer is not None and tui.composer.is_open:
+                        # AND WHATEVER THE DASHBOARD HAS OPEN. «Esc cancels» stood under its `:`, `!` and `?` and
+                        # Esc did nothing there: only the composer was ever asked (2026-12-27, in a real terminal).
+                        if not tail and (tui.composer is not None and tui.composer.is_open
+                                         or tui.dash is not None and tui.dash.has_open()):
                             tui.handle(27)
                         break
                     if key == curses.KEY_RESIZE:
