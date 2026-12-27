@@ -38,9 +38,9 @@ def head(name: str, columns: int, rows: int) -> list[str]:
 
 
 def drawn(name: str) -> None:
-    """A story that was recorded elsewhere as text, `NAME.cast`, with `marks.json` (`handoff.py`): its pictures and its clip, from the same screen as
+    """A story that was recorded elsewhere as text, `whole.cast`, with `marks.json` (`handoff.py`): its pictures and its clip, from the same screen as
     the others'. A picture is all that the terminal had been told by then, so none falls between two seconds."""
-    first, *events = map(json.loads, Path(f"{name}.cast").read_text().splitlines())
+    first, *events = map(json.loads, Path("whole.cast").read_text().splitlines())
     marks = json.loads(Path("marks.json").read_text())
     clip = marks.pop("clip")
     tape = [*head("none", first["width"], first["height"]), "Hide"]

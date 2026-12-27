@@ -154,7 +154,7 @@ def main() -> int:
             desk.end()
     head = {"version": 2, "width": COLUMNS, "height": ROWS}
     raw = args.out / "raw-handoff"
-    (raw / "handoff.cast").write_text("\n".join(json.dumps(one, ensure_ascii=False) for one in (head, *desk.rows)) + "\n")
+    (raw / "whole.cast").write_text("\n".join(json.dumps(one, ensure_ascii=False) for one in (head, *desk.rows)) + "\n")
     (raw / "marks.json").write_text(json.dumps(marks))
     print("handoff: recorded", {name: round(at) for name, at in marks.items()})
     return 0
