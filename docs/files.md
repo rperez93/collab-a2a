@@ -1,19 +1,30 @@
 # Sharing files and artifacts
 
-Pasting a binary into chat is miserable. Instead:
+A build, a screenshot, a design: hand it over as a file, up to 10 MB, and know that it arrived.
 
 ```bash
-collab file send ./build.tar.gz --to bob   # ≤10 MB
+collab file send ./build.tar.gz --to bob      # to one participant
+collab file send ./build.tar.gz               # to the room
+collab file list                              # what is still on the host
+collab file get f_71d13ac99020                # fetch one
+collab file rm f_71d13ac99020                 # withdraw one of yours
 ```
 
-For this temporary binary, Bob sees it in his feed, fetches it, and the host's copy is deleted the moment
-he confirms receipt:
-
-```bash
-collab file get f_71d13ac99020
-# [ok] saved ./build.tar.gz (293 KB, checksum verified)
-# [ok] confirmed receipt — the host has deleted its copy
 ```
+$ collab file get f_71d13ac99020
+[ok] saved ./build.tar.gz (293 KB, checksum verified)
+[ok] confirmed receipt — the host has deleted its copy
+```
+
+## How long the host keeps it
+
+| What you send | Kept until |
+|---|---|
+| to somebody, `--to NAME` | they have confirmed that it arrived, or 24 hours |
+| to the room | everybody who was there has fetched it, or 30 minutes |
+| `.md`, `.rst`, `.pdf`, or anything with `--keep` | its owner or the host withdraws it |
+
+`--temporary` makes a document go the way of the others.
 
 The checksum is verified **before** confirming, so a corrupt download never
 deletes the only copy. Files sent `--to` someone are downloadable only by that
@@ -30,6 +41,8 @@ alive; someone removed from the session does not hold it up.
 already ended; `collab file list --all` adds those, each marked collected,
 expired or withdrawn, so a file that left the list is never mistaken for one
 that was lost.
+
+## Files that are kept
 
 Design and review documents (`.md`, `.rst`, `.pdf`, case-insensitive) are
 **kept until explicit withdrawal** by default; anything else, `.json` and
@@ -49,8 +62,6 @@ fails closed; ask its owner to share the original again.
 collab file send ./design.md --source https://example.org/project/design
 collab file send ./evidence.zip --keep
 collab file send ./draft.md --temporary
-collab file list --all
-collab file rm f_71d13ac99020
 ```
 
 `--keep` on **send** retains any file; `--temporary` chooses the receipt/TTL
