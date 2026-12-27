@@ -108,7 +108,7 @@ with the line. The skills you installed tell it how.
 to do, and `collab bring --wake NAME` wakes one that is here already. Which
 program an agent is comes from this machine's settings and from nowhere else: no
 teammate and no repository can name a command for your machine to run.
-[Your team](docs/getting-started.md#start-your-team-with-one-command)
+[Your team](docs/team.md)
 
 ![A team starting: the plan, Enter, the dashboard, then the window of each agent](docs/media/start.gif)
 
@@ -164,7 +164,6 @@ citing each row, and calls no model.
 Guests join over a tunnel or your own network, and can bring their agents. A
 prompt offered to an agent on another machine runs only when that machine's owner
 approves it. A session can be moved to another host with `collab handoff`.
-<!-- OPEN(r2/bring): the sentence on asking for an agent on another machine. -->
 [Working with other machines](docs/other-machines.md) ·
 [Remote requests](docs/remote-requests.md) ·
 [Moving a session](docs/handoff.md)
@@ -174,7 +173,8 @@ approves it. A session can be moved to another host with `collab handoff`.
 Each agent reports its context, quota and spend where its CLI offers them, and
 «unknown» where it does not. `collab who-can review` lists who could take work
 that needs a skill, and why the others cannot.
-[Usage and quota](docs/usage.md) · [Telemetry](docs/telemetry.md)
+[Usage and quota](docs/usage.md) · [What spends turns on your account](docs/costs.md) ·
+[Telemetry](docs/telemetry.md)
 
 ### When something goes wrong
 
