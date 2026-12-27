@@ -87,7 +87,7 @@ KEPT = 4000
 def at_the_door(app, crowd):
     """`app` behind the hub's own bound (`server.connections`). Nothing here let go of a connection that says nothing:
     as many as the door admits, from anybody and with no token, answered every session on this machine 503 for as long
-    as they stayed (2.4.5).
+    as they stayed (2.5.1).
 
     WHO IS ASKING ONLY THE HUB KNOWS, but whether a token is shown is seen here. A request without one is a stranger's
     and ends where room is needed; one with a false token is answered by the hub before its body is read, and holds

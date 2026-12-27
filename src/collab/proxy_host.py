@@ -48,7 +48,7 @@ def proved(state) -> bool:
 
 
 def older_than_this(version: str) -> bool:
-    """Is this the version of an older collab than the one asking, by its number? One that names none is from before 2.4.5."""
+    """Is this the version of an older collab than the one asking, by its number? One that names none is from before 2.5.1."""
     from . import __version__
     return _number(version) < _number(__version__)
 
@@ -63,7 +63,7 @@ def why_an_older_one_stayed(state) -> str:
     """What `collab host` says of a proxy of an older collab that `SharedProxy._make_way` left in front of the session."""
     if not older_than_this(state.version):
         return ""
-    still = f"the shared proxy in front of this session is still that of collab {state.version or 'before 2.4.5'}"
+    still = f"the shared proxy in front of this session is still that of collab {state.version or 'before 2.5.1'}"
     if not proved(state):
         return (f"{still}: its record does not say enough of process {state.pid} to prove that it is the proxy, so it was left alone. "
                 "See what that process is, and end it yourself if it is `collab.proxy_main`")
@@ -187,7 +187,7 @@ class SharedProxy:
         """End a running proxy of an OLDER collab that nobody else is behind, so that this session gets its own build's.
 
         It runs on for a minute after its last session, and a hub started again within that minute, as whoever updates
-        does, stood behind the old one for good: 2.4.5's limits did not reach the very people it was for. With another
+        does, stood behind the old one for good: a new version's limits did not reach the very people they were for. With another
         live session behind it it stays, since ending it would cut that one off; `collab host` says so.
 
         WHOSE PROCESS IT IS: the one on record in this account's own registry, and only while it is still that one by
@@ -208,7 +208,7 @@ class SharedProxy:
         if others:
             return False
         logger.warning("ending the shared proxy of collab %s (pid %d): no other session is behind it",
-                       state.version or 'before 2.4.5', stamp.pid)
+                       state.version or 'before 2.5.1', stamp.pid)
         for sig, wait in ((signal.SIGTERM, 8.0), (signal.SIGKILL, 3.0)):
             if not stamp.alive():               # by its start time as well: never a number alone
                 break

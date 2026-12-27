@@ -716,8 +716,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   without one is a stranger's and makes room first. A flood of requests costs it
   more than it costs a hub, and delays everybody while it lasts.
 - **What a hub tells a stranger.** Without a token `/health` says that the hub is
-  there, which session it serves, which every client asks before its token goes
-  out, and whether this host still holds it, and nothing else. The A2A card says
+  there, which session it serves – every client asks that before its token goes
+  out – and whether this host still holds it. Nothing else. The A2A card says
   more to anybody, as that protocol wants it: the host's name, and the public
   address, also to whoever came by another.
 - **Reviews and disputes in a private room.** A review of its task and a dispute

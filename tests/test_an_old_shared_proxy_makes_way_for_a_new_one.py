@@ -25,7 +25,7 @@ def test_an_older_version_is_known_by_its_number_and_by_naming_none():
 
 @pytest.fixture()
 def old_proxy(tmp_path, monkeypatch):
-    """A real one, whose record names no version, as every one before 2.4.5."""
+    """A real one, whose record names no version, as every one before 2.5.1."""
     monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
     monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
     monkeypatch.setenv("HOME", str(tmp_path))
