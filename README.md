@@ -242,12 +242,16 @@ host is away is on [a page of its own](docs/host-away.md).
 
 ## Not there yet
 
-<!-- OPEN(r2): each line is true of 2.5.0; the lead says which the 3.0 work closes. -->
+<!-- OPEN(r2): held against the 3.0 line at d1dd1375 on 27 December; the tabs in Ghostty and the first line go by that piece's read. -->
 - Opening windows for agents works in tmux only. Elsewhere the dashboard opens
   where you are, and you start each agent yourself.
 - An agent on another machine cannot be woken from yours.
 - What is said here of other machines was run between two hosts in containers on one
   computer. Two computers were not run, nor a tunnel between them.
+- When a host is lost without a [handoff](docs/handoff.md), no other machine takes its
+  session over. A standby holds a copy, and no right to serve it.
+- What Codex and the other CLIs do with words typed into their windows was not
+  measured with the real programs.
 - A host restored from a copy has limits of its own:
   [state storage](docs/state-storage.md#a-standbys-copy).
 
