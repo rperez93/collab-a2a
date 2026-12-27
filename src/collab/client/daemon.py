@@ -67,6 +67,10 @@ QUICK_FOR = 300.0
 #: The hub sends a keepalive every 15s; if we see nothing for well over that,
 #: the connection is dead rather than quiet.
 READ_TIMEOUT = 45.0
+#: How long a review waits for a feed to tell what was said before it was opened (`Daemon._heard_enough`). SET AGAINST A MEASURED REPLAY (2026-12-27) into
+#: an empty inbox, hub and listener in one process on a busy machine: 5,000 messages of 0.7 KB in 24 s, 15,000 in 204 s. Whoever comes back needs only
+#: what it missed. And half of the ten minutes after which a message counts as waiting. In a longer session a newcomer goes on with what it has by then.
+ALL_HEARD_WITHIN = 300.0
 STATUS_HEARTBEAT = 3.0
 #: After an event the status is written at most this often. IT COUNTS ALL THAT IS UNREAD, and in a new member's first replay that is all there
 #: is so far: written after each, 20,000 messages took 224 s and 158 s of processor, and every message more than the one before; so they take
@@ -5233,10 +5237,43 @@ class Daemon:
         except (HubError, OSError, ValueError, KeyError, TypeError) as exc:
             logger.info("the review's goal records wait (%s)", type(exc).__name__)
 
+    #: Has the feed of this connection told all that was said before it was opened (`ready`)? «Live» begins with the connection, and a member that had just
+    #: joined judged a thread by the half of it that had come: it found a debate that nobody had put to anybody, and a second person was told.
+    _all_heard: bool = True
+    #: While it has not: seconds that the connections before this one stood, since when this one does, and whether the log says that it was not waited for
+    #: any longer.
+    _hearing: float = 0.0
+    _opened: float | None = None
+    _half_said: bool = False
+
+    @contextlib.asynccontextmanager
+    async def _filling_in(self):
+        """One connection of the feed. WHAT IT TOLD IS KEPT, and the next one goes on behind it: so does the wait."""
+        if self._all_heard:
+            self._hearing, self._half_said = 0.0, False
+        self._all_heard, self._opened = False, time.monotonic()
+        try:
+            yield
+        finally:
+            self._hearing, self._opened = self._hearing + time.monotonic() - self._opened, None
+
+    def _heard_enough(self) -> bool:
+        """BOUNDED (`ALL_HEARD_WITHIN`), over all connections until one has told everything: a listener that waited for ever would notice nothing of any
+        kind, with its feed open, and nobody else would be drawn in its place."""
+        if self._all_heard:
+            return True
+        waited = self._hearing + (0.0 if self._opened is None else time.monotonic() - self._opened)
+        if waited < ALL_HEARD_WITHIN:
+            return False
+        if not self._half_said:
+            self._half_said = True
+            logger.warning("the hub has not told all that was said before for %.0f s; this listener reviews with what it has", waited)
+        return True
+
     async def _review_pass(self) -> None:
         """One pass, and its trace: how long, how late, whether it saw it all."""
         review, began = self._review, time.monotonic()
-        found = await asyncio.to_thread(review.run, self.snapshot, live=self.state == "live")
+        found = await asyncio.to_thread(review.run, self.snapshot, live=self.state == "live" and self._heard_enough())
         if not found.incomplete:
             self._review_sender.take(found, mine=review.mine, holders=review.holders,
                                      generation=review.generation, picture=review.picture)
@@ -5853,7 +5890,7 @@ class Daemon:
         url = f"{self.profile.url}{EXT_PREFIX}/events"
         # AS IT COMES, not packed: a line and an event are held to a size, and what is packed has none until it is unpacked.
         headers["Accept-Encoding"] = "identity"
-        async with bounded_answer.begun(client, aconnect_sse(client, "GET", url, headers=headers), FEED_HEAD_WITHIN) as source:
+        async with bounded_answer.begun(client, aconnect_sse(client, "GET", url, headers=headers), FEED_HEAD_WITHIN) as source, self._filling_in():
             if source.response.status_code == 401:
                 self.state = "unauthorized"
                 self.write_status()
@@ -5883,6 +5920,7 @@ class Daemon:
                     self.write_status()
                     raise RuntimeError("the hub closed our feed")
                 if event.event == "ready":
+                    self._all_heard = True
                     self._request_snapshot(client)
                     self.write_status()
                     # After every (re)connect: what arrived while this process

@@ -300,3 +300,147 @@ def test_a_question_whose_finder_slept_for_two_minutes_is_told_to_a_person_all_t
         lives[0].result(30)
     team.run_all(list(team.profiles.values()), life, 500)
     assert [who for who, _ in ops(team, "followup.sent")] == [ids["cal"]] and list(told) == ["cal"], (ops(team, "followup.sent"), told)
+
+
+def _held_up(monkeypatch, store, viewer, before):
+    """The feed of this member tells what was said before that event, and no more until the answer is set."""
+    import threading
+    real, go_on = store.since_page, threading.Event()
+
+    def since_page(after, *a, viewer=None, through=None, **kw):
+        if viewer != whose or go_on.is_set():
+            return real(after, *a, viewer=viewer, through=through, **kw)
+        if after < before - 1:
+            return real(after, *a, viewer=viewer, through=before - 1, **kw)
+        go_on.wait(200)
+        return real(after, *a, viewer=viewer, through=through, **kw)
+    whose = viewer
+    monkeypatch.setattr(store, "since_page", since_page)
+    return go_on
+
+
+@pytest.mark.parametrize("feed", ["filled in at once", "long in filling in"])
+def test_a_member_that_joins_in_the_middle_of_a_debate_has_no_second_person_told(table, monkeypatch, feed):
+    """The newcomer is the one drawn, and it was not here as the debate was put to somebody. It hears of that: the feed of a new member begins with everything
+    that was said before. BUT NOT ALL AT ONCE: called live with half of it, it found a debate that nobody had put, and its person was told as well."""
+    from test_the_team_is_looked_after_while_no_dashboard_is_open import back
+    monkeypatch.setattr("collab.client.daemon.ALL_HEARD_WITHIN", 5_000.0)        # what it does past that is asked below
+    team, told, lives, kept = table("ann", "bob", "eve", "hal"), {}, [], {}
+    ids = {name: person.id for name, person in team.people.items()}
+
+    def passes(daemons, seconds):
+        for _ in range(seconds // 20):
+            go(team, daemons, 20, 20)
+            _persons(daemons, told, team.clock)
+
+    def life(daemons):
+        thread = _thread_of(ids, {("ann", "bob"): "eve"})
+        for n in range(4):
+            for who in ("ann", "bob"):
+                say(team, who, f"I still think it is the way of {who}, and I say so for time {n}", thread=thread)
+        for _ in range(12):
+            passes(daemons, 20)
+            if ops(team, "dispute.open"):
+                break
+        kept["put"] = ops(team, "dispute.open")
+        for n in range(200):                            # until one comes who is drawn before all that are here
+            team.join(f"ivy{n}", machine_id=team.machines["eve"])
+            ivy = team.profiles[f"ivy{n}"].participant_id
+            if lowest_by_party([ivy, ids["eve"], ids["hal"]], lambda one: "", thread_subject(thread_label("general", thread))) == ivy:
+                break
+        opened = team.rows("SELECT MAX(seq) FROM events WHERE kind='op' AND payload LIKE '%dispute.open%'")[0][0]
+        go_on = _held_up(monkeypatch, team.store, ivy, opened)
+        if feed == "filled in at once":
+            go_on.set()
+        try:
+            lives.append(back(team, daemons, f"ivy{n}"))
+            passes(daemons, 1_100)
+            kept["the newcomer"] = [f.about.whose for f in daemons[f"ivy{n}"]._review_followups._standing()], daemons[f"ivy{n}"]._review.passes
+        finally:
+            go_on.set()
+        passes(daemons, 120)
+        team.leave(daemons[f"ivy{n}"])
+        lives[0].result(30)
+    team.run_all(list(team.profiles.values()), life, 500)
+    assert kept["put"] == ops(team, "dispute.open") == [(ids["eve"], "opened")]
+    assert list(told) == ["eve"] and kept["the newcomer"][0] == [] and kept["the newcomer"][1] > 5, (told, kept)
+
+
+def test_who_comes_back_asks_nothing_that_was_answered_while_it_was_away(table, monkeypatch):
+    """NOT OF A DEBATE ALONE, AND NOT OF NEWCOMERS ALONE. ann asked, bob answered while hal was away; hal, back and called live, had the question and not the
+    answer yet: it told the hub of a message that waits, and had bob asked for what he had said."""
+    from test_the_team_is_looked_after_while_no_dashboard_is_open import back
+    monkeypatch.setattr("collab.client.daemon.ALL_HEARD_WITHIN", 5_000.0)
+    team, lives, kept = table("ann", "bob", "hal"), [], {}
+    ids = {name: person.id for name, person in team.people.items()}
+
+    def life(daemons):
+        go(team, daemons, 120, 20)
+        say(team, "bob", "the old one is fine by me", thread=THREAD)
+        say(team, "ann", "which table is it to be then?", thread=THREAD)
+        go(team, daemons, 60, 20)
+        team.leave(daemons.pop("hal"))
+        answered = say(team, "bob", "the new one, as you said", thread=THREAD)
+        go(team, daemons, 900, 20)
+        go_on = _held_up(monkeypatch, team.store, ids["hal"], answered)
+        try:
+            lives.append(back(team, daemons, "hal"))
+            go(team, daemons, 240, 20)
+            kept["half"] = ops(team, "review.finding"), ops(team, "followup.sent")
+        finally:
+            go_on.set()
+        until(lambda: daemons["hal"]._all_heard, "all told", 30)
+        go(team, daemons, 60, 20)
+        kept["whole"], kept["heard"] = daemons["hal"]._review.last.incomplete, daemons["hal"]._all_heard
+        team.leave(daemons["hal"])
+        lives[0].result(30)
+    team.run_all(list(team.profiles.values()), life, 500)
+    assert kept == {"half": ([], []), "whole": False, "heard": True}, kept
+
+
+def _listening(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from collab.client import daemon as listener
+    at = [1_000.0]
+    monkeypatch.setattr(listener, "time", SimpleNamespace(time=lambda: at[0], monotonic=lambda: at[0]))
+    one = listener.Daemon.__new__(listener.Daemon)
+    one.profile, one._inbox = SimpleNamespace(url="http://hub", token="t", dir=tmp_path, session_id="s"), SimpleNamespace(last_seq=lambda: 0)
+    one.failures, one.connected_since, one.last_event_at = 0, None, None
+    return listener, one, at
+
+
+@pytest.mark.parametrize("feed", ["stands and does not end", "drops again and again"])
+def test_a_feed_that_never_says_that_it_told_all_is_not_waited_for_for_ever(monkeypatch, tmp_path, caplog, feed):
+    """A LISTENER THAT WAITED FOR EVER would notice nothing, of any kind, and with its feed open nobody is drawn in its place. The wait goes on over connections
+    that drop, since each begins behind what the last one told; and the log says it once."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+    listener, one, at = _listening(monkeypatch, tmp_path)
+    stands = 30.0 if feed.startswith("drops") else 10_000.0
+    judged = []
+
+    @contextlib.asynccontextmanager
+    async def connect(client, method, url, headers):
+        async def told():
+            until_ = at[0] + stands
+            while at[0] < until_ and at[0] < 2_000.0:
+                at[0] += 5.0
+                judged.append((at[0] - 1_000.0, one._heard_enough()))
+                yield SimpleNamespace(event="keepalive", data="{}")
+        yield SimpleNamespace(response=SimpleNamespace(status_code=200, raise_for_status=lambda: None, events=told))
+    monkeypatch.setattr(listener, "aconnect_sse", connect)
+    monkeypatch.setattr(listener.bounded_answer, "events", lambda response: response.events())
+    monkeypatch.setattr(one, "_remember_term", lambda response: asyncio.sleep(0), raising=False)
+    monkeypatch.setattr(one, "write_status", lambda: None, raising=False)
+
+    async def lives():
+        one._stop = asyncio.Event()
+        while at[0] < 2_000.0:
+            await one._stream_once(None)
+    with caplog.at_level("WARNING"):
+        asyncio.run(lives())
+    first = next(when for when, enough in judged if enough)
+    assert listener.ALL_HEARD_WITHIN - 5 <= first <= listener.ALL_HEARD_WITHIN + 30 and all(enough for when, enough in judged if when > first + 30)
+    assert sum("reviews with what it has" in record.message for record in caplog.records) == 1
