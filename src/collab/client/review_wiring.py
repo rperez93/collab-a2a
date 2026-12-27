@@ -391,7 +391,7 @@ class ReviewWiring:
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
-                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted, unheard.since(p) is not None)
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted, unheard.since(p))
                           for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]

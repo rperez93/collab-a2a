@@ -42,7 +42,7 @@ from ..parties import apart
 from ..rendezvous import lowest_by_party
 from . import checkpoints, debate
 from .review_loop import REMOVED, Finding
-from .scheduler import Choice, Row
+from .scheduler import UNSURE, Choice, Row
 
 NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN = "nothing", "ask", "offer", "handoff", "settle", "human"
 STEPS = (NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN)
@@ -71,6 +71,14 @@ REFUSED_FOR = 60.0
 #: before it is called stalled, for the same reason: an answer is work too.
 WAIT = checkpoints.STALL_AFTER
 
+#: How long after the last word of a member that is silent (`unheard`) a step still waits for it, where nobody else can take
+#: it. THE NEXT STEP IS A PERSON, AND THE LAST: taken for a minute's silence, it was still the last when that member was back.
+#: The time that every step is given, and long enough for what passes by itself: cut off for four minutes, a listener was heard
+#: again nine seconds after its link was back (`server/last_heard.LEAST`). Longer, a goal that nobody holds would lie for as
+#: long as a tunnel keeps the connection of a machine that is off. One that reads the roster so seldom that it is called
+#: silent only after more than this is not waited for: it has had its time.
+QUIET_FOR = WAIT
+
 #: How long a goal that was let go is left to a person before anybody is chosen for it. The hub holds a
 #: choice to the same time (`server/goals.CHOICE_WAIT`): asked sooner it would refuse, and the step be spent.
 CHOICE_WAIT = 120.0
@@ -86,6 +94,7 @@ WHY = {
     "debate": "nothing is to be decided; whom it is between is told by their own machines",
     "unknown_condition": "a condition this version has no step for",
     "choice_needed": "the scheduler has to be asked who could take it",
+    "not_heard_from": "only somebody who has been silent for a short while could do it, and may be back",
     # a step
     "first_question": "nobody has asked about this evidence",
     "no_answer": "the last step changed nothing",
@@ -166,9 +175,9 @@ class Person:
     asked: tuple[str, ...] = ()
     #: Whom it is drawn with where that is not its party (`review_rule.Member.counted`).
     counted: str = ""
-    #: Here, and nothing has come from it for a while (`unheard`). NEVER A REASON TO TAKE ANYTHING FROM IT: only for whom
-    #: something is put to next, where somebody else could as well be asked.
-    unheard: bool = False
+    #: Here, and nothing has come from it since this time of the hub's (`unheard`); None for one that is heard. NEVER A REASON
+    #: TO TAKE ANYTHING FROM IT: only for whom something is put to next, where somebody else could as well be asked.
+    unheard: float | None = None
 
 
 @dataclass(frozen=True)
@@ -287,6 +296,8 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
             to = _whom(finding, people)
             if to:
                 return Step(ASK, "first_question", to, _say(ASK, finding))
+            if finding.condition == "report_unverified" and any(_may_be_back(people[pid], now) for pid in _could_look(finding, people)):
+                return Step(NOTHING, "not_heard_from")
             somebody = about.waiting_for if finding.subject_kind == "thread" else about.holder
             instead = "unreachable" if somebody and finding.condition != "report_unverified" else "nobody_to_ask"
         elif step == SETTLE:
@@ -325,10 +336,14 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
                 # are known, those kept out by a missing one alone: agents that have just started.
                 rows = [r for r in (*rows, *(r for r in choice.unsure if r.id != about.holder)) if r.id not in about.former]
             best = next(iter(rows), None)
-            if best is None:
-                instead = "nobody_can"
-            elif asks and (best.reasons or any(w.code == "account_unknown" for w in best.warnings)):
-                instead = "capacity_unknown"
+            unknown = best is not None and asks and (best.reasons or any(w.code == "account_unknown" for w in best.warnings))
+            if best is None or unknown:
+                # LOOKED AT AGAIN AT THE NEXT PASS: by then it is heard, or gone, or has been silent for long.
+                silent = [r for r in choice.others if r.id != about.holder and (step == OFFER or r.id not in about.former)
+                          and _only_silent(r, guess=step == HANDOFF and not asks, account=not asks)]
+                if any(_may_be_back(people.get(r.id, Person()), now) for r in silent):
+                    return Step(NOTHING, "not_heard_from")
+                instead = "nobody_can" if best is None else "capacity_unknown"
             else:
                 why = "no_answer" if step == OFFER else "holder_removed" if removed else "unheld"
                 return Step(step, why, best.id, _say(step, finding), chosen=best if step == HANDOFF else None, among=len(rows))
@@ -345,17 +360,36 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
     return Step(NOTHING, "done")
 
 
+def _only_silent(row: Row, *, guess: bool, account: bool) -> bool:
+    """Whether it could take the step but for its silence. ITS FIGURES GROW OLD WITH IT, and are new again when it is back;
+    one that is missing would be missing then too: enough only where the step goes to a `guess`, and the same of its `account`."""
+    codes = {r.code for r in row.reasons}
+    return ("not_heard_from" in codes and codes <= {"not_heard_from", "quota_stale", "context_stale", *(UNSURE if guess else ())}
+            and (account or all(w.code != "account_unknown" for w in row.warnings)))
+
+
+def _may_be_back(one: Person, now: float) -> bool:
+    """Whether a step waits for this one. With no time here it was heard at this pass, and fell silent since."""
+    return one.unheard is None or now - one.unheard < QUIET_FOR
+
+
+def _could_look(finding: Finding, people: Mapping[str, Person]) -> list[str]:
+    """Who may look at a report, silent or not: somebody else than its holder, AND SOMEBODY WHO MAY: one of the holder's own
+    party would be refused."""
+    about = finding.about
+    held = people.get(about.holder, Person())
+    return [pid for pid, one in people.items()
+            if pid != about.holder and one.present is True and one.reviews and not one.removed
+            and apart(pid, (one.party or pid, one.asked), about.holder, (held.party or about.holder, held.asked))]
+
+
 def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
     """Whom the question is put to: nobody who is known to be away or gone, since
     a question that is not read is not one step taken."""
     about = finding.about
     if finding.condition == "report_unverified":
-        # Somebody else than its holder, the same one whichever reviewer asks.
-        # AND SOMEBODY WHO MAY: one of the holder's own party would be refused.
-        held = people.get(about.holder, Person())
-        others = [pid for pid, one in people.items()
-                  if pid != about.holder and one.present is True and not one.unheard and one.reviews and not one.removed
-                  and apart(pid, (one.party or pid, one.asked), about.holder, (held.party or about.holder, held.asked))]
+        # The same one whichever reviewer asks.
+        others = [pid for pid in _could_look(finding, people) if people[pid].unheard is None]
         return lowest_by_party(others, lambda pid: people[pid].party or people[pid].counted, finding.subject) or ""
     # THE HOLDER IS ASKED ALL THE SAME where nothing was heard from it. Passed over, the next step would be to give its goal
     # to somebody else, for having been quiet for a minute; the question waits in its feed.

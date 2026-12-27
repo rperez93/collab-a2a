@@ -61,7 +61,7 @@ def read_state(hub: Any, cases: Iterable[Case]) -> State:
             if (found := hub.task(missing)) is not None:
                 tasks[missing] = found
     return State(goals, tasks,
-                 {p["id"]: Person(_present(p), unheard=unheard.since(p) is not None) for p in snapshot.get("participants") or []
+                 {p["id"]: Person(_present(p), unheard=unheard.since(p)) for p in snapshot.get("participants") or []
                   if isinstance(p, dict) and isinstance(p.get("id"), str)})
 
 
