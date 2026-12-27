@@ -646,17 +646,45 @@ def test_a_placed_panel_is_drawn_and_run_again_by_its_key(folder, tmp_path, monk
 
         def screen():
             return "\n".join(text for _, _, text, _ in D.frame(viewer, 120, 40))
-        _until(lambda: "my:burn" in screen() and " 1" in screen())
+
+        def told(count):                                    # its own cell: « 1» alone is in a clock too, and in a date
+            return f" {count}" in [text for _, _, text, _ in D.frame(viewer, 120, 40)]
+        _until(lambda: "my:burn" in screen() and told(1))
         assert any(text == "run" and tone == "good" for _, _, text, tone in D.frame(viewer, 120, 40))
         viewer.dash.focus = "my:burn"
         D.handle(viewer, ord("r"))
-        _until(lambda: count.read_text() == "xx" and " 2" in screen())
+        _until(lambda: count.read_text() == "xx" and told(2))
         (folder / "burn.py").unlink()
         D.handle(viewer, ord("r"))
         _until(lambda: "no file for it" in screen())
         assert "TASKS" in screen(), "a file that is gone costs its panel and not the layout"
     finally:
         viewer.dash.scripts.stop()
+
+
+def test_a_key_pressed_while_the_panel_runs_is_not_lost(monkeypatch):
+    """`r` is «as soon as the one that runs is over». The end of that run wrote the next time over it, and the key did nothing. Seen as a
+    test of the one above that failed three times in four, by the hour: it waited for « 2» on the screen, which a clock shows too."""
+    running, go_on, ran = threading.Event(), threading.Event(), []
+
+    def draw(name, *_args, **_named):
+        ran.append(name)
+        running.set()
+        assert go_on.wait(5)
+        return P.read("words"), "", 0.0
+    monkeypatch.setattr(P, "draw", draw)
+    runner = P.Runner(None, lambda: b"")
+    try:
+        runner.show({"my:a": (20, 5)})
+        assert running.wait(5)
+        assert runner.again("my:a")
+        go_on.set()
+        _until(lambda: len(ran) == 2)
+        time.sleep(0.3)
+        assert len(ran) == 2, "one key, one run"
+    finally:
+        go_on.set()
+        runner.stop()
 
 
 def test_a_panels_output_goes_to_the_screen_and_nowhere_else():

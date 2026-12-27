@@ -602,6 +602,7 @@ class Shown:
     due: float = 0.0
     failures: int = 0
     times: int = field(default=0)
+    asked: bool = False                 # `r` was pressed, and no run has begun since
 
 
 class Runner:
@@ -642,7 +643,7 @@ class Runner:
         with self._lock:
             if name not in self._wanted:
                 return False
-            self._panels[name].due = 0.0
+            self._panels[name].due, self._panels[name].asked = 0.0, True
         self._changed.set()
         return True
 
@@ -698,6 +699,8 @@ class Runner:
 
     def _one(self, name: str) -> None:
         kept = self._panels[name]
+        with self._lock:
+            kept.asked = False
         width, height = kept.size
         try:
             data = self._data()
@@ -720,7 +723,9 @@ class Runner:
             every = kept.drawing.every if kept.drawing is not None else EVERY
             if kept.failures >= PATIENCE:
                 every = max(every, min(every * 2 ** (kept.failures - PATIENCE + 1), LONGEST))
-            kept.due = self._clock() + max(every, REST * took)
+            # ASKED FOR WHILE IT RAN, IT RUNS AGAIN: this line wrote over what `again` had set, and an `r` pressed
+            # during a run was lost until the panel's own time came round, a minute later (2026-12-27).
+            kept.due = 0.0 if kept.asked else self._clock() + max(every, REST * took)
             if not same:
                 self.revision += 1
 
