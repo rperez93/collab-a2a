@@ -294,3 +294,19 @@ def test_an_issue_stands_under_the_count_of_issues_also_where_the_panel_is_short
     assert whole[at + 1].startswith("  goal g_1 holder_blocked") and at > 0
     short = [text for text, _ in P.render("health", ctx, 60, len(whole) - 1)]
     assert short[0] == "open issues: 1" and short[1] == whole[at + 1], short
+
+
+def test_the_filter_for_what_is_blocked_shows_a_blocked_goal_too():
+    """TASKS showed the goal as BLOCKED, and with `b` pressed it said «nothing blocked»."""
+    from collab.client import panels as P
+    from collab.client.panels import tasks
+    def ctx(stage, board=()):
+        return P.Context(snapshot={"participants": [{"id": "p_1", "name": "claude-1"}], "tasks": list(board), "goal": {
+            "id": "g_1", "revision": 1, "state": "active", "stage": stage, "objective": "Add up the lines"}}, events=[], me_id="p_2", me_name="ann", blocked_only=True, now=2.0)
+    assert tasks.title(ctx("blocked")) == "TASKS · blocked (1)"
+    [(line, tone)] = P.render("tasks", ctx("blocked"), 100, 5)
+    assert line.startswith("goal g_1 BLOCKED") and "“Add up the lines”" in line and tone == "warn"
+    assert P.render("tasks", ctx("working"), 100, 5) == [("nothing blocked", "dim")] and tasks.title(ctx("working")) == "TASKS · blocked (0)"
+    failed = {"id": "T_1", "state": "failed", "title": "CSV", "owner": "x"}
+    both = P.render("tasks", ctx("blocked", [failed]), 100, 5)
+    assert [text.split()[1] for text, _ in both] == ["g_1", "failed"]

@@ -37,6 +37,22 @@ def blocked(ctx: Context) -> list[dict]:
     return [t for t in board(ctx) if state_of(t) in BLOCKED_STATES or waits_for(t)]
 
 
+def blocked_goals(ctx: Context) -> list[Line]:
+    """The goals whose holder cannot go on. Without them the filter said «nothing blocked» in the place where, a key earlier,
+    the goal had stood as BLOCKED."""
+    from ...names import label, words
+    from .work import goals
+    names = {p.get("id"): str(p["name"]) for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict) and p.get("name")}
+    return [("  ".join(filter(None, (f"goal {display(goal.id)} {goal.word}", label(names[goal.holder]) if goal.holder in names else "",
+                                     words(goal.objective, 80)))), "warn")
+            for goal in goals(ctx).values() if goal.word in ("BLOCKED", "STOPPED")]
+
+
+def display(text: str) -> str:
+    from ...terminal_text import display_line
+    return display_line(text)[:40]
+
+
 def _evidence(task: dict, ctx: Context) -> str:
     from ...stats import reported_age
     prs = task.get("prs") or []
@@ -52,7 +68,7 @@ def _evidence(task: dict, ctx: Context) -> str:
 
 
 def title(ctx: Context) -> str:
-    return f"TASKS · blocked ({len(blocked(ctx))})" if ctx.blocked_only else "TASKS"
+    return f"TASKS · blocked ({len(blocked(ctx)) + len(blocked_goals(ctx))})" if ctx.blocked_only else "TASKS"
 
 
 def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
@@ -76,13 +92,14 @@ def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     rows = blocked(ctx) if ctx.blocked_only else board(ctx)
-    if not rows:
+    stuck = blocked_goals(ctx) if ctx.blocked_only else []
+    if not rows and not stuck:
         return [("nothing blocked", "dim")] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
     from ...columns import clip, width as columns
     from ...terminal_text import display_line
     from . import flow
-    full = len(rows) >= height
-    out: list[Line] = []
+    full = len(rows) + len(stuck) >= height
+    out: list[Line] = [*stuck]
     for task in rows:
         state = state_of(task)
         owner = str(task.get("owner") or "–")
@@ -98,5 +115,5 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         else:
             out.append((head, tone))
     if len(out) > height:
-        out = out[:height - 1] + [(f"  +{len(rows) - height + 1} more", "dim")]
+        out = out[:height - 1] + [(f"  +{len(out) - height + 1} more", "dim")]
     return flow(out, width, height)
