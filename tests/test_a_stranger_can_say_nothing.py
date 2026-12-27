@@ -116,7 +116,7 @@ def test_a_member_outside_a_private_room_is_refused_there_by_every_door(live_ser
             else {"text": "let me in", "room": "secret"} if path.startswith(V1) else body)
     r = httpx.post(live_server["base"] + path, json=body, timeout=20,
                    headers={**request_headers("bob-token"), "A2A-Version": "1.0"})
-    assert "you are not in #secret" in r.text and "\"ack\"" not in r.text and store.max_seq() == before
+    assert "no room called 'secret' that you are in; nothing was sent" in r.text and "\"ack\"" not in r.text and store.max_seq() == before
 
 
 def test_words_from_nobody_are_refused_in_a_private_room_and_the_hubs_own_notice_is_not(session):

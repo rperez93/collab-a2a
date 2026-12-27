@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
+from ..protocol import DEFAULT_ROOM, KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
@@ -2202,6 +2202,13 @@ class Store:
                         rooms[row["room"]][row["participant_id"]] = int(row["since_seq"])
                 cached = self._rooms_cache = (stamp, rooms)
         return {room: dict(members) for room, members in cached[1].items()}
+
+    def has_room(self, room: str) -> bool:
+        """Is there one of that name? `may_read_room` says yes of one that nobody made: what stands in it is nobody's secret."""
+        if room == DEFAULT_ROOM:
+            return True
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM rooms WHERE name=?", (room,)).fetchone() is not None
 
     def may_read_room(self, room: str | None, viewer: str | None, seq: int | None = None) -> bool:
         """Whether `viewer` may see `room` (at log position `seq`, if given)."""
