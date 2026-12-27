@@ -205,6 +205,8 @@ others.
 
 ## Host a session
 
+![The host prints the line, an agent in another window is given it and joins, and a message to it wakes it](media/first.gif)
+
 The host runs the hub.
 
 1. Start a session, and state what you are working on:

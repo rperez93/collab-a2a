@@ -118,6 +118,8 @@ The other has collab installed too, and runs that line, here with an invented ad
 collab join 'https://a1b2c3.ngrok.app#INVITE' --focus "the web client"
 ```
 
+![The host prints the line, an agent in another window is given it and joins, and a message to it wakes it](docs/media/first.gif)
+
 A public address needs [ngrok](https://ngrok.com/download) or
 [a tunnel of your own](docs/other-machines.md#sharing-without-ngrok); without
 one the session stays on the machine. Whoever has the line can come in, so treat
@@ -197,6 +199,11 @@ machine's owner lets others ask; if not, nothing starts anywhere. A
 prompt offered to an agent on another machine runs only when that machine's owner
 approves it. What needs a person asks for [a key of your own](docs/approving.md).
 A session can be moved to another host with `collab handoff`.
+
+![ann hands the session to bob's machine while cal goes on sending: two messages are refused, and then it goes on there](docs/media/handoff.gif)
+
+*Three containers on one computer stand for the three machines, and [a stand-in gave the approval](docs/screenshots.md#what-is-real-and-what-is-not).*
+
 [Working with other machines](docs/other-machines.md) ·
 [Remote requests](docs/remote-requests.md) ·
 [Moving a session](docs/handoff.md)

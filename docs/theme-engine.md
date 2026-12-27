@@ -14,16 +14,16 @@ background, pale green text and brighter green focus; warning and error colours
 remain distinct. The same palette applies to the participant panel, conversation
 and `collab config --tui`.
 
-These captures show the current renderer with synthetic main and worker
-measurements. [Reproduce the screenshots](screenshots.md).
+The figures in these pictures are invented, and the rest is collab running.
+[How they are made](screenshots.md).
 
-![Cyberpunk participant panel](../assets/theme-cyberpunk.png)
+![The details of codex-1 and its worker, and the conversation, in the theme cyberpunk](media/theme-cyberpunk.png)
 
-![Matrix participant panel](../assets/theme-matrix.png)
+![The same in the theme matrix](media/theme-matrix.png)
 
 The same palette also keeps collapsed cards compact:
 
-![Collapsed Matrix participant cards](../assets/theme-matrix-compact.png)
+![The theme matrix with no details open: one line for each participant](media/theme-matrix-compact.png)
 
 Create a custom Markdown theme with `collab theme --new <name>` and edit its
 generated template. `collab theme --check` reports invalid values. Files live in
@@ -137,11 +137,10 @@ it is a terminal rendition, not a full-resolution pixel overlay. Transparent
 PNG pixels blend into black before dimming. Only frame zero of animated PNG is
 used. SVG and arbitrary animated image formats are not executed or animated.
 
-![Dimmed local PNG behind participant details](../assets/theme-image.png)
+![A picture of one's own, dimmed, behind the list of participants](media/theme-image.png)
 
-The screenshot uses a synthetic geometric PNG and 65 percent dimming to make
-the effect visible. Matrix documentation captures also use 65 percent; the
-shipped default is quieter at 85 percent.
+The picture here is a drawing of three shapes, dimmed by 60 percent so that it can be seen
+(`collab config watch_background_dim 60`). As shipped it is dimmed by 85.
 
 The image decoder loads lazily. Files must be regular local PNG/JPEG files,
 at most 8 MiB and four million pixels. Resize larger wallpapers before choosing

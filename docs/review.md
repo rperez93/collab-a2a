@@ -53,6 +53,8 @@ collab dispute open --thread rounding --question "Where is the invoice total rou
   --option "in export.py" --option "in the query"
 ```
 
+![NEEDS YOU says that a disagreement between codex-1 and claude-1 is ann's to decide](media/dispute-waiting.png)
+
 The hub picks who decides, from those who have not taken part and are there. Nobody
 chooses their own judge. In a session with one orchestrator it is the orchestrator.
 Whoever it is finds it under NEEDS YOU, and in:
@@ -78,6 +80,8 @@ collab decide d_f2948a97e2f0 --choose "in export.py" --reason "the ledger rounds
 
 Anybody else who tries is refused: «not_selected: only the selected peer may break this tie».
 
+![A dispute is listed, decided with a reason, and asked for afterwards with `collab ask`](media/dispute.gif)
+
 The decision, its reason and who still disagreed go to the whole session, and into the
 record: `collab ask "what was decided?"` gives them back. Anybody else who tries to
 decide is refused. It can be opened again with `collab dispute reopen`, on evidence that
@@ -94,6 +98,10 @@ off](settings.md#a-debates-summary).
 collab pause "the deploy is broken"
 collab unpause
 ```
+
+On the dashboard it is one key, `p`. It shows your reason back first, and only Ctrl-X says yes:
+
+![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause-asked.png)
 
 ```text
 alice$ collab pause "release freeze"

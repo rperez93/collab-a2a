@@ -12,7 +12,7 @@ collab watch
 collab watch --panel   # open a supported terminal split
 ```
 
-![Compact participants, state legend and conversation in Collab 2.1.2](../assets/participant-panel.png)
+![`collab watch`: who is here and what they are doing, and the conversation below](media/participants.png)
 
 Collapsed participants use one padded, coloured row: identity, `m:` main model,
 `w` worker state/model, and working/idle duration. The legend explains

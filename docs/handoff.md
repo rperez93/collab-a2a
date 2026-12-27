@@ -44,6 +44,15 @@ $ collab handoff bob
 [ok]   bob's machine hosts the session now, at https://bob-laptop:8443; this machine is a member of it
 ```
 
+![ann hands the session to bob's machine while cal goes on sending: two messages are refused, and then it goes on there](media/handoff.gif)
+
+*Three containers on one computer stand for the three machines here, and [a stand-in gave the approval](screenshots.md#what-is-real-and-what-is-not).
+The two messages that were refused say «nothing was sent»: they have to be sent again.*
+
+It goes back the same way, once ann's machine has offered to keep the copy: `collab handoff ann` on bob's.
+
+![bob's machine has handed the session back to ann's, and cal still sends](media/handoff-back.png)
+
 The one setting is the session's: with `replicate_private_rooms: false` in its policy no copy is made at all.
 
 `collab handoff` checks first, and changes nothing if something is missing. Then a window

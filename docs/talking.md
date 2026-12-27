@@ -13,6 +13,8 @@ never cut. Something you made goes as [a file](files.md).
 **A thread** is a label that you make up. It keeps one subject together, and it is what [a
 disagreement is settled by](review.md#settling-a-disagreement).
 
+![In `collab watch` ann writes to claude-1 alone, and claude-1 answers her alone](media/private-message.png)
+
 **A room of its own** for part of the team:
 
 ```bash
