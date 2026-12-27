@@ -18,11 +18,12 @@ import httpx
 import collab
 from collab import routes
 from collab.client import host_term
+from collab.compatibility import PROTOCOL_MAJOR
 from test_a_planned_handoff_loses_nothing import V1, _until, no_real_prompt, world  # noqa: F401 – two are fixtures
 
 
 def _headers(world, who):  # noqa: F811
-    return {"Collab-Protocol-Major": "2", "Collab-Version": collab.__version__, "Authorization": f"Bearer {world.tokens[who]}"}
+    return {"Collab-Protocol-Major": str(PROTOCOL_MAJOR), "Collab-Version": collab.__version__, "Authorization": f"Bearer {world.tokens[who]}"}
 
 
 def test_a_feed_that_opens_after_the_session_went_is_ended_at_once_with_the_word_to_look_again(world):  # noqa: F811

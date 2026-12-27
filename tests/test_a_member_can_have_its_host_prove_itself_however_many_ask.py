@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 import collab
-from collab import protocol, routes, succession
+from collab import compatibility, protocol, routes, succession
 from collab.client import host_term, light_http
 from collab.client.hub_client import HubClient, SessionUnproven
 from collab.compatibility import ASKED_TOO_OFTEN, SESSION_UNPROVEN, HostProof, check_host
@@ -232,7 +232,7 @@ class Hub:
                 where, _, query = self.path.partition("?")
                 doc, status = {"status": "ok", "session_id": "s_1"}, 200
                 if where.endswith("/compatibility"):
-                    doc = {"protocol_major": 2, "version": collab.__version__, "minimum_version": "2.0.0"}
+                    doc = compatibility.advertisement()
                 elif where.endswith("/identity"):
                     me.asked.append(time.monotonic())
                     if len(me.asked) <= me.refusals:
