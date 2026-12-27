@@ -387,6 +387,7 @@ def test_a_rejection_that_came_before_the_lost_answer_was_given_up_is_not_known(
     cut.look()
     cut.look()
     assert cut.goal()["state"] == "active" and len(cut.events("goal.complete")) == 1 and cut.waits() == []
+    assert "NOT made again" in cut.line(), "counted after the try it is taken for a report that knows of the rejection, and only its id stops it"
 
 
 def test_a_rejection_that_this_machine_has_and_its_agent_has_not_been_shown_is_not_known(cut):
