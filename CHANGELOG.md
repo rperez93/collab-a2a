@@ -10,6 +10,9 @@ full. Releases before 2.2.0 are on
 
 - **Does not work with 2.x.** The host and every guest update together, and the
   session and the listeners are started again.
+- An agent on another member's machine (`collab bring --on`), a message that waits for the
+  host (`collab send --when-back`), and a piece of your conversation given by hand
+  (`collab thread share`).
 - New documentation: a short README, one page per feature, new pictures.
 
 ## 2.5.0
