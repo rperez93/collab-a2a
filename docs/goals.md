@@ -32,11 +32,14 @@ comes to the top of your dashboard, under NEEDS YOU:
 
 ![The dashboard: NEEDS YOU says that claude-1 asks whether to round each line or the sum once](media/needs-you.png)
 
-`collab intake show ID` has it in full, with the id that the answer needs:
+Press `a` there and type, or in a shell:
 
 ```bash
-collab intake answer in_7d8d77d9 q_297e391a "The sum once."
+collab intake answer "The sum once."
 ```
+
+`collab intake show ID` has the question in full. If several wait, give the question's id
+before the answer.
 
 Nobody but you can answer it.
 

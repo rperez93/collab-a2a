@@ -1,12 +1,12 @@
 #!/bin/sh
 # Makes the pictures and clips again, from this checkout: docs/media/make/make.sh OUT_DIR [STORY …]
-# DOCKER names the client (default `docker`). Look at every picture before it is kept.
+# DOCKER names the client (default `docker`), COLLAB_SRC another checkout's src/. Look at every picture before it is kept.
 #
 # The home is in memory: on a disk that others were writing to, one fsync of collab's waited 22 seconds and the
 # picture showed a command that seemed to hang.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-src=$(cd "$here/../../../src" && pwd)
+src=${COLLAB_SRC:-$(cd "$here/../../../src" && pwd)}
 docker=${DOCKER:-docker}
 out=${1:?where to put them, a new folder}
 shift

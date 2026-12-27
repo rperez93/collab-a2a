@@ -5,16 +5,17 @@ what you look at. A bare `collab` opens it, and starts your team first if it is 
 running ([get started](getting-started.md#start-your-team-with-one-command)). Closing it
 stops nothing: the agents and the session go on, and `collab` brings you back.
 
-<!-- OPEN(r2/dashboard): the final pictures; and the words for the screen of 3.0 – what is said after Enter,
-     conversation rows in words, bookkeeping under TIMELINE, activity under each name, HEALTH at 80x24, the `a` key. -->
+<!-- OPEN(r2/dashboard): the final pictures; and the last batch of words on that branch: the title with the
+     project first, «nothing new» once, lines of HEALTH and of the plan. -->
 ![The dashboard: team, since you left and health on the left, tasks and the conversation on the right](media/dashboard.png)
 
 From the top:
 
 - **The title**: the session, who you are, whether you are connected (`live`,
   `reconnecting`, `offline`), the time.
-- **The goal**, once there is one: its id, its revision and what it says. Until then
-  the open batch and how much of it is done.
+- **The goal**, once there is one: its id, its revision, how it stands («not begun», «working»,
+  «BLOCKED», «reported, waits for verification», «VERIFIED») and what it says. Until then the
+  open batch and how much of it is done.
 - **NEEDS YOU**: what waits for you and for nobody else. It is always there, whatever
   you hide and however small the window is.
 - **The panels.** You choose which, and where.
@@ -25,9 +26,13 @@ From the top:
 ![NEEDS YOU says that claude-1 asks whether to round each line or the sum once](media/needs-you.png)
 
 Each line says what it is and ends with the command that answers it. Here an agent
-that took up your request has a question, and `collab intake show ID` has the question in
-full with the ids that the answer needs. [All the lines there can be](#every-line-of-needs-you)
-are listed below.
+that took up your request has a question. **Press `a`**: a line opens under the whole
+question and the name of whoever the answer goes to. Enter sends it, Esc sends nothing.
+`collab intake answer "The sum once."` in a shell does the same. If several questions wait, the
+command names the one it answers.
+
+`a` answers a question about your own request. It approves nothing, and a pasted text is never sent
+by an Enter inside it. [All the lines there can be](#every-line-of-needs-you) are listed below.
 
 «nothing waiting» means nothing that your own daemon reported. Requests to run a skill
 are not shown there yet: `collab skills requests` lists them.
@@ -90,7 +95,11 @@ applies yours on top.
 | `?` | ask the session's record: the same as [`collab ask`](memory.md#asking-what-happened), with the rows over the whole view; Esc closes them |
 | `:` | arrange |
 | `!` | mark the newest event: `!slow felt stuck` ([feedback](diagnostics.md#mark-a-moment)) |
-| Tab, Shift+Tab, `1`–`5` | go to a panel: TEAM, CONVERSATION, TASKS, TIMELINE, HEALTH |
+| `a` | answer the question that NEEDS YOU shows first |
+| `1`, `2`, `3`, `5` | go to TEAM, CONVERSATION, TASKS or HEALTH; one that is not on the screen opens over the others |
+| `4` | every recorded step, each with its id, over the panels |
+| Tab, Shift+Tab | the next panel, the one before |
+| Esc | close what you have opened |
 | `z` | the panel you are in over the whole view, and back |
 | ↑ ↓, `j` `k` | in TEAM, choose somebody |
 | `c` | go to the window of the agent you chose, if collab opened it |
@@ -106,17 +115,17 @@ While you are typing a message every key is text, `q` too.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0; and who reviews each one, once a review has been assigned (below) |
-| TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
-| CONVERSATION | the newest conversation rows that fit |
+| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
+| CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
 | HEALTH | the session's machinery – see below |
 | TIMELINE | what happened to the work, newest last: task moves, joins, files (hidden by default) |
 | GOAL | the goal and its acceptance checks (hidden by default; its line is always pinned) |
 | SCENE | the team map, drawn from the events you may see (hidden by default) |
 
-The first five are there at the start, with TIMELINE, GOAL and SCENE hidden: `:restore timeline`
-brings one in. Under TEAM each participant also has who reviews them:
+The first five are there at the start, with TIMELINE, GOAL and SCENE hidden: `:restore scene`
+brings one in, and `4` opens TIMELINE at any time. Under TEAM each participant also has who reviews them:
 
 «reviewed by hal»,
 «(from another machine)» when nobody nearer could, «(OFFLINE)» or «(not reviewing
@@ -125,6 +134,12 @@ another, nobody is looking – and «watches itself, nobody else does» for a
 participant that is its machine's only reviewer. A first line, «nobody reviews:
 ann, bob», names those who are here with nobody looking. It is the hub's own
 list, read every ten seconds; while the hub does not answer, the last one stays.
+
+**On a small window** – under 100 columns or 30 rows – HEALTH is left out while nothing in it is a
+warning, unless you have changed the layout; `5` opens it. What is wrong is hidden by no size: the
+panel comes back, and where it does not fit the foot of the screen says it.
+
+<!-- OPEN(r2/dashboard): the picture dashboard-80x24.png, of the story `small`, with the final render. -->
 
 ## The agents' windows
 
@@ -140,6 +155,8 @@ Changing the layout moves panes and restarts nobody. Windows you opened yourself
 where they are.
 
 <!-- OPEN(r2/ghostty): Ghostty, if this round opens windows there. -->
+The dashboard's own window is called `collab` while it is open, unless you named it.
+
 Outside tmux the dashboard opens where you are, and you start each agent yourself.
 
 ## What you will not see
@@ -167,18 +184,20 @@ and does not reassure you.
   only who;
 - «N worker decisions pending · collab worker pending» – your conversation
   worker has questions only you or your agent can answer;
-- «hal asks: which repository? · collab intake answer in_… q_… "…"» –
+- «hal asks: which repository? · collab intake answer "…"» –
   somebody who took up a request YOU made is asking about it, and only you can
-  answer, with the command the line ends with. The question is shown to you and
-  to nobody else, cut at 160 characters; `collab intake show` has all of it;
+  answer, with the command the line ends with. Where several questions wait, the
+  command names this one. The question is shown to you and
+  to nobody else, cut at 160 characters, or shorter where the command would not fit
+  after it; `collab intake show` has all of it;
 - «team request in_… from ann · unclaimed» – somebody asked the team for
   something and nobody has taken it up. Only its id and who asked are shown,
   never what they asked: that stays between them and whoever claims it. Your
   own request is not listed here;
 - «g_… needs a person · collab goal show g_… · goal unheld. …» – this
   machine's daemon has done what it could about a goal and leaves it to you.
-  The strip is cut at the width of the terminal; the command, typed on this
-  machine, prints the whole reason after «put to you here»;
+  Where the reason does not fit, the command, typed on this
+  machine, prints the whole of it after «put to you here»;
 - «2 sub-agents of this agent were still running when it ended, and may be yet» –
   for a Claude Code agent that collab started. Collab ends none. It goes when the
   agent is started again, or a day after you were first shown it;
@@ -218,7 +237,8 @@ and does not reassure you.
 
 It says where each figure came from, and «not reported» for what nobody reports:
 
-- the host, and the daemon's state; how many agents are online; the tunnel;
+- the host, and the daemon's state; how many agents are online; the tunnel of this
+  machine, as «none», «up», «no address yet» or «failed» with the class of the error;
 - for the HOST only, the hub's own check of the public route: «public route:
   verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
   over five minutes old, «UNREACHABLE (3 tries, next in 40 s)», «answers for
@@ -327,7 +347,8 @@ memory is refused, at the cost of a short peak of up to about 29 MiB.
 
 ### Feedback, in detail
 
-`!` is fixed on the newest event shown at the moment you press it: `helpful`, `slow`,
+`!` is fixed on the newest event shown at the moment you press it – in CONVERSATION, or of every
+step while `4` is open: `helpful`, `slow`,
 `incorrect`, `redundant` or `missed`, and after it your own words if you like. The mark
 holds its kind and the event's number, and the operation if the event recorded one, so
 that an issue draft can carry the operation's whole trace. Your words are kept in a private

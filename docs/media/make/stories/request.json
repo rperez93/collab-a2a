@@ -12,7 +12,7 @@
    "key": "Enter"
   },
   {
-   "see": "nothing has started"
+   "see": "Enter\\] start"
   },
   {
    "key": "Enter"
@@ -60,7 +60,7 @@
    "key": "Enter"
   },
   {
-   "see": "open the dashboard"
+   "see": "Enter\\] open the dashboard"
   },
   {
    "pause": 1
@@ -75,67 +75,16 @@
    "picture": "needs-you"
   },
   {
-   "key": "q"
+   "key": "a"
   },
   {
-   "pause": 0.5
+   "see": "Enter: send your answer"
   },
   {
-   "type": "clear"
+   "type": "The sum once."
   },
   {
-   "key": "Enter"
-  },
-  {
-   "pause": 0.8
-  },
-  {
-   "type": "collab intake show {I}"
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "see": "question +(?P<Q>q_\\w+)"
-  },
-  {
-   "pause": 3
-  },
-  {
-   "type": "collab intake answer {I} {Q} \"The sum once.\""
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "see": "answered q_"
-  },
-  {
-   "pause": 1
-  },
-  {
-   "pause": 0.5
-  },
-  {
-   "type": "clear"
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "pause": 0.8
-  },
-  {
-   "type": "collab"
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "see": "open the dashboard"
-  },
-  {
-   "pause": 1
+   "picture": "answer"
   },
   {
    "key": "Enter"
