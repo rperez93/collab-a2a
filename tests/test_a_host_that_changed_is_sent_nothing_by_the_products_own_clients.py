@@ -401,9 +401,14 @@ def test_a_key_whose_profile_is_gone_holds_a_join_all_the_same(caller, says, nam
 @pytest.mark.parametrize("name", ["me", "another"])
 @pytest.mark.parametrize("says", [(MINE, OTHER), (MINE,), (MINE, None, None, MINE), (MINE, None, None, None, MINE), (MINE, None, None, None, None, MINE)])
 def test_a_link_that_names_the_session_holds_every_question_of_the_join_to_it_and_to_its_key(caller, says, name):
-    """At an address that no membership here is from: the link's word is all there is, and the key that is kept of that session."""
+    """At an address that no membership here is from: the link's word is all there is, and the key that is kept of that session. NOT AT ANOTHER NAME FOR THE SAME
+    address, which is a place on record too since names are resolved: with that this held nothing, and both rules could be taken out."""
     somebody = caller(*says)
-    assert _typed(somebody, name, link=_by_name(somebody, MINE)) == 1
+    folder = session_dir(MINE)
+    SessionProfile(session_id=MINE, url="http://192.0.2.9:7700", name="me", host_name="h", token=TOKEN, home=str(folder.parent.parent)).save()
+    kept = json.loads((folder / host_term.FILE).read_text())
+    (folder / host_term.FILE).write_text(json.dumps({**kept, "url": "http://192.0.2.9:7700"}))
+    assert _typed(somebody, name, link=somebody.url + f"/?collab_session={MINE}#" + INVITE) == 1
     assert somebody.raw and _carried(somebody) == []
 
 
