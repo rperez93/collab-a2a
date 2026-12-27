@@ -340,8 +340,9 @@ def test_the_folder_a_process_is_given_counts_where_the_person_stands_elsewhere(
 
 
 def test_the_check_after_an_update_loads_nothing_of_the_repository(repo, tmp_path, monkeypatch):
+    (repo / "collab.py").write_text((repo / "json.py").read_text())         # all that this one looks for
     monkeypatch.setenv("PYTHONPATH", f"{repo}{os.pathsep}{SRC}")
-    assert update._version_now(), "it says which version is there now"
+    assert update._version_now() == update.__version__
     assert not (tmp_path / "it ran").exists()
 
 
