@@ -594,6 +594,16 @@ def test_an_address_that_can_be_bound_is_not_for_that_our_own(monkeypatch):
     assert compatibility.in_the_open("http://192.0.2.7:7700") is True
 
 
+@pytest.mark.parametrize("fails", ["socket", "connect"])
+@pytest.mark.parametrize("error", [OSError(24, "Too many open files"), OSError(101, "Network is unreachable")])
+def test_what_cannot_be_looked_up_is_asked_for_its_proof(monkeypatch, fails, error):
+    """«Not known» means «in the open». Taken for «ours», a moment with too many files open had the rule off, in silence, and no test failed."""
+    def no(*args, **more):
+        raise error
+    monkeypatch.setattr(*((socket, "socket") if fails == "socket" else (socket.socket, "connect")), no, raising=False)
+    assert compatibility.in_the_open("http://192.0.2.7:7700") is True
+
+
 @pytest.mark.skipif(not shutil.which("unshare") or not shutil.which("ip"), reason="needs unshare and ip")
 @pytest.mark.parametrize("setting", ["0", "1"])
 def test_it_is_so_under_the_systems_own_setting(setting):
