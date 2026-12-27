@@ -287,7 +287,7 @@ def _standing(ctx: Context) -> Line | None:
     if state == "incomplete":
         lacks = " · ".join(filter(None, (lacks, "shared files are missing from it")))
     return (f"standby: {who} · its copy is {_span(age)} old, {lacks or 'nothing has happened since'}{heard}",
-            "warn" if state == "incomplete" or heard or lacks and age > COPY_LATE_S else "text")
+            "warn" if state == "incomplete" or lacks and age > COPY_LATE_S else "text")
 
 
 def warnings(ctx: Context) -> list[Line]:

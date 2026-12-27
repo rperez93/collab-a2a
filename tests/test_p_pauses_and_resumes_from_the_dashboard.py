@@ -39,13 +39,13 @@ def desk(world, monkeypatch):  # noqa: F811
 @pytest.mark.parametrize("size", [(120, 40), (80, 24)])
 def test_p_asks_why_and_enter_pauses(desk, size):
     desk.press("p")
-    assert "for everybody" in desk.foot(*size) and "why?" in desk.foot(*size) and not desk.asked, "one key stopped everybody's work"
+    assert ("pause new goals, launches and wakes for everybody" if size[0] == 120 else "pause for everybody") in desk.foot(*size) and "why?" in desk.foot(*size) and not desk.asked, "one key stopped everybody's work"
     desk.press("release freeze, señor")
     assert "release freeze, señor▏" in desk.foot(*size) and "Enter" in desk.foot(*size) and "Esc" in desk.foot(*size)
     desk.press(ENTER)
     said = desk.settled()
     assert desk.asked == [("pause", "release freeze, señor")]
-    assert said == "paused for everybody · p lets it start again"
+    assert said == "paused for everybody: no new goal, launch or wake starts · p lifts it"
     assert desk.foot(*size) == said, "its end, what the key does now, is cut off"
 
 
@@ -68,7 +68,7 @@ def test_while_it_is_paused_p_asks_whether_work_may_start_again(desk):
     desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     assert "p resume" in desk.foot() and "p pause" not in desk.foot()
     desk.press("p")
-    assert desk.foot(80, 24).endswith("start again, for everybody? Enter: yes · Esc: no") and not desk.asked
+    assert desk.foot(80, 24).endswith("wakes start again? Enter: yes · Esc: no") and not desk.asked
     desk.press("no")                                            # letters answer nothing here
     desk.press(ESC)
     assert not desk.asked
@@ -79,7 +79,7 @@ def test_while_it_is_paused_p_asks_whether_work_may_start_again(desk):
 
 
 @pytest.mark.parametrize("now, keys, result, words", [
-    (None, b"pwhy", "the session was already paused (policy revision 3)", "it was paused already · p lets it start again"),
+    (None, b"pwhy", "the session was already paused (policy revision 3)", "it was paused already · p lifts it"),
     ({"by": "x"}, b"p", "the session was not paused (policy revision 3)", "it was not paused")])
 def test_an_answer_that_nothing_changed_is_said_as_that(desk, now, keys, result, words):
     desk.model.snapshot["paused"], desk.answer = now, (0, result)
@@ -103,6 +103,17 @@ def test_pressed_again_at_once_it_goes_by_the_answer_and_not_by_the_file(desk, m
     now[0] += pausing.ANSWER_S
     desk.press("p")
     assert "why?" in desk.foot(), "somebody lifted it since, and the file says so; and the screen asks what Enter would do"
+
+
+def test_everybody_reads_since_when(desk):
+    from collab.client.panels import needs_you
+    at = NOW - 600
+    for when, words in ((at, time.strftime("since %H:%M", time.localtime(at))), (at - 86400 * 2, time.strftime("since %Y-%m-%d %H:%M", time.localtime(at - 86400 * 2)))):
+        desk.model.snapshot["paused"] = {"by": "p_c", "reason": "freeze", "at": when}
+        assert f"paused by claude-1: freeze · {words} · no new goal" in needs_you.paused(D.context(desk, now=NOW))
+    for junk in (None, True, "10:34", -1, 1e300):
+        desk.model.snapshot["paused"] = {"by": "p_c", "reason": "freeze", "at": junk}
+        assert needs_you.paused(D.context(desk, now=NOW)).startswith("paused by claude-1: freeze · no new goal"), junk
 
 
 def test_what_it_asks_is_fixed_as_the_line_opens(desk):

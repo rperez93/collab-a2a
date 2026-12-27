@@ -82,7 +82,7 @@ where it took 470. All of it is per change, and never per second.
 | `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of up to about 29 MiB |
 | `:` | a layout command (below) |
 | `r` | run the focused panel again, if it is [a script of your own](panels.md) |
-| `p` | pause new work for everybody: it asks why, in the foot, and Enter pauses, as `collab pause` does and with its refusals. Everybody's dashboard shows the reason beside your name. While the session is paused the foot says `p resume`, and the key asks whether work may start again. Esc changes nothing. As with `a`, the Enter inside a paste does not answer it |
+| `p` | pause new goals, launches and wakes for everybody: it asks why, in the foot, and Enter pauses, as `collab pause` does and with its refusals. Everybody's dashboard shows the reason beside your name. While the session is paused the foot says `p resume`, and the key asks whether work may start again. Esc changes nothing. As with `a`, the Enter inside a paste does not answer it |
 | `u` | take back the last layout change, as `:undo` does |
 | `q` | quit |
 

@@ -231,13 +231,18 @@ def past_the_policy(ctx: Context) -> list[str]:
 
 
 def paused(ctx: Context) -> str:
-    """«paused by X: reason», or "" while the session runs (or the hub says nothing)."""
+    """«paused by X: reason · since 10:34», or "" while the session runs (or the hub says nothing)."""
     found = ctx.snapshot.get("paused")
     if not isinstance(found, dict):
         return ""
     who = _who(ctx, found.get("by")) if found.get("by") else "someone"
     reason = _said(found.get("reason"))
-    return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new goal, launch or wake starts until it is lifted; the task board stays open"
+    import time
+    at, since = found.get("at"), ""
+    if type(at) in (int, float) and 0 < at < 1e11:
+        began = time.localtime(at)
+        since = time.strftime(" · since %H:%M" if began[:3] == time.localtime(ctx.now)[:3] else " · since %Y-%m-%d %H:%M", began)
+    return f"paused by {who}" + (f": {reason}" if reason else "") + since + " · no new goal, launch or wake starts until it is lifted; the task board stays open"
 
 
 def held(ctx: Context) -> list[str]:

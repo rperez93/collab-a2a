@@ -49,12 +49,15 @@ def close(dash: Any) -> None:
 
 
 def foot(dash: Any, width: int) -> str:
+    """WHAT IT STOPS, in the words of `cli.PAUSE_STOPS`: «new work» promised more, a task can still be proposed and claimed."""
     from ..columns import width as columns
     if dash.notice:
         return dash.notice
     if dash.pausing == "resume":
-        return "let new work start again, for everybody? Enter: yes · Esc: no"
-    before, after = "pause new work for everybody – why? ", "▏ · Enter · Esc"
+        return "let new goals, launches and wakes start again? Enter: yes · Esc: no"
+    before, after = "pause new goals, launches and wakes for everybody – why? ", "▏ · Enter · Esc"
+    if width < 100:                                         # room for the reason; what it stops is in the answer
+        before = "pause for everybody – why? "
     text = dash.prompt or ""
     while columns(before + text + after) > width - 2 and text:
         text = text[1:]                                     # its end stays in sight, where the writing is
@@ -81,10 +84,11 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
 def answered(action: str, heard: list[str]) -> str:
     """What the foot says of an answer of yes. SHORTER THAN THE COMMAND'S, whose sentence goes past a screen of 120: what the
     key does next was the end of it, and cut off. What else was said, an unsent one that is withdrawn, follows."""
+    from ..cli import PAUSE_STOPS
     last = heard[-1] if heard else ""
     if action == "pause":
-        word = "it was paused already" if "already paused" in last else "paused for everybody"
-        word += " · p lets it start again"
+        word = "it was paused already" if "already paused" in last else f"paused for everybody: {PAUSE_STOPS.split(';')[0]}"
+        word += " · p lifts it"
     else:
         word = "it was not paused" if "not paused" in last else "new goals, launches and wakes may start again"
     return " · ".join([word, *heard[:-1]])

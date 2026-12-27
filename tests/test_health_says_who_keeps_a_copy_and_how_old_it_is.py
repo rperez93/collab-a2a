@@ -65,7 +65,7 @@ def test_the_age_is_by_the_clock_that_wrote_it():
 
 def test_an_answer_of_long_ago_is_said_with_its_age():
     text, tone = said(copy(), heard=NOW - 3600)[1]
-    assert text.endswith("nothing has happened since · as of 1 h ago") and tone == "warn"
+    assert text.endswith("nothing has happened since · as of 1 h ago") and tone == "text", "by itself nothing that a person can act on"
 
 
 @pytest.mark.parametrize("term, words", [(None, "host: ann (you) · daemon live"), (1, "host: ann (you) · daemon live"), (4, "host: ann (you) · term 4 · daemon live")])

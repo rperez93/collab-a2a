@@ -52,7 +52,7 @@ HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab · 1-5 open · 4 steps · m msg · ? ask · : layout · ! feedback · b blocked · z zoom · p pause · c agent · q quit"
+KEYS = "Tab · 1-5 open · 4 every step · m msg · ? ask · : layout · ! feedback · b blocked · p pause · c agent · q quit"
 #: The foot while a panel is open over the others.
 OVER = {"timeline": "every step with its id · ↑/↓ scroll · Esc back · older: collab watch · q quit",
         "scene": "made-up events · `collab scene use NAME` draws one · Esc back"}

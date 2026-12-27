@@ -11,6 +11,7 @@ thread; a view that burns CPU while nothing happens.
 """
 from __future__ import annotations
 
+import re
 import json
 import threading
 import time
@@ -466,7 +467,8 @@ def test_a_session_pause_is_shown_to_everybody_with_who_and_why(tmp_path):
     viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic()
     ctx = D.context(viewer)
     needs = " | ".join(t for t, _ in P.render("needs_you", ctx, 300, 10))
-    assert "paused by lead: “release freeze” · no new goal, launch or wake starts until it is lifted; the task board stays open" in needs
+    assert re.search(r"paused by lead: “release freeze” · since [0-9: -]+ · no new goal", needs), needs
+    assert "no new goal, launch or wake starts until it is lifted; the task board stays open" in needs
     assert "goals, launches and wakes: PAUSED" in " ".join(t for t, _ in P.render("health", ctx, 300, 20))
     world.snapshot = dict(world.snapshot, paused={"by": "p_lead", "at": 0, "reason": "", "policy_revision": 5})
     ctx = D.context(viewer)

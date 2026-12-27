@@ -193,7 +193,7 @@ def test_4_opens_every_step_over_the_panels_and_esc_closes_it(tmp_path, size):
     viewer = _with_steps(tmp_path)
     before = _paint(viewer, *size, now=NOW)
     assert "hello there" in before and "op_" not in before and "TIMELINE" not in before
-    assert "4 steps" in before.splitlines()[-1]
+    assert ("4 every step" if size[0] == 120 else "4 steps") in before.splitlines()[-1]
     viewer.handle(ord("4"))
     screen = _paint(viewer, *size, now=NOW)
     assert "▶ TIMELINE" in screen and "op_ffffffff" in screen and "TEAM" not in screen and "Esc back" in screen.splitlines()[-1]
