@@ -103,7 +103,7 @@ collab unpause
 
 On the dashboard it is one key, `p`. It shows your reason back first, and only Ctrl-X says yes:
 
-![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause.png)
+![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause-asked.png)
 
 ```text
 alice$ collab pause "release freeze"
