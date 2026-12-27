@@ -496,8 +496,12 @@ def test_a_line_waits_only_where_it_is_known_that_no_keys_are_read(pane, monkeyp
 @needs_tmux
 def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_path, monkeypatch):
     """A wake armed for codex, codex ended, and `codex exec …` in the same shell: to tmux it was that agent still. The line and
-    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it."""
-    programs, ran = tmp_path / "bin", tmp_path / "ran"
+    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it.
+
+    From a long path, and with COLUMNS=80 as a terminal's child may have it: `ps` cut the command line at 80, before the
+    agent's name, and it was no agent. Here that held or not by the length of the path to this Python."""
+    monkeypatch.setenv("COLUMNS", "80")
+    programs, ran = tmp_path / ("bin-" + "x" * 80), tmp_path / "ran"
     programs.mkdir()
     (programs / "codex").write_text(f"#!{sys.executable}\nimport sys, time\nprint('at it', flush=True)\n"
                                     "import pathlib\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n")

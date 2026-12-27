@@ -110,7 +110,9 @@ def look(tty: str) -> Front | None:
 def _processes(tty: str) -> list[tuple[int, int, str, str]]:
     from ..source_command import run
     try:
-        done = run("exec " + shlex.join(["ps", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="]),
+        # `-ww`, as `owner` asks: with COLUMNS=80 in the environment `ps` cuts the command line there. An agent that a runner
+        # starts from a long path (`/…/bin/python /…/codex exec …`) was no agent then, and the line went to the shell behind it.
+        done = run("exec " + shlex.join(["ps", "-ww", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="]),
                    timeout=SECONDS, max_bytes=256 * 1024)
         rows = [line.split(None, 3) for line in done.stdout.splitlines() if line.strip()]
         return [(int(r[0]), int(r[1]), r[2], r[3]) for r in rows if len(r) == 4] if not done.returncode and all(len(r) >= 3 for r in rows) else []
