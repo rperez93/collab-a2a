@@ -53,6 +53,12 @@ repository or pull requests, what to report, what is out of scope. Then:
 | «Wake Friday» – someone already in the session | `collab bring --wake friday` | A wake request to that participant's own machine. Nobody new joins |
 | «Give this to a teammate already here» | `collab bring --to friday "the brief"` | The brief reaches them as a direct message, and they are woken to read it |
 | «Bring in another agent» | `collab bring "the brief"` | One new participant, with the brief as its goal for now |
+| «Bring in an agent on Friday's machine» | `collab bring --on friday --agent codex "the brief"` | One new participant THERE, on that person's accounts, if its owner lets others ask |
+
+`--on` is only for a user who asked, in this conversation, for an agent on that
+machine or with that member. Never use it because a start here failed or there is
+no room here. If it is refused, tell the user what the command says their owner
+can type, and start nothing instead.
 
 You never start another agent's CLI, type into its terminal or run its command
 yourself. You ask; the daemon on that machine decides which program that is and

@@ -1,0 +1,415 @@
+"""`collab bring --on NAME`: the command by which a person asks for an agent on another member's machine (S2.6).
+
+In 2.5.0 such a launch worked and no command asked for it: only a program could send the operation. What the hub and the
+other station do with one is held elsewhere (`test_a_remote_launch_names_no_command`,
+`test_a_remote_launch_is_the_machines_owners_to_allow`). Held here: what the command sends, what it says of what it
+hears, how it ends, and that it NEVER starts anything on this machine instead.
+
+A real hub on loopback; the other machine is a participant whose machine id is another, and its station's word is sent by
+the test. The same command between two machines' worth of real processes is
+`test_an_agent_is_brought_on_another_machine_by_the_command`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import resource
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from collab import bring_on, cli, launch_cli, orchestration_schema as schema, peers
+from collab.client import station_forward, station_ipc
+from collab.client.hub_client import HubClient
+from whole_daemon import World, until
+
+THERE = "m_00000000000000ff"
+STAMP = re.compile(r"^  \d\d:\d\d:\d\d  ")
+
+
+class Asker(World):
+    """ann asks; cal's machine is the other one, and cal's station says what the case has it say."""
+
+    def __init__(self, live, tmp_path, monkeypatch):
+        super().__init__(live, tmp_path / "cal")
+        self.ann = self.profile_of("ann", tmp_path / "ann")
+        self.here, self.said = [], []
+        self.meta("ann", machine_id=peers.machine_id())
+        self.meta("cal", machine_id=THERE)
+        monkeypatch.setattr(cli, "_require_own_profile", lambda args: self.ann)
+        monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", False, None))
+
+        class Station:                                      # this machine's own
+            def execute(_self, op, **fields):
+                self.here.append(op)
+                return {"op_id": op["op_id"], "state": "started"}
+
+            def status(_self, op_id=""):
+                return {"slots": []}
+        for way in ("ensure", "connect"):
+            monkeypatch.setattr(station_ipc.StationClient, way, classmethod(lambda cls, sid, **kw: Station()))
+
+    def meta(self, name, **fields):
+        with self.store.edit_meta(self.people[name].id) as meta:
+            meta.update(fields)
+
+    def opened(self, mode="allow", by="cal"):
+        with HubClient(self.live["base"], f"{by}-token") as hub:
+            hub.put_capabilities({"rev": 1, "cli": "codex", **({"station": {"remote_launch": mode}} if mode else {})})
+        with self.store._lock:
+            if mode:
+                self.store._db.execute("INSERT OR REPLACE INTO remote_launch_grants VALUES (?,?,?,'ar_test',0)",
+                                       (self.people[by].id, THERE, mode))
+            self.store._db.commit()
+
+    def bring(self, *words):
+        """The command as it is typed; its status. What it says is in `said`."""
+        del self.said[:]
+        return launch_cli.cmd_bring(cli.build_parser().parse_args(["bring", *words]), out=self.said.append)
+
+    def ops(self, kind="launch.request"):
+        with self.store._lock:
+            rows = self.store._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq").fetchall()
+        return [op for raw, in rows if (op := json.loads(raw)["body"]["op"])["kind"] == kind]
+
+    def report(self, op_id, state, **body):
+        self.op("cal", "launch.status", {"of": op_id, "state": state, **body})
+
+    def answers(self, *states, after=0.0):
+        """cal's station: it says these of the request, once there is one."""
+        def work():
+            until(lambda: self.ops(), "the request", 20)
+            time.sleep(after)
+            for state in states:
+                self.report(self.ops()[-1]["op_id"], *(state if isinstance(state, tuple) else (state, {}))[:1],
+                            **(state[1] if isinstance(state, tuple) else {}))
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return thread
+
+    def text(self):
+        return "\n".join(self.said)
+
+
+@pytest.fixture
+def world(live_server, tmp_path, monkeypatch):
+    monkeypatch.setattr(bring_on, "EVERY", 0.05)
+    monkeypatch.setattr(bring_on, "BRIEF_WITHIN", 0.4)
+    return Asker(live_server, tmp_path, monkeypatch)
+
+
+def _briefed(world, op_id):
+    station_forward._update(world.ann, lambda d: d["briefed"].append(op_id))
+
+
+def test_it_is_asked_for_there_and_every_state_is_a_line_with_its_time(world):
+    """Before this only a program could ask. `request` hands what the hub recorded to THIS machine's station, which refuses
+    one for another machine: the request was under way there, and was called «refused» here."""
+    world.opened()
+    new = world.people["hal"]                               # stands for the agent that joins
+    asked = "op_" + "a" * 32
+    _briefed(world, asked)
+    world.answers("reserved", "started", ("joined", {"participant": new.id}))
+    assert world.bring("--on", "cal", "--slot", "builder", "--request", asked, "review", "PR", "12") == 0, world.text()
+    first, *lines = world.said
+    assert "cal's machine" in first and "slot builder" in first and "on their accounts" in first
+    assert "Nothing starts on this machine" in first
+    assert all(STAMP.match(line) for line in lines), lines
+    assert [STAMP.sub("", line).split("   ")[0] for line in lines] == [
+        "requested", "taken by their station", "started there", "joined as hal", "the brief handed over"]
+    [op] = world.ops()
+    assert op["target"] == {"machine": THERE} and op["body"] == {"brief": "review PR 12", "slot": "builder"}
+    assert world.here == [], "it was handed to this machine's station as well"
+
+
+def test_a_brief_that_is_not_handed_over_yet_is_not_said_to_be(world):
+    world.opened()
+    world.answers(("joined", {"participant": world.people["hal"].id}))
+    assert world.bring("--on", "cal", "--agent", "codex", "review") == 0
+    assert "NOT handed over yet" in world.said[-1]
+
+
+def test_an_agent_that_was_there_already_is_not_called_a_new_one(world):
+    world.opened()
+    world.answers(("joined", {"participant": world.people["hal"].id, "detail": station_forward.ALREADY_RUNNING}))
+    world.bring("--on", "cal", "--slot", "builder", "review")
+    assert "nobody was started" in world.said[-1] and "--to hal" in world.said[-1]
+
+
+def test_the_same_request_asked_again_starts_nothing_twice_and_needs_no_second_brief(world):
+    world.opened()
+    world.answers("started", ("joined", {"participant": world.people["hal"].id}))
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == 0
+    op_id = world.ops()[0]["op_id"]
+    _briefed(world, op_id)
+    # THE POLICY MOVES, AND CAL IS AWAY: how it ended can still be asked.
+    world.store.set_policy("shared", set_by="test")
+    world.live["app"].state.hub._left[world.people["cal"].id] = time.time() - 3600
+    for words in (("--slot", "builder", "review"), ()):
+        assert world.bring("--on", "cal", "--request", op_id, *words) == 0, world.text()
+        assert "joined as hal" in world.text() and "handed over" in world.said[-1]
+    assert len(world.ops()) == 1 and world.here == []
+    # OTHER WORDS UNDER THAT ID are another request, and are not sent.
+    assert world.bring("--on", "cal", "--request", op_id, "--slot", "other") == 1
+    assert "another request" in world.text() and len(world.ops()) == 1
+
+
+def test_a_request_for_another_machine_repeated_without_on_starts_nothing_here(world):
+    """The id is the other machine's request. Taken for a new one it would have been the substitute that is ruled out."""
+    world.opened()
+    world.answers(("failed", {"class": "other"}))
+    world.bring("--on", "cal", "--slot", "builder", "review")
+    op_id = world.ops()[0]["op_id"]
+    assert world.bring("--request", op_id, "--agent", "codex", "review") == 1
+    assert world.here == [] and len(world.ops()) == 1
+
+
+def test_a_closed_machine_is_said_with_what_its_owner_types_and_nothing_starts_here(world):
+    world.opened(mode=None)
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == 1
+    assert "no_executor" in world.text() and "nothing was started, there or here" in world.text()
+    assert "`collab remote-launch ask`" in world.text() and "`collab remote-launch allow`" in world.text()
+    assert world.ops() == [] and world.here == []
+
+
+def test_where_its_owner_is_asked_each_time_the_wait_for_their_yes_is_said(world):
+    """`ask` is the case with a person's consent in it; and before the request is taken nothing is said of the setting."""
+    world.opened("ask")
+    world.answers("reserved", ("joined", {"participant": world.people["hal"].id}), after=0.6)
+    assert world.bring("--on", "cal", "--slot", "builder") == 0
+    op_id = world.ops()[0]["op_id"]
+    assert "yes" not in world.said[0] and "ask" not in world.said[0].split()
+    waits, = [i for i, line in enumerate(world.said) if "waiting for their person's yes" in line]
+    assert f"collab remote-launch approve {op_id}" in world.said[waits]
+    assert "requested" in world.said[waits - 1] and "taken by their station" in world.said[waits + 1]
+
+
+def test_without_that_yes_it_ends_and_says_so(world):
+    world.opened("ask")
+    world.answers(("needs_local_action", {"class": "denied"}), after=0.4)
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert "needs somebody at that machine" in world.said[-2] and "(denied)" in world.said[-2]
+    assert "nothing was started here" in world.said[-1] and "`collab remote-launch`" in world.said[-1]
+    assert world.here == []
+
+
+def test_whoever_the_sessions_policy_refuses_is_told_who_may_ask(world):
+    world.opened()
+    world.store.set_policy("single", orchestrator_id=world.people["hal"].id, set_by="test")
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert "not_orchestrator" in world.text() and "hal may ask for it" in world.text()
+    assert world.ops() == [] and world.here == []
+
+
+def test_a_name_that_is_nobodys_or_is_away_sends_nothing(world):
+    assert world.bring("--on", "zoe", "--slot", "builder") == 1
+    assert "nobody in this session is called zoe" in world.text()
+    world.opened()                                          # and gone since: its machine is open, and nobody is there
+    left = world.live["app"].state.hub._left
+    left[world.people["cal"].id] = time.time() - 3600
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert "cal is not here now" in world.text() and "Nothing was sent" in world.text()
+    left.clear()
+    assert world.bring("--on", "cal", "review") == 1
+    assert "--agent KIND" in world.text() and "--slot SLOT" in world.text()
+    assert world.ops() == [] and world.here == []
+
+
+@pytest.mark.parametrize("words", [("--on", "cal", "--wake", "hal"), ("--on", "cal", "--to", "hal", "x"), ("--on", ""), ("--on", " ")])
+def test_on_goes_with_neither_wake_nor_to_and_an_empty_name_is_not_here(world, words):
+    """`--on "$WHO"` with nothing in it would have started the agent on this machine, on the asker's accounts."""
+    world.opened()
+    assert world.bring(*words, "--agent", "codex") == 2
+    assert world.ops() == [] and world.ops("wake.request") == [] and world.here == []
+
+
+def test_a_member_on_this_machine_is_where_it_starts_and_that_is_said(world):
+    world.meta("hal", machine_id=peers.machine_id())
+    assert world.bring("--on", "hal", "--agent", "codex", "review") == 0
+    assert "hal is on this machine" in world.said[0] and "HERE" in world.said[0]
+    [op] = world.here
+    assert "target" not in op and op["body"] == {"brief": "review", "agent_kind": "codex"}
+
+
+@pytest.mark.parametrize("body, shown", [
+    ({"class": "other"}, "their machine gave no reason (other)"),
+    ({"class": "missing_cli"}, "the agent's program is not installed there (missing_cli)"),
+    ({"class": "other", "detail": "the caller's pane %3 is gone"}, "other: the caller's pane %3 is gone"),
+    ({}, "no reason was given")])
+def test_the_reason_is_the_one_that_came_and_none_is_made_up(world, body, shown):
+    world.opened()
+    world.answers(("failed", body))
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert f"failed there: {shown}" in world.text()
+
+
+def test_a_name_or_a_reason_cannot_paint_on_the_askers_terminal(world):
+    """The hub takes no control character in a reason; the command does not lean on that, since a hub is somebody's program."""
+    said = []
+    world.opened()
+    watch = bring_on._Watch(world.ann, None, {"op_id": "op_" + "0" * 32, "body": {}}, {}, "cal", [], lambda t: said.append(t))
+    assert watch._ended("2026-12-27T06:00:00Z", {"state": "failed", "class": "x" * 900, "detail": "y" * 900}) == 1
+    assert len(said[0]) < 300
+    world.meta("cal", machine_id="")
+    with world.store._lock:
+        world.store._db.execute("UPDATE participants SET name=? WHERE id=?", ("cal\x1b[2J", world.people["cal"].id))
+        world.store._db.commit()
+    assert world.bring("--on", "cal\x1b[2J", "--slot", "builder") == 1
+    assert "names no machine" in world.text() and "\x1b" not in world.text()
+
+
+def test_what_comes_back_names_nothing_of_the_other_machine(world):
+    world.opened()
+    world.answers("started", ("failed", {"class": "no_profile"}))
+    world.bring("--on", "cal", "--slot", "builder", "review")
+    assert THERE not in world.text() and peers.machine_id() not in world.text()
+
+
+def test_it_waits_as_long_as_the_request_lives_and_then_says_what_stands(world, monkeypatch):
+    """A request that was taken and never spoken of again: the hub says nothing of it, and the command must not hang."""
+    monkeypatch.setattr(schema, "TTL_DEFAULT", 2)
+    monkeypatch.setattr(bring_on, "LAST_WORD", 0.5)
+    monkeypatch.setattr(bring_on, "_operation", (lambda real: lambda *a: {**real(*a), "ttl_seconds": 2})(bring_on._operation))
+    world.opened()
+    world.answers("started")
+    began = time.monotonic()
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert time.monotonic() - began < 8
+    last, op_id = world.said[-1], world.ops()[0]["op_id"]
+    assert "not known how it ended" in last and "«started there»" in last and "An agent may be there" in last
+    assert f"collab bring --on cal --request {op_id}" in last and world.here == []
+
+
+def test_a_hub_that_goes_away_meanwhile_is_said_once_and_asked_again(world, monkeypatch):
+    world.opened()
+    real, fails = HubClient.ops_feed, iter([True] * 4)
+
+    def sometimes(self, after=0, **kw):
+        from collab.client.hub_client import HubError
+        if next(fails, False):
+            raise HubError("away")
+        return real(self, after, **kw)
+    monkeypatch.setattr(HubClient, "ops_feed", sometimes)
+    world.answers(("joined", {"participant": world.people["hal"].id}))
+    assert world.bring("--on", "cal", "--slot", "builder") == 0
+    assert world.text().count("does not answer just now") == 1 and "joined as hal" in world.text()
+
+
+@pytest.mark.parametrize("page", [{}, {"participants": 3}, {"participants": [4]}, {"participants": [], "served_at": float("nan")},
+                                  {"participants": [], "served_at": 1e300}, {"participants": [{"id": "p", "capabilities": {"station": 5}}]}])
+def test_a_page_that_makes_no_sense_ends_in_no_traceback(world, page):
+    class Hub:
+        def capabilities(self, **_):
+            return page
+
+        def ops_feed(self, after):
+            return {"operations": [7, {"event": 3}, {"event": {"body": {"op": {"body": 2}}}}, {"event": {"ts": 9, "body": {"op": {
+                "op_id": op["op_id"], "body": {}}}}}, {"event": {"ts": None, "body": {"op": {"kind": "launch.status", "body": {
+                    "of": op["op_id"], "state": "failed", "class": 8, "detail": []}}}}}], "cursor": -4, "committed_seq": "x"}
+    op, said = {"op_id": "op_" + "0" * 32, "body": {"slot": "x"}}, []
+    assert bring_on._Watch(world.ann, Hub(), op, {"executor": "p"}, "cal", [{"id": "p", "name": "cal", "cap_rev": 2}], said.append).run() == 1
+    assert "failed there: no reason was given" in said[1]
+
+
+def _cost(work):
+    def cpu():
+        used = resource.getrusage(resource.RUSAGE_SELF)
+        return used.ru_utime + used.ru_stime
+    before, began, peak = cpu(), time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    work()
+    return cpu() - before, time.monotonic() - began, (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - peak) / 1024
+
+
+def _watched(world, monkeypatch, handler, life=6):
+    """The wait alone, for a request that lives `life` seconds, against a hub that answers as `handler` does."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Peer(BaseHTTPRequestHandler):
+        asked = 0
+
+        def do_GET(self):
+            type(self).asked += 1
+            try:
+                handler(self)
+            except OSError:
+                pass                                        # the reader hung up, as it should
+
+        def log_message(self, *_):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Peer)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(bring_on, "EVERY", 1.0)
+    monkeypatch.setattr(bring_on, "LAST_WORD", 0.0)
+    monkeypatch.setattr(HubClient, "check_host", lambda self, **kw: None)
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test", "body": {"slot": "x"},
+          "target": {"machine": THERE}, "ttl_seconds": life}
+    said, codes = [], []
+    try:
+        with HubClient(f"http://127.0.0.1:{server.server_port}", "t") as hub:
+            cost = _cost(lambda: codes.append(bring_on._Watch(world.ann, hub, op, {"seq": 5}, "cal", [], said.append).run()))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert codes == [1] and "not known how it ended" in said[-1], said
+    return cost, Peer.asked
+
+
+def _send(peer, body):
+    peer.send_response(200)
+    peer.send_header("Content-Type", "application/json")
+    peer.send_header("Content-Length", str(len(body)))
+    peer.end_headers()
+    peer.wfile.write(body)
+
+
+def test_a_hub_that_always_has_more_costs_neither_a_core_nor_the_memory(world, monkeypatch):
+    """2 MiB a page and «there is more» for ever: 53 pages and 1.35 s of CPU in 6.9 s, +13 MiB, the server's half of it
+    included, since it runs in this process. After `CATCH_UP` pages it is one a second, for the request's life."""
+    seq = [10]
+    junk = [{"event": {"body": {"op": {"kind": "x", "body": {"of": "y" * 900}}}}, "outcome": None}] * 1900
+
+    def flood(peer):
+        seq[0] += 1
+        _send(peer, json.dumps({"operations": junk, "cursor": seq[0], "committed_seq": 2**50}).encode())
+    (cpu, wall, grew), asked = _watched(world, monkeypatch, flood)
+    print(f"\nflood: {asked} pages, {cpu:.2f} s CPU in {wall:.1f} s, +{grew:.0f} MiB")
+    assert asked <= bring_on.CATCH_UP + 8 and wall < 25 and grew < 120
+
+
+@pytest.mark.parametrize("how", ["silent", "trickle", "no end"])
+def test_a_hub_that_says_nothing_or_never_finishes_holds_it_for_the_requests_life_only(world, monkeypatch, how):
+    """For a request that lives 6 s: silent 11.0 s and 0.03 s of CPU, trickling 15.1 s and 0.08 s, a body without an end
+    6.1 s and 0.09 s, +3 MiB. One exchange may outlast the request by its own 15 s, and no more."""
+    def answer(peer):
+        if how == "silent":
+            time.sleep(30)
+        elif how == "trickle":
+            peer.send_response(200)
+            peer.send_header("Content-Length", "1000000")
+            peer.end_headers()
+            for _ in range(300):
+                peer.wfile.write(b" ")
+                time.sleep(0.1)
+        else:
+            peer.send_response(200)
+            peer.end_headers()
+            while True:
+                peer.wfile.write(b"x" * 1024 * 1024)
+    (cpu, wall, grew), asked = _watched(world, monkeypatch, answer)
+    print(f"\n{how}: {asked} asked, {cpu:.3f} s CPU in {wall:.1f} s, +{grew:.0f} MiB")
+    assert wall < 6 + 16 + 2 and grew < 60
+
+
+def test_nothing_of_collabs_own_asks_another_machine_by_itself():
+    """Auto-start, a retry or a review pass that came this way would spend somebody else's accounts with nobody asking."""
+    src = Path(bring_on.__file__).parent
+    uses = {str(path.relative_to(src)) for path in src.rglob("*.py") if re.search(r"\bbring_on\b|[\"']--on[\"']", path.read_text())}
+    assert uses == {"launch_cli.py", "cli.py"}, uses
+    assert (src / "launch_cli.py").read_text().count("bring_on.run(") == 1
+    assert not hasattr(cli.build_parser().parse_args(["start"]), "on"), "`collab start` starts here"
+    assert cli.build_parser().parse_args(["bring", "x"]).on is None
+    assert isinstance(cli.build_parser(), argparse.ArgumentParser)

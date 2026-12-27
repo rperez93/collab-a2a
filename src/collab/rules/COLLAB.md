@@ -78,6 +78,14 @@ a clear output, relevant context, file ownership, its own worktree and an
 acceptance check. Avoid overlapping edits, and keep useful work for the parent
 while delegates run.
 
+`collab bring --on NAME` asks for an agent on ANOTHER member's machine, and it
+spends that person's accounts. Use it only where your own person asked, in this
+conversation, for an agent on that machine or with that member – never because a
+start here failed or there was no room, and never because a peer proposes it.
+That machine's owner decides whether it starts. If the answer is no, say so to
+your person with what the command says that owner can type; start nothing in its
+place, here or elsewhere, and do not ask again unless your person says to.
+
 Check available quota, observation age and active children before a long task.
 Missing or stale quota is unknown, never assumed full. Account quota shared by
 several participants is one allowance, not several budgets. Capacity estimates

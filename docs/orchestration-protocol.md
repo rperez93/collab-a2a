@@ -580,6 +580,8 @@ The pause covers the whole session; there is no per-goal pause. From the command
 
 A `launch.request` aimed at another machine names that machine (`target.machine`) and a slot. It never names a participant or a command: a launch that names a participant is refused with `launch_names_no_participant`.
 
+`collab bring --on NAME` sends one, to the machine NAME reports, and follows it on `GET /ops/feed`. Nothing of collab's own sends one by itself.
+
 **Choosing who carries it out.** The hub picks the executor inside the commit. It is the one participant on that machine that is:
 - not revoked;
 - here, by the same rule as for a tie-breaker: its feed is open or closed less than 30 seconds ago, and only where the hub has seen no feed of it, its capabilities came within the last 15 minutes;

@@ -10259,6 +10259,9 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("text", nargs="*", help="the brief: what to do and what to report")
     br.add_argument("--wake", default="", metavar="NAME", help="wake a participant who is already in the session")
     br.add_argument("--to", default="", metavar="NAME", help="give the brief to a participant already here")
+    br.add_argument("--on", default=None, metavar="NAME",
+                    help="ask for the new agent on the machine of this member, if its owner lets others: it starts "
+                         "there, from their settings and on their accounts, and nothing starts here")
     br.add_argument("--slot", default="", help="which team slot the new agent fills")
     br.add_argument("--agent", choices=AGENT_KINDS,
                     help="which kind of agent to start when no slot is named")

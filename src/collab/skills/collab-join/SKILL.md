@@ -47,6 +47,12 @@ session is meant there, which only somebody who has asked its host can know.
 After joining succeeds, run `collab watch --tmux` when already inside tmux;
 otherwise tell the user to run `collab watch` in a separate terminal.
 
+When the user asks for another agent, `collab bring "the brief"` starts one on
+this machine. `collab bring --on NAME --agent codex "the brief"` asks for one on
+NAME's machine, on that person's accounts and if its owner lets others: only
+where your user asked, in this conversation, for an agent on that machine or with
+that member, never because a start here failed.
+
 For local discovery, changed URLs, separate agent identities, stale locks or
 session lifecycle, read the relevant section of
 [references/connection-and-recovery.md](references/connection-and-recovery.md).

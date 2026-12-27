@@ -114,7 +114,7 @@ options:
 ## bring
 
 ```text
-usage: collab bring [-h] [--wake NAME] [--to NAME] [--slot SLOT]
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--on NAME] [--slot SLOT]
                     [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
                     [--request OP_ID] [--session SESSION]
                     [text ...]
@@ -126,6 +126,10 @@ options:
   -h, --help            show this help message and exit
   --wake NAME           wake a participant who is already in the session
   --to NAME             give the brief to a participant already here
+  --on NAME             ask for the new agent on the machine of this member,
+                        if its owner lets others: it starts there, from their
+                        settings and on their accounts, and nothing starts
+                        here
   --slot SLOT           which team slot the new agent fills
   --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
                         which kind of agent to start when no slot is named

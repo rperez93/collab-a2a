@@ -193,6 +193,52 @@ new dispatch. Revocation is committed even if its audit write fails, so an
 unavailable audit cannot restore permission; that failure is reported to the
 caller. A crash after dispatch reservation remains non-replayable.
 
+## An agent on another member's machine
+
+This is not a remote offer: nothing is delivered to an agent that runs. It asks
+for a NEW one, on the machine another member is on.
+
+```sh
+collab bring --on NAME --slot SLOT "Review the open pull requests"
+collab bring --on NAME --agent codex "Review the open pull requests"
+collab bring --on NAME --request OP          # how it stands; starts nothing twice
+```
+
+NAME is a member, never an address or a machine's id. `--slot` and `--agent`
+mean there what they mean here, and one of them is needed: the slots of that
+machine's team are not known on yours. What runs is that machine's own setting
+for it, in its folders and on its owner's accounts; the request carries no
+command, path or program. A name that is nobody's, or whose listener is away,
+sends nothing. A member on your own machine: the agent starts here, and the
+first line says so. `--on` goes with neither `--wake` nor `--to`.
+
+**Whether anything starts is that machine's owner's to say:** `collab
+remote-launch ask` there (each request waits for their yes) or `collab
+remote-launch allow`, each with their enrolled key; it is off until then. See
+[what holds it](security.md#starting-agents-and-shared-orchestration-250). In
+a single-orchestrator session only the orchestrator may ask.
+
+One line says what is asked for, of whom and on whose accounts, before anything
+is sent. Then each state is a line with the hub's time, as it happens:
+
+| Line | What it means |
+|---|---|
+| `requested` | the hub has recorded it, under the id shown |
+| `waiting for their person's yes` | the machine is set to `ask`; the line has the command its owner types |
+| `taken by their station`, `started there` | under way there |
+| `joined as NAME` | the agent is in the session |
+| `the brief handed over` | your listener has sent it your brief, once |
+| `failed there`, `unavailable there`, `needs somebody at that machine` | the end, with the class and the reason that came, and what that machine's owner can type |
+| `not known` | an agent may have been started: let somebody look before you ask for another |
+
+**Nothing starts on your machine instead**, whatever the answer. The command
+waits as long as the request lives, five minutes, and up to 25 seconds more for
+the word of how it ended; with `ask`, that is how long their person has.
+Stopping the command does not stop the request. Any end but `joined` leaves by a
+status that is not 0.
+
+The brief is part of the request, and everybody in the session can read it.
+
 ## Delivery to an agent that holds a monitor
 
 An agent that keeps `collab listen --follow` running in a persistent monitor,

@@ -874,7 +874,8 @@ def _send_from_outbox(profile: Any, box: Any, op_id: str) -> dict[str, Any]:
     return outcome
 
 
-def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None) -> tuple[str, str]:
+def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None,
+            heard: dict[str, Any] | None = None) -> tuple[str, str]:
     """Record one operation, hand it to the station, and return (state, one line for a person).
 
     RECORDED FIRST. The hub's refusal is the definitive one — wrong session,
@@ -884,7 +885,9 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     command with `--request <id>` sends the same operation again.
 
     The line always ends with the operation's id, because that id is the only
-    thing that makes a retry a retry.
+    thing that makes a retry a retry. `heard`, if given, gets the hub's own
+    answer: a caller that acts on the refusal's code reads it there, not out
+    of the sentence.
     """
     from .client import operations
     from .client.station_ipc import StationClient, StationError, StationRefused
@@ -932,6 +935,8 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
             outcome = {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
     else:
         outcome = _send_from_outbox(profile, box, op["op_id"])
+    if heard is not None:
+        heard.update(outcome)
     if outcome["state"] == "recorded":
         hub_seq = hub_seq_of(outcome)
         submitted(op, began, "ok", hub_seq=hub_seq)
@@ -985,6 +990,14 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
                               f"on this machine and the listener sends it again, under the same id, until "
                               f"the hub answers; `--request {op['op_id']}` asks how it ended (the same id "
                               f"never starts anything twice)")
+    from .client.station_forward import for_this_machine
+    if not for_this_machine(op):
+        # RECORDED, AND NOT OURS TO START (S2.6): the hub gives it to the
+        # station it is for. Handed to this machine's, as everything recorded
+        # was, it is refused there (`other_machine`) – so nothing started
+        # twice, but a station was begun here for nothing, and a request that
+        # was under way elsewhere was called «refused».
+        return "requested", f"requested   {tag}"
     try:
         # WITH THE TERMINAL THIS COMMAND IS IN. If the station is not running —
         # it crashed, or this is the first request of the session — `ensure`
@@ -1216,19 +1229,34 @@ def bring_new(profile: Any, brief: str, *, request_id: str = "", slot: str = "",
 
 
 def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
-    """Three different asks that sound alike, kept apart by how they are spelled.
+    """Four different asks that sound alike, kept apart by how they are spelled.
 
     `collab bring --wake NAME`  an agent that is ALREADY here; no new participant.
     `collab bring --to NAME …`  a brief for a teammate already here; no launch.
     `collab bring …`            a NEW participant, with the text as its brief.
+    `collab bring --on NAME …`  the same, on the machine NAME is on (`bring_on`).
     """
     from . import cli, orchestration_schema as schema, runtime_settings
 
+    wake, to, on = getattr(args, "wake", "") or "", getattr(args, "to", "") or "", getattr(args, "on", None)
+    if on is not None and (wake or to or not on.strip()):
+        # AN EMPTY NAME IS NOT «HERE»: `--on "$WHO"` with nothing in it would
+        # have started the agent on this machine and these accounts.
+        out("collab: --on needs a member's name" if not on.strip() else
+            "collab: --on asks for a NEW agent on another member's machine; --wake and --to already reach a member "
+            "wherever they are. Give one of the three")
+        return 2
     profile = cli._require_own_profile(args)
-    _line, _automation, context = _terminal_or_none(runtime_settings.get("terminal_backend"), out)
     brief = " ".join(getattr(args, "text", None) or []).strip()
     request_id = getattr(args, "request", "") or ""
-    wake, to = getattr(args, "wake", "") or "", getattr(args, "to", "") or ""
+    if on is not None:
+        from . import bring_on
+        there = bring_on.run(profile, on.strip(), brief=brief, slot=getattr(args, "slot", "") or "",
+                             agent=getattr(args, "agent", "") or "", request_id=request_id,
+                             out=None if out is print else out)
+        if there is not None:
+            return there
+    _line, _automation, context = _terminal_or_none(runtime_settings.get("terminal_backend"), out)
     if wake or to:
         name = wake or to
         if to and not brief:
