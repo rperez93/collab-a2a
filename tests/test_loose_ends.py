@@ -188,7 +188,7 @@ def test_the_roster_dot_goes_hollow_when_the_statement_goes_stale():
                                host_name="h", token="t", home="/tmp"),
         participants=lambda: [{"name": "bob", "connected": True,
                                "activity": ABANDONED}],
-        snapshot={}, roster_is_current=lambda: True,
+        roster_is_current=lambda: True,
         snapshot_age=lambda: "just now")
     assert "●" not in tui.roster_rows(model, 120)[0].text
 

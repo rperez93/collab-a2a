@@ -22,6 +22,11 @@ from .. import held
 #: The least patience, in seconds. A read of the roster that gets no answer is given up after ten, so three lost one after
 #: another are about forty; a listener that hears nothing gives its feed up after 45 (`daemon.READ_TIMEOUT`) and comes back,
 #: which is heard; and a member that is cut from a host it reaches with no tunnel between is offline within about a minute.
+#: MEASURED (2026-12-27; three containers on one computer, which was busy with a load of 30 to 40, the members reaching the hub
+#: through a program on its machine, as through a tunnel): the longest that a healthy listener was silent was 3.0 s in four minutes, and
+#: 3.9 s in five on a link with 400 ms of delay that lost one packet in twenty. With its link gone for 5, 20 and 45 s it was heard
+#: again a second after, at the latest 46 s after the last time: not said. Gone for 240 s: said after 59 s by the clock of the cut, and
+#: no more 9 s after the link was back. NOT MEASURED YET: a machine at rest, and two computers.
 LEAST = 60.0
 #: And so many of the member's own rounds: with the longest there may be, five minutes, twenty minutes.
 ROUNDS = 4

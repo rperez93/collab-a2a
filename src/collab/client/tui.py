@@ -2071,7 +2071,7 @@ def roster_rows(model: Model, width: int, *,
     me = model.profile.name
     known = model.roster_is_current()
     stale_for = model.snapshot_age()
-    hub_time = unheard.hub_now(model.snapshot)
+    hub_time = unheard.hub_now(getattr(model, "snapshot", None))
     from ..terminal_text import display_line
     # A NAME IS CLEANED HERE. A hub refuses one with control or hidden characters on joining, but a
     # row is drawn from whatever an older one, or a hostile one, sent: a line break in it broke the row.
