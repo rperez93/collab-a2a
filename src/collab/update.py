@@ -285,12 +285,15 @@ def installed_as() -> Install:
 
     prefix = Path(sys.prefix).resolve()
     parts = prefix.parts
-    if "pipx" in parts:
+    # OR BY WHAT EACH LEAVES IN IT, since both folders can be put elsewhere (PIPX_HOME, UV_TOOL_DIR). Such an
+    # environment was taken for pip's, which uv does not even put there: «No module named pip», for an update and
+    # for the way back alike (uv 0.14.0, 2026-12-27).
+    if "pipx" in parts or (prefix / "pipx_metadata.json").is_file():
         return Install("pipx", prefix, ["pipx", "upgrade", PACKAGE])
     # uv tool environments live under .../uv/tools/<name>; the directory named
     # `tools` next to `uv` is what distinguishes one from an ordinary venv uv
     # happens to have created, which pip upgrades perfectly well.
-    if "uv" in parts and "tools" in parts:
+    if ("uv" in parts and "tools" in parts) or (prefix / "uv-receipt.toml").is_file():
         return Install("uv", prefix, ["uv", "tool", "upgrade", PACKAGE])
     if _is_installed():
         return Install("pip", prefix,

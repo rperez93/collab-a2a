@@ -66,6 +66,15 @@ def test_a_uv_tool_is_upgraded_by_uv(not_a_checkout, monkeypatch):
     assert how.command == ["uv", "tool", "upgrade", update.PACKAGE]
 
 
+@pytest.mark.parametrize("left, kind", [("uv-receipt.toml", "uv"), ("pipx_metadata.json", "pipx")])
+def test_an_environment_in_a_folder_of_ones_own_is_known_by_what_its_tool_left_in_it(not_a_checkout, monkeypatch, tmp_path, left, kind):
+    """With UV_TOOL_DIR it was taken for pip's, and the update and the way back to 2.x both said «No module named pip»."""
+    (env := tmp_path / "env").mkdir()
+    (env / left).write_text("")
+    _prefix(monkeypatch, str(env))
+    assert update.installed_as().kind == kind
+
+
 def test_a_venv_uv_merely_created_is_still_pip(not_a_checkout, monkeypatch):
     """`uv venv` produces an ordinary environment that pip upgrades perfectly
     well. Only a uv *tool* environment has its own verb, and the difference is
