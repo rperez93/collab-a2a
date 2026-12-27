@@ -1246,7 +1246,8 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
                                          body={"collab_expected_recipient_id": target,
                                                "collab_worker_delivery": f"brief:{op_id}"}))
         except Exception as error:   # noqa: BLE001 - whatever stopped it, the person needs the reason
-            out(f"collab: {name}: {str(error)[:200]}")
+            # WHOLE, as far as our own reasons go: at 200 characters the end was lost, and that is where «nothing was sent» stands.
+            out(f"collab: {name}: {str(error)[:600]}")
             return 1
         op = _with_policy(profile, {"op_id": op_id, "kind": "wake.request",
                                     "session": profile.session_id, "target": {"participant": target},

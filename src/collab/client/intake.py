@@ -196,7 +196,7 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
 def unsent(said: str) -> str:
     """The end of a command that wanted to send something and could not read what it needed first. Without it whoever typed it
     could not tell whether to type it again; and said once, where the client's own reason has it already."""
-    return said if "nothing was sent" in said.lower() else f"{said}; nothing was sent"
+    return said if any(ending in said.lower() for ending in ("nothing was sent", "nothing of yours was sent")) else f"{said}; nothing was sent"
 
 
 def _current(profile: Any, intake_id: str, *, to_send: bool = True) -> dict[str, Any]:

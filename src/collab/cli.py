@@ -5930,7 +5930,7 @@ def cmd_remote(args: argparse.Namespace) -> int:
                else _require_own_profile(args))
     try:
         return run(args, profile)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, HubError) as exc:
         fail(str(exc))
         return 1
 
@@ -8153,7 +8153,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
             state["daemon_running"] = is_running(profile) is not None
             print(json.dumps(state, indent=2))
         return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, HubError) as exc:
+        # A HUB OUT OF REACH TOO: `worker send --to` looks the name up there, and ended in a traceback.
         fail(str(exc))
         return 1
 
