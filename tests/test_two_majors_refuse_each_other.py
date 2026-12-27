@@ -142,10 +142,14 @@ def test_the_hosts_own_person_is_told_that_their_hub_is_the_old_one(trees, tmp_p
     try:
         done = alice.run(three, "send", "hello")
         assert done.returncode == 1 and "the hub of this session runs on this machine" in done.stderr
-        assert "`collab kill`, then `collab host --resume`" in done.stderr
-        # …and that is the way: run as it is written.
+        session = alice.status(old)["session_id"]
+        assert f"`collab kill`, then `collab resume {session}`" in done.stderr
+        # …and that is the way: run as it is written. ON THE PORT IT HAD, or no guest finds it: `host --resume`,
+        # which the sentence named at first, takes a free one.
         alice.ok(three, "kill")
-        alice.hosts(three, at, "--resume")
+        alice.ok(three, "resume", session)
+        record = json.loads(next((alice.home / "state").rglob("hub.json")).read_text())
+        assert record["port"] == at
         alice.ok(three, "send", "hello")
     finally:
         alice.over(three)
@@ -163,7 +167,7 @@ def test_a_machine_that_had_2x_is_told_once_and_which_kept_session_is_still_ther
         assert f"{session}, hosted by alice, still answers as 2.x" in first.stderr
         assert bob.run(three, "status", COLLAB_FIRST_RUN="1").stderr == "", "said once"
         own = alice.run(three, "status", COLLAB_FIRST_RUN="1").stderr
-        assert f"{session} is yours, and its hub still runs as 2.x: `collab kill`" in own
+        assert f"{session} is yours, and its hub still runs as 2.x: `collab kill`, then `collab resume {session}`" in own
 
         nobody = Person(tmp_path / "new")
         assert "had an older one" not in nobody.run(three, "discover", COLLAB_FIRST_RUN="1").stderr, "nothing was here"

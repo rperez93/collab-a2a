@@ -453,19 +453,23 @@ def own_hub(directory: Any) -> str:
     was then told that «its host upgrades, or you go back»: they are the host, and have
     upgraded. `directory` is the profile's; a machine that hosted once and is a member
     now has the hub's record too, and no `is_host`.
+
+    `resume` WITH THE ID, and not `host --resume`: that one takes a free port, and every
+    guest's saved address was then wrong.
     """
     import json
     from pathlib import Path
     try:
-        if not (Path(directory) / 'hub.json').is_file() or \
-                json.loads((Path(directory) / 'profile.json').read_text(encoding='utf-8')).get('is_host') is not True:
+        profile = json.loads((Path(directory) / 'profile.json').read_text(encoding='utf-8'))
+        if not (Path(directory) / 'hub.json').is_file() or profile.get('is_host') is not True:
             return ''
+        session = str(profile.get('session_id') or 'ID')
     except (OSError, ValueError, TypeError, AttributeError):
         return ''
     from . import __version__
     return (f'the hub of this session runs on this machine and does not speak the protocol of this collab '
-            f'({__version__}): it was started before the update. `collab kill`, then `collab host --resume`, starts it as '
-            f'this one; nothing of the session is lost. {UPGRADING}')
+            f'({__version__}): it was started before the update. `collab kill`, then `collab resume {session}`, starts it as '
+            f'this one, on the address and port it had; nothing of the session is lost. {UPGRADING}')
 
 
 def refused_by_version(peer_said: str) -> str:

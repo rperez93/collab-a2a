@@ -79,13 +79,13 @@ def lines(version: str) -> list[str]:
     said = [f"collab {version}: this machine had an older one. Said once:",
             f"  3.x does not work with {old}.x. The host and every guest of a session run the same one, or refuse each other.",
             "  Your settings, your team and your kept sessions are read as they are. A hub or a listener that still runs is the "
-            "old one until it is started again (`collab kill`, then `collab host --resume`; `collab daemon stop`, then `start`)."]
+            "old one until it is started again (a host: `collab kill`, then `collab resume ID`; a guest: `collab daemon stop`, then `start`)."]
     try:
         older = _older_hosts()
     except Exception:                                         # noqa: BLE001 – a notice stops no command
         older = []
     for session, host in older:
-        said.append(f"  {session} is yours, and its hub still runs as {old}.x: `collab kill`, then `collab host --resume`" if not host else
+        said.append(f"  {session} is yours, and its hub still runs as {old}.x: `collab kill`, then `collab resume {session}`" if not host else
                     f"  {session}, hosted by {host}, still answers as {old}.x: {host} upgrades too, or for that session go back with: "
                     f"{back_to(old)}")
     return [*said, f"  {UPGRADING}"]

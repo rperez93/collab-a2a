@@ -24,11 +24,14 @@ running go on as 2.x until they are started again.
 **On the host's machine:**
 
 ```bash
-collab kill                  # ends the old hub and its listener; the session is kept
-collab host --resume         # the same session, on 3.x, with a new invite
+collab kill                  # ends the old hub and its listener, keeps the session and prints its ID
+collab resume ID             # the same session, on 3.x, on the address and port it had, with a new invite
 ```
 
-**On each guest's machine**, where the session came back at the address it had (a reserved domain):
+Not `collab host --resume`: that one takes a free port, and the guests' saved address then leads nowhere. Where the
+old address is not this machine's any more, `collab resume` starts nothing and says how to go on.
+
+**On each guest's machine**, where the session came back at the address it had:
 
 ```bash
 collab daemon stop
@@ -38,7 +41,7 @@ collab daemon start          # connects as who you were, with your name and hist
 A listener that is started before its host has moved waits, says why, and connects by
 itself once the host is there.
 
-**Where the address is another one**, the guest needs the new link. By a plain `http://` link
+**Where the address is another one** – a tunnel without a reserved domain, a port that somebody took meanwhile – the guest needs the new link. By a plain `http://` link
 collab cannot prove who comes back, so the name is held for its old owner, and the host frees it:
 
 ```bash
