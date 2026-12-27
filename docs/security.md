@@ -701,10 +701,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   or when the whole takes longer than a minute plus its size at 32 KiB a second:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
   or a part of a file, is waited for as long as its peer takes any of it, and
-  no longer than 20 seconds when it takes nothing. What it takes is known only
-  as its system tells of it: a reader under about 16 KB/s that asks for a large
-  receive buffer of its own (1 MiB was measured) may be cut off although it reads;
-  one with the system's own buffer was not. One participant has at most 32 MiB
+  no longer than 20 seconds when it takes nothing, or less than 1 KB a second.
+  A peer whose system has taken 256 KiB of the answer has 60: with that much room
+  of its own it tells the hub only now and then that a slow reader reads. One
+  participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
   past these is answered `429` with `Retry-After`, and `collab` asks again; a

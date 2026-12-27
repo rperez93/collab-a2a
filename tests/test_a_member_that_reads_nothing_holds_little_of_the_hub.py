@@ -20,12 +20,14 @@ import socket
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from collab.server import paced
+from collab.server.connections import STALLED, STALLED_ROOMY
 from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED, HEADERS, V1, Hub,  # noqa: F401
                                                                          _connections, hub, pytestmark)
 
@@ -209,6 +211,85 @@ def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hu
             assert piece, f"cut off meanwhile: {rest / 1e6:.1f} MB more were there"
             rest += len(piece)
     print(f"\n{rate} B/s: {got / 1e6:.1f} MB in {now:.0f} s, and the rest at once")
+
+
+def _asks_for_a_file(hub, path, buffer):  # noqa: F811
+    s = socket.socket()
+    if buffer:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+    s.connect(("127.0.0.1", hub.cfg.port))
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x"}.items())
+    s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode())
+    hub.sockets.append(s)
+    return s
+
+
+def _still_there(hub, sockets):  # noqa: F811
+    port, ours = f":{hub.cfg.port:04X}", {f"0100007F:{s.getsockname()[1]:04X}" for s in sockets}
+    rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+    return len({r[2] for r in rows if r[1].endswith(port) and r[2] in ours and r[3] == "01"})
+
+
+def test_a_slow_reader_is_kept_and_one_that_takes_next_to_nothing_is_not(hub):  # noqa: F811
+    """A reader at 12 KB/s with 1 MiB of room of its own was cut off after 5 of 10 MB: its system tells of new room in
+    steps of up to 390 KB, 42 s apart, and the hub asked every 20 s. Longer for everybody would have kept those who
+    read nothing longer too; «took anything at all» would have kept for ever one that takes a byte every 19 s. At 8 KB/s
+    the silence is up to 50 s, and the system's own limit of 45 (`unheard`) ends a connection before our 60 does.
+
+    | peer, file of 10 MB | before | now |
+    |---|---|---|
+    | reads nothing, or a byte every 19 s; 4 KiB of room | ended at 22 s | 21 to 22 s |
+    | the same with 1 MiB: until then it looks like a slow one | 22 s | 62 s |
+    | 12 KB/s with 1 MiB | cut off at 4.7 MB | whole |
+    | 12 KB/s with the system's own room, or 4 MiB; 8 KB/s with 1 MiB | – | whole |
+    | the hub's memory, 40 silent ones beside the readers | 96 → 112 MiB | 98 → 116 MiB |
+
+    Measured 2026-12-27 (Linux, Python 3.13.18; 3.12.3 the same), in a private network and on the machine.
+    All side by side on one hub. The readers go on for 130 s, through two of the longest silences."""
+    path, before = f"{V1}/files/{_shared(hub, 10)}/content", hub.mib
+    began, cut, stop = time.monotonic(), {}, 130
+
+    def reads(rate, buffer):
+        s, got = _asks_for_a_file(hub, path, buffer), 0
+        s.settimeout(30)
+        while (now := time.monotonic() - began) < stop:
+            if got < rate * now:
+                if not (piece := s.recv(4096)):
+                    cut[rate, buffer] = f"after {now:.0f} s and {got / 1e6:.1f} MB"
+                    return
+                got += len(piece)
+            else:
+                time.sleep(0.02)
+        s.settimeout(5)
+        while got < 10 * 10 ** 6:               # the whole file is there for it
+            if not (piece := s.recv(1 << 20)):
+                cut[rate, buffer] = f"at the end, with {got / 1e6:.1f} MB"
+                return
+            got += len(piece)
+    readers = [threading.Thread(target=reads, args=one)
+               for one in ((12_000, 0), (12_000, 1 << 20), (12_000, 4 << 20), (8_000, 1 << 20))]
+    [t.start() for t in readers]
+    quiet = {(what, buffer): [_asks_for_a_file(hub, path, buffer) for _ in range(10)]
+             for what in ("nothing", "a byte every 19 s") for buffer in (4096, 1 << 20)}
+    ended, most, bite = {}, 0, began + 19
+    while len(ended) < len(quiet) and time.monotonic() - began < 100:
+        if time.monotonic() >= bite:
+            bite += 19
+            for (what, _), sockets in quiet.items():
+                for s in sockets if what != "nothing" else ():
+                    with contextlib.suppress(OSError):
+                        s.recv(1, socket.MSG_DONTWAIT)
+        most = max(most, hub.mib)
+        for kind, sockets in quiet.items():
+            if kind not in ended and not _still_there(hub, sockets):
+                ended[kind] = round(time.monotonic() - began)
+        time.sleep(0.5)
+    [t.join(stop + 60) for t in readers]
+    print(f"\nended after: {ended}; cut though they read: {cut or 'none'}; the hub {before} -> {most} MiB")
+    assert not cut and len(ended) == len(quiet)
+    assert all(ended[what, 4096] < STALLED + 10 for what in ("nothing", "a byte every 19 s"))
+    assert all(ended[what, 1 << 20] < STALLED_ROOMY + 15 for what in ("nothing", "a byte every 19 s"))
+    assert most - before < 60
 
 
 def test_a_large_answer_arrives_whole_and_the_same(full):

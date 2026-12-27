@@ -32,11 +32,15 @@ left answers nobody. So:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
+import socket
 import struct
 from typing import Any
 
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
+
+from .unheard import UNHEARD_SECONDS
 
 #: Where a request's scope names its connection: BOTH ENDS of the socket, taken before
 #: any header is read. No two open connections share those. The peer's end alone two do,
@@ -53,6 +57,18 @@ HEAD = 20.0
 
 #: Seconds in which a peer must take something of what is sent to it.
 STALLED = 20.0
+
+#: And in which one must whose system has taken `ROOMY` bytes of the answer. THE HUB IS NOT TOLD WHAT A PROGRAM READS, only
+#: when its system has room again, and one with a large receive buffer says so in large steps: up to 390 KB with 1 MiB asked
+#: for, 476 KB with 2 MiB. A reader that took 12 KB every second showed nothing for up to 42 s, one at 8 KB/s for up to
+#: 50 s, and at 20 s both were cut off in the middle of a file (2026-12-27; GitHub's runners too). So one that reads
+#: nothing and has such a buffer is kept this long as well: until then the two look the same. One whose system took
+#: less has a small buffer, or reads nothing, and has `STALLED`.
+STALLED_ROOMY, ROOMY = 60.0, 256 * 1024
+
+#: Bytes a second below which a peer counts as taking nothing. «Any at all» would let one that takes a byte every 19 s
+#: keep megabytes for as long as it likes.
+TAKES = 1024
 
 #: Seconds in which one just accepted is expected to begin its request.
 NEW = 1.0
@@ -186,28 +202,60 @@ class Crowd:
             pass                                # a system that does not say: ours alone
         return left
 
+    def taken(self, connection: object) -> int:
+        """Bytes its peer's SYSTEM has taken since the connection began; 0 where this one does not say."""
+        one = self.here.get(connection)
+        try:
+            # `tcpi_bytes_acked` of `struct tcp_info`, Linux 4.1 and later: 8 bytes, 24 numbers of 4, two of 8, and this.
+            told = one.transport.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 128)
+            return struct.unpack_from("Q", told, 120)[0]
+        except (AttributeError, OSError, ValueError, struct.error):
+            return 0
+
+    def silence(self, connection: object, seconds: float) -> None:
+        """How long the SYSTEM lets this one take nothing (`unheard`). After those 45 s it ends one without room too,
+        though that peer answers every question: with no word here they were gone at 47 s and not at our 60, and a
+        reader at 8 KB/s is silent for up to 50."""
+        option, one = getattr(socket, "TCP_USER_TIMEOUT", None), self.here.get(connection)
+        if option is not None and one is not None:
+            with contextlib.suppress(AttributeError, OSError):
+                one.transport.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, option, int(seconds * 1000))
+
     def timed(self, connection: object, send: Any) -> Any:
-        """`send`, whose connection ends when its peer takes NOTHING for `STALLED` seconds.
-        A timer and no `wait_for`: this is every event of every feed.
+        """`send`, whose connection ends when its peer takes NOTHING, or next to it (`TAKES`), for `STALLED` seconds, or
+        for `STALLED_ROOMY`. A timer and no `wait_for`: this is every event of every feed.
 
         ASKED OF THE SOCKET when the time is up. That there is no room yet for the next
         part does not say it: Linux says «room» when a third of what it holds is gone,
         it held 3.6 MB, and a file read without a pause at 45 KB/s was cut off (R10R-1)."""
+        before = self.taken(connection)         # by the answers before this one
+
         async def sent(message: dict[str, Any]) -> None:
-            loop, left = asyncio.get_running_loop(), None
+            loop, left, since, longer = asyncio.get_running_loop(), None, 0.0, False
 
             def look() -> None:
-                nonlocal timer, left
-                now = self.unsent(connection)
-                if now is None or (left is not None and now >= left):
+                nonlocal timer, left, since, longer
+                now, at = self.unsent(connection), loop.time()
+                if now is None:
                     self.drop(connection)
                     return
-                left, timer = now, loop.call_later(STALLED, look)
+                if left is None or left - now >= TAKES * (at - since):
+                    left, since = now, at
+                # Half a second of grace: a timer may be early by a clock's tick, and would then wait for a whole look more.
+                elif at - since + 0.5 >= (STALLED_ROOMY if self.taken(connection) - before >= ROOMY else STALLED):
+                    self.drop(connection)
+                    return
+                elif not longer:                # ours ends it first, also where nobody is there any more
+                    longer = True
+                    self.silence(connection, STALLED_ROOMY + STALLED)
+                timer = loop.call_later(STALLED, look)
             timer = loop.call_later(1.0, look)  # how much there is to begin with
             try:
                 await send(message)
             finally:
                 timer.cancel()
+                if longer:
+                    self.silence(connection, UNHEARD_SECONDS)
         return sent
 
     def make_room(self, new: Any) -> None:
@@ -279,4 +327,4 @@ def behind_a_proxy(app: Any, crowd: Crowd) -> Any:
     return served
 
 
-__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "ends", "limit"]
+__all__ = ["CONNECTION", "Crowd", "STALLED", "STALLED_ROOMY", "behind_a_proxy", "ends", "limit"]
