@@ -566,6 +566,16 @@ def create_app(
         await asyncio.to_thread(store.forget_refused_write)
         return _authority_refusal(await asyncio.to_thread(store.authority))
 
+    # A PART OF US THAT COMES FROM ANOTHER VERSION, after an update under a running hub: said, and
+    # not «Internal Server Error». `whole.load` leaves nothing that is known to come late.
+    @app.exception_handler(ImportError)
+    async def _another_version(request: Request, exc: ImportError) -> JSONResponse:
+        from .whole import SAID, is_of_another_version
+        if not is_of_another_version(exc):
+            raise exc
+        logger.error("a part of the hub could not be loaded: %s", exc)
+        return JSONResponse(status_code=503, content={"detail": SAID})
+
     from .capabilities import install as install_capabilities
     install_capabilities(app, hub, store, _require)
     # Mode and policy changes, proved by a human gesture (S2.9). After the

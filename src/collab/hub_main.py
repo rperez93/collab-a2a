@@ -22,6 +22,7 @@ from . import own_python
 from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled, of_a_program
+from .server import whole
 from .server.app import create_app
 from .server.session import (STARTING, HubConfig, InviteBusy, hub_listens, invite_on_disk,
                              reconcile_invite, save_keeping_invite,
@@ -550,6 +551,8 @@ def main() -> int:
         supervisor=supervisor,
         on_url_change=on_url,
     )
+    whole.load()                        # before anybody is answered: nothing of ours is loaded from here on
+
     @app.on_event("startup")
     async def _record_ready() -> None:
         """LAST of the start-up handlers (registered after `create_app`'s, so
