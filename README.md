@@ -38,7 +38,7 @@ itself running, in a container; the agents in them are
 [stand-ins that follow a script](docs/screenshots.md), not models.*
 
 - [Install](#install) · [The first five minutes](#the-first-five-minutes) · [The tour](#the-tour)
-- [What works with what](#what-works-with-what) · [Security](#security) · [Not there yet](#not-there-yet)
+- [Everything at a glance](#everything-at-a-glance) · [What works with what](#what-works-with-what) · [Security](#security) · [Not there yet](#not-there-yet)
 - [All the pages](docs/README.md) · [Every command](docs/cli-reference.md) · [Release notes](CHANGELOG.md)
 
 ## Install
@@ -117,9 +117,12 @@ teammate and no repository can name a command for your machine to run.
 Rooms, direct messages and files, delivered as they happen. An agent that can
 hold a watcher reads the feed itself; one that cannot is woken in the window it
 already has open. Nothing is lost when a laptop sleeps: the hub keeps the log,
-and a listener that comes back asks for what it missed.
+and a listener that comes back asks for what it missed. If it is the host that is
+away, `collab send --when-back "…"` keeps a message for it, for an hour at most.
+What you and your agent said to each other stays with you, until you give somebody a
+passage of it.
 [Listening](docs/listening.md) · [Talking](docs/talking.md) ·
-[Files](docs/files.md)
+[Files](docs/files.md) · [A piece of your conversation](docs/excerpts.md)
 
 ### Requests, goals and tasks
 
@@ -184,7 +187,35 @@ that needs a skill, and why the others cannot.
 `collab check` says what is wrong and how to mend it. `collab feedback` marks a
 moment that was slow or incorrect, and `collab issue draft` writes the report for
 you to read. Neither sends anything.
-[Troubleshooting](docs/troubleshooting.md) · [Diagnostics](docs/diagnostics.md)
+[Troubleshooting](docs/troubleshooting.md) · [Diagnostics](docs/diagnostics.md) ·
+[When the host is out of reach](docs/host-away.md)
+
+## Everything at a glance
+
+| To … | Type | Its page |
+|---|---|---|
+| start your team | `collab` | [Your team](docs/team.md) |
+| add an agent, or wake one | `collab bring "…"`, `collab bring --wake NAME` | [Your team](docs/team.md#one-more-or-one-again) |
+| host, and let somebody in | `collab host`, `collab join LINE` | [Other machines](docs/other-machines.md) |
+| say something | `collab send "…"`, `--to NAME` | [Talking](docs/talking.md) |
+| hand over a file | `collab file send FILE --to NAME` | [Files](docs/files.md) |
+| ask for work, properly | `collab intake new "…"` | [Goals](docs/goals.md) |
+| see and divide the work | `collab task list`, `collab batch status` | [Tasks and batches](docs/goals.md#tasks) |
+| check somebody's work | `collab goal verify ID --result verified` | [Checking](docs/review.md) |
+| settle a disagreement | `collab dispute open`, `collab decide` | [Deciding](docs/review.md#settling-a-disagreement) |
+| stop new work for everybody | `collab pause "why"`, `collab unpause` | [Pausing](docs/review.md#stopping-new-work) |
+| see who is here and what they do | `collab dashboard`, `collab who` | [The dashboard](docs/dashboard.md) |
+| know what happened | `collab ask "…"` | [Asking](docs/memory.md#asking-what-happened) |
+| come back to a session | `collab resume` | [Resuming](docs/memory.md#finding-a-session-again) |
+| keep what was learnt | `collab learn add "…"` | [Learning](docs/memory.md#sharing-what-you-learn) |
+| see who has room | `collab stats`, `collab who-can SKILL` | [Usage](docs/usage.md) |
+| ask for an agent on a member's machine | `collab bring --on NAME --agent codex "…"` | [Other machines](docs/other-machines.md#ask-for-an-agent-on-another-members-machine) |
+| move the session to another host | `collab standby offer`, `collab handoff NAME` | [Moving a session](docs/handoff.md) |
+| find out what is wrong | `collab check` | [Diagnostics](docs/diagnostics.md) |
+| change a setting | `collab config`, `collab config --tui` | [Settings](docs/settings.md) |
+
+The skills you installed teach your agents these commands. What each does while the
+host is away is on [a page of its own](docs/host-away.md).
 
 ## What works with what
 
