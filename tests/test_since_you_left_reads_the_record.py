@@ -90,8 +90,8 @@ def test_the_record_since_the_visit_mark_is_drawn_and_the_mark_moves_to_what_was
     rc = S.Recap(1, time.time() - 600, {}, record=found["counts"], record_from=found["from"],
                  record_to=found["to"])
     lines = [t for t, _ in S.render(_ctx(rc), 80, 20)]
-    assert "on the session's record:" in lines and "1 goals reported" in lines, lines
-    assert "goals reported" in S.summary(rc)
+    assert "on the session's record:" in lines and "1 goal reported" in lines, lines
+    assert "1 goal reported" in S.summary(rc)
     S.close_record(ann, rc)
     assert memory_cli.visit_mark(ann) == found["to"]
     S.close_record(ann, S.Recap(1, None, {}, record={}, record_from=1, record_to=1))

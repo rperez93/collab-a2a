@@ -70,12 +70,20 @@ def test_health_counts_who_is_online_and_says_once_that_no_review_has_been():
 
 @pytest.mark.parametrize("record,failed,wanted", [
     ({}, False, ["since", "nothing new"]), (None, False, ["since", "nothing new"]),
-    ({"goals verified": 1}, False, ["since", "on the session's record:", "1 goals verified"]),
+    ({"goals verified": 1}, False, ["since", "on the session's record:", "1 goal verified"]),
     (None, True, ["since", "nothing new", "on the session's record: not read (hub did not answer)"])])
 def test_nothing_new_is_said_once(record, failed, wanted):
     recap = since.Recap(4, NOW, {"messages": 0}, record=record, record_from=4, record_to=9, record_failed=failed)
     lines = [text for text, _ in since.render(dataclasses.replace(ctx_of(), recap=recap), 80, 20)]
     assert [lines[0][:5], *lines[1:]] == wanted, lines
+
+
+@pytest.mark.parametrize("n,name,words", [
+    (1, "questions to you", "1 question to you"), (2, "questions to you", "2 questions to you"), (1, "messages", "1 message"),
+    (1, "goals verified or rejected", "1 goal verified or rejected"), (1, "launches or wakes failed", "1 launch or wake failed"),
+    (3, "tasks handed off", "3 tasks handed off"), (1, "new tasks", "1 new task"), (1, "done", "1 done"), (1, "decisions reopened", "1 decision reopened"), (1, "edits kept aside", "1 edit kept aside")])
+def test_one_of_a_thing_is_said_as_one(n, name, words):
+    assert since.counted(n, name) == words
 
 
 def test_a_question_asked_of_this_person_is_news_to_them(tmp_path):
@@ -85,7 +93,7 @@ def test_a_question_asked_of_this_person_is_news_to_them(tmp_path):
     since.write_cursor(tmp_path / "s", 0, now=NOW)
     events = [op("intake.clarify", {"question": "which?"}, to="p_me", seq=1), op("intake.clarify", {"question": "which?"}, to="p_cod", seq=2)]
     recap = since.recap(tmp_path / "s", SimpleNamespace(after=lambda seq, limit: events), ctx_of())
-    assert recap.counts["questions to you"] == 1 and "1 questions to you" in since.summary(recap)
+    assert recap.counts["questions to you"] == 1 and "1 question to you" in since.summary(recap)
 
 
 def test_the_conversation_gives_a_name_the_room_it_needs(tmp_path):

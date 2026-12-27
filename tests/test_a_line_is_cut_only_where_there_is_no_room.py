@@ -41,6 +41,19 @@ def test_health_goes_on_in_the_next_row_while_it_has_one(tmp_path):
     assert P.render("health", ctx, 38, 4)[-1][0] == f"+{len(lines) - 3} more · key 5"
 
 
+def test_a_task_goes_on_in_the_next_row_and_never_loses_its_owner():
+    """At 80×24 «Export invoices as CSV  c…» stood above six empty rows. Where every row is taken, the title gives way."""
+    from test_a_conversation_is_what_was_said_and_done import ctx_of
+    ctx = ctx_of()
+    ctx.snapshot["tasks"] = [{"id": f"T_{n:012d}", "state": "TASK_STATE_WORKING", "title": "Export the invoices of a month as CSV",
+                              "owner": "claude-1", "updated_at": 9 - n} for n in range(3)]
+    for height in (12, 6, 3, 2):
+        rows = [text for text, _ in P.render("tasks", ctx, 53, height)]
+        shown = min(3, height if height >= 3 else height - 1)
+        assert len(rows) <= height and " ".join(rows).count("claude-1") == shown and all(columns(row) <= 53 for row in rows), rows
+    assert not any("…" in text for text, _ in P.render("tasks", ctx, 53, 12))
+
+
 def test_at_80_by_24_health_is_not_there_while_nothing_is_wrong_and_5_opens_it(tmp_path):
     viewer = _viewer(tmp_path)
     screen = _paint(viewer, 80, 24, now=NOW)

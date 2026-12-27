@@ -182,7 +182,10 @@ class SettingsEditor:
             self.mode = "browse"
             self.notice = "Draft discarded."
         elif action == "search":
-            self._search_before, self.mode = self.query, "search"
+            # EMPTY: whoever opens it looks for something else, and had to take the former word away letter by letter. Esc
+            # brings that one back.
+            self._search_before, self.query, self.mode = self.query, "", "search"
+            self._settle()
         elif action == "help":
             self.mode = "help"
         elif action == "toggle":
@@ -224,6 +227,8 @@ class SettingsEditor:
                 self.query, self.mode = self._search_before, "browse"
             elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                 self.query = self.query[:-1]
+            elif key == "\x15":                         # Ctrl-U, as in an edit
+                self.query = ""
             elif isinstance(key, str) and key.isprintable() and len(self.query) < 200:
                 self.query += key
             self._settle()

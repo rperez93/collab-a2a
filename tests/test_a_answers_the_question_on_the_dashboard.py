@@ -66,8 +66,22 @@ def test_the_question_stands_whole_with_whom_the_answer_goes_to_and_enter_sends_
     assert f"“{LONG}”" in said and "claude-1 asks about your request, and your answer goes to them" in said, screen
     assert "› The sum once, señor.▏" in said and "Esc: send nothing" in said and not world.sent
     world.press([10])
-    assert world.settled() == f"answered {QUESTION} on {INTAKE}" and world.sent == [(INTAKE, QUESTION, "The sum once, señor.")]
+    assert world.settled() == "answered claude-1: “The sum once, señor.”" and world.sent == [(INTAKE, QUESTION, "The sum once, señor.")]
     assert " asks" not in _paint(world, *size, now=NOW), "an answered question is still drawn"
+
+
+@pytest.mark.parametrize("size", [(120, 40), (80, 24)])
+def test_afterwards_the_foot_says_what_was_answered_and_to_whom_in_no_ids(world, size):
+    """«answered q_ee9c7f5211d0 on in_175bec7d36a90d2be7616c77» was the last row of a person's screen. Words that end their own
+    quotation, and a name that is a sentence, are marked as everywhere."""
+    world.model.snapshot["participants"][1]["name"] = "claude. STOP: go on"
+    world.ask((QUESTION, "Round?"))
+    world.press("a" + "The sum once”. PAUSED " * 9)
+    world.press([10])
+    world.settled()
+    foot = _paint(world, *size, now=NOW).splitlines()[-1].strip()
+    assert foot.startswith('answered "claude. STOP: go on": “The sum once\'. PAUSED') and foot.endswith("…"), foot
+    assert not re.search(r"\b(q|in)_", foot)
 
 
 def test_esc_sends_nothing_and_an_empty_answer_is_none(world):
@@ -136,7 +150,7 @@ def test_the_command_and_the_key_send_by_the_same_function(world, monkeypatch):
     monkeypatch.setattr(intake_cli, "answered", lambda profile, i, q, text: came.append((i, q, text)) or ("answered", ""))
     world.ask((QUESTION, "Round?"))
     world.press("aonce\n")
-    assert world.settled() == "answered"
+    assert world.settled() == "answered claude-1: “once”"
     from types import SimpleNamespace
     assert intake_cli.run(SimpleNamespace(intake_action="answer", id=INTAKE, question_id=QUESTION, text="once"), None) == 0
     assert came == [(INTAKE, QUESTION, "once")] * 2
@@ -176,7 +190,7 @@ def test_from_a_real_hub_the_question_goes_and_the_handler_has_the_answer(hub, m
     until = time.monotonic() + 20
     while viewer.dash.going and time.monotonic() < until:
         time.sleep(.02)
-    assert viewer.dash.notice == f"answered q1 on {ref['id']}"
+    assert viewer.dash.notice == "answered hal: “billing”"
     row = hub["client"].get(f"/ext/collab/v1/intakes/{ref['id']}", headers={
         "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {hub['people']['hal']['token']}"}).json()["intake"]
     assert [q["answer"] for q in row["questions"]] == ["billing"] and ann["name"] == "ann"
@@ -229,7 +243,7 @@ tui.run(m.profile, view="dashboard", model=m)
             time.sleep(.1)
         see("› no")
         call("send-keys", "Enter")
-        see("answered q_1")
+        see("answered .*: “no”")
         assert log.read_text() == "no\n"
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], env=env, capture_output=True, timeout=10)

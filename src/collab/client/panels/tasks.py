@@ -78,6 +78,10 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     rows = blocked(ctx) if ctx.blocked_only else board(ctx)
     if not rows:
         return [("nothing blocked", "dim")] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
+    from ...columns import clip, width as columns
+    from ...terminal_text import display_line
+    from . import flow
+    full = len(rows) >= height
     out: list[Line] = []
     for task in rows:
         state = state_of(task)
@@ -85,12 +89,14 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         waiting = waits_for(task)
         tone = ("bad" if state in BLOCKED_STATES else "warn" if waiting
                 else "good" if state == "working" else "text")
-        head = (f"{task.get('id', '?')} {state:<9} {str(task.get('title') or '')[:40]}  {owner}"
-                + (f"  {waiting}" if waiting else ""))
+        first, last = f"{task.get('id', '?')} {state:<9} ", f"  {owner}" + (f"  {waiting}" if waiting else "")
+        # WHOSE IT IS STAYS where there is no row to go on in: at 80 columns a title of 25 letters left «c…» of its owner.
+        room = max(width - columns(first) - columns(f"  {owner}"), 8) if full else 40
+        head = first + clip(display_line(str(task.get("title") or "")), min(room, 40)) + last
         if width >= 70:
             out.append((f"{head}  {_evidence(task, ctx)}", tone))
         else:
             out.append((head, tone))
     if len(out) > height:
         out = out[:height - 1] + [(f"  +{len(rows) - height + 1} more", "dim")]
-    return out
+    return flow(out, width, height)

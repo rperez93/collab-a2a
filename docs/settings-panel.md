@@ -9,7 +9,8 @@ Run `collab config --tui` to browse and change the same settings available from
 
 Use the arrow keys or `j` / `k` to select a setting, or click its row. The mouse
 wheel moves through the list. `/` or **Search** filters names and descriptions;
-press Enter to finish searching. `?` or **Help** shows the controls.
+press Enter to finish searching. A search opens empty, Ctrl-U empties it again, and
+Escape brings back the filter there was. `?` or **Help** shows the controls.
 
 Enter or **Edit** opens a draft. For text, first answer «Edit in an external
 terminal editor?» with **Yes** / Enter or **No** / `n`. Yes opens a private

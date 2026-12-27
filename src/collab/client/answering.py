@@ -4,7 +4,7 @@ It approves nothing and decides nothing for anybody else. The question is the fi
 OPENS: one that arrives while the answer is being written does not take it. The question stands there whole, with whom the
 answer goes to, before anything can be sent; a screen too small for that is told so, and the command is there.
 
-SENT AS `collab intake answer` SENDS IT (`intake_cli.answered`): the same refusals, the same words afterwards.
+SENT AS `collab intake answer` SENDS IT (`intake_cli.answered`), with the same refusals.
 
 FROM THE KEYBOARD. Collab types lines into panes, and a person pastes: such a line comes all at once. An `a` inside one
 opens nothing, and an Enter that comes with the letters before it sends nothing. That is as far as it goes: a program of
@@ -85,6 +85,13 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
         dash.prompt = ((dash.prompt or "") + "".join(c for c in letter if c.isprintable()))[:MAX_ANSWER]
 
 
+def said(asked: dict[str, str], text: str) -> str:
+    """«answered claude-1: “The sum once.”», which the foot cuts to its row."""
+    from ..names import label
+    from .panels.told import _quote
+    return f"answered {label(asked['asker'])}: {_quote(text)}"
+
+
 def send(tui: Any, asked: dict[str, str], text: str) -> None:
     """Off the UI thread, as everything that asks the hub. Refused, the answer is back in its line with the reason."""
     dash, profile = tui.dash, tui.model.profile
@@ -94,7 +101,9 @@ def send(tui: Any, asked: dict[str, str], text: str) -> None:
     def go() -> None:
         try:
             from ..intake_cli import answered
-            dash.notice = answered(profile, asked["intake"], asked["question_id"], text)[0]
+            answered(profile, asked["intake"], asked["question_id"], text)
+            # WHAT AND TO WHOM, and not the command's «answered q_ee9c7f52… on in_175bec7d…»: its ids are under key `4`.
+            dash.notice = said(asked, text)
             # NOT ASKED AGAIN MEANWHILE: the next poll is up to ten seconds away, and the question stood there answered.
             mine = [{**one, "questions": [q for q in one.get("questions") or [] if not isinstance(q, dict)
                                           or q.get("question_id") != asked["question_id"]]} if one.get("id") == asked["intake"] else one

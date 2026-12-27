@@ -110,10 +110,29 @@ def test_search_updates_selection_and_can_restore_its_previous_filter():
     editor.move(1)
     assert editor.selected == editor.filtered[1].name
     editor.handle("/")
-    editor.handle("z")
+    for letter in "zzz":                                # a search of its own: it opens empty
+        editor.handle(letter)
     assert not editor.filtered
     editor.handle("\x1b")
     assert editor.query == "worker_" and editor.filtered
+
+
+def test_a_search_opens_empty_and_ctrl_u_empties_it():
+    """It opened with the former word in it, and only backspaces took that away: «z» after «worker_» looked for «worker_z»."""
+    editor = SettingsEditor()
+    every = len(editor.filtered)
+    editor.handle("/")
+    for letter in "worker_":
+        editor.handle(letter)
+    editor.handle("\n")
+    assert 0 < len(editor.filtered) < every
+    editor.handle("/")
+    assert editor.query == "" and len(editor.filtered) == every
+    for letter in "theme":
+        editor.handle(letter)
+    assert editor.query == "theme" and editor.filtered
+    editor.handle("\x15")
+    assert editor.query == "" and editor.mode == "search" and len(editor.filtered) == every
 
 
 class Screen:

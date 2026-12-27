@@ -213,16 +213,26 @@ def recap(directory: Path, inbox, ctx_like) -> Recap:
     return Recap(seq, at, counts, truncated=len(events) >= MAX_EVENTS)
 
 
+#: One of each. The hub's labels are its own few, all in the plural («goals verified or rejected»).
+ONE = {"messages": "message", "questions": "question", "goals": "goal", "tasks": "task", "launches": "launch", "wakes": "wake",
+       "pauses": "pause", "decisions": "decision", "disputes": "dispute", "edits": "edit"}
+
+
+def counted(n: int, name: str) -> str:
+    """«1 question to you», «2 questions to you»: it said «1 questions to you»."""
+    return f"{n} " + (" ".join(ONE.get(word, word) for word in name.split(" ")) if n == 1 else name)
+
+
 def _record_words(rc: Recap | None) -> list[str]:
     if rc is None or rc.record is None or not rc.record_from:
         return []          # not read, or a first visit: the whole record is not «since» anything
-    return [f"{n} {label}" for label, n in rc.record.items() if n]
+    return [counted(n, label) for label, n in rc.record.items() if n]
 
 
 def summary(rc: Recap | None) -> str:
     if rc is None or rc.since_seq is None:
         return "first visit – nothing to compare with yet"
-    words = [f"{n} {name}" for name, n in rc.counts.items() if n] + _record_words(rc)
+    words = [counted(n, name) for name, n in rc.counts.items() if n] + _record_words(rc)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     body = " · ".join(words) if words else "nothing new"
     return f"since {when}: {'at least ' if rc.truncated else ''}{body}"
@@ -234,7 +244,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         return flow([(summary(rc), "dim")], width, height)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     lines: list[Line] = [(f"since {when}", "accent")]
-    shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
+    shown = [(counted(n, name), "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
     apart = rc.record_failed or bool(rc.record is not None and rc.record_from and (rc.record_note or _record_words(rc)))
     # ONCE, where there is nothing in either: a heading over a second «nothing new» said it again.
     lines += shown or ([] if apart and not rc.record_failed else [("nothing new", "dim")])
