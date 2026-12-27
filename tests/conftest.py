@@ -196,6 +196,7 @@ def _no_such_host(host, *args, **kwargs):
 socket.getaddrinfo = _no_such_host
 
 # One full run per machine at a time; the hooks live in suite_lock.
+import cut_off  # noqa: E402
 from suite_lock import pytest_collection_finish, pytest_unconfigure  # noqa: E402,F401
 
 
@@ -211,6 +212,7 @@ LEFT_THREAD_DEADLINE = 2.0   # one deadline for the whole test, not one per thre
 
 
 def pytest_configure(config):
+    cut_off.watch()                             # a run that is ended from outside takes its fixtures down
     config.addinivalue_line(
         "markers", "leaves_collab_thread(reason): this test leaves a collab "
         "thread running on purpose; the leftover-thread check skips it")
@@ -231,6 +233,7 @@ def _collab_threads_since(before):
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item):
+    cut_off.watch()
     item.stash[_THREADS_BEFORE] = set(threading.enumerate())
     return (yield)
 
