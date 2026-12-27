@@ -337,8 +337,12 @@ def test_schema_valid_summary_commits_without_a_smaller_storage_byte_limit(conve
 async def test_an_oversized_first_event_becomes_visible_and_does_not_stall_peers(conversation, tmp_path):
     service = conversation
     configure(service, tmp_path)
-    service.daemon.inbox.record(Envelope(seq=1, kind="chat", sender="bob", sender_id="p_b",
-                                        text="Question", room="r" * 70000))
+    big = Envelope(seq=1, kind="chat", sender="bob", sender_id="p_b", text="Question", room="general")
+    inbox = service.daemon.inbox
+    inbox.record(big)
+    # As a listener from before `LABEL_MOST` kept it: this one cuts such a room.
+    inbox._db.execute("UPDATE inbox SET payload=? WHERE seq=1", (json.dumps({**big.to_dict(), "room": "r" * 70000}),))
+    inbox._db.commit()
     incoming(service, 2, "Need a decision")
     await service.turn()
     store = worker.Store(service.root)
