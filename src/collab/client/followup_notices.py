@@ -545,7 +545,7 @@ def _not_made_line(row: dict[str, Any]) -> str:
            "refused": open_parts or f"the hub refuses it{' (' + row['code'] + ')' if row.get('code') else ''}. {look} says how the goal stands"}
     said = "is done" if done else f"is «{row.get('stage')}»"
     # ONE THAT WAS SENT may have arrived before this happened: «not made» would be more than is known.
-    fate = "was sent with no answer, and is NOT made again" if row.get("sent") else "was NOT made"
+    fate = "may have been made, since a try had no answer, and is NOT made again" if row.get("sent") else "was NOT made"
     return (f"Collab check: your report that goal {goal} {said} (revision {row['revision']}), which you typed while the hub did not answer, {fate}: "
             f"{why.get(row['condition'], look + ' says how the goal stands')}.")
 

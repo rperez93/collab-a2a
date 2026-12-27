@@ -620,6 +620,52 @@ def test_its_agent_can_take_it_back(cut, capsys):
     assert cut.waits() == [] and cut.goal()["state"] == "active"
 
 
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_try_that_ended_with_its_listener_may_have_been_made(cut, monkeypatch, capsys, arrived):
+    """THE LISTENER IS KILLED while it sends: nothing of its own runs after that. Its agent read «never sent» of a report that was there."""
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+    real, settled = hub_client.HubClient.submit_op, operations.Outbox.unanswered
+
+    class Killed(BaseException):
+        pass
+
+    def killed(self, op):
+        if arrived:
+            real(self, op)
+        raise Killed
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", killed)
+    monkeypatch.setattr(operations.Outbox, "unanswered", lambda *a, **kw: None)
+    with pytest.raises(Killed):
+        kept_reports.make(cut.profile, back=True)
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", real)
+    monkeypatch.setattr(operations.Outbox, "unanswered", settled)
+    assert "sent with no answer" in kept_reports.line(cut.waits()[0])
+    if arrived:
+        take = SimpleNamespace(goal_action="complete", goal_id=cut.id, take_back=True, json=False)
+        capsys.readouterr()
+        assert goal_cli.run(take, cut.profile) == 0
+        assert "MAY HAVE BEEN MADE" in capsys.readouterr().out and cut.goal()["state"] == "reported"
+        return
+    cut.world.op("hal", "goal.cancel", {"goal_id": cut.id}, expected_revision=1)
+    with cut.box._db() as db:
+        db.execute("UPDATE ops SET lease_until=0")          # twenty seconds on
+    cut.look()
+    line = cut.line()
+    assert "may have been made" in line and "was cancelled meanwhile" in line and "was NOT made" not in line
+
+
+def test_a_try_that_left_nothing_is_not_said_to_have_been_sent(cut, monkeypatch):
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+    mend = _no_answer(monkeypatch, False)
+    cut.look()
+    mend()
+    assert cut.waits()[0]["sent"] is False
+
+
 def test_the_first_word_is_the_same_where_only_the_report_got_no_answer(cut, monkeypatch, capsys):
     _no_answer(monkeypatch, True)
     assert cut.run("complete") == 1

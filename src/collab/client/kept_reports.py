@@ -140,7 +140,7 @@ def take_back(profile: Any, goal_id: str) -> tuple[bool, str]:
         if row is None:
             return False, f"no report on {goal_id} is kept here: it was made, or there was none (`collab goal show {goal_id}`)"
         drop(profile, goal_id, "goal.complete")
-    return True, (f"taken back. IT MAY BE THERE ALL THE SAME: it was sent, and no answer came. Look with `collab goal show {goal_id}`" if row["sent"]
+    return True, (f"taken back. IT MAY HAVE BEEN MADE ALL THE SAME: a try was under way, and no answer came. Look with `collab goal show {goal_id}`" if row["sent"]
                   else "taken back; it was never sent")
 
 
@@ -345,6 +345,10 @@ def _one(profile: Any, box: Any, hub: Any, row: dict[str, Any], now: float) -> b
         box.enqueue(op)
     except Backpressure:
         return False
+    # COUNTED BEFORE IT GOES. Counted by what came of it, one that ended with its process was never counted, and its agent was told
+    # «never sent» of a report that the session had. Taken off again below where it turns out that nothing left.
+    before = row["sent"]
+    _sent(box, row, 1)
     outcome = send(box, op["op_id"], hub, background=True)
     if (ended := _ended(row, outcome["state"], outcome)) is not None:
         (why, code), stands = ended, None
@@ -355,9 +359,17 @@ def _one(profile: Any, box: Any, hub: Any, row: dict[str, Any], now: float) -> b
                 why, stands = judged(row, goal, me) or why, goal.get("revision")
         _let_go(profile, box, row, "" if why == "there" else why, code, stands)
         return True
+    if not before and not (box.get(op["op_id"]) or {"attempts": 1})["attempts"]:
+        _sent(box, row, 0)
     _wait(box, [row["goal_id"]], now, float(outcome.get("retry_after") or 0) if outcome.get("reason") == "deferred" else 0.0,
           "unauthorized" if outcome.get("status") == 401 else "")
     return False
+
+
+def _sent(box: Any, row: dict[str, Any], may_be: int) -> None:
+    with box._db() as db:
+        db.execute("UPDATE kept_reports SET sent=? WHERE goal_id=? AND at=?", (may_be, row["goal_id"], row["at"]))
+    row["sent"] = may_be
 
 
 def _wait(box: Any, goals: list[str], now: float, asked: float = 0.0, stuck: str = "") -> None:
