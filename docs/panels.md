@@ -137,5 +137,6 @@ the panels until Esc, and `:reset scene` goes back to the team map.
 with the id that they were shown, `collab file get f_… --output FOLDER`, where FOLDER is the one `collab scene list` names, and
 runs `check` and `use` as for one of their own. Nothing on the way looks at it: that it was good at the sender's says nothing,
 and one that is too large, holds an escape or anything to run is refused at the receiver's. What you use is your setting
-alone; sending a scene changes nobody's picture. Where files are saved so that your group may write to them, `check`
+alone; sending a scene changes nobody's picture. A scene of a name that you have already is not fetched over yours: `collab file
+get` says so and ends with 1, and yours stays; to have the new one, move yours out of that folder and fetch again. Where files are saved so that your group may write to them, `check`
 refuses it and prints the `chmod` that mends it.

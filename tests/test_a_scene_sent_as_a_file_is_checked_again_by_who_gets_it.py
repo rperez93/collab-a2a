@@ -82,6 +82,20 @@ def test_a_bad_scene_arrives_and_is_refused_by_who_gets_it(two, capsys, content,
     assert not two.on("bob").exists() or "dashboard_scene" not in json.loads(two.on("bob").read_text())
 
 
+def test_a_second_scene_of_that_name_does_not_replace_the_first(two, capsys):
+    """And what the page says to do about it does it: `check` just after the refusal said «good» of the old one."""
+    path = two.got(two.sent(json.dumps(STATION).encode()))
+    newer = {**STATION, "nodes": {"participant": {"glyph": "[#]"}}}
+    sent = two.sent(json.dumps(newer).encode())
+    scenes = two.on("bob").parent / "scenes"
+    capsys.readouterr()
+    assert two.run("bob", "file", "get", sent, "--output", str(scenes)) == 1
+    assert "already there and was not touched" in "".join(capsys.readouterr()) and json.loads(path.read_text()) == STATION
+    path.rename(two.tmp / "mine.json")
+    assert json.loads(two.got(sent).read_text()) == newer
+    assert two.scene("bob", "check") == two.scene("bob", "use") == 0
+
+
 def test_one_that_the_group_may_write_to_is_refused_with_the_way_out(two, capsys):
     """Ubuntu's umask, 002: what `file get` saves is then for the group to change after it was checked. Told how to mend it, and good after."""
     os.umask(0o002)
