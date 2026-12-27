@@ -250,7 +250,7 @@ def test_a_rotated_log_is_read_by_whom_the_log_is_and_by_nobody_else(tmp_path, u
     assert [oct(one.stat().st_mode & 0o777) for one in (path, logcap.rotated(path), logcap._start_path(path))] == [oct(mode)] * 3
 
 
-def test_a_link_where_the_copy_goes_is_not_written_through(tmp_path):
+def test_a_link_where_the_copy_goes_is_not_written_through(tmp_path, monkeypatch):
     """One planted at `.1.tmp` had the log written over whatever it named."""
     path, theirs = tmp_path / "hub.log", tmp_path / "theirs"
     path.write_bytes(b"x\n" * 5000)
@@ -261,6 +261,17 @@ def test_a_link_where_the_copy_goes_is_not_written_through(tmp_path):
     assert logcap.trim(path, 4 * 1024)
     assert theirs.read_text() == "untouched" and not logcap.rotated(path).is_symlink()
     assert logcap.rotated(path).read_bytes().startswith(b"x\n") and logcap._read_rotation(path)[0] == 1
+
+    # PLANTED AGAIN between the clearing and the making: no copy then, and the log stays as it is.
+    path.write_bytes(b"y\n" * 5000)
+    real = logcap._discard
+
+    def planted_again(one):
+        real(one)
+        one.symlink_to(theirs)
+    monkeypatch.setattr(logcap, "_discard", planted_again)
+    assert logcap.trim(path, 4 * 1024) is False
+    assert theirs.read_text() == "untouched" and path.stat().st_size == 10_000
 
 
 def test_a_record_that_is_no_text_keeps_no_log_from_being_trimmed(tmp_path):
@@ -432,12 +443,13 @@ def test_the_records_of_trims_that_were_killed_are_cleared_and_a_live_ones_is_no
     for one in (dead, live, no_pid):
         one.write_text("3 4")
     logcap._start_path(path).write_text("2 7")
+    logcap.spare_for(path).write_text("half a copy")            # beside it, as a killed trim leaves both
     with open(path, "rb") as fh:
         assert logcap._lock(fh)
         logcap._clear_stale_spares([path])
         assert dead.exists(), "a trim is under way: nothing is touched"
     logcap._clear_stale_spares([path])
-    assert not dead.exists() and live.exists() and no_pid.exists()
+    assert not dead.exists() and not logcap.spare_for(path).exists() and live.exists() and no_pid.exists()
     assert logcap._read_rotation(path) == (2, 7), "the record itself is not a leftover"
 
 
