@@ -838,7 +838,9 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         f"{HERE}::test_a_submission_is_recorded_by_the_hub_within_a_second_at_p95",),
     "operations queue, bounded and durable": (
         "test_an_operation_waits_in_the_outbox_until_the_hub_answers::"
-        "test_a_full_outbox_says_what_waits_and_for_how_long_and_drops_nothing",),
+        "test_a_full_outbox_says_what_waits_and_for_how_long_and_drops_nothing",
+        "test_a_thousand_requests_wait_and_what_becomes_of_them::"
+        "test_a_thousand_are_held_and_the_next_is_said_to_have_no_room",),
     "reasoner killed at its deadline": (
         "test_a_reasoner_reply_is_never_executed::test_a_silent_reasoner_costs_the_deadline_and_nothing_else",),
     "dashboard CPU with scenes at 2 frames a second": (
@@ -880,10 +882,9 @@ NOT_MET = {
         "`focus-events` is off, as it is by itself",
 }
 
-#: Built with another figure than the plan's, on purpose, by the code's own words.
-DIFFERS = {
-    "operations queue, bounded and durable": ("collab.client.operations", "MAX_QUEUED", 1000, 256),
-}
+#: Built with another figure than the plan's, on purpose, by the code's own words: budget → (module, name, planned, built).
+#: None now. The queue of operations was the one, 256 where the plan has 1,000, until the outbox held a thousand.
+DIFFERS: dict[str, tuple[str, str, int, int]] = {}
 
 
 def test_every_budget_of_the_plan_is_held_by_a_test_that_exists_or_named_as_unmeasured():
