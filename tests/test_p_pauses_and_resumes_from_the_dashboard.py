@@ -423,3 +423,46 @@ def test_u_after_a_change_for_this_session_takes_back_that_one_alone(tmp_path):
     assert commands.run("undo") == "the change for this session is taken back: this is the saved layout"
     assert viewer.dash.override is None and "health" in D.record().hidden and "tasks" not in D.record().hidden
     assert "restored" in commands.run("undo") and "health" not in D.record().hidden
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_a_whole_listener_sends_the_pause_that_waited_and_none_that_was_taken_back(live_server, tmp_path, taken_back):
+    """The outbox by itself was shown to hold it; here the listener comes up after a cut and does what it does (review, M4)."""
+    import socket
+    from types import SimpleNamespace
+    from collab.client import operations
+    from collab.client.hub_client import HubClient
+    from test_the_dashboard_answers_the_five_questions import FakeModel
+    from whole_daemon import World, until
+    world = World(live_server, tmp_path / "cal")
+    nobody = socket.socket()
+    nobody.bind(("127.0.0.1", 0))
+    world.profile.url = f"http://127.0.0.1:{nobody.getsockname()[1]}"
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    viewer.model = SimpleNamespace(profile=world.profile, snapshot={"paused": None, "participants": []})
+
+    def press(*keys):
+        for key in keys:
+            viewer.dash.key_at = float("-inf")
+            viewer.handle(key)
+        until(lambda: not viewer.dash.going, "the key's own thread")
+        return viewer.dash.notice
+
+    def paused():
+        with HubClient(live_server["base"], "hal-token") as hub:
+            return hub.bounded_snapshot()["paused"]
+    try:
+        assert press(*b"pfreeze", 10, 24).startswith("queued: pauses once the hub is back"), viewer.dash.notice
+        if taken_back:
+            # The outbox counts a hub that nobody could reach as one that may have had it, and so says this no more surely.
+            assert press(ord("p"), 24).startswith("that pause is not sent again") and operations.Outbox(world.profile.dir).pause_waits() is None
+    finally:
+        world.profile.url = live_server["base"]
+        nobody.close()
+    box = operations.Outbox(world.profile.dir)
+    if taken_back:
+        world.run(lambda daemon: time.sleep(4))                 # its feed is open, and it looks at its outbox every second or two
+        assert paused() is None
+    else:
+        world.run(lambda daemon: until(lambda: paused() is not None, "the pause that waited"))
+        assert paused()["reason"] == "freeze" and box.pause_waits() is None
