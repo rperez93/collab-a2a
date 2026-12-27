@@ -136,11 +136,21 @@ def test_a_line_that_comes_all_at_once_pauses_nothing(desk):
     desk.press("stop, please pause it\n", apart=0.001)
     assert desk.dash.prompt is None and not desk.asked, "a letter inside it is no key"
     desk.settled()                                              # its `s` and `c` may have been
-    desk.press("please pause it\n", apart=0.001)
-    assert not desk.asked, "its first letter may open the question; its Enter does not answer it"
-    desk.press(ESC)
+    desk.press("h")
+    desk.press("elp", apart=0.001)
+    assert desk.dash.prompt is None, "its last letter opened the question, and no key came after it to close it"
+    desk.press("p")                                             # the first letter of a line comes long after the key before it
+    assert desk.dash.prompt is not None
+    desk.press("lease pause it\n", apart=0.001)
+    assert not desk.asked and desk.dash.prompt is None, "what its first letter opened stays open for the person's own next keys"
+    assert "came all at once" in desk.foot()
+    desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     desk.press("p")
-    desk.press("all of it\nat once\n", apart=0.001)
+    desk.press("y", apart=0.001)
+    assert not desk.asked and desk.dash.prompt is None, "nor does one lift a pause"
+    desk.model.snapshot["paused"] = None
+    desk.press("pa")
+    desk.press("ll of it\nat once\n", apart=0.001)
     assert not desk.asked and desk.dash.prompt.split() == ["all", "of", "it", "at", "once"]
 
 
