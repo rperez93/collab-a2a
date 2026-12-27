@@ -35,6 +35,8 @@ show what its page says?
 - **Figures of usage are invented.** A story gives them to `collab stats --report`, as
   an agent without a source of its own would. Where a story gives none, the picture has a
   «?».
+- **The conversation worker is a stand-in too.** collab calls it as it calls `claude --print`, and it answers with the one reply that
+  its story has and with invented figures. That collab adds them up and shows them apart from the agent's own is real.
 - **Nothing is retouched.** A screen that looks wrong is a fault to mend in
   collab, and then the picture is made again.
 - **Nobody's machine is in them.** The user is `demo`, the host is `workshop`,

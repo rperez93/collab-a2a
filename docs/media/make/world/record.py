@@ -47,7 +47,11 @@ def main(name: str) -> None:
         shot = round(at - story["hide"] + 1.5)
         if not 0 <= shot < story["show"]:
             raise SystemExit(f"{picture} was {at:.0f} s in, outside of what is shown")
-        shutil.copy(f"shot-{shot:03d}.png", f"{picture}.png")
+        # ON A BUSY MACHINE A SECOND HAS NO PICTURE (one of 60 at a load of 20): the ones beside it fall into the same four seconds.
+        taken = next((path for one in (shot, shot + 1, shot - 1) if (path := Path(f"shot-{one:03d}.png")).exists()), None)
+        if taken is None:
+            raise SystemExit(f"the recorder took no picture of {picture}, {at:.0f} s in")
+        shutil.copy(taken, f"{picture}.png")
     if marks["ended"] > story["hide"] + story["show"]:
         raise SystemExit(f"the story ended {marks['ended']:.0f} s in, after the clip")
     if not story.get("clip", True):

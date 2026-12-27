@@ -148,6 +148,31 @@ and a member who is away.
 their machine, under NEEDS YOU, and runs only when they have read and accepted it.
 The answer comes back to you. [Remote requests](remote-requests.md)
 
+```text
+alice$ collab remote offer --to carol --target receiver --kind goal --text "Try the import with the new schema"
+{"request_id": "rq_2bc212ce10c644418e8676baef6eec75", …, "state": "offered; human acceptance required"}
+
+carol$ collab remote decline rq_2bc212ce10c644418e8676baef6eec75
+…
+Declined locally.
+
+alice$ collab remote sent
+[
+  {
+    "request_id": "rq_2bc212ce10c644418e8676baef6eec75",
+    "receiver_id": "p_a84a947d5e2d",
+    "states": [
+      "declined"
+    ],
+    "state": "declined",
+    "answered": false
+  }
+]
+```
+
+Whoever offers needs [the conversation worker](conversation-worker.md) on; without it the command says so and offers nothing.
+`collab remote targets --to carol` lists the names that carol's machine gives for `--target`, if it gives any.
+
 ## Let others start agents on your machine
 
 As shipped, nobody can. You can open it, with your enrolled key, for the sessions you

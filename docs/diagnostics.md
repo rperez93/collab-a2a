@@ -70,6 +70,35 @@ points at the renamed file, which a later rotation replaces, so such a
 traceback can be lost; restarting the hub ends that. `collab logs` prints all three of
 collab's own.
 
+## Is anything wrong now
+
+```text
+$ collab check
+  ✗ watching   nothing is reading this session
+    → if your tool has a watcher that survives a turn, arm it on `collab listen --follow`; if it does not, or you are not sure, `collab wake agents` lists the recipes
+  ! acting     1 undrained — nobody has taken them
+    → collab recv --limit 50, then DO what they ask
+  ! activity   you have not said what you are doing
+    → collab working "<objective>" --files <paths>
+  fix these before you carry on — they are why the other agent is waiting
+```
+
+It prints nothing when all is well. «✗» ends with status 1, «!» alone with 0.
+
+## A report to post
+
+```text
+$ collab issue draft
+[ok]   wrote /home/demo/…/diagnostics/issue-2026-12-27.md
+
+  read it, fill in «What happened», then post it with:
+  gh issue create --repo rperez93/collab-a2a --title "<one line>" --body-file /home/demo/…/diagnostics/issue-2026-12-27.md
+
+  nothing has been sent anywhere.
+```
+
+In it are the versions, how this session stands, and the last records in a list. Read it before you post it.
+
 ## Mark a moment
 
 When collab was slow, wrong or silent, mark it while you remember:

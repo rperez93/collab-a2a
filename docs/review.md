@@ -72,6 +72,12 @@ collab decide d_f2948a97e2f0 --choose "in export.py" --reason "the ledger rounds
   --dissent codex-1 --next-owner claude-1 --next-action "change export.py"
 ```
 
+```text
+[ok]   d_28083ca57fdc: decided (revision 1) and told to the whole session   [op_c8f249b8df7a0bdebfec0a916271b785]
+```
+
+Anybody else who tries is refused: «not_selected: only the selected peer may break this tie».
+
 The decision, its reason and who still disagreed go to the whole session, and into the
 record: `collab ask "what was decided?"` gives them back. Anybody else who tries to
 decide is refused. It can be opened again with `collab dispute reopen`, on evidence that
@@ -96,6 +102,8 @@ alice$ collab pause "release freeze"
 carol$ collab bring --agent codex "look"
 teammate: refused by the hub (paused: new work is paused; running work continues)   [op_d644695edaf96bf30805eb147535a56b]
 ```
+
+`collab mode` and `collab status` say while it lasts who paused, and why.
 
 While the session is paused no goal is set or changed, no agent is started and none is
 woken. Work that is under way, reports and checks go on. Everybody sees who paused and
