@@ -71,7 +71,7 @@ WAKE = op("wake.request", {"reason": "human"}, target="p_cod", op_id="op_aaaaaaa
      "reported the goal done (commit 9c02ab71fe4d)"),
     (op("goal.verify", GOAL, outcome={**GOAL, "result": "verified", "same_machine": True}), "verified the goal (same machine's agent)"),
     (op("goal.release", {**GOAL, "reason": "too much"}), "let go of the goal: nobody has it now: “too much”"),
-    (op("assignments.resume"), "lets new work begin again"),
+    (op("assignments.resume"), "lifted the pause"),
     (Envelope(seq=1, ts=TS, kind=KIND_TASK, sender="codex-1", body={"action": "claim", "id": "T_1", "title": "CSV", "state": "TASK_STATE_WORKING"}),
      "took the task “CSV”")])
 def test_what_was_done_is_said_in_words_and_without_its_id(env, line):
@@ -85,7 +85,7 @@ def test_what_was_done_is_said_in_words_and_without_its_id(env, line):
     (op("goal.verify", GOAL, outcome={**GOAL, "result": "rejected"}), "REJECTED what was reported of the goal: it goes on"),
     (op("goal.cancel", {**GOAL, "reason": "no"}, outcome={**GOAL, "result": "cancelled"}), "CANCELLED the goal: “no”"),
     (op("goal.revise", GOAL, outcome={**GOAL, "result": "conflict"}), "would have changed the goal, and somebody else had: that is kept aside until it is settled"),
-    (op("assignments.pause", {"reason": "release"}), "PAUSED new work, for everybody: “release”"),
+    (op("assignments.pause", {"reason": "release"}), "PAUSED the session: no new goal, launch or wake: “release”"),
     (Envelope(seq=1, ts=TS, kind=KIND_TASK, sender="x", body={"action": "fail", "id": "T_1", "title": "CSV"}), "FAILED the task “CSV”"),
     (Envelope(seq=1, ts=TS, kind=KIND_TASK, sender="x", body={"action": "verify", "result": "rejected", "id": "T_1", "title": "CSV"}),
      "REJECTED what was reported of the task “CSV”")])

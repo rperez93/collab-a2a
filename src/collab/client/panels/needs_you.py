@@ -203,7 +203,7 @@ def paused(ctx: Context) -> str:
         return ""
     who = _name(ctx, found.get("by")) if found.get("by") else "someone"
     reason = " ".join(str(found.get("reason") or "").split())[:QUESTION_CHARS]
-    return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new work starts until resumed"
+    return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new goal, launch or wake starts until it is lifted; the task board stays open"
 
 
 def held(ctx: Context) -> list[str]:

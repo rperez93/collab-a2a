@@ -426,10 +426,11 @@ here yet is said at the end.
   `--repo .` leaves out whoever works in another repository, [told by its remotes and not
   by its folder's name](docs/skills-and-capacity.md).
   It shows, and assigns nothing.
-- **Pause the session.** `collab pause "the deploy is broken"` stops new work
-  for everybody – running work, reports and verification go on – and
-  everybody sees who paused, when and why; `collab unpause` lets work start
-  again, and is never refused: one participant may pause three times in ten
+- **Pause the session.** `collab pause "the deploy is broken"` lets no new
+  goal, launch or wake start – running work, reports, verification and the task
+  board go on, and whoever claims a task is told of the pause – and
+  everybody sees who paused, when and why; `collab unpause` lifts it,
+  and is never refused: one participant may pause three times in ten
   minutes, and anybody may lift each one.
   (`collab resume` is still the command that reopens a kept session.)
 - **Resuming is safer.** Two resumes started together spawn one hub and end
@@ -2383,7 +2384,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab inquire status --to NAME` | ask a peer one of four fixed questions (`status`, `presence`, `held`, `quota`), in a form its listener may answer with no model; `--room ROOM` asks a whole room |
 | `collab reasoning` | what this machine's reasoning turns are doing and cost (off by default); `resume` lets them go on after one went over its cap, by a code typed at your own terminal |
 | `collab ask "why did the plan change?"` | answer from the session's own record, citing each row; read-only, no model. `--goal ID`, `--since-last`, `--json` |
-| `collab pause "reason"` · `collab unpause` | stop new work across the session, with the reason shown to everybody; let it start again |
+| `collab pause "reason"` · `collab unpause` | start no new goal, launch or wake in the session, with the reason shown to everybody; lift it |
 | `collab again REQUEST` | send one of your requests again, under its own id, after a notice that [a host which had lost the session](docs/state-storage.md#before-you-start-a-host-from-a-backup) had recorded it; any other request is refused |
 | `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |

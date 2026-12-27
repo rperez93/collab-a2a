@@ -62,6 +62,10 @@ collab goal release G_ID --reason "<why>"                    # if you cannot fin
 «KEPT» means the hub did not answer: your listener makes the report when it is back. Do
 not run it again, and do not say that it is reported.
 
+While the session is paused (`collab pause`) no new goal, launch or wake starts, and
+the task board stays open. Go on with what you have, report and verify; claim nothing
+new until the pause is lifted, unless your person tells you to.
+
 Any member of a shared session may change a goal's words, yours too. You are then
 given the new revision under the name of whoever changed it: work on that one, and
 report on its number. If you are told «STOP WORK ON IT», the goal was cancelled,

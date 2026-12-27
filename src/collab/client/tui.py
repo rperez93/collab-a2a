@@ -2180,6 +2180,8 @@ def roster_rows(model: Model, width: int, *,
 
 
 class Tui:
+    #: Read older messages in until the pane is full (`_filled`): where nobody said how many to open with.
+    fill = False
     """The viewer.
 
     ``view`` selects what this window shows: both panes, or just one of them.
@@ -2317,6 +2319,17 @@ class Tui:
                 if indices:
                     self.chat.offset = indices[min(old_offset - start, len(indices) - 1)]
         return self._chat_rows
+
+    def _filled(self, width: int) -> list[Row]:
+        """The conversation's rows, with older messages read in while the pane has room for them. It opens on five, which
+        stood over ten empty rows under «older above (keep scrolling, or g)». Not where somebody asked for so many
+        (`--limit`), nor above what a window holds: nothing is read once the pane is full, or there is no more."""
+        rows = self._conversation(width)
+        model = self.model
+        while (self.fill and self.chat.follow and len(rows) < self.chat.rows and 0 < len(model.events) < WINDOW
+               and model.more_above() and model.load_older(min(PAGE, WINDOW - len(model.events)))):
+            rows = self._conversation(width)
+        return rows
 
     def reach_back(self) -> int:
         """At the top of what is loaded, pull the page before it in.
@@ -2761,7 +2774,7 @@ class Tui:
         # `total`, set below.
         self.chat.rows = height - chat_top - 1 - foot
         chat_gutter = self._gutter_width(self.chat)
-        chat_rows = self._conversation(width - 1 - chat_gutter * 2)
+        chat_rows = self._filled(width - 1 - chat_gutter * 2)
         self._chat_top = chat_top + 1
         self.chat.total = len(chat_rows)
         self.chat.settle()
@@ -3633,7 +3646,7 @@ class Tui:
             rows = self._roster(content)
             label = self._roster_label(people)
         else:
-            rows = self._conversation(content)
+            rows = self._filled(content)
             label = self._chat_label()
             self._chat_top = 1
 
@@ -4025,6 +4038,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         limit = max(limit, DASHBOARD_OPEN_WITH)
     model.load_initial(limit=limit)
     tui = Tui(model, view=view, follow_layout=follow_layout and view != "dashboard")
+    tui.fill = limit == OPEN_WITH
     if tui.dash is not None:
         tui.dash.recap = _dashboard_recap(model)
         from .panels import since as since_panel

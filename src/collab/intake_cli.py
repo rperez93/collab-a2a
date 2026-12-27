@@ -213,7 +213,8 @@ def _show(row: dict[str, Any], dim) -> int:
         if question.get("recommendation"):
             print(f"  {'':<12} {dim('recommended: ')}{_quoted(question.get('recommendation'))}")
         answer = question.get("answer")
-        print(f"  {'':<12} {dim('answer: ')}{_quoted(answer) if answer else dim('not yet')}")
+        never = row.get("state") in ("committed", "cancelled", "expired")        # and nobody waits for one
+        print(f"  {'':<12} {dim('answer: ')}{_quoted(answer) if answer else dim('none was given' if never else 'not yet')}")
     brief = row.get("brief") or {}
     if brief:
         print(f"  {'objective':<12} {_quoted(brief.get('objective'))}")

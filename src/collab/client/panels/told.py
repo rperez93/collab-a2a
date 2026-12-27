@@ -102,9 +102,9 @@ class Teller:
         if kind.startswith("goal."):
             return self.of_a_goal(kind, op, body, outcome, env)
         if kind == "assignments.pause":
-            return _with("PAUSED new work, for everybody", body.get("reason"))
+            return _with("PAUSED the session: no new goal, launch or wake", body.get("reason"))
         if kind == "assignments.resume":
-            return _with("lets new work begin again", body.get("reason"))
+            return _with("lifted the pause", body.get("reason"))
         if kind == "dispute.open":
             return _with("asks that a disagreement be decided", body.get("question"))
         if kind == "decision.record":

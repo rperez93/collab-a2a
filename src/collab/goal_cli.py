@@ -182,10 +182,10 @@ def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     and has since long before there was a pause. The operation on the wire is
     still `assignments.resume`.
     """
-    pause = sub.add_parser("pause", help="stop new work across the session (running work,"
-                                         " reports and verification go on)")
+    pause = sub.add_parser("pause", help="start no new goal, launch or wake in the session (running work,"
+                                         " reports, verification and the task board go on)")
     pause.add_argument("reason", help="why: everybody sees it beside your name")
-    unpause = sub.add_parser("unpause", help="let new work start again after `collab pause`")
+    unpause = sub.add_parser("unpause", help="let goals, launches and wakes start again after `collab pause`")
     unpause.add_argument("reason", nargs="?", default="")
     for p, action in ((pause, "pause"), (unpause, "resume")):
         add_session_flag(p)
@@ -921,7 +921,9 @@ def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any], know
 def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     result, goal = done.get("result", "recorded"), done.get("goal_id") or op["body"].get("goal_id")
     if op["kind"].startswith("assignments."):
-        return {"paused": "new work is paused for everybody", "resumed": "new work may start again",
+        from .cli import PAUSE_STOPS
+        return {"paused": f"the session is paused for everybody: {PAUSE_STOPS}, and work that is under way goes on",
+                "resumed": "goals, launches and wakes may start again",
                 "already_paused": "the session was already paused",
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
@@ -1100,7 +1102,9 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     for check in goal.get("acceptance") or []:
         print(f"  - {scrub(str(check))}")
     whose = who((goal.get("target") or {}).get("participant")) or "the session"
-    print(dim(f"  for {whose}" + (f" · held by {who(holder['assignee'])} "
+    over = goal["state"] in ("verified", "cancelled")
+    # NOBODY HOLDS WHAT IS OVER, and there is nothing left to hand over, give on or hurry.
+    print(dim(f"  for {whose}" + (f" · it was {who(holder['assignee'])}'s" if holder and over else f" · held by {who(holder['assignee'])} "
                                   f"({holder['state']}, generation {holder['generation']})"
                                   if holder else "")))
     if goal.get("intake"):
@@ -1118,11 +1122,11 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(scrub(f"  reported by {who(gone.get('by'))} on r{gone.get('revision')} with "
                         + ", ".join(f"{e.get('kind')} {e.get('id')}" for e in gone.get("evidence") or [] if isinstance(e, dict))
                         + f": no longer counts, {who(gone.get('changed_by'))} changed the goal since (r{gone.get('changed_to')})")))
-    for line in (*_waiting(goal, names), *_place(goal)):
+    for line in () if over else (*_waiting(goal, names), *_place(goal)):
         print(dim(scrub(f"  {line}")))
     for line in _of_parts(goal, who):
         print(dim(scrub(f"  {line}")))
-    for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
+    for line in () if over else (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
         from .held import mark
@@ -1144,9 +1148,9 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         whose = "your kept-aside edit" if by == getattr(profile, "participant_id", None) else \
             f"{who(by)}'s edit, kept aside because yours was first:" if by else "a kept-aside edit"
         print(dim(scrub(f"  {whose} {p['id']} ({p['kind']}, on r{p['based_on']})")))
-    for quiet in goal.get("quiet") or []:
+    for quiet in () if over else goal.get("quiet") or []:
         print(dim(f"  {quiet}"))
-    if _pause_line(snapshot, names):
+    if _pause_line(snapshot, names) and not over:
         print(dim(f"  {_pause_line(snapshot, names)}"))
     # WHAT IS KNOWN OF ITS DELIVERY AND OUTCOME, each line from its own event
     # and none inferred from another (D4.3): «submitted to its thread» is not

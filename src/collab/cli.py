@@ -1236,23 +1236,41 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     if not cfg.public_url:
         print(dim(f"  (local only — LAN address is http://{local_ip()}:{cfg.port})"))
 
-    _arrival(profile, status, person=_a_person_at_the_plan(args), hosting=True)
+    _arrival(profile, status, person=getattr(args, "at_the_plan", False), hosting=True)
     return 0
 
 
 def _a_person_at_the_plan(args: argparse.Namespace) -> bool:
-    """Was this reached by Enter on the plan of a bare `collab` (`launch_cli.run_bare`)? No flag says it: whoever types
-    `collab host` or `collab join` may be an agent, and an agent that is not told how to listen does not listen."""
-    return getattr(args, "at_the_plan", False) is True
+    """Was this reached by Enter on the plan of a bare `collab` (`launch_cli.run_bare`), or by a command that a person
+    typed (`_a_person_types`)? No flag says it: whoever types `collab host` or `collab join` may be an agent, and an agent
+    that is not told how to listen does not listen."""
+    return getattr(args, "at_the_plan", False) in (True, "typed")
 
 
-def _arrival(profile: SessionProfile, status: dict[str, Any], *, person: bool, hosting: bool,
+#: What a pause stops and what it leaves open, in the words of every place that says one. «New work is
+#: paused for everybody» promised more: a task could still be proposed and claimed.
+PAUSE_STOPS = "no new goal, launch or wake starts; the task board stays open"
+
+
+def _a_person_types() -> bool:
+    """For `collab start` and `collab resume`, which both a person and an agent run: a terminal at both ends and no
+    coding agent known above this command, as a bare `collab` tells (`launch_cli.bare_mode`)."""
+    from . import hosttool
+    from .launch_cli import stdio_is_a_terminal
+    return all(stdio_is_a_terminal()) and not hosttool.detect()
+
+
+def _arrival(profile: SessionProfile, status: dict[str, Any], *, person: bool | str, hosting: bool,
              joined: dict[str, Any] | None = None) -> None:
     """What whoever has just arrived is to do and to know, printed by `host` and `join`.
 
     IT IS FOR AN AGENT. A person who pressed Enter on the plan had some three hundred lines of it go past before the
     dashboard opened – arm your monitor, how to behave, say this to the room – with the one line to share somewhere
     above them. Told apart by how they came, never by a guess at who reads: see `_a_person_at_the_plan`."""
+    if person == "typed":
+        # AN AGENT THAT NOBODY KNOWS FOR ONE CAN HAVE A TERMINAL TOO: where its briefing is, in one line and not three hundred.
+        print(dim(f"  an agent reads here how to listen and how to behave: `{Path(sys.argv[0]).name} check`, "
+                  f"`{Path(sys.argv[0]).name} rules`"))
     if person:
         print()
         _skill_list_notice()                            # what is shared of theirs is theirs to know
@@ -1830,7 +1848,7 @@ def cmd_join(args: argparse.Namespace) -> int:
         from .task_pickup import join_offer
         if offer := join_offer(snapshot):
             print(offer)
-    _arrival(profile, status, person=_a_person_at_the_plan(args), hosting=False, joined=snapshot)
+    _arrival(profile, status, person=getattr(args, "at_the_plan", False), hosting=False, joined=snapshot)
     return 0
 
 
@@ -2836,6 +2854,15 @@ def cmd_who(args: argparse.Namespace) -> int:
     return 0
 
 
+def _called(client: HubClient, ids: Any) -> str:
+    """The members of a room, which the hub gives by id, as people call them; an id that nobody here has stays one."""
+    names: dict[str, str] = {}
+    with contextlib.suppress(HubError, AttributeError, TypeError):
+        names = {p["id"]: str(p["name"]) for p in client.participants().get("participants") or []
+                 if isinstance(p, dict) and isinstance(p.get("id"), str) and p.get("name")}
+    return ", ".join(said(names.get(one, one)) for one in map(str, ids if isinstance(ids, (list, tuple)) else ()))
+
+
 def cmd_rooms(args: argparse.Namespace) -> int:
     profile = _require_profile(args)
     members = list(getattr(args, "member", None) or [])
@@ -2863,12 +2890,13 @@ def cmd_rooms(args: argparse.Namespace) -> int:
                 room = args.add or args.remove
                 answer = client.room_members(room, add=members if args.add else None,
                                              remove=members if args.remove else None)
-                inside = ", ".join(said(str(name)) for name in answer.get("members", ())) or "nobody"
+                inside = _called(client, answer.get("members")) or "nobody"
                 ok(f"#{said(str(answer.get('room', room)))}: {inside}")
                 return 0
             rooms = (client.create_room(args.create, private=bool(args.private), members=members)
                      if args.create else client.rooms())
             confirmed: dict[str, Any] | None = None
+            inside = ""
             if args.create and getattr(args, "private", False):
                 # ASKED, NOT ASSUMED. «Create» answers 200 for a room that
                 # already exists — and if it existed as an OPEN room it stays
@@ -2880,6 +2908,7 @@ def cmd_rooms(args: argparse.Namespace) -> int:
                 # it is the one thing that can confirm what was asked for.
                 try:
                     confirmed = client.room_members(args.create)
+                    inside = _called(client, confirmed.get("members") if isinstance(confirmed, dict) else None)
                 except HubError:
                     confirmed = None
     except HubError as exc:
@@ -2901,8 +2930,7 @@ def cmd_rooms(args: argparse.Namespace) -> int:
         marker = "*" if r == profile.room else " "
         print(f" {marker} #{r}")
     if confirmed is not None:
-        inside = ", ".join(said(str(name)) for name in confirmed.get("members", ())) or "you"
-        print(dim(f"  private, confirmed by the hub: only its members read it ({inside}),"
+        print(dim(f"  private, confirmed by the hub: only its members read it ({inside or 'you'}),"
                   " each from the moment they were added"))
     return 0
 
@@ -3066,6 +3094,27 @@ def _words_for_a_claim(profile: SessionProfile, task: dict[str, Any]) -> str:
     except (HubError, AttributeError):
         mine = {}
     return task["title"] if mine.get("what") and shown_title(mine["what"]) == shown_title(task["title"]) and not mine.get("private") else PRIVATE_WORK
+
+
+def _paused_since(profile: SessionProfile, snapshot: Any = None) -> str:
+    """«the session is paused since 10:34, by "ann": reason», or "" while it runs or nobody can say. From the hub where no
+    `snapshot` is given."""
+    if snapshot is None:
+        try:
+            with _client(profile) as client:
+                snapshot = client.bounded_snapshot()
+        except (HubError, OSError, ValueError):
+            return ""
+    found = snapshot.get("paused") if isinstance(snapshot, dict) else None
+    if not isinstance(found, dict):
+        return ""
+    from .activity import at_clock
+    from .names import label
+    people = snapshot.get("participants") if isinstance(snapshot.get("participants"), list) else []
+    who = next((str(p.get("name")) for p in people if isinstance(p, dict) and p.get("id") == found.get("by") and p.get("name")), "")
+    clock, why = at_clock(found.get("at")), " ".join(said(str(found.get("reason") or "")).split())[:160]
+    return ("the session is paused" + (f" since {clock}" if clock else "") + (f", by {label(said(who))}" if who else "")
+            + (f" («{why}»)" if why else ""))
 
 
 def cmd_task(args: argparse.Namespace) -> int:
@@ -3270,6 +3319,9 @@ def cmd_task(args: argparse.Namespace) -> int:
                           files=args.files or [], task=task["id"], quiet=True)
         print(dim(f"       everyone's roster now shows you on {task['id']}" if words != act.PRIVATE_WORK
                   else "       everyone's roster now shows you at private work, and its room's members what it is"))
+        # TOLD, AND NOT REFUSED (ruled 2026-12-27): the board stays open in a pause, and who takes new work ought to know.
+        if waits := _paused_since(profile):
+            warn(f"{waits}: new work was asked to wait")
     elif args.action in ("complete", "fail", "cancel"):
         mine = act.read_local(profile)
         if mine.get("task") == task["id"]:
@@ -3371,10 +3423,11 @@ def _describe_task(task: dict[str, Any], *, as_json: bool = False,
         when = activity.elapsed({"since": note.get("created_at")}) or ""
         print(f"\n  {said(note.get('author'))} {dim(when)}")
         print(f"    {said(note.get('text'))}")
-    if task.get("owner"):
-        print(dim(f"\n  {said(task['owner'])} has it — say so before taking it over"))
-    elif short_state(task["state"]) in ("completed", "canceled"):
+    if short_state(task["state"]) in ("completed", "canceled"):
+        # FIRST, whoever had it: of a verified task it said that its owner has it, and how to take it over.
         print(dim("\n  finished work: propose a new task rather than reopening it"))
+    elif task.get("owner"):
+        print(dim(f"\n  {said(task['owner'])} has it — say so before taking it over"))
     else:
         print(dim(f"\n  yours to take: collab task claim --id {said(task['id'])}"))
     return 0
@@ -4758,6 +4811,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 *(["--name", cfg.host_name] if cfg.host_name else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
+            host_args.at_the_plan = "typed" if _a_person_types() else False
             code = cmd_host(host_args)
             if code == 0:
                 _after_resume(args.session_id, home)
@@ -6860,6 +6914,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         from .client import review_status
         if review := review_status.figures(status, running=pid is not None):
             payload["review"] = review
+    # A PAUSE, which stood on the dashboard alone.
+    with contextlib.suppress(Exception):
+        if waits := _paused_since(profile, json.loads((profile.dir / "snapshot.json").read_text())):
+            payload["paused"] = waits
     # HOW THE PUBLIC ADDRESS IS (M5.5), on the host only: the hub's own check,
     # from the roster the listener last wrote, with its age said.
     with contextlib.suppress(Exception):
@@ -6986,6 +7044,8 @@ def cmd_status(args: argparse.Namespace) -> int:
               f"{scrub(review_status.line(review, time.time(), _roster_names(profile)))}")
     for n, line in enumerate((payload.get("away") or {}).get("says") or ()):
         print(f"  {'' if n else 'connection':<16} {line if n else c(line, '33')}")
+    if payload.get("paused"):
+        print(f"  {'paused':<16} {payload['paused']}: {PAUSE_STOPS}")
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):
@@ -7623,8 +7683,11 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         print(dim("  colour  none — one is dealt to you when you join"))
     else:
         own = mine["color"] not in (None, "")
+        from .config import setting_source
+        # WHERE IT WAS FOUND, and not «the global config» of whatever is no identity: an agent's own settings are its own.
+        whose = {"agent": "this agent", "kind": "the settings of this kind of agent"}
         print(f"  colour  {c(str(colour), '1')}"
-              + dim("  (this agent)" if own else "  (from the global config)"))
+              + dim(f"  ({'this agent' if own else whose.get(setting_source('color'), 'the settings of this machine')})"))
     print(dim(f"  state   {home}"))
     if profile is not None:
         where = ("host" if profile.name == profile.host_name
@@ -7647,7 +7710,7 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         print(dim(f"\n  the directory is .collab-{slug}; rename it to"
                   f" .collab-{mine['name']} if you want the two to match"))
 
-    if not ident.agent_slug(home):
+    if not ident.agent_slug(home) and home.parent.parent.name != "agents":     # which is where each agent has one of its own
         print(dim("\n  this is the repo's shared directory, so the name comes"))
         print(dim("  from the config rather than from the directory itself"))
 

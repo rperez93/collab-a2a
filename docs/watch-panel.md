@@ -84,9 +84,9 @@ rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
 nothing waiting · skill approvals not shown here yet» – a peer asking your agent
 to run a skill is listed by `collab skills requests`. It can show:
 
-- «paused by lead: release freeze · no new work starts until resumed» – shown
-  to everybody while the session is paused: no goal, launch or wake starts
-  until it is resumed, while reports, cancellations and verification go on.
+- «paused by lead: release freeze · no new goal, launch or wake starts until it is lifted; the
+  task board stays open» – shown
+  to everybody while the session is paused: reports, cancellations and verification go on too.
   A pause that came from an approved policy change has no reason and says
   only who;
 - «N worker decisions pending · collab worker pending» – your conversation
@@ -155,7 +155,7 @@ of the screen says it.
   age is always shown, and a verdict whose age the hub does not send is never
   called verified without «age not reported». It is the hub asking its own
   address, not proof that a guest elsewhere can reach it;
-- «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
+- «assignments: running», or «goals, launches and wakes: PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
 - «reviews: nobody is assigned any» – nobody is looking at anybody's work, so an
   empty list of issues says nothing about how it is going. Not shown for a hub

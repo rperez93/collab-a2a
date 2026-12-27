@@ -395,7 +395,7 @@ def look_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[str
     return "join", session_id
 
 
-def enter_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[Any, int]:
+def enter_existing(out: Callable[[str], None], *, as_launcher: bool, typed: bool = False) -> tuple[Any, int]:
     """(profile, 0) once this process is in the repository's running session; (None, code) otherwise.
 
     The ACTING half of `look_existing`: it adopts the launcher's identity or
@@ -414,7 +414,7 @@ def enter_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[An
         os.environ["COLLAB_HOME"] = found["home"]
         return SessionProfile.current(), 0
     args = cli.build_parser().parse_args(["join", found, "--local"])
-    args.at_the_plan = as_launcher              # `cli._arrival`: an agent's briefing is not for the person at the plan
+    args.at_the_plan = as_launcher or ("typed" if typed else False)              # `cli._arrival`: an agent's briefing is not for the person at the plan
     code = cli.cmd_join(args)
     return (SessionProfile.current() if not code else None), code
 
@@ -1092,7 +1092,8 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
                 # An agent told «start a session» while one is already running
                 # for this repository joins THAT one, as itself. A second
                 # session beside it is not what anybody meant.
-                joined, code = enter_existing(out, as_launcher=False) if profile is None else (None, 0)
+                typed = cli._a_person_types()
+                joined, code = enter_existing(out, as_launcher=False, typed=typed) if profile is None else (None, 0)
                 if code:
                     return code
                 if joined is not None:
@@ -1100,7 +1101,9 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
                 else:
                     host = ["host", "--no-update-check"] + (
                         ["--no-tunnel"] if getattr(args, "no_tunnel", False) else [])
-                    code = cli.cmd_host(cli.build_parser().parse_args(host))
+                    hosting = cli.build_parser().parse_args(host)
+                    hosting.at_the_plan = "typed" if typed else False
+                    code = cli.cmd_host(hosting)
                     profile = SessionProfile.current()
                     if profile is None or (code and not cli._is_listening(profile, cli.read_status(profile))):
                         out("collab: the session did not start; `collab status` says why. "

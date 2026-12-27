@@ -582,7 +582,8 @@ A former holder's report is kept as evidence and does not change the goal. All t
 `assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:
 
 - anyone may send them in shared mode; only the orchestrator in single mode;
-- while paused, new work is refused `paused`: `goal.set`, `goal.revise`, launch and wake;
+- while paused, these are refused `paused`: `goal.set`, `goal.revise`, launch and wake;
+- the task board stays open: a task can be proposed and claimed, and whoever claims one is told that the session is paused, since when and by whom;
 - reports, cancellations and verification continue;
 - work decided under the earlier revision meets `stale_policy` and is checked again;
 - pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`);

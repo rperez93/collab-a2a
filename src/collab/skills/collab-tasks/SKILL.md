@@ -187,7 +187,7 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
 - A goal this machine may or may not have typed into your window is held. If you
   have it, say so with `collab goal received ID`; if you do not, `collab goal
   retype ID` types it again. Never guess: a goal typed twice is done twice.
-- `collab pause '<reason>'` stops new work for the whole session when
+- `collab pause '<reason>'` lets no new goal, launch or wake start in the session when
   something is wrong; everybody sees who paused and why. `collab unpause`
   lifts it. Use it for a real stop, and say why.
 - A notice «your … request op_… may not be in the session» means that the host

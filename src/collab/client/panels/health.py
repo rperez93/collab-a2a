@@ -280,7 +280,7 @@ def said(ctx: Context) -> list[Line]:
     if "paused" not in snap:
         lines.append(("assignments: not reported by this hub", "dim"))
     elif isinstance(snap.get("paused"), dict):
-        lines.append(("assignments: PAUSED – see NEEDS YOU", "warn"))
+        lines.append(("goals, launches and wakes: PAUSED – see NEEDS YOU", "warn"))
     else:
         lines.append(("assignments: running", "good"))
     providers = (ctx.status or {}).get("providers")
