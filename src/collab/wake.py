@@ -58,7 +58,7 @@ _WRITES = itertools.count()
 from . import attention
 from .config import reminder_settings
 from .protocol import Envelope, scrub, scrub_block
-from .private_dirs import private
+from .private_dirs import private_folder
 
 #: Kinds worth a turn. Presence, hello and the roster churn behind them are
 #: bookkeeping — waking an agent to be told that somebody's name is now shown in
@@ -1095,7 +1095,7 @@ def read_config(root: Path) -> WakeConfig:
 
 def write_config(root: Path, config: WakeConfig) -> Path:
     path = config_path(root)
-    private(path.parent)
+    private_folder(path.parent)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(config.to_dict(), indent=2) + "\n")
     os.replace(tmp, path)
@@ -1420,7 +1420,7 @@ class Waker:
 
     def ensure(self) -> None:
         for path in (self.home, self.batches, self.done):
-            private(path)
+            private_folder(path)
 
     def config(self) -> WakeConfig:
         return read_config(self.root)

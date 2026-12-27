@@ -13,7 +13,7 @@ import time
 from . import wake
 from .remote_requests import Inbox, delivery_text
 from .worker_runtime import WorkerRuntimeError, _exchange
-from .private_dirs import private
+from .private_dirs import private_folder
 
 
 PROMPT_TTL = 7200
@@ -255,7 +255,7 @@ async def _to_stream(root, offer, prompt, timeout):
               'text': prompt, 'reply': f'collab remote reply {request_id} "<your answer>"'}
 
     def offer_it():
-        private(folder)
+        private_folder(folder)
         fd, tmp = tempfile.mkstemp(prefix='.offer-', dir=folder)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(record, stream, ensure_ascii=False)

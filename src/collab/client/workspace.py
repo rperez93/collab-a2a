@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import COLLAB_DIRNAME, SessionProfile, repo_root, state_root
-from ..private_dirs import levels, private, tighten
+from ..private_dirs import levels, private_folder, tighten
 
 INDEX_NAME = "index.json"
 
@@ -130,7 +130,7 @@ def record(profile: SessionProfile, *, source: str = "daemon") -> bool:
         repo = repository_dir(workspace) if workspace and workspace.is_dir() else _repo_of_home(home)
         if repo is None:
             return False
-        private(repo)
+        private_folder(repo)
         if not _private_tree(repo):
             return False
         entry = {"session_id": profile.session_id, "home": str(home),

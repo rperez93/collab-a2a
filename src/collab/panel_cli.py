@@ -16,7 +16,7 @@ import json
 import os
 from typing import Any, Callable
 
-from .private_dirs import private
+from .private_dirs import private_folder
 
 EXAMPLE = '''#!/usr/bin/env python3
 """%(name)s: who is here and how much quota they have left. An example to change; `collab panel run %(name)s` tries it.
@@ -104,7 +104,7 @@ def run(args: Any, data: Callable[[], tuple[Any, bytes]]) -> int:
 def _new(name: str, where: Any, ok: Any, fail: Any, dim: Any) -> int:
     from .client import script_panels as scripts
     try:
-        private(where)
+        private_folder(where)
         if any(p.name.split(".")[0] == name for p in where.iterdir()):
             fail(f"there is one called {name} already, in {where}")
             return 1

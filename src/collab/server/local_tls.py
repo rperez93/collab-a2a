@@ -25,7 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from .unheard import give_up_on_silence
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 logger = logging.getLogger(__name__)
 # Eight participants at eight pooled sockets each use 64 slots. 256 leaves room
@@ -149,7 +149,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
     if not executable:
         logger.warning("local TLS unavailable: openssl is missing; using the public route")
         return None
-    private(directory)
+    private_folder(directory)
     paths: list[Path] = []
     proc = None
     try:

@@ -45,7 +45,7 @@ from .. import succession
 from ..server import authority
 from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, ReplicaError, Seal,
                               block_hashes, identity, room_for)
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 NAME = "replica.db"
 
@@ -169,7 +169,7 @@ class Replica:
 
         `live` is where this machine's own session file is, or would be: the
         one file that must never be marked a standby."""
-        private(self.directory)
+        private_folder(self.directory)
         os.chmod(self.directory, 0o700)
         with contextlib.nullcontext() if locked else self.alone():
             return self._round(source, private, host_public, live, deadline, clock)
@@ -378,7 +378,7 @@ class Replica:
     def _files(self, source: Source, seal: Seal, manifest: dict[str, Any],
                on_time: Callable[[], None]) -> list[str]:
         """Fetch the files the session still keeps; those that are not here after."""
-        private(self.files)
+        private_folder(self.files)
         listed, missing = {f["id"]: f for f in manifest["files"]}, []
         for kept in list(self.files.iterdir()):
             if kept.name.removesuffix(authority.RECEIVING) not in listed:

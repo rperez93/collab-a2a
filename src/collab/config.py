@@ -21,7 +21,7 @@ from typing import Any, Callable
 # every field assignment, and protocol depends on nothing here, so there is no
 # cycle to dodge.
 from .protocol import scrub
-from .private_dirs import private
+from .private_dirs import private_folder
 
 COLLAB_DIRNAME = ".collab"
 
@@ -132,7 +132,7 @@ def _bind_home(home: Path | str, cwd: Path | None = None) -> bool:
     if not _has_current_profile(target):
         raise HomeSelectionError(f"cannot bind missing session state at {target}")
     namespace = base_home(cwd).parent
-    private(namespace)
+    private_folder(namespace)
     namespace.chmod(0o700)
     path = namespace / "selection.json"
     tmp = scratch(path)
@@ -482,7 +482,7 @@ def ensure_home(cwd: Path | None = None, name: str = "") -> Path:
     protects the files whose own mode was left open.
     """
     home = collab_home(cwd, name)
-    private(home)
+    private_folder(home)
     with contextlib.suppress(OSError):
         home.chmod(0o700)
     _record_workspace(home, cwd)
@@ -806,7 +806,7 @@ def _too_deep(value: Any) -> bool:
 
 
 def _write_json(p: Path, data: dict[str, Any]) -> None:
-    private(p.parent)
+    private_folder(p.parent)
     from .atomic import scratch, discard
     tmp = scratch(p)
     try:
@@ -855,7 +855,7 @@ def save_config(cfg: dict[str, Any]) -> None:
     kind_path = kind_config_path(WRITE_KIND.get("kind") or None) if WRITE_KIND["on"] else None
     if WRITE_KIND["on"] and kind_path is None:
         raise ValueError("no agent kind to write for; pass --kind claude-code|codex|…")
-    private(machine_path.parent)
+    private_folder(machine_path.parent)
     with settings_lock(machine_path):
         _save_locked(cfg, machine_path, agent_path, changed, kind_path)
     _CACHE.clear()
@@ -1026,7 +1026,7 @@ def adopt_legacy_name() -> str | None:
     _AGENT_CACHE.clear()
     _CACHE.clear()
     try:
-        private(own.parent)
+        private_folder(own.parent)
         own.with_name(LEGACY_NAME_ADOPTED).write_text(legacy)
     except OSError:
         pass
@@ -3200,7 +3200,7 @@ class SessionProfile:
         about while somebody is working in another one.
         """
         check_session_id(self.session_id)               # before any folder is made
-        private(Path(self.home))
+        private_folder(Path(self.home))
         # Detached writers may run from another repository. A legacy/custom
         # home without a binding retains its historical parent; only a new
         # external namespace can infer its first binding from the caller.
@@ -3218,7 +3218,7 @@ class SessionProfile:
         if not gitignore.exists():
             gitignore.write_text(GITIGNORE_BODY)
         d = self.dir
-        private(d)
+        private_folder(d)
         p = d / "profile.json"
         data = asdict(self)
         working_path = data.pop("working_path")

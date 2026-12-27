@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .private_dirs import private
+from .private_dirs import private_folder
 
 MAX_TEXT = 16000
 MAX_PENDING = 1000
@@ -306,7 +306,7 @@ class Store:
 
     @contextmanager
     def _db(self):
-        private(self.path.parent)
+        private_folder(self.path.parent)
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
             self.path.chmod(0o600)
@@ -793,7 +793,7 @@ class Store:
         if not (to.strip() or room.strip()):
             raise ValueError("a queued file needs a recipient or a room")
         stash_dir = self.path.parent / "outbox-files"
-        private(stash_dir)
+        private_folder(stash_dir)
         stash = stash_dir / f"{uuid.uuid4().hex}-{source.name[:100]}"
         shutil.copyfile(source, stash)
         stash.chmod(0o600)

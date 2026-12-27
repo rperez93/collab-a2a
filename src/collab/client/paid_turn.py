@@ -42,7 +42,7 @@ from . import operations
 from .machine_budget import FILE as HOUR, INPUT_TOKENS, OUTPUT_TOKENS, Hour
 from .reasoner import UNAVAILABLE, Outcome, Reasoner, Turn
 from .turn import Case, over_cap
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 STOPPED = "turns-stopped.json"
 LOCK = "reasoning-turn.lock"
@@ -174,7 +174,7 @@ class Paid:
             return False
         path = self._lock_at or lock_path()
         try:
-            private(path.parent)
+            private_folder(path.parent)
             held = path.open("a")
         except OSError:
             return False

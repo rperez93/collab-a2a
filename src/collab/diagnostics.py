@@ -195,7 +195,7 @@ PRIORITY_EVENTS = frozenset({"error", "crash", "stop"})
 #: is the allowlist the protocol page documents; a second copy here would be
 #: the copy that quietly gained a field the page never heard of.
 from .orchestration_schema import TRACE_EXTRA as TRACE_FIELDS  # noqa: E402
-from .private_dirs import private
+from .private_dirs import private_folder
 
 #: The form a `who` value must take. Anything else is a real identifier that
 #: reached the call by mistake, and is dropped rather than written.
@@ -519,7 +519,7 @@ def _create_once(path: Path, content: str) -> str:
     when the name is absent (a narrow race there, between two first starts,
     costs one session a second salt, never a torn one) and a short re-read.
     """
-    private(path.parent)
+    private_folder(path.parent)
     import secrets
 
     temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
@@ -627,7 +627,7 @@ def pseudonym(participant_id: str, root: Path | str | None = None) -> str:
         return ""
     try:
         directory = where / DIRNAME
-        private(directory)
+        private_folder(directory)
         import secrets
 
         salt = _create_once(directory / ".pseudonym-salt",
@@ -1104,7 +1104,7 @@ def _write(batch: list[tuple], dropped: int = 0) -> None:
             (_note("lost", now, records=unreported, error=error), True))
     for path, items in by_file.items():
         try:
-            private(path.parent)
+            private_folder(path.parent)
             with open(path, "a", encoding="utf-8") as fh:
                 lines = _within_cap(path, items, os.fstat(fh.fileno()).st_size)
                 for chunk in _chunks(lines):

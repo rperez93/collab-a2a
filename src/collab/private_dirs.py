@@ -66,7 +66,7 @@ def levels(path: Path) -> list[Path]:
     return chain if itself else chain[1:]
 
 
-def private(path: Path | str) -> Path:
+def private_folder(path: Path | str) -> Path:
     """Make `path` and whatever is missing above it, ours 0700 each and the rest as `mkdir` would; and put right those of ours that are
     there. Raises what `mkdir` raises. A folder that is not ours by its place is made as before."""
     path = Path(path)
@@ -114,4 +114,4 @@ def copied_for_another(path: Path | str) -> None:
                 os.chmod(one, stat.S_IMODE(os.stat(one).st_mode) & ~0o022)
 
 
-__all__ = ["copied_for_another", "folder_for_another", "levels", "private", "tighten", "write_as_owner"]
+__all__ = ["copied_for_another", "folder_for_another", "levels", "private_folder", "tighten", "write_as_owner"]

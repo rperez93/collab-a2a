@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from .protocol import Envelope, KIND_SYSTEM
-from .private_dirs import private
+from .private_dirs import private_folder
 
 try:
     import fcntl
@@ -175,7 +175,7 @@ def all_read(root: Path, seqs: list[int]) -> bool:
 def delivered(root: Path, seq: int, seqs: list[int] | None = None,
               *, expires_at: float = 0) -> None:
     from .atomic import scratch, discard
-    private(root)
+    private_folder(root)
     path = root / "attention.json"
     selected = list(dict.fromkeys([*(seqs or [])[:40], seq]))
     tmp = scratch(path)
@@ -195,7 +195,7 @@ def claim(root: Path, seq: int, seqs: list[int] | None = None,
     """
     if fcntl is None:
         return False
-    private(root)
+    private_folder(root)
     with (root / "attention.lock").open("a") as guard:
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)

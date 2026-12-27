@@ -82,7 +82,7 @@ from .hub import Hub
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -2098,7 +2098,7 @@ def create_app(
     # it away from everybody else — or when its half-hour runs out.
 
     files_dir = Path(store.path).parent / "files"
-    private(files_dir)
+    private_folder(files_dir)
 
     def _blob(file_id: str) -> Path:
         return files_dir / file_id

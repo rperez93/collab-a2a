@@ -101,7 +101,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path / "shop")
     repo = workspace.repository_dir(tmp_path / "shop")
     home = repo / "agents" / "k1" / ".collab"
-    folder = private_dirs.private(home / "sessions" / "s_0badc0de")
+    folder = private_dirs.private_folder(home / "sessions" / "s_0badc0de")
     (folder / "profile.json").write_text(json.dumps({"session_id": "s_0badc0de", "url": "http://127.0.0.1:1", "name": "ann", "host_name": "ann",
                                                      "token": "t", "home": str(home), "is_host": True}))
     return repo, home, folder
@@ -150,7 +150,7 @@ def test_a_link_is_not_followed_to_change_what_it_leads_to(state, tmp_path):
     link = tmp_path / "home2" / ".collab"
     link.parent.mkdir()
     link.symlink_to(elsewhere)
-    private_dirs.private(link / "sessions" / "s_1")
+    private_dirs.private_folder(link / "sessions" / "s_1")
     assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755 and stat.S_IMODE((elsewhere / "sessions").stat().st_mode) == 0o700
 
 
@@ -160,15 +160,15 @@ def test_nothing_above_ours_is_changed_nor_a_folder_that_a_person_named(tmp_path
     dotfiles.mkdir()
     dotfiles.chmod(0o755)
     monkeypatch.setenv("COLLAB_CONFIG", str(dotfiles / "collab.json"))
-    private_dirs.private(dotfiles)
-    private_dirs.private(dotfiles / "peers")
+    private_dirs.private_folder(dotfiles)
+    private_dirs.private_folder(dotfiles / "peers")
     assert stat.S_IMODE(dotfiles.stat().st_mode) == 0o755 and stat.S_IMODE((dotfiles / "peers").stat().st_mode) == 0o700
     theirs = tmp_path / "sessions" / "spring"
     theirs.mkdir(parents=True)
     theirs.chmod(0o775)
-    private_dirs.private(theirs)
+    private_dirs.private_folder(theirs)
     assert stat.S_IMODE(theirs.stat().st_mode) == 0o775
-    plain = private_dirs.private(tmp_path / "downloads" / "today")
+    plain = private_dirs.private_folder(tmp_path / "downloads" / "today")
     assert plain.is_dir() and private_dirs.levels(plain) == []
 
 

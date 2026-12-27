@@ -24,7 +24,7 @@ from typing import Any
 from . import own_python
 from . import __version__
 from .config import collab_executable, global_config_path
-from .private_dirs import private
+from .private_dirs import private_folder
 
 RELEASES_API = "https://api.github.com/repos/rperez93/collab-a2a/releases/latest"
 #: Every tag that begins so. Asked only when the newest release is another major: by then
@@ -141,7 +141,7 @@ def read_cache() -> UpdateInfo | None:
 def _write_cache(info: UpdateInfo) -> None:
     p = cache_path()
     try:
-        private(p.parent)
+        private_folder(p.parent)
         p.write_text(json.dumps(info.to_dict()))
     except OSError:
         pass

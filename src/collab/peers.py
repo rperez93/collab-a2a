@@ -30,7 +30,7 @@ from typing import Any
 
 from .config import global_config_path
 from .lockfile import process_alive
-from .private_dirs import private
+from .private_dirs import private_folder
 
 #: A record is stale once its process is gone or it stops being refreshed.
 STALE_AFTER = 90.0
@@ -173,7 +173,7 @@ def _create_machine_id(path: Path) -> str:
 
     fresh = secrets.token_hex(16)
     try:
-        private(path.parent)
+        private_folder(path.parent)
     except OSError:
         return fresh                     # unwritable: this process only
     tmp = path.with_name(f".machine-id.{os.getpid()}.{secrets.token_hex(4)}.tmp")
@@ -304,7 +304,7 @@ def announce(*, session_id: str, name: str, role: str, url: str, repo: str,
     reachable, and hiding it would be wrong.
     """
     d = peers_dir()
-    private(d)
+    private_folder(d)
     # OURS TO READ AND NOBODY ELSE'S TO WRITE. The records carry an invite, and
     # an agent that has lost its hub will follow an address it finds here — so
     # a directory anyone can write to is a directory that can hand somebody

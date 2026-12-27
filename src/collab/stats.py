@@ -79,7 +79,7 @@ from typing import Any, Iterable, Sequence
 
 from . import instant
 from .protocol import MONTHS, local_day_clock  # noqa: F401
-from .private_dirs import private
+from .private_dirs import private_folder
 #: `MONTHS` is a RE-EXPORT and is not read in this module — the comment here
 #: used to say it was. It is kept because `stats.MONTHS` is how the figures'
 #: own test spells the month table, and one table is the point: a second copy
@@ -963,7 +963,7 @@ def write_stats(profile: Any, figures: dict[str, Any]) -> bool:
     if figures.get("quotas"):
         stamped.setdefault("quota_observed_at", time.time())
     try:
-        private(Path(profile.dir))
+        private_folder(Path(profile.dir))
         from .atomic import scratch, discard
         path = Path(profile.dir) / STATS_FILE
         tmp = scratch(path)
@@ -997,7 +997,7 @@ def leave_unattributed(cwd: Any, figures: dict[str, Any], homes: list[str]) -> b
 
     try:
         path = base_home(cwd) / UNATTRIBUTED_FILE
-        private(path.parent)
+        private_folder(path.parent)
         path.write_text(json.dumps({"at": time.time(), "figures": figures,
                                     "homes": homes}))
     except (OSError, TypeError, ValueError):

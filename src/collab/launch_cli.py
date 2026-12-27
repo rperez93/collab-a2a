@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import team_settings
-from .private_dirs import private
+from .private_dirs import private_folder
 
 #: What a slot's `launch` setting becomes in the preview, in the user's words.
 _ACTIONS = {"auto": "launch", "attach": "attach if running", "on_demand": "on demand",
@@ -311,7 +311,7 @@ def repository_lock(wait: float | None = None):
             return
         try:
             root = workspace.repository_dir(Path.cwd())
-            private(root)
+            private_folder(root)
             fd = os.open(root / "launch.lock", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
             yield

@@ -35,7 +35,7 @@ from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orch
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 
 #: How long after an operation expires its record still answers a retry. The
@@ -514,7 +514,7 @@ class Store:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
-            private(Path(self.path).parent)
+            private_folder(Path(self.path).parent)
         self._lock = threading.Lock()
         # THE BOARD, READ ONCE PER CHANGE. Every roster read — each daemon's,
         # several times a second in a busy session — built the whole task list

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..protocol import Envelope
-from ..private_dirs import private
+from ..private_dirs import private_folder
 
 #: How many unread rows an agent keeps before old room chatter is aged out.
 #: A notice-mode monitor and a worker-driven agent never mark rows read, so
@@ -106,7 +106,7 @@ class Inbox:
         self.dir = Path(directory)
         self.readonly = readonly
         if not readonly:
-            private(self.dir)
+            private_folder(self.dir)
         self.jsonl = self.dir / "inbox.jsonl"
         self._lock = threading.Lock()
         with self._lock:

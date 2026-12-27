@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .private_dirs import private
+from .private_dirs import private_folder
 
 PROVIDERS = ('codex', 'claude', 'antigravity', 'opencode', 'cursor')
 SCOPES = ('shared_account', 'independent', 'unknown')
@@ -52,7 +52,7 @@ def parse_report(raw, *, provider=None, quota_scope=None):
 
 
 def _write(path, value):
-    private(path.parent)
+    private_folder(path.parent)
     scratch = path.with_name(path.name + '.' + uuid.uuid4().hex)
     try:
         fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
