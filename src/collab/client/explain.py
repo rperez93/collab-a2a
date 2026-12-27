@@ -78,11 +78,16 @@ def ends_with_its_asker() -> Iterator[None]:
     on as SIGINT, for that way out ends the program's group and settles its turn. Then this process
     dies of the signal it was sent. Nothing helps against SIGKILL."""
     got: list[int] = []
+    held: dict[int, Any] = {}
 
     def end(number: int, frame: Any) -> None:
         got.append(number)
+        # A PROCESS THAT A SCRIPT STARTED WITH «&» IGNORES SIGINT, and what is handed on so was lost: neither SIGTERM nor a
+        # closed terminal ended the asker, and the paid program ran to its deadline. Only from here on, for Ctrl-C meant
+        # for the others at that terminal is still not for it.
+        if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+            held[signal.SIGINT] = signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.raise_signal(signal.SIGINT)
-    held = {}
     try:
         for name in ("SIGHUP", "SIGTERM"):
             number = getattr(signal, name, None)
@@ -94,7 +99,7 @@ def ends_with_its_asker() -> Iterator[None]:
     try:
         yield
     finally:
-        for number, before in held.items():
+        for number, before in list(held.items()):
             signal.signal(number, before)
         if got:
             signal.raise_signal(got[0])
