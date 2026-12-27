@@ -38,7 +38,7 @@ until it has. [All the lines there can be](#every-line-of-needs-you) are listed 
 
 **Type the commands it names in the terminal of the dashboard, after `q`.** Closing it stops nothing, and `collab` brings it
 back. A terminal is a member of its own to collab: in another window the same command does nothing, says who you are in the first one, and
-prints the command as you can type it there, with `COLLAB_HOME=…` before it.
+prints the command as you can type it there, with `COLLAB_HOME=…` before it. An agent's session it names to join, and not as yours.
 
 «nothing waiting» means nothing that your own daemon reported. Requests to run a skill
 are not shown there yet: `collab skills requests` lists them.
@@ -92,7 +92,8 @@ words, so you can ask your agent to do it.
 
 The layout is yours and not an agent's: all your agents on this machine share it, and nobody
 else's changes. A small window adapts what it draws and saves nothing. If another terminal
-saved a layout meanwhile, the screen shows it at once, and your next change is made on top of it. Where it is not on
+saved a layout meanwhile, the screen shows it at once, and your next change is made on top of it; `:undo` takes back only what you
+did in this dashboard. Where it is not on
 your screen yet, and behind a layout «for this session», yours is refused: `:reload` takes theirs, `:merge` applies yours on top.
 
 ## Keys
@@ -133,8 +134,8 @@ slowly as a hand, cannot be told from you.
 
 `p` asks why, and Enter shows your reason back: «pause for everybody: “release freeze”? Ctrl-X: yes · Esc: no». Only **Ctrl-X**
 does it: no letter and no Enter is ever a yes. No new goal, launch or wake then starts for anybody, everybody's dashboard shows your
-name and the reason, and work under way goes on. Whoever asks for something new is refused with the same: «new work is paused by
-ann: “release freeze” – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on».
+name and the reason, and work under way goes on. Whoever asks for something new is refused with the same: «new work is paused –
+`collab unpause` lifts it, or `p` on the dashboard; what is under way goes on · by ann: “release freeze”».
 
 ![The same dashboard while work is paused: NEEDS YOU says by whom, why and since when](media/paused.png)
 

@@ -44,9 +44,18 @@ Then it takes effect in a new agent, and in tmux after `tmux source-file ~/.tmux
 
 tmux's bar belongs to no terminal, so collab cannot tell from it who you are. Type `collab statusline install --agent tmux` in the terminal
 in which you started or joined, with the dashboard closed: the line it writes carries that session. For another one, type it in that one's
-terminal; `collab update` leaves it as it is. A tmux that runs already shows the former line beside the new one until it is started again.
+terminal. `collab update` leaves it as it is (`--refresh`), and so does an agent that types it. A tmux that runs already goes on with the
+former line until it is started again.
 
-A new tmux also gives its right side 40 columns, of which its own clock and title take 26. The installed block widens it to 120 where it is less, and leaves a wider one of yours.
+**It takes no room from your windows.** A new tmux gives its right side 40 columns, of which its own clock and title take 26. In what is
+left stands a short form: whether you are connected, who you are, and how many messages your agent has not read, or else how many others are there.
+
+```text
+[work] 0:editor* 1:tests  2:logs  3:notes     "laptop" 18:29 27-Dec-26 ● ann ✉ 2
+```
+
+The whole line comes in a window of 160 columns or more, once you give it room: `set -g status-right-length 120` in your `~/.tmux.conf`. The
+installer sets nothing of yours, and says which form this terminal gets.
 
 ### What the installer changes
 
@@ -89,7 +98,7 @@ line. The narrow fallback for a cramped terminal keeps the same filter.
 |---|---|---|
 | nothing at all | no session here, or no listener | `collab statusline render --json`: `no-profile` is no session in this terminal, `no-daemon` is a stopped listener – `collab daemon start` |
 | nothing in tmux, though the line is there in the agent | it was installed from a terminal that was in no session, or that session is over | [install it where you started](#in-tmux-type-it-where-you-started) |
-| cut off in tmux | its right side is too narrow for all that stands there | `set -g status-right-length 160`, below collab's block |
+| only the ●, or a short form, in tmux | its right side has no room for more | `set -g status-right-length 120`, in a window of 160 columns or more |
 | `◐ … reconnecting…` | the host is out of reach | wait; if you host, `collab` and Enter, or `collab resume ID`, in the terminal where you started, with the dashboard closed |
 | `hub v? — …` | the hub answers, and does not say its version: it is an old one | what it says; the host has to do it |
 | `daemon v3.0.0 — …` | your listener is older than what you installed | `collab daemon stop`, `collab daemon start` |
