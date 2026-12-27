@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -354,6 +355,44 @@ def test_the_skills_are_installed_where_no_mode_can_be_changed_and_it_is_said_on
     assert done.stderr.count("could not make") == 1
     again = person(0o002, "skills", "install", "--agent", "claude-code", "--copy", "--force", program=refusing)
     assert again.returncode == 0 and "could not make" not in again.stderr
+
+
+MALLORY = """
+import os, subprocess, sys
+top, py, shop = sys.argv[1:4]
+state = os.path.join(top, ".local/state/collab")
+def me(*words):
+    done = subprocess.run(["setpriv", "--bounding-set=-all", "--inh-caps=-all", py, "-c", "import sys; from collab.cli import main; sys.exit(main())", *words],
+                          cwd=shop, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    return done.returncode, done.stdout + done.stderr
+assert me("host", "--name", "ann", "--keep")[0] == 0
+home = next(os.path.join(d, ".collab") for d, below, _ in os.walk(state) if ".collab" in below)
+session = next(e.path for e in os.scandir(os.path.join(home, "sessions")) if e.name.startswith("s_"))
+assert me("status")[0] == 0
+places = [session, os.path.join(home, "sessions"), home]
+while places[-1] != state:
+    places.append(os.path.dirname(places[-1]))
+for one in places:
+    os.chown(one, 1, 0); os.chmod(one, 0o775)
+    for words in (("status",), ()) if one != session else (("status",),):     # nobody can put one in a `.collab` that was always closed
+        code, said = me(*words)
+        shown = "Traceback" in said or "another user" not in said
+        print("BAD" if shown else "held", words, one[len(state):][-30:], code, said[-300:] if shown else "")
+    os.chown(one, 0, 0); os.chmod(one, 0o700)
+me("kill")
+"""
+
+
+@pytest.mark.skipif(not all(shutil.which(x) for x in ("unshare", "setpriv")), reason="no user namespaces")
+def test_with_a_real_second_user_no_command_takes_their_folder_for_ones_own(person, tmp_path):
+    """Uid 1 of a user namespace: each folder from the state's root down to the session, given to them in turn. `status` and the overview say whose it is, with no traceback."""
+    inside = ["unshare", "--user", "--map-root-user", "--map-auto"]
+    if subprocess.run([*inside, "true"], capture_output=True).returncode:
+        pytest.skip("this machine gives no subordinate ids")
+    done = subprocess.run([*inside, sys.executable, "-c", MALLORY, str(person.home), sys.executable, str(person.folder)], env=person.env, capture_output=True, text=True, timeout=280)
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0 and len(lines) == 15, done.stdout + done.stderr
+    assert [x for x in lines if not x.startswith("held")] == []
 
 
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):

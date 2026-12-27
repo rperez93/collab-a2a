@@ -29,6 +29,10 @@ from pathlib import Path
 _DONE: set[str] = set()
 
 
+class AnotherUsers(PermissionError):
+    """A folder in a place of ours is somebody else's. A sentence for a person (`cli.main`), and an `OSError` for whoever writes on the side."""
+
+
 #: Set for a command that draws in another program many times a minute, the status line: it closes what it finds, and says nothing.
 quiet = False
 _said: list[Path] = []
@@ -175,7 +179,7 @@ def private_folder(path: Path | str) -> Path:
     for one in levels(path):
         if one.is_dir():
             if not tighten(one) and is_ours(one) and whose(one):
-                raise PermissionError(f"{one} belongs to another user of this machine: nothing of yours is put there")
+                raise AnotherUsers(f"{one} belongs to another user of this machine: nothing of yours is put there")
             continue
         one.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
@@ -222,4 +226,4 @@ def copied_for_another(path: Path | str) -> None:
                 _for_no_other_to_write(one)
 
 
-__all__ = ["copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "private_folder", "put_right_from_before", "tighten", "whose", "write_as_owner"]
+__all__ = ["AnotherUsers", "copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "private_folder", "put_right_from_before", "tighten", "whose", "write_as_owner"]

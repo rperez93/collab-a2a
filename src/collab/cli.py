@@ -11230,15 +11230,18 @@ def main(argv: list[str] | None = None) -> int:
     for line in private_dirs.put_right_from_before():
         if not private_dirs.quiet:
             print(warn_text(line), file=sys.stderr)
-    if not getattr(args, "command", None):
-        # A person at a terminal is offered their team; a script, a pipe and an
-        # agent get the overview they always got. The decision and its reasons
-        # are in `launch_cli.bare`.
-        from . import launch_cli
-        return launch_cli.bare(print_overview, terminal=args.terminal)
-    _decisions_banner(args)
     try:
+        if not getattr(args, "command", None):
+            # A person at a terminal is offered their team; a script, a pipe and an
+            # agent get the overview they always got. The decision and its reasons
+            # are in `launch_cli.bare`.
+            from . import launch_cli
+            return launch_cli.bare(print_overview, terminal=args.terminal)
+        _decisions_banner(args)
         return int(args.func(args) or 0)
+    except private_dirs.AnotherUsers as exc:
+        fail(str(exc))
+        return 1
     except HomeSelectionError as exc:
         fail(str(exc))
         return 1
