@@ -80,6 +80,9 @@ def claim_port(cfg: HubConfig):
     """Bind the hub's listening socket now: the recorded port, or — if it is
     taken — a fresh one, recorded in hub.json for `collab host` to follow.
 
+    AND BEFORE EITHER, THE ONE ITS GUESTS KNOW, where it had to leave that: once moved it stayed, and whoever had the
+    old address stayed «reconnecting» although nobody was on it any more.
+
     ONE RETRY. The fault was the gap between choosing a port and binding it, in
     two processes. A port the kernel assigns on `bind(port 0)` is this socket's
     from then on, so a second retry could only meet the same answer. HELD FROM
@@ -130,6 +133,14 @@ def claim_port(cfg: HubConfig):
         return sock
 
     told, cfg.port_untold = not getattr(cfg, "port_untold", False), False
+    from .server.session import a_port
+    if (known := a_port(getattr(cfg, "port_was", 0))) and known != cfg.port:
+        with contextlib.suppress(OSError):
+            sock = bound(known)
+            cfg.port, cfg.port_was = known, 0
+            logger.info("back on port %s, which its guests know", known)
+            update_fields(cfg.dir, port=known, port_was=0, port_untold=False)
+            return by_number(sock)
     try:
         sock = bound(cfg.port)
         if not told:

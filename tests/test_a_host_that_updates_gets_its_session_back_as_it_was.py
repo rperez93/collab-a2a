@@ -180,8 +180,10 @@ def test_where_its_address_is_no_longer_this_machines_it_says_so_and_names_the_w
         done = alice("resume", session, "--no-daemon")
         said = " ".join((done.stdout + done.stderr).split())
         assert done.returncode == 1 and "192.0.2.7, which is not this machine's any more; nothing was started" in said, said
-        assert f"`collab host --resume {session}`" in said and path.read_bytes() == before
+        assert f"`collab host --resume {session} --bind 127.0.0.1`" in said and path.read_bytes() == before
         done = alice("host", "--resume", session, "--no-daemon", "--no-update-check")
+        assert done.returncode == 1 and path.read_bytes() == before, "nor by that command, unless told where"
+        done = alice("host", "--resume", session, "--bind", "127.0.0.1", "--no-daemon", "--no-update-check")
         now = alice.record("hub.json")
         assert done.returncode == 0 and (now["bind"], now["no_tunnel"], now["session_id"]) == ("127.0.0.1", True, session), done.stdout + done.stderr
     finally:

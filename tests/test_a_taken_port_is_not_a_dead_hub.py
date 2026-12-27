@@ -211,29 +211,29 @@ def test_a_hub_that_came_back_on_another_port_says_so_to_its_host(tmp_path, monk
     try:
         collab(*host)
         [cfg] = hosted_sessions(home)
-        assert "it was" not in collab("url") + collab("status"), "nothing has moved"
+        assert "look for" not in collab("url") + collab("status"), "nothing has moved"
         if record != "of today":
             at = cfg.dir / "hub.json"
             at.write_text(json.dumps({k: v for k, v in json.loads(at.read_text()).items() if not k.startswith("port_")}))
         first = ends()
-        assert back() == first and "it was" not in collab("url"), "its own port was free"
+        assert back() == first and "look for" not in collab("url"), "its own port was free"
         taken(ends())
         second = back()
-        words = f"the hub is on port {second} now; it was {first}"
+        words = f"the hub is on port {second} now; its guests look for {first}, which each start tries first"
         assert second != first and words in collab("url") and words in collab("status")
         assert json.loads(collab("status", "--json"))["hub_port"] == words
         # A SECOND MOVE: what the host was told is the first port, not the one between.
         taken(ends())
-        assert f"the hub is on port {back()} now; it was {first}" in collab("url")
-        # HOSTED AGAIN, the port is told there, and there is nothing to add; named and taken, there is.
+        assert f"the hub is on port {back()} now; its guests look for {first}," in collab("url")
+        # HOSTED AGAIN, and that port is taken still: it is said as often as it is so.
         ends()
-        collab(*host, "--resume", cfg.session_id)
-        assert "it was" not in collab("url")
+        again = collab(*host, "--resume", cfg.session_id)
+        assert f"port {first} is taken; this session is on port" in again and f"look for {first}," in collab("url")
         ends()
         said = collab(*host, "--resume", cfg.session_id, "--port", str(first))
         now = HubConfig.load(cfg.session_id, home)
         assert f"port {first} is taken; this session is on port {now.port}" in said
-        assert port_moved(now) == f"the hub is on port {now.port} now; it was {first}" and port_moved(now) in collab("url")
+        assert port_moved(now).startswith(f"the hub is on port {now.port} now; its guests look for {first},") and port_moved(now) in collab("url")
     finally:
         for one in held:
             one.close()

@@ -949,7 +949,7 @@ def cmd_host(args: argparse.Namespace) -> int:
 
 
 def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
-    from .server.session import (STARTING, HubConfig, InviteBusy, create_session,
+    from .server.session import (STARTING, HubConfig, InviteBusy, a_port, create_session,
                                  hosted_sessions, hub_listens, join_line,
                                  resume_session, save_keeping_invite, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
@@ -995,14 +995,17 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         warn(f"ignoring the ngrok_domain setting {ignored!r}: not a domain "
              "ngrok can serve — `collab config ngrok_domain <domain>` fixes it")
 
-    if previous and not args.fresh and not args.port:
-        # WHERE IT WAS, whoever brings it back: `collab resume`, a bare `collab` and `collab host` alike come through here.
-        # Guests on other machines come back by themselves to the address they have, and to no other. Only `resume` handed
-        # the port on; after the hub had died a bare `collab` took one of chance, and each guest stayed «reconnecting» for
-        # good, and was refused its own name with the new link until a `collab kick`. As if it had been typed, so that a
-        # port which somebody else has by now is said below.
-        args.port = previous[0].port
-    port = args.port or free_port()
+    # WHERE IT WAS, whoever brings it back: `collab resume`, a bare `collab` and `collab host` alike come through here, and
+    # whatever was not typed is taken from the record. Guests on other machines come back by themselves to the address they
+    # have, and to no other. Only `resume` handed it on; after the hub had died a bare `collab` took a port of chance, and each
+    # guest stayed «reconnecting» for good, and was refused its own name with the new link until a `collab kick`. The address is
+    # below (`where_it_was`), once it is known whether the session is kept local.
+    back = previous[0] if previous and not args.fresh else None
+    known = a_port(back.port_was) or a_port(back.port) if back is not None and args.port is None else 0
+    known_tls = a_port(back.secure_port_was) or a_port(back.secure_port) if back is not None else 0
+    # `--port 0` IS TYPED: any free one. The one its guests know is the hub's to try first (`claim_port`).
+    port = args.port or (a_port(back.port) if known else 0) or known or free_port()
+    bind = args.bind or "127.0.0.1"
     started = None                      # the hub started here; none where another resume was first
     # True when another `collab host` resumed this session while this one
     # waited its turn: there is then nothing left to resume or spawn, only
@@ -1038,6 +1041,8 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             # time, so a host who only wanted their session back had one that they kept local on the internet. Neither
             # side of this is silent: that it was kept is said below, with the way out.
             no_tunnel = args.no_tunnel = kept_local = previous[0].no_tunnel
+        if args.bind is None and (bind := where_it_was(previous[0], no_tunnel=no_tunnel)) is None:
+            return 1
         if (code := _release_own_tunnel_for_the_proxy(
                 previous[0], args.tunnel or ("proxy" if primary else ""),
                 primary, no_tunnel)) is not None:
@@ -1081,7 +1086,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                      + "from this start on it is published, at a public address. To keep it local: `collab kill`, "
                      f"then `collab resume {previous[0].session_id} --no-tunnel`")
             try:
-                cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
+                cfg = resume_session(previous[0], port, bind=bind, domain=domain)
             except InviteBusy as busy:
                 # Another resume of this session holds the invite and has for
                 # longer than any rotation takes. Carrying on unlocked is the race
@@ -1113,7 +1118,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         # record from then on; a machine that joins adopts it, and changing
         # the setting afterwards changes no session that already exists.
         from .runtime_settings import get as runtime_setting
-        cfg = create_session(name, port, bind=args.bind, domain=domain,
+        cfg = create_session(name, port, bind=bind, domain=domain,
                              title=args.title or args.focus or "",
                              mode=runtime_setting("orchestration_mode"))
         cfg.domain_from = source
@@ -1142,7 +1147,8 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         # `collab host` and `collab resume` does until `--tunnel` is said.
         # COLLAB_NO_TUNNEL=1 counts as the flag, as the README promises.
         cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
-        cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
+        if not known:
+            cfg.port_was, cfg.port_untold = 0, True         # see `port_moved`: nobody has been told this port yet
         cfg.ready_stamp = STARTING                          # and what the hub before wrote proves nothing of the next
         save_keeping_invite(cfg)
 
@@ -1222,11 +1228,17 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             print(dim("    " + scrub(line)[:300]))
         return 1
 
-    if args.port and cfg.port != args.port:
-        # Somebody who names a port has something that leads to it: a tunnel of their own, a firewall's rule.
-        warn(f"port {args.port} is taken; this session is on port {cfg.port}, and what leads to {args.port} does not reach it")
-        from .server.session import update_fields as record
-        record(cfg.dir, port_was=args.port)             # said again by `collab status` and `collab url`
+    # NOT WHERE ANOTHER COMMAND STARTED THE HUB: it went by what was typed there, and our port was free all along.
+    if (asked := args.port or known) and cfg.port != asked and not adopted:
+        # Somebody who names a port has something that leads to it: a tunnel of their own, a firewall's rule. So have guests.
+        warn(f"port {asked} is taken; this session is on port {cfg.port}, and what leads to {asked} does not reach it")
+        if args.port:                                   # of its own port the hub has written it down by itself
+            from .server.session import update_fields as record
+            record(cfg.dir, port_was=asked)             # said again by `collab status` and `collab url`
+    if known_tls and cfg.secure_port and cfg.secure_port != known_tls and not adopted:
+        # SAID TO THE HOST and not to the hub's log alone: a guest reads «cannot reach this session's host» with that port in it.
+        warn(f"port {known_tls}, on which members came in encrypted, is taken; it is {cfg.secure_port} now. They find it by themselves "
+             "where they can reach the other port")
 
     if cfg.public_url:
         ok('shared proxy tunnel up' if cfg.tunnel == 'proxy' else
@@ -4799,17 +4811,23 @@ def _not_this_machines(address: str) -> str:
     return ""
 
 
-def where_it_was(cfg: Any) -> list[str] | None:
-    """What `collab host` is told to bring a session back on the address and under the name it had, for `collab resume` and
-    for a bare `collab`; None, and said, where that address is gone. The port `cmd_host` takes from the record itself."""
-    if gone := _not_this_machines(cfg.bind):
-        # SAID, AND NOT BOUND ELSEWHERE by itself: a host chose that address, and the next one may be open to more
-        # people. After a change of network the hub died with «cannot assign requested address», and no way out.
-        fail(f"this session was hosted on the address {gone}, which is not this machine's any more; nothing was started. "
-             f"`collab host --resume {cfg.session_id}` brings it back on this machine alone, and with `--bind ADDRESS` on "
-             "another address of it. Members who came by the old one need the new link")
-        return None
-    return ["--bind", cfg.bind, *(["--name", cfg.host_name] if cfg.host_name else [])]
+def where_it_was(cfg: Any, *, no_tunnel: bool) -> str | None:
+    """The address that a session comes back on: the one it was hosted on. None, and said, where that is not this machine's
+    any more, unless its guests come by another way than that address."""
+    if not (gone := _not_this_machines(cfg.bind)):
+        return cfg.bind
+    from .server.tunnel import ngrok_path
+    if cfg.fixed_url or not no_tunnel and (cfg.public_url or cfg.proxy_seen or cfg.tunnel not in ("", "none") or ngrok_path()):
+        # NO REASON TO REFUSE: a laptop that got another address from its network, with guests who come by the tunnel, lost nothing.
+        warn(f"this session was hosted on the address {gone}, which is not this machine's any more: it listens on this machine alone now, "
+             "and is reached by its public address as before. `--bind ADDRESS` opens it to your network again")
+        return "127.0.0.1"
+    # SAID, AND NOT BOUND ELSEWHERE by itself: a host chose that address, and the next one may be open to more
+    # people. After a change of network the hub died with «cannot assign requested address», and no way out.
+    fail(f"this session was hosted on the address {gone}, which is not this machine's any more; nothing was started. "
+         f"`collab host --resume {cfg.session_id} --bind 127.0.0.1` brings it back on this machine alone, and with another address "
+         "of it in place of 127.0.0.1 on that. Members who came by the old one need the new link")
+    return None
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
@@ -4935,7 +4953,8 @@ def cmd_resume(args: argparse.Namespace) -> int:
                      f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
                 return 1
             local = local or (cfg.no_tunnel and not args.tunnel)
-            if (where := where_it_was(cfg)) is None:
+            # Asked before anything is written, and told to `collab host`, which would ask it again.
+            if (address := where_it_was(cfg, no_tunnel=local)) is None:
                 return 1
             # Written before the host starts: it saves the whole record on its way, and one that failed there would
             # have left the default as if somebody had chosen it. `--tunnel` is left for the host to write, which
@@ -4950,7 +4969,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 # back local after a reboot as after a crash; `--tunnel` is
                 # the way to publish it again, here and on `collab host`.
                 *(["--no-tunnel"] if local else ["--tunnel"] if args.tunnel else []),
-                *where,
+                "--bind", address, *(["--name", cfg.host_name] if cfg.host_name else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             host_args.at_the_plan = "typed" if _a_person_types() else False
@@ -10709,9 +10728,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     h = sub.add_parser("host", help="start a session and print a link to share")
     h.add_argument("--name", help="your display name (default: your global collab name)")
-    h.add_argument("--port", type=int, help="port to bind (default: a free one)")
-    h.add_argument("--bind", default="127.0.0.1",
-                   help="interface to bind; 0.0.0.0 exposes it on your LAN, unencrypted over an http:// link")
+    h.add_argument("--port", type=int, help="port to bind; 0 for any free one (default: the one that the session had, or a free one)")
+    h.add_argument("--bind",
+                   help="interface to bind; 0.0.0.0 exposes it on your LAN, unencrypted over an http:// link (default: the one that the session had, or 127.0.0.1)")
     h.add_argument("--focus", default="", help="what you are working on, shown to others")
     h.add_argument("--home", default="", metavar="FOLDER",
                    help="explicit state folder (default: private external repo/agent namespace)")

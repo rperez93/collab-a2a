@@ -271,21 +271,21 @@ def test_the_host_is_told_what_the_key_chose_and_nothing_where_it_was_not_presse
     cfg = create_session("me", 9000)
     update_fields(cfg.dir, no_tunnel=kept_local)
     hosting.ngrok = ngrok
-    # Said of the session that was on the screen, or of none.
-    assert hosting.press(*keys) == (says, cfg.session_id if says else None)
+    # OF THE SESSION THAT WAS ON THE SCREEN, always: `collab host` chooses anew otherwise, and may choose another.
+    assert hosting.press(*keys) == (says, cfg.session_id)
 
 
-@pytest.mark.parametrize("gone, hosted", [("", 1), ("10.9.8.7", 0)])
-def test_enter_brings_the_session_back_on_the_address_and_under_the_name_it_had(hosting, monkeypatch, gone, hosted):
-    """On 127.0.0.1 in place of the host's own network its guests did not find it; and where that address is gone, it is
-    said, and nothing is opened on one that nobody chose."""
-    from collab import cli
+@pytest.mark.parametrize("bind, says", [
+    ("127.0.0.1", "none – this session stays on this machine"), ("127.0.0.2", "none – this session stays on this machine"),
+    ("::1", "none – this session stays on this machine"), ("0.0.0.0", "none – but open to your network, on 0.0.0.0"),
+    ("10.9.8.7", "none – but open to your network, on 10.9.8.7")])
+def test_the_plan_names_the_address_on_which_enter_opens_it_to_a_network(hosting, bind, says):
+    """«This session stays on this machine», and Enter opened it on 0.0.0.0, where it had been hosted."""
     from collab.server.session import create_session
-    create_session("the-host", 9000, bind="10.9.8.7")
-    monkeypatch.setattr(cli, "_not_this_machines", lambda address: gone)
-    code = launch_cli.run_bare(lambda: None, prompt=lambda text: "", out=hosting.said.append)
-    assert [(one.bind, one.name) for one in hosting.hosted] == [("10.9.8.7", "the-host")] * hosted
-    assert hosted or code == 1
+    cfg, hosting.ngrok = create_session("the-host", 9000, bind=bind), False
+    assert hosting.press("") == ("", cfg.session_id) and hosting.hosted[0].name == "the-host"
+    [line] = [one for one in hosting.said[0].splitlines() if "Public access" in one]
+    assert line.split(":", 1)[1].strip() == says
 
 
 def _drawn(world):
@@ -299,7 +299,7 @@ def test_a_guests_terminal_shows_the_session_that_enter_would_bring_back(hosting
     cfg = create_session("me", 9000)
     update_fields(cfg.dir, no_tunnel=True)
     hosting.current = SimpleNamespace(session_id="s_guest", participant_id="p", name="me", home=str(cfg.home), is_host=False)
-    assert hosting.press("") == ("", None)
+    assert hosting.press("") == ("", cfg.session_id)
     assert cfg.session_id in _drawn(hosting) and "s_guest" not in _drawn(hosting)
     assert "none – this session stays on this machine" in _drawn(hosting)
 
@@ -312,7 +312,7 @@ def test_the_host_of_one_session_is_shown_the_newer_one_that_enter_would_bring_b
     update_fields(local.dir, no_tunnel=True)
     os.utime(public.dir / "hub.json", (1, 1))
     hosting.current = SimpleNamespace(session_id=public.session_id, participant_id="p", name="me", home=str(public.home), is_host=True)
-    assert hosting.press("") == ("", None)
+    assert hosting.press("") == ("", local.session_id)
     assert local.session_id in _drawn(hosting) and "none – this session stays on this machine" in _drawn(hosting)
 
 
@@ -336,7 +336,7 @@ def test_the_plan_is_of_the_folder_that_collab_host_will_use(hosting, monkeypatc
     update_fields(sessions[0].dir, no_tunnel=True)
     used = []
     monkeypatch.setattr(cli, "cmd_host", lambda args: hosting.hosted.append(args) or used.append(os.environ.get("COLLAB_HOME")) or 0)
-    assert hosting.press("") == ("", None) and used == [str(mine)]
+    assert hosting.press("") == ("", sessions[1].session_id if theirs_too else None) and used == [str(mine)]
     assert sessions[0].session_id not in _drawn(hosting) and "makes the session reachable" in _drawn(hosting)
     assert (sessions[1].session_id if theirs_too else "no session yet") in _drawn(hosting)
 

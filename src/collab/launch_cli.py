@@ -75,6 +75,7 @@ class LaunchPlan:
     notes: tuple[str, ...] = field(default_factory=tuple)
     joining: bool = False        # accepting enrols THIS terminal in a session that is already running
     unsaid: str = ""             # what [t] makes it, where no record says whether it was kept local; "" where one does
+    network: str = ""            # the address on which this machine's network reaches it; "" for this machine alone
 
     @property
     def starting(self) -> tuple[SlotPlan, ...]:
@@ -84,9 +85,11 @@ class LaunchPlan:
 def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
                expected: list[dict[str, str]], terminal: str, automation: bool,
                session: str = "", live: bool = False, public: str = "",
-               running: Mapping[str, str] | None = None, caller_slot: str = "", joining: bool = False, unsaid: str = "",
+               running: Mapping[str, str] | None = None, caller_slot: str = "", joining: bool = False, unsaid: str = "", bind: str = "",
                which: Callable[[str], str | None] = shutil.which) -> LaunchPlan:
     """What accepting would do, worked out without doing any of it.
+
+    `bind` is the address that the session is, or will be, on.
 
     `running` maps a slot to the participant already filling it, so a second
     `collab` in a live session plans to start NOTHING for those — attaching
@@ -131,7 +134,16 @@ def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping
         live=live, terminal=terminal, slots=tuple(slots),
         expected=tuple(entry["name"] + (f" ({entry['machine']})" if entry.get("machine") else "")
                        for entry in expected),
-        public=public, notes=tuple(notes), joining=joining, unsaid=unsaid)
+        public=public, notes=tuple(notes), joining=joining, unsaid=unsaid, network=_open_to(bind))
+
+
+def _open_to(bind: str) -> str:
+    """`bind` where others on this machine's network can come in by it; "" for an address of this machine alone, and for none."""
+    import ipaddress
+    try:
+        return "" if ipaddress.ip_address(bind.split("%")[0]).is_loopback else bind
+    except ValueError:
+        return "" if bind in ("", "localhost") else bind
 
 
 def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
@@ -152,16 +164,17 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
         lines.append("  Expected to join:  " + ", ".join(plan.expected) + "  – not yet connected")
     # THE ONE LINE THAT IS NEVER OMITTED. «Local only» is said as plainly as
     # «public», so its absence can never be read as either.
+    # AND WHERE IT IS OPEN TO ONE'S NETWORK, that is said: «stays on this machine» stood over an Enter that opened 0.0.0.0.
+    none = f"none – but open to your network, on {plan.network}" if plan.network else "none – this session stays on this machine"
     if plan.live:
         lines.append("  Public access:     " + ("already reachable from outside this machine through " + plan.public
-                                                if plan.public else "none – this session stays on this machine"))
+                                                if plan.public else none))
     elif plan.unsaid:
         # From before 2.2.0. Drawn as public, Enter answered for the person what `collab host` asks (cmd_host).
         lines.append("  Public access:     not on record – the session is from before collab 2.2.0; [t] chooses, "
                      "and without it nothing is started")
     else:
-        lines.append("  Public access:     " + (plan.public + " – this makes the session reachable"
-                                                if plan.public else "none – this session stays on this machine"))
+        lines.append("  Public access:     " + (plan.public + " – this makes the session reachable" if plan.public else none))
     for note in plan.notes:
         lines.append(f"  Note: {note}")
     if plan.joining:
@@ -520,6 +533,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             public=(("its public address" if cfg is not None and cfg.public_url else "") if live
                     else "" if unsaid else public),
             unsaid=unsaid,
+            bind=str((cfg.bind if live and cfg is not None else kept.bind if kept is not None else "") or ""),
             # WHO IS RUNNING is the station's to say, and it is asked by session
             # id — which a terminal about to join already has. Asked only of a
             # profile, a person arriving at a session drew a plan with nobody
@@ -588,12 +602,13 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                     # screen showed took both from it. Pressed with no ngrok here it is no flag either: there is no
                     # public address, and that is no word of the person's to keep it local for good.
                     said = ["--no-tunnel"] if no_tunnel else ["--tunnel"] if plan.public else []
-                    host = ["host"] + (([*(["--resume", saved] if saved else []), *said]) if chosen and said else [])
-                    if kept is not None:
-                        # WHERE IT WAS, as `collab resume` brings it back.
-                        if (where := cli.where_it_was(kept)) is None:
-                            return 1
-                        host += where
+                    # THE ONE ON THE SCREEN, always by its id. `collab host` chooses again otherwise, after it has put right what a
+                    # restart of the machine left, which makes another the most recent: Enter brought back that one, with the name
+                    # and the address of the one shown, and a session kept to this machine was open to the network. The rest of
+                    # where it was `collab host` reads from its record.
+                    host = ["host", *(["--resume", saved] if saved else []), *(said if chosen else [])]
+                    if kept is not None and kept.host_name:
+                        host += ["--name", kept.host_name]
                     hosting = cli.build_parser().parse_args(host)
                     hosting.at_the_plan = True
                     code = cli.cmd_host(hosting)

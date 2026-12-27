@@ -173,10 +173,12 @@ A guest on another machine cannot follow a local move.
 
 - The host shares the current link with `collab url`, and the guest rejoins.
 
-A hub that is brought back while something else has its port takes another one
-and stays there. `collab status` and `collab url` then say on the host «the hub
-is on port N now; it was M». A tunnel of your own or a firewall's rule to the
-old port has to be changed to the new one.
+A hub that is brought back while something else has its port takes another one.
+`collab status` and `collab url` then say on the host «the hub is on port N now;
+its guests look for M, which each start tries first». Free port M, then `collab kill`
+and `collab resume ID`: whoever has the old address is back without a new link. A
+guest who comes in with the new link meanwhile is refused the name they had, until
+the host runs `collab kick NAME`.
 
 ## collab will not start on Windows
 

@@ -558,10 +558,11 @@ def create_app(
         async def _start_local_tls() -> None:
             from urllib.parse import urlsplit
             from .local_tls import LocalTLS, read_certificate, server_context
-            from .session import update_fields
+            from .session import a_port, update_fields
             cfg = local_tls_config
             # WHERE IT WAS, too: a member that holds this certificate looks for it at the port it had.
-            wanted = cfg.secure_port_was
+            # One from before `secure_port_was`, or whose hub was killed, has it in `secure_port` alone.
+            wanted = a_port(cfg.secure_port_was) or a_port(cfg.secure_port)
             cfg.secure_port = 0
             update_fields(cfg.dir, secure_port=0)
             context = await asyncio.to_thread(server_context, cfg.dir,
@@ -575,9 +576,9 @@ def create_app(
                 except OSError:
                     if not wanted:
                         raise
-                    logger.warning("the TLS entrance's port %s was taken; it is on another", wanted)
                     forwarder = LocalTLS(cfg.local_url, cfg.bind, context)
                     await forwarder.start()
+                    logger.warning("port %s of the TLS entrance was taken; it is on %s", wanted, forwarder.port)
             except OSError:
                 logger.warning("local TLS listener unavailable; using the public route")
                 return
