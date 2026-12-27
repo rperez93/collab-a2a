@@ -108,9 +108,14 @@ def arm(seconds: float | None = None) -> bool:
         import faulthandler
 
         path = log_path()
-        if not os.path.isdir(folder := os.path.dirname(path)):     # once in a machine's life, and an import that a status line can spare
-            from ..private_dirs import private_folder
-            private_folder(folder)
+        if not os.path.isdir(folder := os.path.dirname(path)):
+            # 0700 WHATEVER THE UMASK, as `private_dirs` has it, AND BY THE STANDARD LIBRARY ALONE: that module brings `config`, and an
+            # import that hangs is what this guard is for. It is not armed yet.
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            try:
+                os.mkdir(folder, 0o700)
+            except FileExistsError:
+                pass                                       # another pane's status line, at the same moment
         _truncate_if_large(path)
         _drop_a_finished_run(path)
         # HANDED TO `faulthandler` AND NOT CLOSED HERE. It writes through this

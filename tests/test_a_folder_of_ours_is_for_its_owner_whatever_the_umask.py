@@ -570,11 +570,22 @@ def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itsel
     assert text.count("shutil.copytree(src, dest)") == text.count("copied_for_another(dest)") == 2
 
 
+def test_the_status_lines_guard_opens_no_settings_folder_and_imports_nothing_for_it(person):
+    """A status line may be the first of collab's on a machine. Its guard makes the folder for its log before anything of collab's is imported: an import that
+    hangs is what it is for."""
+    done = person(0o002, program="import sys; from collab.statusline import watchdog; print(watchdog.arm(30)); watchdog.disarm()\n"
+                                 "print(sorted(m for m in sys.modules if m.startswith('collab')))")
+    assert done.stdout.splitlines() == ["True", "['collab', 'collab.statusline', 'collab.statusline.watchdog']"], done.stdout + done.stderr[-500:]
+    folder = person.home / ".config" / "collab"
+    assert list(folder.iterdir()) and stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
 def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
     others = {"private_dirs.py": 6,
               "worker_runtime.py": 3, "client/hub_client.py": 1,                       # a scratch folder; where a person wants a download
-              "cli.py": 1, "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1}     # one level, with its own check
+              "cli.py": 1, "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1,     # one level, with its own check
+              "statusline/watchdog.py": 2}                  # before anything of collab's may be imported; 0700, held above
     found = {}
     for path in sorted((SRC / "collab").rglob("*.py")):
         if n := len(re.findall(r"\.mkdir\(|os\.mkdir\(|makedirs\(", path.read_text(encoding="utf-8"))):
