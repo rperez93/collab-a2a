@@ -27,7 +27,7 @@ from typing import Any, Callable
 import httpx
 from httpx_sse import aconnect_sse
 
-from .. import (__version__, activity as act, diagnostics, lockfile,
+from .. import (__version__, activity as act, diagnostics, ed25519_check, lockfile,
                owner as ownership, peers, roster_clocks, wake)
 from ..batch import DELTA_SHOWN_FOR
 from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_for_home,
@@ -1962,6 +1962,9 @@ class Daemon:
                 "note": self._wake_note,
                 **({"started": self._auto_said} if self._auto_said else {}),
             },
+            # By what the host's signature is checked (`ed25519_check.how`), once it was: {} in a session that never moved. On some
+            # Pythons that is a library of 7 MiB, and whoever wonders at this listener's size has nowhere else to look.
+            "host_check": ed25519_check.how(),
             "version": __version__,
             # The hub's, under its own name, because the two are fixed by two
             # different people: a stale daemon is `collab daemon stop` then

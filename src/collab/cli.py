@@ -5175,6 +5175,17 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     else:
         add("listener", CHECK_OK, f"connected as {profile.name}")
 
+    # 1, still. By what does it check its host's signature, where that makes it larger?
+    #
+    #     NO WARNING WHERE IT IS ONLY LARGER: there is nothing to put right, and a loop
+    #     would be told so every few minutes. `--verbose` says it, and `collab status`.
+    #     Where nothing can check it, the listener believes no host after a handoff.
+    from .ed25519_check import in_words
+    checked_by = status.get("host_check") if pid is not None else None
+    if says := in_words(checked_by):
+        add("host check", CHECK_WARN if checked_by.get("by") == "nobody" else CHECK_OK, f"the host's signature is checked {says}",
+            "reinstall collab: its `cryptography` cannot be loaded")
+
     # 1a. Is the agent this listener belongs to still here?
     #
     #     A daemon whose agent has gone is not broken and does not report as
@@ -6531,6 +6542,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     from .server import held_here
     if line := held_here.said(profile.dir):
         payload["held_here"] = {**held_here.found(profile.dir), "says": line}
+    # BY WHAT THE LISTENER CHECKS ITS HOST'S SIGNATURE, once the session has moved. In words only where it costs something.
+    if pid is not None and isinstance(status.get("host_check"), dict) and status["host_check"].get("by"):
+        from .ed25519_check import in_words
+        payload["host_check"] = {**status["host_check"], "says": in_words(status["host_check"])}
     from .client import away
     if seen := away.seen(status, state=payload["state"]):
         # THE SAME WORDS as the dashboard's: that this listener has no connection, and since when.
@@ -6690,6 +6705,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             # came from the hub, and we are not talking to the hub.
             value = f"{value} {dim('· when last connected')}"
         print(f"  {key:<16} {value}")
+    if says := (payload.get("host_check") or {}).get("says"):
+        print(f"  {'host check':<16} {says}")
     if payload["watchers"]:
         armed_line = f"{payload['watchers']} armed"
         if payload["polled_seconds_ago"] is not None:

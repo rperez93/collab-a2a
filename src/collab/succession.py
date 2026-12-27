@@ -33,8 +33,9 @@ member's token goes to a new address only if that address is among them
 (`Question.addresses`, `client/onboard.py`). A relay's own is not, and to change
 one it would need the host's key.
 
-Ed25519 from `cryptography`, which collab already depends on. Imported where it
-is used: the dashboard reads this module's callers and must not pay for it.
+Signing is `cryptography`'s, which collab already depends on: imported where it is
+used, by a host and a standby. CHECKING is `ed25519_check`'s, without that library:
+every listener does it ten times a minute once its session has moved.
 """
 
 from __future__ import annotations
@@ -115,13 +116,10 @@ def signed_by(public: Any, what: str, doc: dict[str, Any], signature: Any) -> bo
     raw = key_bytes(public)
     if raw is None or type(signature) is not str or len(signature) != 88:
         return False
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from .ed25519_check import verified
     try:
-        Ed25519PublicKey.from_public_bytes(raw).verify(base64.b64decode(signature, validate=True),
-                                                       _message(what, doc))
-        return True
-    except (InvalidSignature, ValueError, TypeError, RecursionError):
+        return verified(raw, base64.b64decode(signature, validate=True), _message(what, doc))
+    except (ValueError, TypeError, RecursionError):
         return False
 
 
@@ -200,8 +198,7 @@ class Question:
         if kept:
             if term == known and key == kept and term == 1:
                 # UNSIGNED FOR TERM 1, which nothing is refused by: a hub from
-                # before all this is served there too. It keeps `cryptography`
-                # out of a dashboard whose session never moved.
+                # before all this is served there too.
                 return Term(term, key)
             reached = follow(session, known, said.get("links")) if term > known else known
             if (int(reached), getattr(reached, "key", "")) != (term, key):

@@ -810,7 +810,8 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         f"{HERE}::test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte",),
     "daemon RSS, at most 60 MB, the review loop on": (
         f"{HERE}::test_each_guests_daemon_holds_at_most_60_mb",
-        f"{HERE}::test_the_hosts_own_daemon_holds_at_most_60_mb"),
+        f"{HERE}::test_the_hosts_own_daemon_holds_at_most_60_mb",
+        "test_a_listener_holds_its_60_mb_after_a_handoff::test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_library_for_it"),
     "review pass, under 20 ms and no model call": (
         "test_ten_idle_reviews_call_no_model::test_ten_idle_passes_call_no_model_and_fit_the_plans_budget",
         "test_the_daemon_reviews_without_a_model::test_ten_idle_passes_ask_nobody_and_find_nothing",
@@ -865,8 +866,9 @@ NOT_MEASURED = {
 #: Measured, and NOT what the plan asks, or not shown to be.
 NOT_MET = {
     "daemon RSS, at most 60 MB, the review loop on":
-        "not met after a handoff: a listener then loads a library to check who answers, and two of three stood over it. In a session never handed "
-        "over see the eight hours below. The tests here look at a listener a minute old in such a session, and guard neither (docs/performance.md)",
+        "not met by the listener of the machine that keeps a session's copy: 62 to 63 MiB from then on, with the hub's side of a copy loaded. Nor after a "
+        "handoff on a Python whose OpenSSL cannot be asked, uv's own builds among them: such a listener loads a library of 7 MiB to check who answers. The "
+        "tests here look at a listener a minute old, or just after a handoff, and do not guard hours (docs/performance.md)",
     "a detached dashboard costs nothing":
         "about 0.4% of a core, as one in view: nothing in the viewer asks tmux whether anybody is attached, and panels of one's own "
         "go on running too",

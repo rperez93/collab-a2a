@@ -303,11 +303,27 @@ and nothing was measured on macOS or with musl. The runs are of the commits ca07
 after the last of them was not measured over hours: how a listener starts for the first time, how a dashboard without
 keys rests, the kept edits of a task, and the word to those whose writes a restored host had taken.
 
-**After a handoff the budget is NOT met.** A listener then loads the signature library to believe its host and stands 7
-to 8 MiB higher: 57.3 and 58.0 MiB measured in a small idle world (three listeners, one run), over the bound of 57.2;
-the third, which had joined after the handoff, stood at 56.8. A session of eight, and hours of running, were not
-measured. It is new in 2.5.0: 2.4.4 has no handoff. 5.8 MiB of the step is one library's file, shared by the listeners
-of one machine; the plan's measure charges it to each, and by the plan's measure the budget is not met.
+**After a handoff a listener stays under 60 MB now; in 2.5.0 it did not.** From a session's second host on, each listener
+checks its host's signature ten times a minute, and 2.5.0 loaded the `cryptography` library for that: 6.9 MiB, 5.9 of them the
+library's file, which the listeners of one machine share and the plan's measure charges to each. It is asked of the OpenSSL that
+Python holds already (`collab.ed25519_check`), at 0.02 MiB. The same small world with each, one run each: a hub, two listeners that follow a
+planned handoff and one that joins at the new host; whole memory, in MiB, of 57.2 allowed.
+
+| | 2.5.0 | Now |
+|---|---|---|
+| Just before the handoff | 47.4, 47.2 | 47.2, 47.2 |
+| As they follow the new host | 55.6, 55.3 | 47.9, 47.9 |
+| After ten idle minutes there | 58.5, 58.0, and 57.3 | 50.5, 50.4, and 49.5 |
+| After five more with two messages a second | 59.2, 58.7, 58.1 | 51.3, 51.1, 50.2 |
+
+What is believed is the same: 9,590 inputs, forged ones and keys made to deceive among them, had one answer from both
+(`benchmarks/ed25519_paths.py`). Eight listeners at work after a handoff, over hours, were not measured with this.
+
+**Two listeners it does not reach.** One runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
+`uv tool install` may bring it, and those of Homebrew, Debian, Ubuntu, Alpine and pyenv that were tried do not. macOS and Windows were
+not tried. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`. The other is
+the listener of the machine that keeps the session's copy (`collab standby`): it loads the hub's side of a copy, and stood at 62 to 63 MiB
+from the moment it became the standby, before any handoff (one session of eight, 2.5.0).
 
 **A listener's first start** from files that are not compiled yet, after an install or a pull, left it larger for as
 long as it ran: 63.8 MiB after two minutes, 61.7 behind a `collab host`, which compiles a part before, and both are over
