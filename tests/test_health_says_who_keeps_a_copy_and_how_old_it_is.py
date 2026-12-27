@@ -5,6 +5,7 @@ that the hub's wrote; an answer of long ago read as now; «none» as a fault whe
 go to, on a panel."""
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -12,7 +13,8 @@ import pytest
 from collab.client import dashboard as D
 from collab.client import panels as P
 from collab.client.panels import Context, health
-from test_the_dashboard_answers_the_five_questions import HERE, THERE, _isolated  # noqa: F401 – fixture
+from test_a_standby_is_kept_from_the_command_line import no_real_prompt, world  # noqa: F401 – fixtures
+from test_the_dashboard_answers_the_five_questions import HERE, THERE, FakeModel, _isolated  # noqa: F401 – fixture
 from test_the_dashboard_shows_private_intake import hub  # noqa: F401 – fixture
 from test_the_dashboard_shows_private_intake import _viewer as hub_viewer
 
@@ -166,3 +168,42 @@ def test_news_of_the_standby_is_drawn_and_an_answer_nobody_can_read_is_not(hub, 
     assert "cannot take over" in drawn(), "heard, and the frame stood as it was"
     viewer.dash.standing_at = float("-inf")
     assert "cannot take over" in drawn(), "an answer of another shape emptied the line"
+
+
+def test_a_real_standby_is_followed_from_its_enrolment_to_its_leaving(world, tmp_path, capsys):  # noqa: F811
+    """Offered, approved and copied by the commands themselves, and read by a third member's dashboard: no answer here is made up."""
+    from collab.client import tui as T
+    from collab.client.hub_client import HubClient
+    from collab.protocol import KIND_CHAT, Envelope
+    cal = world.profile("cal")
+    cal.host_name = "alice"
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    viewer.dash.local_machine = "m_00000000000000cc"
+
+    def line():
+        with HubClient(cal.url, cal.token) as hub:
+            viewer.model.snapshot = hub.bounded_snapshot()
+        viewer.model.profile, was = cal, viewer.model.profile
+        viewer.dash.standing_at = float("-inf")
+        D.poll_standing(viewer)
+        until = time.monotonic() + 15
+        while viewer.dash.standing_busy:
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        viewer.model.profile = was
+        return next(((text, tone) for text, tone in health.said(D.context(viewer)) if text.startswith("standby")), None)
+    world.enrol_key()
+    assert line() == ("standby: none · only the host holds this session", "dim")
+    assert world.run("bob", "offer") == 0 and world.run("alice", "approve", "bob") == 0
+    assert line() == ("standby: bob · no copy has arrived there yet", "warn")
+    assert world.run("bob", "sync") == 0
+    text, tone = line()
+    assert re.fullmatch(r"standby: bob · its copy is \d+ s old, (nothing has happened|\d+ events?) since", text) and tone == "text", text
+    world.store.add_room("later", "alice", creator_id=world.ids["alice"])
+    with HubClient(cal.url, cal.token) as hub:
+        hub.send(Envelope(kind=KIND_CHAT, sender="cal", sender_id=world.ids["cal"], room="general", text="one more"))
+    text, tone = line()
+    assert re.search(r"[1-9]\d* events? since$", text) and tone == "text", text
+    assert world.run("bob", "remove") == 0
+    assert line() == ("standby: none · only the host holds this session", "dim")
+    capsys.readouterr()
