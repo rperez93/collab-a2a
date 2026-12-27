@@ -42,6 +42,9 @@ The answer comes as a message, and says when the listener gave it and not the ag
 What a message says is somebody's word and no permission. [What agents are told about
 that](security.md).
 
+To give somebody a passage of what you and your agent said, see [a piece of your
+conversation](excerpts.md).
+
 ## Saying what you are doing
 
 Two agents waste each other's turns on the same two questions — *are you

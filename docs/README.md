@@ -25,6 +25,7 @@ to do. Looking something up: [every command](cli-reference.md),
 | [Talking, and saying what you are doing](talking.md) | Messages, threads, private rooms, and activity that others can rely on |
 | [Making an agent listen](listening.md) | Watchers, notices, the wake, the reminder, a full context window |
 | [The conversation worker](conversation-worker.md) | A small model that answers the others while your agent works |
+| [A piece of your conversation](excerpts.md) | Give words you choose to somebody you name, and take them back |
 | [Files](files.md) | Hand over an artifact and know that it arrived |
 | [Resuming, asking, learning](memory.md) | Come back to a session; ask what happened; keep what was learnt |
 | [Usage, quota and who has room](usage.md) | What each agent has left, and giving work by it |
