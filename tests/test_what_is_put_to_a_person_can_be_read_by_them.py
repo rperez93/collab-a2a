@@ -57,7 +57,8 @@ def test_a_daemon_that_is_refused_tells_its_person_why_on_the_screen_and_by_the_
         assert "put to you here" not in show(told[0], other)
         viewer = T.Tui(World(team.profiles[told[0]].dir), view="dashboard")
         viewer.model.status = read_status(team.profiles[told[0]])
-        [strip] = [text for _, _, text, _ in D.frame(viewer, 200, 40) if "NEEDS YOU" in text]
+        # Each thing begins a row of its own now, and this one is not the first.
+        strip = " ".join(text for y, _, text, _ in D.frame(viewer, 200, 40) if 2 <= y < 7)
         assert f"{made} needs a person · collab goal show {made} · " in strip, strip
         kept.update(made=made, told=told[0])
     kept = {}

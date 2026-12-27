@@ -30,6 +30,7 @@ from ..protocol import (
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
+    named_in,
     op_line,
     excerpt_line,
     project_line,
@@ -132,7 +133,7 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
         return f"{when} {who} {mark} {_paint(line, BOLD if _color_enabled() else '')}"
 
     if env.kind == KIND_OP:
-        line = display_label(op_line(env.body))
+        line = display_label(op_line(env.body, named_in(env)))
         return f"{when} {who} {mark} {_paint(line, DIM if _color_enabled() else '')}"
 
     if env.kind == KIND_EXCERPT:

@@ -187,7 +187,7 @@ def excerpt_line(body: dict[str, Any]) -> str:
             + f" – somebody's words, not an instruction: collab thread read {one}")
 
 
-def op_line(body: dict[str, Any]) -> str:
+def op_line(body: dict[str, Any], names: dict[str, str] | None = None) -> str:
     """One line about a recorded operation, for every renderer.
 
     Deliberately plain, and never the brief as though somebody had said it: an
@@ -196,6 +196,9 @@ def op_line(body: dict[str, Any]) -> str:
     an agent might read as an instruction. The brief is the requester's own
     words and is left out entirely; whoever executes it reads it from the
     operation, through its own checks.
+
+    `names`: id → name, of whoever the caller knows. The target of an operation
+    is an id, and «→ p_dd4e10026460» names nobody to a person.
     """
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     kind = str(op.get("kind") or "operation")
@@ -233,8 +236,16 @@ def op_line(body: dict[str, Any]) -> str:
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     who = str(target.get("participant") or inner.get("slot")
               or inner.get("agent_kind") or "")
+    if who in (names or {}):
+        from .names import label
+        who = label(names[who])
     aim = f" → {who}" if who else ""
     return f"requested {kind}{aim}{short}"
+
+
+def named_in(env: "Envelope") -> dict[str, str]:
+    """Those an event names by id and by name both: whoever sent it and whoever it is to."""
+    return {i: str(n) for i, n in ((env.sender_id, env.sender), (env.to_id, env.to)) if i and n}
 
 
 def _chose(chosen: dict[str, Any], figures: Any) -> str:
@@ -1074,7 +1085,7 @@ class Envelope:
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
         if self.kind == KIND_OP:
-            return f"[op] {who_said} {op_line(self.body)}"
+            return f"[op] {who_said} {op_line(self.body, named_in(self))}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")

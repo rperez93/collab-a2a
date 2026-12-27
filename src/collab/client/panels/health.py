@@ -45,6 +45,30 @@ def _queue(ctx: Context) -> list[Line]:
             if isinstance(row, dict) and (waits := waiting_for({"waits_for": row.get("for")}))]
 
 
+#: What `daemon_figures.tunnel` calls the state of a host's tunnel, in words. HEALTH drew the record itself:
+#: «tunnel: {'state': 'none', 'kind': 'non…», on every host's first screen.
+TUNNELS = {"none": ("none", "dim"), "up": ("up", "text"), "absent": ("no address yet", "warn"), "unknown": ("not known", "warn")}
+
+
+def _tunnel(ctx: Context) -> Line:
+    """The daemon's figure in words. An older daemon sent one word, which is drawn as it came; anything of another
+    shape is «not known», and never the structure itself."""
+    status = ctx.status or {}
+    found = status.get("tunnel") or status.get("tunnel_state")
+    if not found:
+        return ("tunnel: not reported", "dim")
+    if isinstance(found, str):
+        return (f"tunnel: {found}", "text")
+    state = found.get("state") if isinstance(found, dict) else None
+    kind = found.get("kind") if isinstance(found, dict) and isinstance(found.get("kind"), str) else ""
+    by = f" ({kind})" if kind not in ("", "none") else ""
+    if state == "error":
+        why = found.get("error") if isinstance(found.get("error"), str) else ""
+        return (f"tunnel{by}: failed" + (f" – {why}" if why else ""), "bad")
+    said, tone = TUNNELS.get(state, TUNNELS["unknown"]) if isinstance(state, str) else TUNNELS["unknown"]
+    return (f"tunnel{by}: {said}", tone)
+
+
 def _record(ctx: Context) -> Line | None:
     """The DAEMON's diagnostic record (status.json), else this viewer's own."""
     diag = (ctx.status or {}).get("diagnostics")
@@ -227,8 +251,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if away := seen(ctx.status, state=ctx.daemon_state):
         lines += [(text, "warn" if n == 0 else "text") for n, text in enumerate(away_lines(away, ctx.now))]
     lines.append((f"agents online {online}/{len(people)}" if people else "agents: no roster yet", "text"))
-    tunnel = (ctx.status or {}).get("tunnel") or (ctx.status or {}).get("tunnel_state")
-    lines.append((f"tunnel: {tunnel}" if tunnel else "tunnel: not reported", "text" if tunnel else "dim"))
+    lines.append(_tunnel(ctx))
     if (route := _route(ctx)) is not None:
         lines.append(route)
     lines += _station(ctx)

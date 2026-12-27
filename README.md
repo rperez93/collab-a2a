@@ -334,7 +334,7 @@ here yet is said at the end.
 - **A request is refined before it becomes work.** `collab intake new "make
   the q3 report pass" --to codex-1` starts a private exchange between you and
   one handler: the handler asks (`collab intake ask`), only you can answer
-  (`collab intake answer ID QUESTION_ID "…"`), and when nothing is open the
+  (`collab intake answer "…"`, with the question's id before it where several wait), and when nothing is open the
   handler settles the brief (`collab intake ready ID --objective … --check
   …`). The handler then commits the goal with `collab goal set --intake ID
   --to NAME`, which also names who does it; nobody but the handler can, and

@@ -31,7 +31,8 @@ opens (`collab watch` keeps its two-pane view). Top to bottom it draws:
   ship the parser`) when one is set; until then the open batch and how much of
   it is done (`BATCH parser · 2 of 5 done`); else «no goal yet»;
 - **the NEEDS YOU strip** – pinned under the goal at every size; no layout and
-  no screen size can hide it (see below);
+  no screen size can hide it (see below). It is one row while nothing waits and up
+  to three of a 24-row screen, five of a 40-row one, while something does;
 - **the panels**, laid out from `dashboard_layout`, or, when that is unset, team
   over a recap and health on the left and tasks over the conversation on the
   right;
@@ -87,18 +88,20 @@ to run a skill is listed by `collab skills requests`. It can show:
   only who;
 - «N worker decisions pending · collab worker pending» – your conversation
   worker has questions only you or your agent can answer;
-- «hal asks: which repository? · collab intake answer in_… q_… "…"» –
+- «hal asks: which repository? · collab intake answer "…"» –
   somebody who took up a request YOU made is asking about it, and only you can
-  answer, with the command the line ends with. The question is shown to you and
-  to nobody else, cut at 160 characters; `collab intake show` has all of it;
+  answer, with the command the line ends with. Where several questions wait, the
+  command names this one. The question is shown to you and
+  to nobody else, cut at 160 characters, or shorter where the command would not fit
+  after it; `collab intake show` has all of it;
 - «team request in_… from ann · unclaimed» – somebody asked the team for
   something and nobody has taken it up. Only its id and who asked are shown,
   never what they asked: that stays between them and whoever claims it. Your
   own request is not listed here;
 - «g_… needs a person · collab goal show g_… · goal unheld. …» – this
   machine's daemon has done what it could about a goal and leaves it to you.
-  The strip is cut at the width of the terminal; the command, typed on this
-  machine, prints the whole reason after «put to you here»;
+  Where the reason does not fit, the command, typed on this
+  machine, prints the whole of it after «put to you here»;
 - «2 sub-agents of this agent were still running when it ended, and may be yet» –
   for a Claude Code agent that collab started. Collab ends none. It goes when the
   agent is started again, or a day after you were first shown it;
@@ -137,7 +140,8 @@ to run a skill is listed by `collab skills requests`. It can show:
 **HEALTH** says where each figure came from, and «not reported» for what
 nobody reports:
 
-- the host, and the daemon's state; how many agents are online; the tunnel;
+- the host, and the daemon's state; how many agents are online; the tunnel of this
+  machine, as «none», «up», «no address yet» or «failed» with the class of the error;
 - for the HOST only, the hub's own check of the public route: «public route:
   verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
   over five minutes old, «UNREACHABLE (3 tries, next in 40 s)», «answers for
@@ -221,6 +225,9 @@ then does the line say «layout saved for …». If the write fails it says
 «layout applied, NOT saved» with the reason, and the settings file is left as
 it was. If another terminal saved a layout since this one read it, nothing is
 overwritten: `:reload` takes theirs, `:merge` applies yours on top of it.
+
+**The dashboard's own window** in tmux is called `collab` while the dashboard is
+open, unless you gave that window a name or a naming format of your own.
 
 **Agent windows in tmux** (`terminal_layout`; the launcher service arranges
 them): `windows` gives each

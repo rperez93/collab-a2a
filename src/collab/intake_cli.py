@@ -5,7 +5,7 @@
     collab intake show ID
     collab intake claim ID
     collab intake ask ID "question" [--known T] [--recommend T]
-    collab intake answer ID QUESTION_ID "text"
+    collab intake answer [ID] [QUESTION_ID] "text"
     collab intake ready ID --objective T --check T [--check T …] [--after GOAL …] [--subagents]
     collab intake change ID "text"
     collab intake cancel ID [--reason T]
@@ -56,8 +56,11 @@ def run(args: Any, profile: Any) -> int:
             ok(f"asked {done['question_id']} on {done['id']}")
             return 0
         if action == "answer":
-            done = intake.answer(profile, args.id, args.question_id, args.text)
+            intake_id, question_id, question = _the_question(profile, args.id, args.question_id, args.text)
+            done = intake.answer(profile, intake_id, question_id, args.text)
             ok(f"answered {done['question_id']} on {done['id']}")
+            if question:
+                print(dim(f"  the question was {_quoted(question)}"))     # not named by its id, so say which it was
             return 0
         if action == "ready":
             checks = [c for c in (getattr(args, "check", None) or []) if c]
@@ -91,6 +94,39 @@ def run(args: Any, profile: Any) -> int:
         return 1
     fail(f"unknown intake action {action}")
     return 2
+
+
+def _the_question(profile: Any, first: str, second: str, text: str) -> tuple[str, str, str]:
+    """`(request, question, its words)` for an answer that names both, one or neither.
+
+    ONLY WHERE ONE QUESTION IT CAN MEAN IS OPEN. An answer goes into what is built, so among several nothing is
+    guessed: they are listed, each with its command."""
+    import re
+    from .client import intake
+    if first and second:
+        return first, second, ""
+    if re.fullmatch(r"(in|q)_[0-9a-f]{8,}", text):
+        # WITH FEWER WORDS THAN IT TOOK BEFORE, a forgotten answer would have sent the id in its place.
+        raise intake.IntakeError(f"{text} is an id and no answer; the answer goes last, in quotation marks")
+    waiting = []
+    for intake_id, row in intake.known(profile).items():
+        if "requester" not in (row.get("roles") or []) or row.get("state") in intake.CLOSED:
+            continue
+        try:
+            found = intake.show(profile, intake_id)
+        except intake.IntakeError:
+            if intake_id == first:
+                raise
+            continue                              # one that cannot be read is no reason to answer none
+        waiting += [(intake_id, str(q.get("question_id") or ""), str(q.get("question") or ""))
+                    for q in found.get("questions") or [] if isinstance(q, dict) and q.get("answer") is None]
+    meant = [one for one in waiting if not first or first in one[:2]]
+    if len(meant) == 1:
+        return meant[0]
+    if not meant:
+        raise intake.IntakeError(f"no question of {first} waits for your answer" if first else "no question waits for your answer")
+    raise intake.IntakeError("several questions wait; say which: " + " · ".join(
+        f"{_quoted(words[:80])}: collab intake answer {request} {question} \"…\"" for request, question, words in meant))
 
 
 def _said(text: Any) -> str:

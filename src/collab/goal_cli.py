@@ -1094,7 +1094,8 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     # objective reached the guest's terminal).
     from .protocol import scrub, scrub_block
     ok(scrub(f"{goal['id']} r{goal['revision']} · {goal['state']}"
-             + (f" · {goal['stage']}" if goal.get("stage") else "")))
+             # THE STAGE IS ITS HOLDER'S LAST WORD WHILE IT WORKS: «verified · working» said two things of one goal.
+             + (f" · {goal['stage']}" if goal.get("stage") and goal["state"] == "active" else "")))
     print("  " + scrub_block(str(goal["objective"])).replace("\n", "\n  "))
     for check in goal.get("acceptance") or []:
         print(f"  - {scrub(str(check))}")
@@ -1123,7 +1124,7 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(scrub(f"  {line}")))
     for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
-    if goal.get("reported_by"):
+    if goal.get("reported_by") and goal["state"] == "reported":     # verified, it still asked to be
         from .held import mark
         report = goal.get("report") if isinstance(goal.get("report"), dict) else {}
         if waited := mark(report.get("held_s") or 0, report.get("held_least") is True):

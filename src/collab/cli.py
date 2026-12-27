@@ -10882,8 +10882,10 @@ def build_parser() -> argparse.ArgumentParser:
     ik_ask.add_argument("--known", default="", help="what is already known")
     ik_ask.add_argument("--recommend", default="", help="the answer you would recommend")
     ik_answer = iks.add_parser("answer", help="answer a question about your request")
-    ik_answer.add_argument("id")
-    ik_answer.add_argument("question_id")
+    # NEITHER ID WHERE ONE QUESTION WAITS. The two are 45 characters, and the dashboard's line that gave them was cut
+    # off inside the second: what a person was told to type could not be typed.
+    ik_answer.add_argument("id", nargs="?", default="", help="the request; not needed while one question of yours waits")
+    ik_answer.add_argument("question_id", nargs="?", default="", help="the question; enough without the request")
     ik_answer.add_argument("text")
     ik_ready = iks.add_parser("ready", help="mark the request ready with the brief it settled (handler only);"
                                               " `collab goal set --intake ID` then commits the goal")

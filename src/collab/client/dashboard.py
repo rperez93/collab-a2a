@@ -45,12 +45,21 @@ DEFAULT = layout.LayoutRecord.from_dict({
     "pinned": ["needs_you"]})
 
 #: Header rows above the panels (title, goal, needs-you) and the key line.
+#: NEEDS YOU takes more rows while it has something to say: see `needs_rows`.
 HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
 KEYS = "Tab panel · 1-5 focus · m message · ? ask · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
 KEYS_SHORT = "m msg · ? ask · : layout · b blocked · z zoom · Tab panel · q quit"
+
+
+def needs_rows(height: int) -> int:
+    """How many rows NEEDS YOU may take: three of 24, five of 40, one of a screen too low to give any away. One row
+    at every size cut off, at 120 columns, the command that answers a question."""
+    return max(height // 8, 1) if height >= 20 else 1
+
+
 TONES = {"accent": "C_ACCENT", "dim": "C_DIM", "good": "C_GOOD", "bad": "C_BAD",
          "warn": "C_WARN", "text": "C_TEXT"}
 
@@ -632,9 +641,10 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     cells.append((0, 0, bar + "─" * max(width - len(bar) - len(clock) - 2, 0) + " " + clock, "accent"))
     text, tone = goal_panel.line(ctx)
     cells.append((1, 0, clip(display_line(" " + text), width - 1), tone))
-    text, tone = needs_you.strip(ctx)
-    cells.append((2, 0, clip(display_line(" " + text), width - 1), tone))
-    body_top, body_h = HEAD_ROWS, max(height - HEAD_ROWS - FOOT_ROWS, 0)
+    strip = needs_you.strip(ctx, width - 2, needs_rows(height))
+    cells += [(2 + row, 0, clip(display_line(" " + text), width - 1), tone) for row, (text, tone) in enumerate(strip)]
+    body_top = HEAD_ROWS - 1 + len(strip)
+    body_h = max(height - body_top - FOOT_ROWS, 0)
     current = tree(dash)
     dash.placed = layout.panels_in(current)
     if dash.focus not in dash.placed and dash.placed:
@@ -667,9 +677,9 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
                     cells.append((body_top + place.y + 1 + row, at, text, tone))
                     at += columns(text)
             continue
-        drawn = _drawn_in(name, ctx, place)
+        drawn = _drawn_in(name, ctx, place, body_top)
         if name == "scene":
-            dash.scene_part = (ctx, place, len(cells), len(cells) + len(drawn))
+            dash.scene_part = (ctx, place, body_top, len(cells), len(cells) + len(drawn))
         cells += drawn
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
     if dash.prompt is not None and dash.prompt_kind == "!":
@@ -688,8 +698,8 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     return cells
 
 
-def _drawn_in(name: str, ctx: Any, place: Any) -> list[tuple[int, int, str, str]]:
-    return [(HEAD_ROWS + place.y + 1 + row, place.x + 1, text, tone)
+def _drawn_in(name: str, ctx: Any, place: Any, top: int) -> list[tuple[int, int, str, str]]:
+    return [(top + place.y + 1 + row, place.x + 1, text, tone)
             for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1))]
 
 
@@ -699,10 +709,10 @@ def _step(dash: State, key: tuple) -> list[tuple[int, int, str, str]]:
     from dataclasses import replace
     dash.frame_key = key
     if dash.scene_part is not None:                         # placed, and yet not on screen while one panel is zoomed
-        ctx, place, at, until = dash.scene_part
-        drawn = _drawn_in("scene", replace(ctx, tick=key[-1]), place)
+        ctx, place, top, at, until = dash.scene_part
+        drawn = _drawn_in("scene", replace(ctx, tick=key[-1]), place, top)
         dash.cells = [*dash.cells[:at], *drawn, *dash.cells[until:]]
-        dash.scene_part = (ctx, place, at, at + len(drawn))
+        dash.scene_part = (ctx, place, top, at, at + len(drawn))
     return dash.cells
 
 
@@ -712,7 +722,10 @@ def _status_key(status: Any) -> str:
     # OF THE REVIEWS, WHAT HEALTH DRAWS (`health._looked`) and not the whole: `due_at` is worked
     # out again at each write and differs by a millisecond, which is a frame every three seconds.
     review = status.get("review") if isinstance(status.get("review"), dict) else {}
-    return repr([*(status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel", "tunnel_state")),
+    # AND OF THE TUNNEL WHAT IS SAID OF IT: its `age` is another at every write of the file, and no panel draws it.
+    tunnel = status.get("tunnel")
+    tunnel = [tunnel.get(k) for k in ("state", "kind", "error")] if isinstance(tunnel, dict) else tunnel
+    return repr([*(status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel_state")), tunnel,
                  *(review.get(k) for k in ("every", "began_at", "complete"))])
 
 

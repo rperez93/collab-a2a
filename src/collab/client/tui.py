@@ -47,6 +47,7 @@ from ..protocol import (
     KIND_TASK,
     excerpt_line,
     project_line,
+    named_in,
     op_line,
     task_line,
 )
@@ -1425,7 +1426,7 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
     if env.kind == KIND_TASK:
         return wrap(task_line(env.body), width)
     if env.kind == KIND_OP:
-        return wrap(display_label(op_line(env.body)), width)
+        return wrap(display_label(op_line(env.body, named_in(env))), width)
     if env.kind == KIND_EXCERPT:
         return wrap(excerpt_line(env.body), width)
     if env.kind == KIND_PROJECT:
@@ -4027,6 +4028,9 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         from .panels import since as since_panel
         since_panel.start_hub_fetch(tui)       # M5.3: the hub's record, off the UI thread
 
+    from .window_name import call_it, give_back
+    named = call_it() if view == "dashboard" else ""
+
     def loop(win) -> int:
         _init_colors()
         try:
@@ -4150,6 +4154,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         for one in reports:
             one.end()
         _THEME_POLLING[0] = False
+        give_back(named)
         if tui.composer is not None:
             tui.composer.finish()
         if tui.dash is not None and tui.dash.scripts is not None:

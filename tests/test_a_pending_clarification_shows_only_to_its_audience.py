@@ -47,7 +47,7 @@ def test_a_request_made_from_the_composer_is_refined_in_private(hub, tmp_path):
     hub["send"]("hal", "intake.clarify", {"intake": ref, "question_id": "q1", "question": QUESTION})
 
     mine = _polled(_viewer(hub, "ann"))
-    assert f"hal asks: {QUESTION}" in mine and f"collab intake answer {intake} q1" in mine, mine
+    assert f"hal asks: {QUESTION}" in mine and 'collab intake answer "…"' in mine, mine
     for other in ("hal", "dave"):
         shown = _polled(_viewer(hub, other))
         assert QUESTION not in shown and WORDS not in shown, (other, shown)

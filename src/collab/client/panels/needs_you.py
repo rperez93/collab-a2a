@@ -21,7 +21,10 @@ that does not report one draws nothing for it, never «none»:
   only, never its words. The question is the handler's text about the
   requester's own private request: it is drawn here, to the requester, and
   nowhere else, bounded and through `display_line` like every line.
-  The line ends with the command that answers it, `collab intake answer`.
+  The line ends with the command that answers it, `collab intake answer`: with
+  no id where one question waits, with the question's where several do. Both
+  ids, 45 characters of them, stood there, and the end of the second was cut
+  off at 120 columns: a command nobody could type.
 
 * A SESSION-WIDE PAUSE (S2.11, the snapshot's `paused`), shown to EVERYBODY:
   «paused by X: reason» – no new work starts (goals, launches, wakes) until
@@ -128,6 +131,7 @@ def intakes(ctx: Context) -> list[str]:
     """Clarifications waiting for this person's answer, then unclaimed team requests."""
     found = ctx.intakes if isinstance(ctx.intakes, dict) else {}
     out: list[str] = []
+    asked: list[tuple[str, str, str, str]] = []
     for intake in found.get("mine") or []:
         if not isinstance(intake, dict) or intake.get("requester_id") != ctx.me_id:
             continue
@@ -142,9 +146,12 @@ def intakes(ctx: Context) -> list[str]:
                 continue
             if len(text) > QUESTION_CHARS:
                 text = text[:QUESTION_CHARS - 1] + "…"
-            qid = str(question.get("question_id") or "")[:40]
-            out.append(f"{asker} asks: {text} · collab intake answer {str(intake.get('id') or '')[:40]}"
-                       f" {qid} \"…\"")
+            asked.append((asker, text, str(intake.get("id") or "")[:40], str(question.get("question_id") or "")[:40]))
+    ids = [qid for *_rest, qid in asked]
+    for asker, text, intake_id, qid in asked:
+        # AS SHORT AS IT CAN BE AND STILL MEAN THIS ONE (`intake_cli._the_question` reads it the same way).
+        which = "" if len(asked) == 1 else f"{qid} " if ids.count(qid) == 1 else f"{intake_id} {qid} "
+        out.append(f"{asker} asks: {text} · collab intake answer {which}\"…\"")
     for row in found.get("open") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue
@@ -355,12 +362,63 @@ def items(ctx: Context) -> list[str]:
     return found
 
 
-def strip(ctx: Context) -> Line:
-    """The one-line form pinned under the header at every size."""
+def _whole(item: str, lead: str, width: int, rows: int) -> list[str]:
+    """`item` in at most `rows` rows, WITH ITS COMMAND WHOLE: where both do not fit, the words before the command are
+    cut and not the command, which is what the person came for. The LAST « · collab » is taken for it, so that a
+    question which holds one of its own cannot push the real one off. And it stands on ONE row where one holds it: a
+    command that goes over the end of a row is copied with the break in it."""
+    from . import fit, wrap
+    head, found, tail = item.rpartition(" · collab ")
+    command = "collab " + tail.partition(" · ")[0]
+
+    def laid(words: str) -> list[str]:
+        lines = wrap(f"{lead}{words}{found}{tail}", width)
+        return lines if not found or any(command in row for row in lines) else \
+            [*wrap(f"{lead}{words} ·", width), *wrap(f"  collab {tail}", width)]
+    lines, why = laid(head), tail.partition(" · ")[2]
+    if len(lines) > rows and why:
+        # WHAT STANDS AFTER THE COMMAND GOES FIRST: the reason, which the command prints whole.
+        tail = tail.partition(" · ")[0]
+        if len(laid(head)) <= rows:
+            last = fit(lines[rows - 1], width - 2)
+            return [*lines[:rows - 1], last if last.endswith("…") else last + " …"]
+        lines = laid(head)
+    while found and rows > 1 and len(lines) > rows and len(head) > 16:
+        head = head.removesuffix("…")[:-4].rstrip() + "…"
+        lines = laid(head)
+    return lines
+
+
+def strip(ctx: Context, width: int = 1 << 16, rows: int = 1) -> list[Line]:
+    """What is pinned under the header at every size: one row while nothing waits, and up to `rows` while something
+    does, each thing beginning a row of its own. What does not fit is counted at the end of the last, where there is room to."""
+    from ...columns import width as columns
+    from . import fit
     found = items(ctx)
-    if found:
-        return (f"NEEDS YOU ({len(found)}): " + " · ".join(found), "warn")
-    return ("NEEDS YOU: nothing waiting · skill approvals not shown here yet", "dim")
+    if not found:
+        return [("NEEDS YOU: nothing waiting · skill approvals not shown here yet", "dim")]
+    out: list[str] = []
+    drawn = 0
+    if rows < 2:                                  # a very low screen: all of it on one row, as far as that goes
+        text = " · ".join([_whole(found[0], f"NEEDS YOU ({len(found)}): ", width, 1)[0], *found[1:]])
+        return [(fit(text, width), "warn")]
+    for item in found:
+        # A row is kept for each thing that comes after, as far as this one's command allows: a long reason took them all.
+        lead, room = "  " if out else f"NEEDS YOU ({len(found)}): ", rows - len(out)
+        lines = _whole(item, lead, width, max(room - (len(found) - drawn - 1), 1))
+        if len(lines) > room:
+            lines = _whole(item, lead, width, room)
+        if len(lines) > room and out:
+            break                                 # begun and not ended, it would be a command cut off: counted instead
+        out += lines[:rows - len(out)]
+        drawn += 1
+        if len(out) == rows:
+            break
+    if left := len(found) - drawn:
+        more = f" · +{left} more"
+        if columns(out[-1]) + columns(more) <= width:       # never over a command's end; the first row has the whole count
+            out[-1] += more
+    return [(text, "warn") for text in out]
 
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:

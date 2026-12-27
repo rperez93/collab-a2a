@@ -1451,11 +1451,11 @@ options:
 ## intake answer
 
 ```text
-usage: collab intake answer [-h] id question_id text
+usage: collab intake answer [-h] [id] [question_id] text
 
 positional arguments:
-  id
-  question_id
+  id           the request; not needed while one question of yours waits
+  question_id  the question; enough without the request
   text
 
 options:

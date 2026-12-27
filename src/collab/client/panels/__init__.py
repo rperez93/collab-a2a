@@ -115,6 +115,26 @@ def fit(text: str, width: int) -> str:
     return clip(display_line(text), max(width, 0))
 
 
+def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
+    """`text` over as many rows as it needs, by words, in display columns; the rows after the first stand in by
+    `indent`. A word wider than a row is broken: an id has no spaces, and one cut off cannot be typed."""
+    from ...columns import width as columns
+    from ...terminal_text import display_line
+    if width < 2 * len(indent) + 2:
+        return [fit(text, width)]           # narrower than its own indent, a row held nothing else and this never ended
+    out, line, room = [], "", width
+    for word in display_line(text).split():
+        if line.strip() and columns(line) + 1 + columns(word) > room:
+            out.append(line)
+            line = indent
+        line += (" " if line.strip() else "") + word
+        while columns(line) > room:
+            piece = fit(line, room + 1)[:-1]            # `fit` ends in «…», which is no part of a word
+            out.append(piece)
+            line = indent + line[len(piece):]
+    return [*out, line] if line.strip() or not out else out
+
+
 def render(name: str, ctx: Context, width: int, height: int) -> list[Line]:
     """One panel's lines, at most ``height`` of them, each at most ``width`` columns."""
     from . import conversation, goal, health, needs_you, scene, since, tasks, team, timeline

@@ -107,7 +107,7 @@ def test_the_requester_sees_the_handlers_question_and_nobody_else_sees_anything(
     send("hal", "intake.claim", {"intake": ref})
     send("hal", "intake.clarify", {"intake": ref, "question_id": "q1", "question": "which repo?"})
     drawn = _polled(_viewer(hub, "ann"))
-    assert "hal asks: which repo? · collab intake answer " in drawn and " q1 " in drawn, drawn
+    assert "hal asks: which repo? · collab intake answer \"…\"" in drawn, drawn
     assert SECRET not in drawn                      # her own words are not repeated at her
     for other in ("dave", "hal"):
         shown = _polled(_viewer(hub, other))
