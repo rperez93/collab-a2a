@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import resource
-import shutil
 import subprocess
 import sys
 import time
@@ -261,10 +260,16 @@ def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
 
 @pytest.mark.parametrize("agent", ["codex", "claude", "agy"])
 def test_installed_native_clis_parse_our_flags_without_a_paid_turn(tmp_path, agent):
-    if not shutil.which(agent):
+    """BY OPTING IN, and never because one happens to be installed: it starts the runner's own program, though only for its
+    help. By its path, past the stand-ins of `conftest.py`, and under the suite's home, so that it writes nothing in theirs."""
+    from conftest import THE_MACHINES_MODELS
+    if os.environ.get("COLLAB_TEST_REAL_CLIS") != "1":
+        pytest.skip("starts this machine's own coding agents: COLLAB_TEST_REAL_CLIS=1 opts in")
+    if agent not in THE_MACHINES_MODELS:
         pytest.skip(f"{agent} is not installed")
     command, _ = runtime._prepare(agent, "cheap", tmp_path, dict(os.environ))
-    result = subprocess.run(command + ["--help"], cwd=tmp_path, capture_output=True,
+    assert command[0].rsplit("/", 1)[-1] == agent, command
+    result = subprocess.run([THE_MACHINES_MODELS[agent], *command[1:], "--help"], cwd=tmp_path, capture_output=True,
                             timeout=20, text=True)
     assert result.returncode == 0, result.stderr
     combined = result.stdout + result.stderr

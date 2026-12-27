@@ -105,6 +105,17 @@ COLLAB_HOME=/tmp/B .venv/bin/collab watch --no-follow
 `--no-tunnel` keeps ngrok out of the loop while you are iterating, and
 `COLLAB_NO_UPDATE_CHECK=1` keeps the release check off your test runs.
 
+**The suite stays out of your home and away from your agents.** `tests/conftest.py`
+gives it a home of its own, puts stand-ins for `claude`, `codex`, `agy`, `gemini`,
+`opencode` and `cursor-agent` first on `PATH` – a test that starts one fails – and makes
+a bare `collab` the tree's own. A test that needs an agent brings its own stand-in.
+Two things start the real ones, and only when you say so:
+
+| Set | What it starts |
+|---|---|
+| `COLLAB_TEST_REAL_CLIS=1` | your installed `codex`, `claude` and `agy` with `--help`, to see that they still take the flags the worker gives them. No model turn (`tests/test_worker_runtime.py`) |
+| `COLLAB_NATIVE_TMUX_HOST` | reads a Claude Code or Codex that already runs in your tmux, and asks the program for its version (`tests/test_tmux_native_host.py`) |
+
 Public hosting uses the machine proxy by default. To test two hubs sharing it,
 give them different `COLLAB_HOME` directories but the same isolated
 `COLLAB_PEERS_DIR`: the proxy's state, lock and logs live in that registry, so
