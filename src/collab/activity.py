@@ -293,10 +293,25 @@ CLOSED_TASKS = frozenset({"TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_S
 PRIVATE_WORK = "private work"
 
 
+#: What the hub puts behind a title when a pull request is attached (`Hub.follow_pr`), up to its number.
+_WITH_PR = " (PR #"
+
+
+def shown_title(title: Any) -> str:
+    """A task's title as an activity has it."""
+    return str(title or "").strip()[:MAX_WHAT].strip()
+
+
+def titles(what: Any) -> list[str]:
+    """The titles that these words may be: as they stand, and without the pull request behind them, which may have been cut anywhere."""
+    said = str(what or "").strip()
+    cut = [said[:-n] for n in range(1, len(_WITH_PR) + 1) if said.endswith(_WITH_PR[:n].rstrip()) and len(said) >= MAX_WHAT - len(_WITH_PR)]
+    return [one for one in dict.fromkeys(part.strip() for part in (said, said.rpartition(_WITH_PR)[0], *cut)) if one]
+
+
 def tells(what: Any, title: Any) -> bool:
-    """Are these words that title? As it is cut for an activity, and with the pull request that the hub puts behind it (`Hub.follow_pr`)."""
-    said, named = str(what or "").strip(), str(title or "").strip()
-    return bool(named) and (said == named[:MAX_WHAT].strip() or said.startswith(f"{named} (PR #"[:MAX_WHAT]))
+    """Are these words that title?"""
+    return shown_title(title) in titles(what)
 
 
 def of_a_private_task(activity: dict[str, Any], task: dict[str, Any], *, owner_id: str, reads: bool) -> dict[str, Any]:

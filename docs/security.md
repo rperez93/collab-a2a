@@ -739,6 +739,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   out – and whether this host still holds it. Nothing else. The A2A card says
   more to anybody, as that protocol wants it: the host's name, and the public
   address, also to whoever came by another.
+- **Who works on a private room's task.** The roster and the line in the open room say «private work» to
+  everybody outside the room; its members read the task's title, or the words given with `collab working --task`.
+  Until 2.5.0 everybody read the title. A line that a member's machine received then stays in that machine's own inbox;
+  the host no longer serves it, unless the task was renamed since, or its sender has left the room.
 - **Reviews and disputes in a private room.** A review of its task and a dispute
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something

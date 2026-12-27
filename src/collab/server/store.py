@@ -2116,13 +2116,30 @@ class Store:
         rooms = self._private_rooms_cached()
         if not rooms or not sender:
             return None
-        from ..activity import CLOSED_TASKS, tells
-        rows = [t for t in self._task_query("SELECT id, title, room, state, owner_id FROM tasks WHERE room IN (SELECT name FROM rooms WHERE private=1)", ())
-                if sender in rooms.get(t["room"], ())]
-        found = next((t for t in rows if named and t["id"] == named), None)
+        from ..activity import CLOSED_TASKS, titles
+        by_id, by_title = self._private_tasks()
+        if named and (found := by_id.get(str(named))) is not None and sender in rooms.get(found["room"], ()):
+            return found
         # Of several by that title: the sender's own open one, or it would be over at once.
-        return found or min((t for t in rows if tells(what, t["title"])), default=None,
-                            key=lambda t: (t["owner_id"] != sender, t["state"] in CLOSED_TASKS))
+        return min((t for title in titles(what) for t in by_title.get(title, ()) if sender in rooms.get(t["room"], ())), default=None,
+                   key=lambda t: (t["owner_id"] != sender, t["state"] in CLOSED_TASKS))
+
+    def _private_tasks(self) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        """Every private room's task by its id and by its title as an activity has it; kept until a task changes, as `_task_query` is. NOT CHANGED by whoever
+        reads it. Walked through each time, a thousand of them took 27 ms of a roster that takes 5, and one is asked for every member at every reading."""
+        from ..activity import shown_title
+        with self._lock:
+            stamp = self._task_rev, int(self._db.execute("PRAGMA data_version").fetchone()[0])
+            kept = getattr(self, "_private_tasks_kept", None)
+            if kept is None or kept[0] != stamp:
+                by_id, by_title = {}, {}
+                for row in map(dict, self._db.execute(
+                        "SELECT id, title, room, state, owner_id FROM tasks WHERE room IN (SELECT name FROM rooms WHERE private=1)")):
+                    by_id[row["id"]] = row
+                    if title := shown_title(row["title"]):
+                        by_title.setdefault(title, []).append(row)
+                kept = self._private_tasks_kept = stamp, by_id, by_title
+            return kept[1], kept[2]
 
     def private_rooms(self) -> dict[str, dict[str, int]]:
         """Every private room → {member id: since_seq}, from a cache.

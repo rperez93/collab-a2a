@@ -3148,9 +3148,11 @@ def cmd_task(args: argparse.Namespace) -> int:
     from . import activity as act
 
     if args.action == "claim":
-        _publish_activity(profile, act.WORKING, what=_words_for_a_claim(profile, task),
+        words = _words_for_a_claim(profile, task)
+        _publish_activity(profile, act.WORKING, what=words,
                           files=args.files or [], task=task["id"], quiet=True)
-        print(dim(f"       everyone's roster now shows you on {task['id']}"))
+        print(dim(f"       everyone's roster now shows you on {task['id']}" if words != act.PRIVATE_WORK
+                  else "       everyone's roster now shows you at private work, and its room's members what it is"))
     elif args.action in ("complete", "fail", "cancel"):
         mine = act.read_local(profile)
         if mine.get("task") == task["id"]:
