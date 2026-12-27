@@ -303,6 +303,19 @@ def test_the_person_reads_whose_address_it_was_and_how_to_say_that_a_new_session
         assert words in said, words
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["saved", "kept beside"])
+@pytest.mark.parametrize("more", [(), ("--another-session", "s_third001")], ids=["", "with the word for a third"])
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_a_join_that_is_refused_ends_no_listener(caller, monkeypatch, name, more, beside):
+    """The join that went to a stranger said «stopped 1 leftover session listener(s)»: that of the membership which had just been robbed."""
+    from collab.client import daemon as d
+    ended = []
+    monkeypatch.setattr(d, "provably_ours", lambda profile: 4_194_999)
+    monkeypatch.setattr(d, "_terminate", lambda pid: ended.append(pid) or True)
+    assert _typed(caller(OTHER, beside=beside), name, *more) == 1
+    assert ended == []
+
+
 def test_a_new_session_there_is_joined_on_the_persons_word(caller):
     """A host who begins anew on the same port is honest, and nothing here can tell. The membership that was there is left as it is."""
     somebody = caller(OTHER)
