@@ -159,7 +159,10 @@ def until(what, seconds: float = 30.0):
 def shape(home: Path) -> dict[str, dict]:
     """Every table of every database under `home`: column → (type, NOT NULL, has a default, place in the key)."""
     found: dict[str, dict] = {}
-    for path in sorted(home.rglob("*.db")):
+    for path in sorted(p for p in home.rglob("*") if p.is_file() and not p.is_symlink()):
+        with path.open("rb") as raw:                    # by what it is: two of the stores are called `.sqlite`
+            if raw.read(16) != b"SQLite format 3\0":
+                continue
         db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
             tables = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]

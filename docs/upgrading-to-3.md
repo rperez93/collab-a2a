@@ -99,11 +99,13 @@ makes no copy of them.
 | Messages and operations waiting to be sent, the worker's queue | read | read |
 | A wake you set, what you recorded with `collab learn` | there | there |
 | Goals and what a machine keeps of them, requests in refinement, approvals and their keys | there | there, and work on them goes on |
+| Who reviews whom and what was found, disputes and decisions | there | there |
+| Offers that wait for your consent, permissions to launch from another machine | there | there |
 | A standby's copy of the session, a station's slots and its journal of launches | read | read |
 | A dashboard layout with its history, a panel and a scene of your own | as they were | the same; `collab layout undo` takes back a change made on 3.x |
 
-Not looked at in this way: offers from another machine that wait for your consent, permissions to launch from another
-machine, and a key made by a real gesture – a stand-in made the one that was.
+Two things could not be had for this: a key and an approval made by a real gesture on Windows Hello or a passkey – a
+stand-in made those – and a second computer: both machines were folders on one.
 
 3.x adds one small file beside your settings, `first-run.json`: the note that you have been told. 2.x does not look at it.
 
