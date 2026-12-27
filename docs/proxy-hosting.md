@@ -197,28 +197,33 @@ collab uses either.
   standing for election ends no healthy host's term: it asks first whether it
   could win, and whoever hears a leader says no. A machine that starts again may
   have an older copy of its votes, put back from a backup, and cannot tell; it
-  counts for nothing until it has heard both others. The price: with one machine
-  lost, a second that only starts again stops the session, and says so, until the
-  lost one is back or a person says that nothing was put back.
+  counts for nothing until it has heard both others, and then votes for no record
+  that goes less far than theirs. The price is pauses; a machine that waits says for what. With one machine
+  lost, a second that only starts again stops the session until the lost one is
+  back or a person says that nothing was put back. If the lost one alone had the
+  last entry and the second heard of it, only the lost one ends it. **Safe only
+  while one machine at a time has been put back from an older copy, and the next
+  only after the first has the whole record again.** With two, a stored write can
+  be lost and nothing notices; or the session waits for good.
 - **The way from a session's file to a record that such a majority has on disk
   before a write is one** (`server/ordered.py`). It costs more than a round trip:
   with all three voters on one disk and no line between them a message took
   12.4 ms against 1.84, and on a slow disk 179 against 24.4 (taken on an earlier
   form of it).
 
-*What was shown, in what:* one history, nothing acknowledged lost and no
-operation twice, on drawn schedules with a store in each of three processes of
-one computer, killed, frozen, cut off, and put back from older copies one at a
-time. Also competing candidates, a line cut one way, a clock days wrong, and a
-record whose end was torn off. *Not shown:* three computers, their disks, a real
-line, a power cut; a loss during a transfer, a route that expires, a voter that is
-revoked; and anything that a hub would answer.
+*What was shown, in what.* With a store in each of three processes of one computer,
+on drawn schedules: one history, nothing acknowledged lost and no operation twice,
+while processes were killed, frozen, cut off, and put back from older copies one at
+a time. With three stores in one process: competing candidates, a line cut one way,
+a clock days wrong. On the votes alone, without a store: a record whose end was torn
+off. *Not shown:* three computers, their disks, a real line, a power cut; a loss during
+a transfer, a route that expires, a voter that is revoked; and anything that a hub
+would answer.
 
 *What it still takes:* a network between the voters; the hub writing through the
 record; and a way for members to believe a new host that the lost one never signed
-for. Nothing needs three more before that, and it could not do without them:
-replacing a machine that is lost for good, shortening the record, and taking a new
-version of the tables. `benchmarks/three_voters.py` is a drill on throwaway
+for. Three more things are needed once it is used: replacing a machine that is
+lost for good, shortening the record, and taking a new version of the tables. `benchmarks/three_voters.py` is a drill on throwaway
 sessions for whoever has three machines. We have run it on one.
 
 **What a member sees when it has no connection.** After a minute its

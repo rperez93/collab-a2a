@@ -107,7 +107,8 @@ def run(n, what, args):
         elif what == "stand":
             tell(n=n, ok=record.stand() and record.ready(max(2.0, 2 * float(sys.argv[3]))))
         elif what == "state":
-            tell(n=n, ok=[record.applied, record.why, record._waiting is not None, bool(record.voter.unheard)])
+            tell(n=n, ok=[record.applied, record.why, record._waiting is not None,
+                          record._ask(lambda: bool(record.voter.unheard) or record.voter.last() < record.voter.floor)])
     except (NotKnown, Paused, Refused) as exc:
         tell(n=n, no=type(exc).__name__, said=str(exc))
     except Exception as exc:
@@ -271,7 +272,9 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
                 states = [x.wait(x.ask("state"), 2).get("ok") for x in machines.values() if x is not m]
                 m.kill()
                 kills += 1
-                # FROM A COPY ONLY WHERE THE OTHER TWO KNOW THEMSELVES: of two forgetful ones at once nobody promises anything.
+                # FROM A COPY ONLY WHERE THE OTHER TWO HAVE HEARD EVERYBODY, AND HAVE WHAT THEY HEARD OF: of two forgetful
+                # ones at once nobody promises anything, and of two in a row a pause for good is the right end (the rules' own
+                # schedules draw that).
                 if (folder / "copy" / f"{m.me}.db").exists() and all(s and not s[3] for s in states) and chance.random() < 0.6:
                     put_back(folder, m.me)
                     backs += 1

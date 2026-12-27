@@ -40,11 +40,22 @@ A FILE THAT WAS OPENED AGAIN MAY BE AN OLDER COPY, put back from a backup, and i
 forgotten votes it gave and entries it said it had, as an empty one has. SO IT IS NOT ASKED WHICH IT IS: whoever opens
 its file gives no vote and counts for no majority until ALL the others have been heard (`back`, `told`, `heard_of`).
 Every vote it can have forgotten was for a machine that had that term on its disk first, so it takes the highest term
-there is and has voted in it, for nobody. Every settled entry that it can have forgotten is known as settled to the
-leader that told its writer, so it votes for no record that goes less far than what any of them calls settled.
-THE PRICE: with one machine lost, another that is only started again stops the session until the lost one is back. Or a
-person says that nothing was put back (`vouched`): the file is then believed, as it was before. Said falsely it loses
-what was stored. So whatever calls this one day asks for the strong approval of the host's person, and takes no agent's word.
+there is and has voted in it, for nobody. Every entry that it helped to settle was on the disk of another machine before
+this file was opened. SO IT VOTES FOR NO RECORD THAT GOES LESS FAR THAN ANY OF THEIRS (`floor`), settled or not: whoever has
+an entry does not know yet that it is settled. Asked only for what they called settled, a follower that had taken the last
+one and had not heard more said nothing of it, and a stored write was gone from all three files (third read).
+THE FLOOR IS KEPT ON THE DISK AND PASSED ON (`told`): of machines put back one after the other, each still has the word of
+the one before. And an answer that a machine gave before it was opened again counts no more once it has asked.
+
+THE PRICE, all of it pauses: with one machine lost, another that is only started again stops the session until the lost one
+is back. Or a person says that nothing was put back (`vouched`): the file is then believed, as it was before. Said falsely it
+loses what was stored. So whatever calls this one day asks for the strong approval of the host's person, and takes no
+agent's word. And where the one that is lost had the last entry alone, those that heard of it, before it came to them, wait
+for that machine, whoever vouches: nobody here can know that it was not stored.
+
+ONE MACHINE AT A TIME, and the next only once the first has the whole record again. Two that were put back, neither having
+heard the other before, can lose a stored write, and NOTHING NOTICES. One after the other, the second before the first was
+brought up, ends in a pause for good where the entry was on those two alone.
 
 WHAT IS MISSING, and why this holds no session: the hub's writes do not pass through a record like this one. A `Store`
 can be given one (`server/ordered.py`), and nothing gives it: what a hub in front of it has to meet first is written
@@ -74,7 +85,9 @@ CREATE TABLE IF NOT EXISTS vote (
     first   TEXT NOT NULL,
     term    INTEGER NOT NULL,
     voted   TEXT NOT NULL,
-    settled INTEGER NOT NULL
+    settled INTEGER NOT NULL,
+    floor_term INTEGER NOT NULL,
+    floor_n    INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
     n    INTEGER PRIMARY KEY,
@@ -122,7 +135,7 @@ class Voter:
         try:
             # ALL OR NOTHING: a machine that died here has no file that could be taken for one.
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
-            if db.execute("INSERT OR IGNORE INTO vote VALUES (1, ?, ?, 0, '', 0)",
+            if db.execute("INSERT OR IGNORE INTO vote VALUES (1, ?, ?, 0, '', 0, 0, 0)",
                           (me, json.dumps(sorted(set(members))))).rowcount != 1:
                 raise Refused("enrolled_already", f"{path} is a voter's file already")
             db.execute("COMMIT")
@@ -142,7 +155,7 @@ class Voter:
         self.said: dict[str, int] = {}          # and the furthest that each has told it in this term, which is never less
         self.uncounted: set[str] = set()        # and which of them do not count yet, for they were opened again
         self.opening = secrets.token_hex(8)     # an answer to an earlier opening says nothing of this one
-        self.floor = (0, 0)                     # what the others call settled, which this file may have forgotten
+        self.openings: dict[str, str] = {}      # machine → which opening of its file it last asked from
         self.older = ""                         # who knows that this file had more
         self._votes: tuple[str, ...] | None = None
         lost = Refused("no_record", f"{path} holds no votes: this machine may have voted, and must not vote as if it had not")
@@ -161,13 +174,21 @@ class Voter:
             if "no such table" in str(exc):
                 raise lost from None
             raise Refused("held_elsewhere", f"another process has {path} ({exc})") from None
+        except sqlite3.DatabaseError as exc:
+            self.db.close()
+            raise Refused("unreadable", f"{path} is damaged ({exc}): this machine cannot vote with it") from None
         if row is None or row[0] != me:
             self.db.close()
             raise lost if row is None else Refused("not_this_machine", f"{path} is the file of {row[0]}, and this is {me}")
-        self.first = tuple(json.loads(row[1]))
-        self.unheard: set[str] = set() if vouched else set(self.members()) - {me}
+        try:
+            self.first = tuple(json.loads(row[1]))
+            self._began = self.last()[1]        # what it had then: a leader sends the rest at once
+            named = set(self.members())
+        except (sqlite3.DatabaseError, ValueError, KeyError, TypeError) as exc:
+            self.db.close()
+            raise Refused("unreadable", f"{path} is damaged ({exc}): this machine cannot vote with it") from None
+        self.unheard: set[str] = set() if vouched else named - {me}
         self._answered: set[str] = set()
-        self._began = self.last()[1]            # what it had then: a leader sends the rest at once
 
     def close(self) -> None:
         self.db.close()
@@ -192,6 +213,12 @@ class Voter:
     @property
     def settled(self) -> int:
         return int(self.db.execute("SELECT settled FROM vote").fetchone()[0])
+
+    @property
+    def floor(self) -> tuple[int, int]:
+        """(term, number): how far the others' records went when they were heard. This file may have forgotten as much."""
+        term, n = self.db.execute("SELECT floor_term, floor_n FROM vote").fetchone()
+        return int(term), int(n)
 
     def last(self) -> tuple[int, int]:
         """(term, number) of the last entry: the order in which one record goes further than another."""
@@ -229,9 +256,9 @@ class Voter:
         return {"who": self.me, "opening": self.opening}
 
     def told(self, who: str, opening: str) -> dict[str, Any]:
-        """The answer to it. Of this machine's own file, which may be an older copy itself: of two at once nobody knows."""
-        settled = self.settled
-        return {"from": self.me, "opening": opening, "term": self.term, "settled_term": self._term_at(settled) or 0, "settled": settled,
+        """The answer to it: how far this record goes, or how far it once heard that another's went."""
+        self.openings[who] = opening
+        return {"from": self.me, "opening": opening, "term": self.term, "goes": list(max(self.last(), self.floor)),
                 "members": list(self.members()), "had": self.said.get(who, 0)}
 
     def heard_of(self, answer: dict[str, Any]) -> bool:
@@ -239,12 +266,12 @@ class Voter:
         if not self.unheard or answer["opening"] != self.opening or answer["from"] in self._answered:
             return not self.unheard
         term, voted = self.db.execute("SELECT term, voted FROM vote").fetchone()
-        if answer["term"] > term or answer["term"] == term and not voted:
-            # IT MAY HAVE VOTED IN THIS VERY TERM, for this very machine, and not know it.
-            with self._disk():
+        with self._disk():
+            if answer["term"] > term or answer["term"] == term and not voted:
+                # IT MAY HAVE VOTED IN THIS VERY TERM, for this very machine, and not know it.
                 self._heard(answer["term"])
                 self.db.execute("UPDATE vote SET voted=?", (NOBODY,))
-        self.floor = max(self.floor, (answer["settled_term"], answer["settled"]))
+            self.db.execute("UPDATE vote SET floor_term=?, floor_n=?", max(self.floor, tuple(answer["goes"])))
         if answer["had"] > self._began:
             self.older = answer["from"]
         self._answered.add(answer["from"])
@@ -259,7 +286,7 @@ class Voter:
         if self.unheard:
             raise Refused("not_heard", f"{self.me} opened its file again and has not heard {', '.join(sorted(self.unheard))} since")
         if self.last() < self.floor:
-            raise Refused("behind", f"{self.me} lacks entries that are settled")
+            raise Refused("behind", f"{self.me} lacks entries that another machine had")
 
     def would_ask(self) -> dict[str, Any]:
         """The question before the question: could this machine win? Nothing is written for it, and no term raised."""
@@ -362,7 +389,7 @@ class Voter:
         """A leader's entries. The answer, once they are on the disk. `has`: how far this record is the leader's; with
         `took` false, from where to send again. `counts`: whether this machine may be counted (see the top); what it takes
         until then is on its disk all the same, and counts with its next answer."""
-        said = {"from": self.me, "counts": not self.unheard}
+        said = {"from": self.me, "counts": not self.unheard, "opening": self.opening}
         self._votes = None                      # whatever comes of it
         with self._disk():
             self._heard(term)
@@ -391,6 +418,8 @@ class Voter:
         if answer["term"] > self.term:
             with self._disk():
                 self._heard(answer["term"])
+        elif answer["opening"] != self.openings.get(answer["from"], answer["opening"]):
+            pass                                # given before it was opened again: it may not have that any more
         elif self.role == LEADS and answer["term"] == self.term:
             (self.uncounted.discard if answer["counts"] else self.uncounted.add)(answer["from"])
             if answer["took"]:

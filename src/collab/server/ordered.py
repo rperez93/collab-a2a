@@ -383,7 +383,9 @@ class Recording(sqlite3.Connection):
         """An entry that this file does not have yet, on whichever machine."""
         if super().execute("SELECT n FROM record_applied").fetchone()[0] >= n:
             return                                      # its writer was interrupted between its commit and saying so
-        if set(body) - {"form", "rows", "schema", "members"} or "rows" in body and body.get("form") != FORM:
+        # ONE THAT NAMES A FORM, with nothing else beside it that this version looks at, was still taken for an empty one.
+        if (set(body) - {"form", "rows", "schema", "members"} or body.get("form", None if "rows" in body else FORM) != FORM
+                or not isinstance(body.get("rows", []), list)):
             raise Refused("other_form", "an entry of a form that this version does not know")
         if body.get("rows") and body.get("schema") != self.digest:
             raise Refused("other_schema", "an entry of another version's tables")
@@ -531,7 +533,8 @@ class Record:
             self.why = (f"this machine opened its votes file again and has not heard {' and '.join(sorted(voter.unheard))} since: it counts"
                         " for nothing until then, or until a person says that nothing was put back from a copy")
         elif not leads:
-            self.why = "this machine does not lead"
+            self.why = "this machine does not lead" + (
+                ", and cannot: another had entries that it lacks, and only one that has them can" if voter.last() < voter.floor else "")
         elif not self._heard_enough():
             self.why = "this machine leads, and has not heard a majority of the machines lately"
         elif mine is None and (settled != last or self.applied != last):
@@ -565,7 +568,11 @@ class Record:
             except Refused as exc:
                 raise Paused(exc.detail) from exc       # by a rule, before anything was written
             except Exception as exc:
-                if voter.last()[1] == last:
+                try:
+                    written = voter.last()[1] != last
+                except sqlite3.Error:                   # the file that failed is the one that would say so
+                    raise NotKnown(f"this machine's own record cannot be read ({type(exc).__name__})") from exc
+                if not written:
                     # NOT «NOWHERE»: where it is the sync that fails, the entry was written before it. It is not in the
                     # record of this process, and may be in that of the next one that opens the file (second read, M1).
                     raise NotKnown(f"this machine's own record could not take it for sure ({type(exc).__name__})") from exc

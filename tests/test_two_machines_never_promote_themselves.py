@@ -7,7 +7,7 @@ write and between a write and its answer, restarts, candidates at any moment, an
 
 IN THREE PROCESSES that are killed, for some schedules; in this one, with files that wait for no disk, for many more.
 AMONG THE STEPS a machine that died comes back with an older copy of its file, as from a backup, one machine at a time.
-Three controls take one rule out each and must fail, or the checks see nothing.
+Four controls take one rule out each and must fail, or the checks see nothing.
 
 NOT SHOWN: three computers, their disks and clocks, a tunnel, a power cut. Automatic promotion is not built.
 """
@@ -59,6 +59,10 @@ def voter(path, me, members, rule="", dies=lambda: None):
 
         def _goes_as_far(self, last_term, last_n):
             return rule == "blind" or super()._goes_as_far(last_term, last_n)
+
+        def told(self, who, opening):
+            said = super().told(who, opening)
+            return {**said, "goes": [self._term_at(self.settled) or 0, self.settled]} if rule == "settled" else said
     # A FILE THAT IS THERE IS OPENED; one that is not is made once, by whoever set the machines up.
     if not Path(path).exists():
         One.enrol(path, me, members).close()
@@ -90,7 +94,7 @@ for line in sys.stdin:
 
 def call(one, do, args):
     if do == "look":
-        return {"role": one.role, "unheard": sorted(one.unheard), "term": one.term, "settled": one.settled, "entries": one.entries(0, one.settled)}
+        return {"role": one.role, "unheard": sorted(one.unheard), "floor": one.floor, "last": one.last(), "term": one.term, "settled": one.settled, "entries": one.entries(0, one.settled)}
     try:
         return {"said": getattr(one, do)(**args)}
     except Refused as no:
@@ -231,9 +235,10 @@ class World:
                     self.ask(name, "answered", answer=answer)
         return self.state(name)["role"] == LEADS
 
-    def send(self, name, crash_at=None, crash=""):
-        """A leader's record to everybody in reach, twice: what the first round finds out, the second sends."""
-        for _ in range(2):
+    def send(self, name, crash_at=None, crash="", rounds=2):
+        """A leader's record to everybody in reach, twice: what the first round finds out, the second sends. ONCE, at times:
+        a follower then has an entry and does not know that it is settled, and that was in no schedule here (third read)."""
+        for _ in range(rounds):
             for other in self.names:
                 if other == name or not self.reach(name, other):
                     continue
@@ -245,14 +250,14 @@ class World:
                     self.late.append((name, "taken", {"answer": answer}))
                     self.ask(name, "taken", answer=answer)
 
-    def write(self, name, action=False, crash_at=None, crash=""):
+    def write(self, name, action=False, crash_at=None, crash="", rounds=2):
         self.count += 1
         body = {"claim": f"act{self.count}", "by": name} if action else {"row": self.count}
         before = self.state(name)
         n = self.ask(name, "write", crash if crash_at == name else "", body=body)
         if n is None:
             return False
-        self.send(name, crash_at, crash)
+        self.send(name, crash_at, crash, rounds)
         after = self.state(name)
         if after["role"] != LEADS or after["term"] != before["term"] or after["settled"] < n:
             return False                        # its writer is told that it is not known
@@ -305,7 +310,7 @@ class World:
             self.stand(some, crash if rng.random() < .1 else "")
         elif what < .75:
             if leads := self.leaders():
-                self.write(rng.choice(leads), rng.random() < .4, some if rng.random() < .2 else None, crash)
+                self.write(rng.choice(leads), rng.random() < .4, some if rng.random() < .2 else None, crash, rng.choice((1, 2)))
         elif what < .82:
             self.nodes[some].kill()
             if some not in self.copies or rng.random() < .3:
@@ -316,11 +321,21 @@ class World:
             # A MACHINE COMES BACK FORGETFUL, AND SOMEBODY ELSE IS OUT OF REACH just then: drawn apart, the two came together
             # in none of 800 schedules. ONE AT A TIME: of two forgetful ones at once nobody promises anything.
             if some in self.copies and all(self.nodes[m].one is not None and not self.state(m)["unheard"] for m in self.names if m != some):
-                self.nodes[some].kill()
                 away = rng.choice([m for m in self.names if m != some])
+                if (leads := self.leaders()) and rng.random() < .7:
+                    # RIGHT BEFORE, a write that only one other has and that nobody has heard is settled. Left to chance this
+                    # was in none of 400 schedules, and is how a stored row went (third read).
+                    self.group = {n: int(n == away) for n in self.names}
+                    self.write(rng.choice(leads), rounds=1)
+                self.nodes[some].kill()
                 self.group = {n: int(n == away) for n in self.names}
                 self.restart(some, older=True)
-                self.stand(rng.choice([m for m in self.names if m != away]))
+                if rng.random() < .5:           # the line is mended first, and it has heard everybody
+                    self.group = dict.fromkeys(self.names, 0)
+                    self.hear()
+                stands = rng.choice([m for m in self.names if m != away])
+                if self.stand(stands) and rng.random() < .5:
+                    self.write(stands, rounds=1)
         elif what < .96:
             self.hear()
         elif self.late:
@@ -348,7 +363,11 @@ class World:
                 self.send(top)
                 break
         else:
-            self.broken.add("nobody can write")
+            # A PAUSE IS NO BROKEN PROMISE where somebody has heard of an entry that no file has any more: two machines
+            # forgot it, one after the other. It is not «gone and nobody says so».
+            heard = [self.state(n) for n in self.names]
+            self.broken.add("paused for what is gone" if max(tuple(h["floor"]) for h in heard) > max(tuple(h["last"]) for h in heard)
+                            else "nobody can write")
             return
         self.again()
         kept = {n: body for n, _, body in self.state(top)["entries"]}
@@ -451,7 +470,7 @@ def test_a_vote_is_on_the_disk_before_it_is_told(tmp_path):
 
     def hears_the_others():
         for m in "ab":
-            one.ask("heard_of", answer={"from": m, "opening": one.ask("back")["said"]["opening"], "term": 0, "settled_term": 0, "settled": 0,
+            one.ask("heard_of", answer={"from": m, "opening": one.ask("back")["said"]["opening"], "term": 0, "goes": [0, 0],
                                         "members": list("abc"), "had": 0})
     try:
         hears_the_others()
@@ -686,6 +705,18 @@ def test_the_price_with_one_machine_lost_another_that_starts_again_stops_the_ses
         world.close()
 
 
+def test_a_votes_file_that_is_damaged_is_refused_in_words(tmp_path):
+    for n, spoil in enumerate((lambda data: data[: len(data) // 2 + 100], lambda data: data.replace(b'["a"]', b'["a"['), lambda data: b"no database" * 900)):
+        path = tmp_path / f"{n}.db"
+        Voter.enrol(path, "a", "a").close()
+        whole = path.read_bytes()
+        assert spoil(whole) != whole
+        path.write_bytes(spoil(whole))
+        with pytest.raises(Refused) as no:
+            Voter(path, "a")
+        assert no.value.code in ("unreadable", "no_record")
+
+
 def test_what_a_voter_answers_is_on_the_disk_and_not_on_its_way(tmp_path):
     """No kill of a process can show it: with this taken out every other test here still passed (second read, S3)."""
     Voter.enrol(tmp_path / "a.db", "a", "a").close()
@@ -694,6 +725,107 @@ def test_what_a_voter_answers_is_on_the_disk_and_not_on_its_way(tmp_path):
         assert [one.db.execute(f"PRAGMA {what}").fetchone()[0] for what in ("synchronous", "fullfsync", "journal_mode")] == [2, 1, "wal"]
     finally:
         one.close()
+
+
+def _only_the_settled(monkeypatch):
+    """The rule as it was: a machine tells one that comes back what it calls settled, and no more."""
+    real = Voter.told
+
+    def told(self, who, opening):
+        return {**real(self, who, opening), "goes": [self._term_at(self.settled) or 0, self.settled]}
+    monkeypatch.setattr(Voter, "told", told)
+
+
+def _the_leader_forgets(tmp_path):
+    """a stores a row with c, and c has not heard that it is settled. a is put back, and all three are connected."""
+    world = World(tmp_path)
+    assert world.stand("a") and world.write("a")
+    world.nodes["a"].kill()
+    world.keep_copy("a")
+    world.restart("a")
+    assert world.stand("a") and world.write("a")
+    world.group["b"] = 1
+    assert world.write("a", rounds=1) and world.state("c")["settled"] < world.state("c")["last"][1]
+    world.nodes["a"].kill()
+    world.group = dict.fromkeys("abc", 0)
+    world.restart("a", older=True)
+    return world
+
+
+def _one_after_the_other(tmp_path):
+    """c is put back and hears everybody; before it is brought up, a, which leads, is put back too, and hears everybody."""
+    world = World(tmp_path)
+    assert world.stand("a") and world.write("a")
+    for name in "ac":
+        world.nodes[name].kill()
+        world.keep_copy(name)
+        world.restart(name)
+    assert world.stand("a") and world.write("a")
+    world.group["b"] = 1
+    assert world.write("a")
+    world.group = dict.fromkeys("abc", 0)
+    for name in "ca":
+        world.nodes[name].kill()
+        world.restart(name, older=True)
+        assert world.state(name)["unheard"] == []
+    return world
+
+
+@pytest.mark.parametrize("case, ends", [(_the_leader_forgets, set()), (_one_after_the_other, {"paused for what is gone"})],
+                         ids=["the leader forgets", "one after the other"])
+def test_what_was_stored_is_never_gone_with_nobody_saying_so(tmp_path, monkeypatch, case, ends):
+    """Third read, both run by it: b, which never had the row, was elected, and the row was in none of three equal files. In
+    the second no file has it any more; the session waits then, for good, and that is said."""
+    for broken_rule in (False, True):
+        (folder := tmp_path / str(broken_rule)).mkdir()
+        with monkeypatch.context() as patch:
+            if broken_rule:
+                _only_the_settled(patch)
+            world = case(folder)
+            try:
+                assert any(world.stand("b") and world.write("b") for _ in range(3)) is broken_rule
+                world.settle()
+                assert "nothing lost" in world.broken if broken_rule else world.broken == ends, world.broken
+            finally:
+                world.close()
+
+
+def test_an_answer_from_before_a_machine_was_put_back_counts_no_more(tmp_path):
+    """c took the row and said so, died, was put back and heard everybody; then its old answer arrived, and a called the row
+    stored that only a had (third read)."""
+    world = World(tmp_path)
+    try:
+        assert world.stand("a") and world.write("a")
+        world.nodes["c"].kill()
+        world.keep_copy("c")
+        world.restart("c")
+        assert world.write("a")
+        world.group["b"] = 1
+        n = world.ask("a", "write", body={"row": "x"})
+        late = world.ask("c", "take", **world.ask("a", "for_machine", machine="c"))
+        assert late["took"] and late["has"] == n
+        world.nodes["c"].kill()
+        world.group = dict.fromkeys("abc", 0)
+        world.restart("c", older=True)
+        world.ask("a", "taken", answer=late)
+        assert world.state("a")["settled"] < n, "it is on one disk"
+        world.settle()
+        assert world.broken == set() and world.state("c")["settled"] >= n, "and stored once c has it again"
+    finally:
+        world.close()
+
+
+def test_what_a_machine_has_heard_outlives_its_next_restart(tmp_path):
+    """The floor was in memory: c, put back, had heard of a row, was only started again beside a that had forgotten it by
+    then, and neither knew of it any more."""
+    world = _one_after_the_other(tmp_path)
+    try:
+        for name in "caca":
+            world.nodes[name].kill()
+            world.restart(name)
+        assert not any(world.stand(m) for m in "abc" for _ in range(3))
+    finally:
+        world.close()
 
 
 @pytest.mark.parametrize("cut", [1, 300, 4200, 20000], ids=lambda n: f"{n} bytes")
@@ -730,23 +862,27 @@ def test_a_record_whose_end_was_torn_off_elects_nobody_who_lacks_it(tmp_path, cu
 
 def test_no_schedule_breaks_a_promise(tmp_path):
     seen = [run(tmp_path, seed) for seed in range(150)]
-    assert [(seed, sorted(broken)) for seed, (broken, *_) in enumerate(seen) if broken] == []
+    paused = [seed for seed, (broken, *_) in enumerate(seen) if broken == {"paused for what is gone"}]
+    print(f"\n{len(paused)} of {len(seen)} ended in a pause for an entry that no file has")
+    assert [(seed, sorted(broken)) for seed, (broken, *_) in enumerate(seen) if broken and seed not in paused] == []
+    assert len(paused) < 15
     assert sum(acked for _, acked, _ in seen) > 500 and sum(ran for *_, ran in seen) > 50, "too little happened to say anything"
 
 
 def test_nor_with_three_processes_that_are_killed(tmp_path):
-    seen = [run(tmp_path, seed, 40, kind=Apart) for seed in range(1000, 1006)]
+    seen = [run(tmp_path, seed, 40, kind=Apart) for seed in range(1000, 1010)]
     assert [(seed, sorted(broken)) for seed, (broken, *_) in enumerate(seen, 1000) if broken] == []
     assert sum(acked for _, acked, _ in seen) > 10
 
 
-@pytest.mark.parametrize("rule", ["blind", "forgets", "vouches"])
+@pytest.mark.parametrize("rule", ["blind", "forgets", "vouches", "settled"])
 def test_with_one_rule_taken_out_the_checks_see_it(tmp_path, rule):
     """`blind`: a voter does not ask how far a candidate's record goes. `forgets`: a vote does not outlive a restart.
-    `vouches`: a file that was put back from a copy is believed as it stands."""
+    `vouches`: a file that was put back from a copy is believed as it stands.
+    `settled`: one that comes back is told what the others call settled, and not how far their records go."""
     for seed in range(400):
         broken, *_ = run(tmp_path, seed, rule=rule)
-        if broken - {"nobody can write"}:
+        if broken - {"nobody can write", "paused for what is gone"}:
             return
     pytest.fail("400 schedules, and nothing was seen: the checks see nothing")
 

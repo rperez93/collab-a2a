@@ -43,8 +43,9 @@ def rows(path):
 class Three:
     """Three machines in this process, and the lines between them."""
 
-    def __init__(self, folder, wait=1.0, voter=Voter):
-        self.folder, self.wait, self.voter = folder, wait, voter
+    def __init__(self, folder, wait=6.0, voter=Voter, patience=PATIENCE):
+        # SIX SECONDS FOR A WRITE THAT HAS TO SUCCEED: beside other programs one sync took 2.7, and one second failed.
+        self.folder, self.wait, self.voter, self.patience = folder, wait, voter, patience
         self.cut: set[str] = set()                      # machines that nobody reaches
         self.deaf: set[str] = set()                     # that others hear, and that hear no answer
         first = Store(folder / "first.db")
@@ -69,7 +70,7 @@ class Three:
                 return None
             answer = self.records[machine].receive(json.loads(json.dumps(message)))
             return None if me in self.cut | self.deaf or machine in self.cut else json.loads(json.dumps(answer))
-        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter, beat=0.1, patience=PATIENCE,
+        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter, beat=0.1, patience=self.patience,
                                   vouched=vouched)
         self.stores[me] = Store(self.file(me), record=self.records[me])
 
@@ -425,7 +426,25 @@ def test_a_sync_that_fails_is_not_known_and_never_nowhere(three, monkeypatch):
     assert t.level()[0]
 
 
-@pytest.mark.parametrize("body", [{"form": 2, "changes": []}, {"form": 2, "rows": [], "schema": ""}, {"rows": [], "schema": ""}, {"what": 1}])
+def test_a_record_that_cannot_even_be_read_after_the_failure_is_not_known(three, monkeypatch):
+    """The look that decides what to say reads the same broken file, and its raw error went to the writer (third read)."""
+    t = three()
+    a = t.lead("a")
+    voter, real_write, real_last, broken = t.records["a"].voter, Voter.write, Voter.last, []
+
+    def fails(self, *args):
+        if self is voter and (broken or args):
+            broken.append(True)
+            raise sqlite3.OperationalError("disk I/O error")
+        return (real_write if args else real_last)(self, *args)
+    monkeypatch.setattr(Voter, "write", fails)
+    monkeypatch.setattr(Voter, "last", fails)
+    with pytest.raises(NotKnown, match="cannot be read"):
+        say(a, "x")
+
+
+@pytest.mark.parametrize("body", [{"form": 2, "changes": []}, {"form": 2, "rows": [], "schema": ""}, {"rows": [], "schema": ""}, {"what": 1}, {"form": 2},
+                                  {"form": 2, "members": ["a", "b"]}, {"form": 1, "rows": None}])
 def test_an_entry_of_a_form_that_is_not_known_is_not_taken_for_an_empty_one(three, body):
     """It changed nothing, and the number moved on: the files were not the same, and nobody was told (second read, S5)."""
     t = three()
@@ -487,8 +506,9 @@ def test_a_leader_that_hears_no_majority_says_so_before_anybody_writes(three):
 
 def test_a_leader_whose_words_arrive_and_whose_answers_do_not_keeps_nobody_waiting(three):
     """A line that is cut one way. The two others hear the leader, so neither would let the other lead; and it hears nobody,
-    so it settles nothing. It tells them so, and they go on without it."""
-    t = three()
+    so it settles nothing. It tells them so, and they go on without it. THREE SECONDS of belief: with less, the pause between
+    the leader's tries was longer than that, and this passed without the rule."""
+    t = three(patience=3.0)
     a = t.lead("a")
     say(a, "before")
     assert t.level()[0]
@@ -536,6 +556,57 @@ def test_a_machine_put_back_from_a_copy_says_so_and_comes_back(three, tmp_path, 
         time.sleep(0.02)
     t.cut.add("a")
     say(t.lead("b"), "by b and c")
+
+
+def test_a_stored_write_outlives_a_leader_put_back_from_a_copy_though_nobody_heard_it_was_settled(three, tmp_path, monkeypatch):
+    """Third read, run by it with these three stores: c had the entry on its disk and its line broke before it heard that this
+    settled it. a, put back, heard b and c, voted for b, and the write that a had answered was in none of three equal files."""
+    t = three(wait=3.0)
+    a = t.lead("a")
+    say(a, "in the copy")
+    assert t.level()[0]
+
+    def stop():
+        t.records["a"].close()
+        t.stores["a"].close()
+    names = [f"a{which}.db{end}" for which in ("", "-votes") for end in ("", "-wal", "-shm")]
+    stop()
+    (copy := tmp_path / "copy").mkdir()
+    for name in names:
+        if (tmp_path / name).exists():
+            shutil.copy(tmp_path / name, copy)
+    t.start("a")
+    a = t.lead("a")
+    say(a, "after the copy")
+    assert t.level()[0]
+    t.cut.add("b")
+    real, broken = t.records["c"].receive, []
+
+    def receive(message):
+        if broken:
+            raise OSError("the line is gone")
+        answer = real(message)
+        if message["do"] == "take" and message["entries"] and answer["took"]:
+            broken.append(True)
+        return answer
+    monkeypatch.setattr(t.records["c"], "receive", receive)
+    say(a, "the stored one")
+    stop()
+    for name in names:
+        (tmp_path / name).unlink(missing_ok=True)
+        if (copy / name).exists():
+            shutil.copy(copy / name, tmp_path)
+    broken.clear()
+    monkeypatch.setattr(t.records["c"], "receive", real)
+    t.cut.clear()
+    t.start("a")
+    until = time.monotonic() + 10
+    while t.records["a"].voter.unheard and time.monotonic() < until:
+        time.sleep(0.02)
+    time.sleep(PATIENCE)
+    assert not any(t.records["b"].stand() for _ in range(5)) and "another had entries that it lacks" in t.records["a"].why
+    say(t.lead("c"), "c goes on")
+    assert t.level()[0] and "the stored one" in [e.text for e in t.stores["b"].history(limit=9)]
 
 
 def test_the_pause_after_a_restart_beside_a_lost_machine_says_what_ends_it(three):
