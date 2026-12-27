@@ -24,6 +24,8 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
+from .unheard import give_up_on_silence
+
 logger = logging.getLogger(__name__)
 # Eight participants at eight pooled sockets each use 64 slots. 256 leaves room
 # for CLI bursts and long-lived SSE while keeping handshake/forwarding memory
@@ -219,6 +221,8 @@ class LocalTLS:
         family = socket.AF_INET6 if ":" in self.bind else socket.AF_INET
         self._socket = socket.create_server((self.bind, self.port), family=family,
                                             backlog=MAX_CONNECTIONS)
+        # MEMBERS ON OTHER MACHINES COME IN HERE: to the hub behind it their connection is one of this machine's, and never silent.
+        give_up_on_silence(self._socket)
         self._socket.setblocking(False)
         self.port = self._socket.getsockname()[1]
         self._accept_task = asyncio.create_task(self._accept_loop())

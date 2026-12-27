@@ -88,6 +88,7 @@ def claim_port(cfg: HubConfig):
     """
     import errno
     import socket as sockets
+    from .server.unheard import give_up_on_silence
     host = cfg.bind if cfg.bind not in ("", "*") else "0.0.0.0"
     family = sockets.AF_INET6 if ":" in host else sockets.AF_INET
 
@@ -109,6 +110,7 @@ def claim_port(cfg: HubConfig):
             # tunnel result) is answered another way: the hub records
             # `ready_pid` once its start-up has run, and `collab host` waits
             # for that before it probes.
+            give_up_on_silence(sock)
             sock.listen(BACKLOG)
             return sock
         except BaseException:
