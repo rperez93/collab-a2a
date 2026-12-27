@@ -480,17 +480,19 @@ class Rogue:
 
 
 @pytest.mark.parametrize("rogue, seconds", [
-    ("silent", 1.5), ("a flood", 20.0), ("an endless head", 20.0), ("one byte at a time", 1.5)])
+    ("silent", 1.5), ("a flood", 20.0), ("an endless head", 20.0), ("one byte at a time", 1.5), ("single bytes without a pause", 1.5)])
 def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, seconds):
     """WITH A MILLISECOND BETWEEN TWO SINGLE BYTES. Sent without one, the figure was the sender's speed and not the reader's
     doing: a read costs 30 to 60 µs whatever it brings, here the bytes gathered between two reads (0.05 to 0.09 s of
     processor time in 1.5 s), and on GitHub's machines they seem not to have (1.0 to 1.47 s, against a limit of 1.0). What must not
     happen is a reader that is busy WHILE IT WAITS, and that one shows with a pause: a byte every second costs 0.3 % of a
-    core, one every 10 ms 0.6 %, one every millisecond 3.4 % (2026-12-27)."""
+    core, one every 10 ms 0.6 %, one every millisecond 3.4 % (2026-12-27). The limit is a third of a core, ten times that.
+    WITHOUT A PAUSE only the time and the memory are held: nothing is promised of the processor there."""
     ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n"
     made = Rogue(*{"silent": (), "a flood": (ok, b"x" * 65536),
                    "an endless head": (b"HTTP/1.1 200 OK\r\n", b"X-A: " + b"y" * 1000 + b"\r\n"),
-                   "one byte at a time": (ok, b"\0", 0.001)}[rogue])
+                   "one byte at a time": (ok, b"\0", 0.001),
+                   "single bytes without a pause": (ok, b"\0")}[rogue])
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     began, cpu = time.monotonic(), time.thread_time()
     source = standby.HubSource(made.profile, time.monotonic() + seconds)
@@ -502,4 +504,5 @@ def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, seconds
     hang_up(made.server)
     print(f"\n{rogue}: {wall:.2f} s wall, {spent:.3f} s CPU, +{grown // 1024} MiB")
     assert wall < seconds + 1.5 and grown < 40 * 1024
-    assert spent < (0.5 if rogue == "one byte at a time" else 1.0)
+    if rogue != "single bytes without a pause":
+        assert spent < (0.5 if rogue == "one byte at a time" else 1.0)

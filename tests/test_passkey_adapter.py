@@ -335,14 +335,17 @@ async def test_a_profile_change_in_the_scheduling_gap_sends_no_credentials(adapt
 
 @pytest.mark.asyncio
 async def test_the_whole_review_has_one_budget_including_its_three_network_reads(adapter_case, monkeypatch):
-    """Per-read timeouts alone let several slow phases multiply the page deadline."""
+    """Per-read timeouts alone let several slow phases multiply the page deadline.
+
+    Three reads of 0.2 s, each within the 0.3 s, and together twice that. They were 30 ms against 60: late by those 30 ms
+    once, on one of GitHub's machines, the review was over before anybody looked at the clock."""
     hub, _, adapter = adapter_case
     original = hub.handle
     async def slow(request):
-        await asyncio.sleep(.03)
+        await asyncio.sleep(.2)
         return await original(request)
     adapter.transport.client._transport = hub_transport(slow, "s_test")
-    monkeypatch.setattr("collab.client.passkey_adapter.SECONDS", .06)
+    monkeypatch.setattr("collab.client.passkey_adapter.SECONDS", .3)
     try:
         with pytest.raises(AdapterError):await adapter.review("ar_request")
         assert not adapter.states["ar_request"].canonical

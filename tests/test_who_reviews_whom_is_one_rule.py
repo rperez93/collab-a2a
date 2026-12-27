@@ -165,17 +165,21 @@ def test_a_roster_change_moves_only_the_subjects_it_has_to(seed):
     assert 0 < len(changed) < 30
 
 
-def test_the_rule_costs_microseconds_a_participant():
-    """A daemon runs this on every review pass and the hub inside a commit.
-    Measured 2026-12-21, while a full test run had the machine: 200
-    participants on 8 machines, 3.3–3.7 ms for the whole roster (about 17 µs
-    a participant; one SHA-256 per subject and candidate). The bound is about
-    nine times that; it catches a rule gone quadratic in the roster, which at
-    the plan's 8 participants nobody would notice."""
-    import time
+def test_the_rule_looks_once_at_each_candidate_on_the_subjects_machine(monkeypatch):
+    """A daemon runs this on every review pass and the hub inside a commit, and a rule gone quadratic in the roster is
+    noticed by nobody at the plan's 8 participants. COUNTED, NOT TIMED. The limit was 30 ms for 200 participants on 8
+    machines, 3.3 to 3.7 ms here on 2026-12-21; one of GitHub's machines took 31.57 (2026-12-27), and against the hashes
+    alone, in the same process, the figure went from 4 to 9 times by itself. The work is the same everywhere: one look
+    and one hash for each subject and each reviewer on its machine. Over the whole roster it would be 20,000."""
+    import hashlib
+    from types import SimpleNamespace
+
+    from collab import rendezvous
     team = [Member(f"p{n}", f"m{n % 8}", n % 2 == 0) for n in range(200)]
-    began = time.process_time()
-    for _ in range(20):
-        rule.assignments(team)
-    each = (time.process_time() - began) / 20
-    assert each < 0.03, f"{each * 1000:.2f} ms for 200 participants"
+    looks, hashes, apart = [], [], rule._apart
+    monkeypatch.setattr(rule, "_apart", lambda reviewer, subject: looks.append(1) or apart(reviewer, subject))
+    monkeypatch.setattr(rendezvous, "hashlib", SimpleNamespace(sha256=lambda data: hashes.append(1) or hashlib.sha256(data)))
+    rule.assignments(team)
+    # Four machines have 25 reviewers and nobody else, four have none and each subject there is adopted by one machine. One
+    # hash more for each subject: first the party is drawn, then who of it. 5,000 and 5,100 are what it is.
+    assert 0 < len(looks) <= 200 * 25 and 0 < len(hashes) <= 200 * 25 + 200, (len(looks), len(hashes))
