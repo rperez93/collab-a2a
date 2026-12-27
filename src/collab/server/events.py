@@ -91,6 +91,7 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                 except asyncio.TimeoutError:
                     # A comment frame; proves the connection is alive rather
                     # than merely quiet, so a dead link is detectable.
+                    hub.last_heard.served()
                     yield {"event": "keepalive", "data": "{}"}
                     continue
                 if item is None:

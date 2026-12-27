@@ -27,6 +27,7 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
+from .last_heard import LastHeard
 
 QUEUE_MAXSIZE = 1000
 logger = logging.getLogger(__name__)
@@ -170,6 +171,8 @@ class Hub:
         #: When each participant's last feed closed (`presence`): one entry a
         #: participant, gone while a feed of theirs is open.
         self._left: dict[str, float] = {}
+        #: When each member last sent anything: an open feed does not say that somebody is at its end.
+        self.last_heard = LastHeard()
         self._lock = asyncio.Lock()
         self._publish_lock = asyncio.Lock()
         #: participant id -> when they last sent a message or a task change.
@@ -232,6 +235,7 @@ class Hub:
                 subs.remove(sub)
             if not subs and self._subs.pop(sub.participant, None) is not None:
                 self._left[sub.participant] = time.time()
+                self.last_heard.left(sub.participant)
 
     def connected(self) -> set[str]:
         return {name for name, subs in self._subs.items() if subs}
@@ -252,6 +256,12 @@ class Hub:
             return True
         left = self._left.get(participant)
         return None if left is None else time.time() - left <= FEED_GRACE_SECONDS
+
+    def not_heard_since(self, participant: str) -> int | None:
+        """Since when nothing has come from a member whose feed is open, where that is longer than its patience
+        (`last_heard`); else None. BESIDE `presence` AND NOT IN IT: that one also says whose review, goal or name somebody else
+        may have, and nobody loses what they hold for having been quiet for a minute."""
+        return self.last_heard.not_since(participant) if self.is_connected(participant) else None
 
     # --- publishing -----------------------------------------------------------
 
@@ -842,6 +852,8 @@ class Hub:
                 "connected": p.id in connected,
                 "present": is_present(self.presence(p.id),
                                       (cap_rows.get(p.id) or {}).get("updated_at"), now),
+                # ONLY WHILE IT LASTS, and the moment: see `last_heard`.
+                **({"not_heard_since": since} if (since := self.not_heard_since(p.id)) is not None else {}),
                 "focus": p.meta.get("focus", ""),
                 "repo": p.meta.get("repo", ""),
                 "branch": p.meta.get("branch", ""),

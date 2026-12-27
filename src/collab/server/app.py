@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import foreign_log
+from .. import foreign_log, roster_clocks
 from ..names import validate_participant_name
 
 from anyio import fail_after
@@ -84,6 +84,7 @@ from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import MEMBERS_MOST, Hub
+from .last_heard import rhythm
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
@@ -1145,6 +1146,8 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/participants", tags=["collab"])
     async def participants(request: Request) -> Response:
         user = _require(request)
+        if (every := rhythm(request.headers.get(roster_clocks.EVERY))) is not None:
+            hub.last_heard.reads_every(user.id, every)
         return roster_response(session_snapshot(user.id, history=0), request,
                                conditional=True)
 
@@ -2870,7 +2873,7 @@ def create_app(
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(
         AuthenticationMiddleware,
-        backend=BearerBackend(store),
+        backend=BearerBackend(store, heard=lambda who: hub.last_heard.heard(who)),
         on_error=_on_auth_error,
     )
     # EVERY TABLE IS FENCED, the ones other modules made after the store was

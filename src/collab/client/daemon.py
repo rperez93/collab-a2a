@@ -4852,12 +4852,14 @@ class Daemon:
             asked_at = time.monotonic()
             etag = (getattr(self, "_snapshot_etag", None)
                     if getattr(self, "_snapshot_target", None) == target else None)
+            from ..runtime_settings import get
             # BOUNDED, and this one first of all: it is read every few seconds for as long as the listener runs, and a host that did not
             # stop had all of this machine's memory.
             r = await bounded_answer.ask(
                 client, "GET", f"{self.profile.url}{EXT_PREFIX}/participants",
                 headers=request_headers(self.profile.token,
-                                        {roster_clocks.OFFER: "1", **({"If-None-Match": etag} if etag else {})}),
+                                        {roster_clocks.OFFER: "1", roster_clocks.EVERY: str(get("participant_refresh_interval")),
+                                         **({"If-None-Match": etag} if etag else {})}),
                 maximum=ROSTER_MOST, within=Daemon.ROSTER_WITHIN, timeout=10.0,
             )
             if generation != routes.generation(self.profile):

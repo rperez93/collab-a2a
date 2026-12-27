@@ -206,6 +206,7 @@ def install(app, hub, store, require) -> None:
                 # and was refused `presence_changed`.
                 "present": not person.revoked and is_present(
                     hub.presence(person.id), row["updated_at"] if row else None, now),
+                **({"not_heard_since": since} if not person.revoked and (since := hub.not_heard_since(person.id)) is not None else {}),
                 "capabilities": None if person.revoked else shown(
                     row.get("doc") if row else None,
                     with_binding=binding_visible(viewer_id, person.id, viewer_meta, policy),

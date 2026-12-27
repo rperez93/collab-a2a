@@ -14,6 +14,9 @@ from typing import Any, Mapping
 OFFER = "Collab-Roster-Clocks"
 PACE = "Collab-Batch-Pace"
 COUNTED_AT = "Collab-Batch-Counted-At"
+#: How many seconds lie between two of this listener's reads of the roster, by its own setting. The hub is asked nothing by it: it
+#: is what its patience with this member goes by (`server/last_heard.py`), and an older hub passes it over.
+EVERY = "Collab-Roster-Every"
 MAX_HEADER_BYTES = 2048
 _FIELDS = {"state", "counted", "elapsed", "eta", "overdue", "per_task", "since_last"}
 
