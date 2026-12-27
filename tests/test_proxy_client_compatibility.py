@@ -1,7 +1,7 @@
-"""Real clients through the proxy, including an optional pinned 2.1.2 checkout.
+"""A real client through the proxy, in an interpreter of its own.
 
-Set COLLAB_LEGACY_CLIENT_SRC to the src directory of tag v2.1.2 to exercise
-the old implementation in a separate interpreter; no source is downloaded.
+A client of 2.x is refused by a 3.x hub before it joins, so none makes the round
+trip here: what it reads is held by `test_two_majors_refuse_each_other.py`.
 """
 import contextlib
 import json
@@ -29,8 +29,6 @@ from collab.client.daemon import Daemon
 from collab.config import SessionProfile
 from collab.protocol import Envelope
 args = json.load(sys.stdin)
-if args['legacy']:
-    assert collab.__version__ == '2.1.2', collab.__version__
 with HubClient(args['base']) as client:
     assert client.health()['session_id'] == 's_test'
     joined = client.join(args['invite'], 'compat-client', {})
@@ -143,18 +141,14 @@ def proxy_without_root_owner(live_server, tmp_path, monkeypatch):
         yield base
 
 
-@pytest.mark.parametrize('legacy', [False, True], ids=['current', 'v2.1.2'])
 @pytest.mark.parametrize('route', ['routed', 'previous-owner-root', 'direct-hub'])
-def test_client_join_and_message_round_trip(route, legacy, proxy_server, live_server, tmp_path):
-    source = os.environ.get('COLLAB_LEGACY_CLIENT_SRC') if legacy else str(Path(__file__).resolve().parents[1] / 'src')
-    if not source:
-        pytest.skip('set COLLAB_LEGACY_CLIENT_SRC to the v2.1.2 src checkout')
-    assert (Path(source) / 'collab' / '__init__.py').is_file()
+def test_client_join_and_message_round_trip(route, proxy_server, live_server, tmp_path):
+    source = Path(__file__).resolve().parents[1] / 'src'
     base = (live_server['base'] if route == 'direct-hub' else
             proxy_server + ('/s/s_test' if route == 'routed' else ''))
-    env = {**os.environ, 'PYTHONPATH': str(Path(source).resolve()), 'COLLAB_NO_WORKER': '1'}
+    env = {**os.environ, 'PYTHONPATH': str(source), 'COLLAB_NO_WORKER': '1'}
     result = subprocess.run([sys.executable, '-c', CLIENT], cwd=tmp_path, env=env,
-                            input=json.dumps({'base': base, 'invite': live_server['invite'], 'legacy': legacy}),
+                            input=json.dumps({'base': base, 'invite': live_server['invite']}),
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
