@@ -797,6 +797,37 @@ def _reads_a_process(source):
         or isinstance(node, (ast.Import, ast.ImportFrom)) and "psutil" in ast.unparse(node))})
 
 
+@pytest.fixture()
+def nobody_can_tell(monkeypatch, tmp_path):
+    """No variable names the session, and a process above does not answer: whose state a command would use is not known."""
+    for name in (*config.AGENT_SESSION_KEYS, "COLLAB_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    def current(*, or_raise=False):
+        if or_raise:
+            raise process_reads.Unread(4242)
+        return None
+    monkeypatch.setattr(owner, "current", current)
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("argv", [[], ["status"]], ids=["the word alone", "a command"])
+def test_the_word_alone_says_it_as_every_command_does(nobody_can_tell, monkeypatch, capsys, argv, terminal):
+    """`collab` by itself is looked after before the guard that the commands stand in, and ended in a traceback."""
+    from collab import cli
+    monkeypatch.setattr(launch_cli, "stdio_is_a_terminal", lambda: (terminal, terminal))
+    monkeypatch.setattr(hosttool, "detect", lambda *_a, **_k: "")
+    assert cli.main(argv) == 1
+    assert "cannot tell which agent runs this command" in "".join(capsys.readouterr())
+
+
+def test_a_viewer_whose_agent_cannot_be_told_refuses_to_send_and_stays(nobody_can_tell):
+    """Its composer asks whose words these would be, on the thread that draws: the error took the whole viewer with it, and the draft."""
+    from collab.client import composer
+    assert composer._stranger() == "cannot establish which agent this viewer speaks for"
+
+
 def test_no_other_place_reads_a_process_or_starts_ps():
     """The next one would have no end again. `stat`, `comm` and `cwd` are not read out of the other's memory, and are not meant."""
     found = [f"{path.relative_to(ROOT)}:{line}" for path in sorted((ROOT / "src" / "collab").rglob("*.py")) if path.name != "process_reads.py"

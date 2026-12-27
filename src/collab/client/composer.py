@@ -885,7 +885,7 @@ def _stranger() -> str:
         if len(held_homes()) >= 2:
             return ("two or more agents hold collab state here and nothing proves which one this "
                     "viewer is; reopen it with COLLAB_HOME set")
-    except (OSError, ValueError, HomeSelectionError):
+    except (OSError, ValueError, HomeSelectionError):       # the last: a process above did not say in time what it is
         return "cannot establish which agent this viewer speaks for"
     return ""
 
