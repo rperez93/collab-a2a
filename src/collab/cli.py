@@ -590,15 +590,20 @@ def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | Non
 POLL_COUNTS_AS_LISTENING = 600.0
 
 
-def _ago_seconds(seconds: float) -> str:
+def _span(seconds: float) -> str:
     """«12s», «4m», «2h» — the same shape the rest of the output uses."""
     if seconds < 90:
-        return f"{int(seconds)}s ago"
+        return f"{int(seconds)}s"
     if seconds < 3600:
-        return f"{int(seconds // 60)}m ago"
+        return f"{int(seconds // 60)}m"
     if seconds < 86400:
-        return f"{int(seconds // 3600)}h ago"
-    return f"{int(seconds // 86400)}d ago"
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
+def _ago_seconds(seconds: float) -> str:
+    """How long SINCE. A time that is left, or how long something has lasted, is `_span`: «time left  9m ago» stood here."""
+    return f"{_span(seconds)} ago"
 
 
 def _clock(stamp: float) -> str:
@@ -5695,7 +5700,7 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     waiting_to_go = int(woken.get("pending") or 0) + int(woken.get("batches") or 0)
     if woken.get("broken"):
         deferred = woken.get("deferred_for") or 0
-        why = (f"deliveries have been declined for {_ago_seconds(deferred)}"
+        why = (f"deliveries have been declined for {_span(deferred)}"
                if deferred > wake_module_deferred_limit()
                else f"the wake has failed {woken.get('failures')} times")
         add("wake", CHECK_FAIL, f"{why} — nothing is reaching you",
@@ -5710,7 +5715,7 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         delivered = woken.get("last_wake")
         if delivered:
             add("wake", CHECK_OK,
-                f"a wake is armed; last delivered {_ago_seconds(time.time() - delivered)} ago")
+                f"a wake is armed; last delivered {_ago_seconds(time.time() - delivered)}")
         elif waiting_to_go:
             add("wake", CHECK_WARN,
                 f"a wake is armed with {waiting_to_go} waiting, and has not yet"
@@ -8932,7 +8937,7 @@ def _show_the_proposal(args: argparse.Namespace) -> int:
     elif others and all(told.get(who) == "agree" for who in others):
         print("  settled          everybody here has agreed: each agent was told, or typed to")
     else:
-        print(f"  time left        {_ago_seconds(left)}" if left
+        print(f"  time left        {_span(left)}" if left
               else "  time left        expired")
     for person in people:
         who = str(person.get("id") or "")
@@ -8994,7 +8999,7 @@ def _issue_header(profile: SessionProfile) -> list[str]:
         named = wake.recipe_of(config.command)
         armed = f"armed, {named} recipe" if named else "armed, a command of your own"
     every = reminder_settings(bool(profile.is_host))["every"]
-    uptime = (f", up {_ago_seconds(time.time() - began)}"
+    uptime = (f", up {_span(time.time() - began)}"
               if began and pid else "")
     return [
         "## Versions",

@@ -60,3 +60,24 @@ def test_reading_with_the_listener_stopped_says_so_and_ends_well(ann, capsys, mo
     assert _runs(capsys, *words) == (0, "", "the listener is not running, and nothing arrives here until it does: `collab daemon start`\n")
     monkeypatch.setattr(cli, "is_running", lambda profile: 4711)
     assert _runs(capsys, *words) == (0, "", "")
+
+
+# -- how long ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("since, says", [(60, "time left        9m\n"), (599, "time left        1s\n"), (601, "time left        expired\n")])
+def test_what_is_left_of_a_proposal_is_not_ago(ann, capsys, monkeypatch, since, says):
+    """«time left  9m ago» of one that had nine minutes left."""
+    now = time.time()
+    monkeypatch.setattr(cli, "time", SimpleNamespace(**{**vars(time), "time": lambda: now}))
+    monkeypatch.setattr(cli, "config_new_consensus_minutes", lambda: 10)
+    monkeypatch.setattr(cli, "_roster_now", lambda profile: [{"id": "p_bob", "name": "bob"}])
+    monkeypatch.setattr(cli, "_open_proposal", lambda profile: {"id": "fs_1", "by": "ann", "by_id": "p_ann", "reason": "", "at": now - since, "votes": {}})
+    assert says in _runs(capsys, "new", "--status")[1]
+
+
+def test_no_line_says_ago_twice_or_of_what_has_lasted():
+    """The three others that were made of the same words: «last delivered 5m ago ago», «declined for 3m ago» and «up 5m ago»."""
+    from pathlib import Path
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    assert cli._span(300) == "5m" and cli._ago_seconds(300) == "5m ago"
+    assert "_ago_seconds(time.time() - delivered)} ago" not in source and "declined for {_ago_seconds" not in source and "up {_ago_seconds" not in source
