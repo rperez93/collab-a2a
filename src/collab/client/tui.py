@@ -4067,6 +4067,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         if view == "dashboard":
             from .looked_at import Looked
             looked = Looked()
+        drawn = 0
         focus = FocusReports(win)
         reports.append(focus)
         while True:
@@ -4078,6 +4079,9 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                 focus.ask()
             if looked is not None and tui.dash is not None and tui.dash.scripts is not None:
                 tui.dash.scripts.rest(looked.away)          # they have a thread and a clock of their own
+                if tui.dash.scripts.revision != drawn:      # one that had never run did, for whoever reads the pane
+                    drawn = tui.dash.scripts.revision
+                    looked.soon()
             if worth:
                 now = time.time()
                 if now - last_side > 1.0:

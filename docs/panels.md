@@ -60,8 +60,8 @@ gauge("tasks done", 3, max=10, tone="good")
 show(every=60)                         # seconds until it is wanted again, 5 to 3600
 ```
 
-It runs while the dashboard may be seen: in a tmux session that nobody is attached to no script is started, and what has
-come due meanwhile runs when you attach.
+It runs while the dashboard may be seen. In a tmux session that nobody is attached to, and behind another window where tmux's
+`focus-events` is on, a new panel runs once and no script is started again; what has come due meanwhile runs when you are back.
 
 ## What it prints
 

@@ -264,13 +264,13 @@ Those two rows are one run of 610 s, five dashboards at once on a machine at res
 On a busy one, load 26, the first read 0.08% beside 0.68%.
 
 **A dashboard that nobody is attached to costs next to nothing**, not quite the
-plan's nothing. When its tmux session has no client it reads and paints once a minute, starts
-no script of your own panels, and has the news on the screen as soon as you attach. If you
+plan's nothing. When its tmux session has no client it reads and paints once a minute, and again two seconds later for the answers it
+asked for, starts no script of your own panels again, and has the news on the screen as soon as you attach. If you
 come from another session of the same tmux it can take five seconds, or a key.
 A layout that is said elsewhere (`collab layout "…"`) is drawn at once all the same.
 
-**Behind another window** of a session that you are attached to it rests as well, if your
-tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. **The saving there needs that
+**Behind another window** of a session that you are attached to it rests as well – not in tmux's control mode (iTerm2's
+`tmux -CC`), which shows all windows at once – if your tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. **The saving there needs that
 option**: it is off unless you set it, and Collab neither sets it nor asks you to. With it off, and
 outside tmux, a dashboard cannot tell that nobody sees it, goes on as if in view, and costs what one in view does. Close it with `q` if you do not need it.
 

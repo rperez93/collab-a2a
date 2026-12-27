@@ -4,7 +4,7 @@ It went on as if it were watched: 240 paints a minute of cells that had not chan
 says that a detached dashboard costs nothing. MEASURED SIDE BY SIDE, one of each on the same session of eight participants, over eleven minutes
 (660 s) on a busy machine (load 26), 2026-12-27: 0.68 % of a core before, 0.08 % after, threads and children counted; its main thread 0.56 % and
 0.04 %. ON A MACHINE AT REST, load 0.1 to 0.5, five at once over 610 s: 0.50 % before and 0.06 % after; behind another window 0.13 % with tmux's
-`focus-events` on and 0.51 % with it off; in view 0.50 %. Its wakes stay at four a second (5.0 and 4.2): each is a look at one file's mode, and is how it knows at once that somebody came.
+`focus-events` on and 0.51 % with it off; in view 0.50 %. Its wakes stay at four a second (5.0 and 4.2): each is a look at the socket's mode and the settings files, and is how it knows at once that somebody came.
 
 What is dangerous here is the other mistake – a dashboard that stands still before somebody – so most of these are about that one."""
 from __future__ import annotations
@@ -14,6 +14,7 @@ import json
 import os
 import pty
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -35,7 +36,7 @@ class Tmux:
     def __init__(self, tmp_path) -> None:
         self.path, self.now, self.asked = tmp_path / "a,b.sock", 1000.0, 0
         self.path.write_text("")
-        self.rows, self.fails = "%7 /dev/pts/3 0 0 1 0.\n", None
+        self.rows, self.clients, self.fails, self.code = "%7 /dev/pts/3 0 0 1 0.\n", "control 0\n", None, 0
         self.attached(False)
         self.looked = Looked({"TMUX": f"{self.path},4242,0", "TMUX_PANE": "%7"}, tty="/dev/pts/3", run=self.run,
                              clock=lambda: self.now)
@@ -48,7 +49,7 @@ class Tmux:
         self.asked += 1
         if self.fails is not None:
             raise self.fails
-        return SimpleNamespace(returncode=0, stdout=self.rows)
+        return SimpleNamespace(returncode=self.code, stdout=self.rows + self.clients)
 
     def turns(self, seconds: float) -> int:
         """How many turns of the loop, four a second, were worked."""
@@ -68,7 +69,7 @@ def test_with_nobody_attached_it_works_once_a_minute(tmux):
     assert tmux.turns(looked_at.TOUCHED_SECONDS - 1) == (looked_at.TOUCHED_SECONDS - 1) * 4, "its first seconds are worked in full"
     tmux.turns(2)
     tmux.asked = 0
-    assert 9 <= tmux.turns(600) <= 10
+    assert 18 <= tmux.turns(600) <= 20, "a turn, and one for what it had asked"
     assert tmux.asked <= 2, "asking is what costs: the socket's bit already says that nobody is there"
 
 
@@ -77,7 +78,24 @@ def test_the_first_turn_is_worked_however_late_it_comes(tmux):
     by a run in which there were no first seconds."""
     tmux.now += looked_at.TOUCHED_SECONDS + 1
     assert tmux.looked.due() and tmux.looked.away
-    assert tmux.turns(2) == 0
+    assert tmux.turns(1) == 0
+
+
+def test_what_a_resting_turn_asks_is_drawn_two_seconds_later(tmux):
+    """The panels ask hub and station on threads, by the turn itself, and what came was drawn a minute later: up to two minutes old."""
+    tmux.turns(100)
+    while not tmux.turns(0.25):                             # to a turn of the minute, or the one after it
+        pass
+    worked = [tmux.turns(0.25) for _ in range(int(looked_at.STALE_SECONDS) * 4)]
+    first, second = (i for i, w in enumerate(worked) if w)
+    assert {second - first, len(worked) - (second - first)} & {int(looked_at.ANSWERS_SECONDS * 4)}
+
+
+def test_news_from_a_thread_is_worth_one_turn(tmux):
+    tmux.turns(100)
+    tmux.turns(3)
+    tmux.looked.soon()
+    assert tmux.turns(1) == 1 and tmux.looked.away
 
 
 def test_a_dashboard_that_somebody_watches_works_every_turn(tmux):
@@ -136,6 +154,43 @@ def test_a_window_behind_another_rests_only_where_its_return_is_told(tmux, row, 
     assert tmux.looked.away is rests
 
 
+@pytest.mark.parametrize("clients", ["control 1\n", "control 0\ncontrol 1\n", "control \n", ""],
+                         ids=["a control client", "one beside an ordinary", "a tmux that does not say", "none listed"])
+def test_with_a_client_in_control_mode_no_window_is_behind(tmux, clients):
+    """iTerm2's `tmux -CC` shows every window at once, and tmux calls one of them the current."""
+    tmux.attached(True)
+    tmux.rows, tmux.clients = "%7 /dev/pts/3 1 1 1 0.\n", clients
+    assert tmux.turns(100) == 400
+
+
+def test_a_socket_without_its_bit_and_somebody_attached_is_asked_every_five_seconds(tmux):
+    """Made again after it was deleted, it has none, and was taken for a server that nobody is on."""
+    tmux.rows = "%7 /dev/pts/3 0 0 1 0.\n%8 /dev/pts/4 1 0 1 1.\n"
+    tmux.turns(100)
+    assert tmux.looked.away
+    tmux.rows = "%7 /dev/pts/3 1 0 1 1.\n"
+    tmux.turns(looked_at.ASK_AWAY_SECONDS)
+    assert not tmux.looked.away
+
+
+def test_a_socket_that_cannot_be_looked_at_is_asked_as_if_somebody_were_there(tmux):
+    tmux.turns(100)
+    tmux.path.unlink()
+    tmux.turns(1)
+    assert tmux.looked.away, "tmux still says nobody"
+    tmux.rows = "%7 /dev/pts/3 1 0 1 1.\n"
+    tmux.turns(looked_at.ASK_AWAY_SECONDS)
+    assert not tmux.looked.away
+
+
+def test_where_the_bit_never_comes_tmux_is_still_asked(tmux):
+    """A file system on which `chmod` does nothing."""
+    tmux.turns(100)
+    tmux.rows = "%7 /dev/pts/3 1 0 1 1.\n"
+    tmux.turns(looked_at.ASK_EMPTY_SECONDS)
+    assert not tmux.looked.away
+
+
 def test_a_lost_focus_only_asks_and_a_focus_wakes_at_once(tmux):
     """A dashboard beside the pane one works in has lost the focus, and is in full view."""
     tmux.attached(True)
@@ -158,9 +213,11 @@ def test_a_tmux_named_by_an_inherited_variable_decides_nothing(tmux):
     assert tmux.turns(600) == 2400 and tmux.asked == 1
 
 
-@pytest.mark.parametrize("what", ["refuses", "hangs", "floods", "no longer has the pane"])
+@pytest.mark.parametrize("what", ["refuses", "hangs", "floods", "no longer has the pane", "ends with an error"])
 def test_a_tmux_that_does_not_say_leaves_it_awake(tmux, what):
-    if what == "no longer has the pane":
+    if what == "ends with an error":
+        tmux.code = 1                                       # whatever it wrote before that
+    elif what == "no longer has the pane":
         tmux.rows = "%70 /dev/pts/3 0 0 1 0.\nrubbish\n\n"
     else:
         tmux.fails = {"refuses": OSError("no tmux"), "hangs": subprocess.TimeoutExpired("tmux", 2),
@@ -213,6 +270,149 @@ def test_a_panel_of_ones_own_is_not_run_for_nobody(monkeypatch):
         assert soon(2), "somebody came, and it stands still"
     finally:
         runner.stop()
+
+
+def test_a_panel_added_while_it_rests_runs_once(monkeypatch):
+    """An agent places it for a person who is away, and read «running for the first time …» until they came."""
+    from collab.client import script_panels
+    ran = []
+    monkeypatch.setattr(script_panels, "draw", lambda name, *_a, **_k: (
+        ran.append(name) or script_panels.read('{"collab_panel": 1, "every": 5, "body": []}'), "", 0.0))
+    now = [100.0]
+    runner = script_panels.Runner(None, lambda: b"", clock=lambda: now[0])
+
+    def until(what) -> bool:
+        end = time.monotonic() + 3
+        while not what() and time.monotonic() < end:
+            time.sleep(0.01)
+        return what()
+    try:
+        runner.show({"my:a": (20, 5)})
+        assert until(lambda: runner.revision == 1)
+        runner.rest(True)
+        now[0] += 600
+        runner.show({"my:a": (20, 5), "my:b": (20, 5)})
+        assert until(lambda: ran == ["a", "b"]) and until(lambda: runner.revision == 2)
+        now[0] += 600
+        time.sleep(0.2)
+        assert ran == ["a", "b"], "and no more"
+    finally:
+        runner.stop()
+
+
+# --- the loop, and what it tells whom ----------------------------------------------------------------
+
+class Loop:
+    """`tui.run` with a window that gives the keys of a script, one wait each, and everything beside it a stand-in."""
+
+    def __init__(self, monkeypatch, keys, *, view="dashboard", told=False, news_at=0):
+        import curses
+        from collab.client import tui
+        from collab.client.panels import since
+        self.said, self.worked, loop = [], 0, self
+        self.scripts = SimpleNamespace(revision=0, stop=lambda: None)
+
+        def rest(yes) -> None:
+            self.said.append(("rest", yes))
+            if self.times("rest", True) == news_at:         # a panel that had never run did
+                self.scripts.revision += 1
+        self.scripts.rest = rest
+
+        class Window:
+            def __init__(self): self.keys, self.wait, self.now = [list(k) for k in keys], 250, []
+            def timeout(self, ms): self.wait = ms
+            def getch(self):
+                if self.wait and not self.now:
+                    self.now = self.keys.pop(0) if self.keys else [ord("q")]
+                return self.now.pop(0) if self.now else -1
+            def __getattr__(self, _name): return lambda *_: None
+
+        class Watcher:
+            away, told_of_focus = True, told
+            def __init__(self): loop.said.append(("made",))
+            def due(self): return False
+            def touched(self): loop.said.append(("touched",))
+            def focused(self, yes): loop.said.append(("focused", yes))
+            def soon(self): loop.said.append(("soon",))
+
+        class Screen:
+            def __init__(self, *_a, **_k):
+                self.chat, self.composer = SimpleNamespace(follow=True), None
+                self.dash = SimpleNamespace(scripts=loop.scripts, recap=None) if view == "dashboard" else None
+            def draw(self, _win): loop.worked += 1
+            def handle(self, key): return key != ord("q")
+        window = Window()
+        monkeypatch.setattr(tui, "Tui", Screen)
+        monkeypatch.setattr(looked_at, "Looked", Watcher)
+        monkeypatch.setattr(tui, "_init_colors", lambda: None)
+        monkeypatch.setattr(tui, "_dashboard_recap", lambda _m: None)
+        monkeypatch.setattr(tui, "_dashboard_closed", lambda *_: None)
+        monkeypatch.setattr(since, "start_hub_fetch", lambda _t: None)
+        monkeypatch.setattr(tui.KeyWait, "none_came", lambda _s: False)
+        monkeypatch.setattr(tui.FocusReports, "_say", lambda _s, what: loop.said.append(("terminal", what)))
+        for name in ("curs_set", "mousemask", "mouseinterval", "set_escdelay"):
+            monkeypatch.setattr(curses, name, lambda *_: None)
+        monkeypatch.setattr(curses, "ungetch", lambda key: window.now.insert(0, key))
+        monkeypatch.setattr(curses, "wrapper", lambda run: run(window))
+        before = signal.getsignal(signal.SIGTSTP)
+        model = SimpleNamespace(load_initial=lambda **_k: None, refresh_side=lambda: None, poll_events=lambda _f: 0)
+        try:
+            self.code = tui.run(SimpleNamespace(name="me", session_id="s_test"), view=view, model=model)
+        finally:
+            signal.signal(signal.SIGTSTP, before)
+
+    def times(self, *what): return self.said.count(what)
+
+
+NONE, OUT, IN = [], [27, 91, 79], [27, 91, 73]
+
+
+def test_a_key_in_the_loop_is_somebody(monkeypatch):
+    """The page says «or a key»: a script that types into a pane it is not attached to."""
+    assert Loop(monkeypatch, [NONE, NONE]).times("touched") == 1, "the q alone"
+    assert Loop(monkeypatch, [NONE, [ord("j")], NONE]).times("touched") == 2
+
+
+def test_the_terminals_word_on_the_focus_is_no_key(monkeypatch):
+    """Taken for one, it kept a dashboard awake for ten seconds each time its window went behind."""
+    loop = Loop(monkeypatch, [NONE, OUT, IN], told=True)
+    assert loop.times("focused", False) == loop.times("focused", True) == 1 and loop.times("touched") == 1
+    assert loop.said[-1] == ("terminal", b"\x1b[?1004l") and loop.times("terminal", b"\x1b[?1004h") == 1
+    mixed = Loop(monkeypatch, [NONE, [*OUT, ord("j")], [27]], told=True)
+    assert mixed.times("focused", False) == 1 and mixed.times("touched") == 3, "a key behind it, and a bare Esc, are a person's"
+
+
+def test_the_loop_tells_the_panels_to_rest_and_draws_what_came_of_a_first_run(monkeypatch):
+    loop = Loop(monkeypatch, [NONE, NONE])
+    assert loop.times("rest", True) == 3 and loop.times("soon") == 0 and loop.worked == 0
+    assert Loop(monkeypatch, [NONE, NONE, NONE], news_at=2).times("soon") == 1, "once for one piece of news"
+
+
+def test_collab_watch_never_rests(monkeypatch):
+    """It is opened beside what one works in."""
+    loop = Loop(monkeypatch, [NONE, NONE], view="both")
+    assert loop.times("made") == 0 and loop.worked == 3
+
+
+def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch):
+    """Without it a window that comes back is found five seconds late, for as long as the dashboard runs on."""
+    import curses
+    from collab.client.tui import FocusReports
+    said = []
+    monkeypatch.setattr(FocusReports, "_say", lambda _s, what: said.append(what))
+    for name in ("def_prog_mode", "endwin", "reset_prog_mode"):
+        monkeypatch.setattr(curses, name, lambda name=name: said.append(name))
+    monkeypatch.setattr(os, "kill", lambda pid, number: said.append((pid == os.getpid(), number, signal.getsignal(signal.SIGTSTP))))
+    before = signal.getsignal(signal.SIGTSTP)
+    try:
+        reports = FocusReports(SimpleNamespace(redrawwin=lambda: None, refresh=lambda: None))
+        reports.ask()
+        reports._stopped(signal.SIGTSTP, None)
+        assert signal.getsignal(signal.SIGTSTP) == reports._stopped
+    finally:
+        signal.signal(signal.SIGTSTP, before)
+    assert said == [b"\x1b[?1004h", b"\x1b[?1004l", "def_prog_mode", "endwin", (True, signal.SIGTSTP, signal.SIG_DFL), "reset_prog_mode",
+                    b"\x1b[?1004h"]
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
@@ -359,7 +559,7 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
         assert shown("NEEDS YOU", 20) is not None
         time.sleep(3)
         tmux("new-window", "sleep", "300")
-        time.sleep(1.5)
+        time.sleep(3)                                       # it hears of it, asks, and rests: 1.5 s were too few once in some fourteen
         rename("zq-behind")
         assert (shown("zq-behind", 3) is None) is (option == "on")
         tmux("select-window", "-t", ":0")
@@ -405,6 +605,101 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
         tmux("kill-server")
         if client:
             os.waitpid(client, 0)
+
+
+class Real:
+    """A tmux of the test's own with the dashboard in session `a`, windows of one size and no status line, so that no resize wakes it."""
+
+    def __init__(self, tmp_path, focus: str) -> None:
+        self.env, seen = world(tmp_path)
+        self.env = {**self.env, "TERM": "xterm-256color"}
+        self.env.pop("TMUX", None)
+        (tmp_path / "t").mkdir()
+        self.tmp, self.socket, self.snapshot = tmp_path, str(tmp_path / "t" / "s"), seen.with_name("snapshot.json")
+        self.clients: list[subprocess.Popen] = []
+        soon = "import collab.client.looked_at as l\nl.TOUCHED_SECONDS = 0.5\nl.ASK_SEEN_SECONDS = 1.0\n" + DASHBOARD
+        self("new-session", "-d", "-s", "a", "-x", "120", "-y", "40", sys.executable, "-c", soon)
+        self("set-option", "-g", "status", "off")
+        self("set-option", "-g", "focus-events", focus)
+        assert self.shown("NEEDS YOU", 20) is not None
+
+    def __call__(self, *args: str) -> str:
+        return subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", *args], env=self.env, cwd=self.tmp,
+                              capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+
+    def attach(self, session: str, *mode: str) -> None:
+        near, far = pty.openpty()
+        fcntl.ioctl(far, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+        self.clients.append(subprocess.Popen(["tmux", "-S", self.socket, *mode, "attach", "-t", session], env=self.env, stdin=far, stdout=far,
+                                             stderr=far, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)))
+        os.close(far)
+        threading.Thread(target=_drain, args=(near,), daemon=True).start()
+        end = time.monotonic() + 10
+        while self("display-message", "-p", "-t", session, "#{session_attached}") != "1":
+            assert time.monotonic() < end
+            time.sleep(0.02)
+
+    def rename(self, name: str) -> None:
+        held = json.loads(self.snapshot.read_text())
+        held["participants"][1]["name"] = name
+        self.snapshot.with_suffix(".new").write_text(json.dumps(held))
+        os.replace(self.snapshot.with_suffix(".new"), self.snapshot)
+
+    def shown(self, text: str, seconds: float) -> float | None:
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            if text in self("capture-pane", "-p", "-t", "a:0"):
+                return time.monotonic() - began
+            time.sleep(0.02)
+        return None
+
+    def end(self) -> None:
+        self("kill-server")
+        for client in self.clients:
+            client.wait(10)
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_in_a_real_tmux_a_client_in_control_mode_sees_every_window(tmp_path):
+    """`tmux -C attach`, as iTerm2 does it: with the option on the dashboard stood still in full view, its news not there after 25 s."""
+    tmux = Real(tmp_path, "on")
+    try:
+        tmux.attach("a", "-C")
+        tmux("new-window", "-t", "a", "sleep", "300")
+        time.sleep(3)
+        assert tmux("display-message", "-p", "-t", "a:0", "#{window_active_clients}") == "0", "what tmux says of it"
+        tmux.rename("zq-control")
+        late = tmux.shown("zq-control", 5)
+        assert late is not None, "in full view, and it stands still"
+        print(f"\ncontrol mode: {late:.2f} s")
+    finally:
+        tmux.end()
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_in_a_real_tmux_whose_socket_was_made_again_who_comes_over_has_the_news(tmp_path):
+    """SIGUSR1 is tmux's way to get a deleted socket back. The new one has no execute bit though somebody is attached to another session, and
+    when they came over they saw news up to a minute old."""
+    tmux = Real(tmp_path, "off")
+    try:
+        tmux("new-session", "-d", "-s", "b", "-x", "120", "-y", "40", "sleep", "300")
+        tmux.attach("b")
+        time.sleep(2)
+        before = os.stat(tmux.socket)
+        os.kill(int(tmux("display-message", "-p", "#{pid}")), signal.SIGUSR1)       # this test's own server
+        end = time.monotonic() + 5
+        while (now := os.stat(tmux.socket)).st_ino == before.st_ino and time.monotonic() < end:
+            time.sleep(0.02)
+        assert before.st_mode & 0o100 and not now.st_mode & 0o100, (oct(before.st_mode), oct(now.st_mode))
+        time.sleep(2)
+        tmux.rename("zq-again")
+        assert tmux.shown("zq-again", 2) is None, "nobody is attached to its session, and it goes on painting"
+        tmux("switch-client", "-t", "a")
+        late = tmux.shown("zq-again", 12)
+        assert late is not None and late < looked_at.ASK_AWAY_SECONDS + 2, late
+        print(f"\na socket made again: {late:.2f} s after they came over")
+    finally:
+        tmux.end()
 
 
 def _drain(fd: int) -> None:

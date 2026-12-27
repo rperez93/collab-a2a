@@ -640,7 +640,7 @@ class Runner:
             self._changed.set()
 
     def rest(self, yes: bool) -> None:
-        """Start no script while nobody is there to read it (`looked_at`); what has come due meanwhile runs when somebody is.
+        """Start no script again while nobody is there to read it (`looked_at`); what has come due meanwhile runs when somebody is.
 
         Said by the viewer's loop and not by `show`: that is reached only when a frame is laid out anew, and the frame of a dashboard
         that somebody comes back to may be the one it had."""
@@ -692,8 +692,10 @@ class Runner:
     def _next(self) -> tuple[str | None, float]:
         with self._lock:
             now = self._clock()
-            waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted))
-        if not waiting or self._resting:
+            # RESTING, ONE THAT NEVER RAN STILL RUNS ONCE: placed by an agent for a person who is away, it stood there as
+            # «running for the first time …» until they came.
+            waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted) if not (self._resting and self._panels[n].times))
+        if not waiting:
             return None, 3600.0
         due, _, name = waiting[0]
         return (name, 0.0) if due <= now else (None, due - now)

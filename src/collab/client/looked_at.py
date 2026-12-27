@@ -5,7 +5,8 @@ some half a percent of a core: four times a second it read the settings,
 the theme and the inbox and painted the same cells again, because nothing in it
 asked. Side by side over ten minutes on a machine at rest (2026-12-27): 0.50 %
 before and 0.06 % with this; on a busy one, load 26, 0.68 % and 0.08 %. NOT
-NOTHING: the turn a minute, and four looks a second at one file's mode.
+NOTHING: the turns of each minute, and four times a second a `stat` of the
+socket and of the settings files.
 
 ``Looked.due()``
     Asked once a turn of the viewer's loop: is this turn worth reading and
@@ -38,7 +39,9 @@ set from here.
 
 A FOCUS THAT IS LOST SAYS ONLY THAT IT IS TIME TO ASK. Run on tmux 3.4: a dashboard
 beside the pane one works in has lost it and is in full view, and so has one whose
-terminal is merely not the program in front. And of a window that comes back with another of its
+terminal is merely not the program in front. In tmux's control mode (iTerm2's
+`tmux -CC`) every window has a window or tab of its own on the screen, and tmux still calls one of them the
+current: with such a client nothing is behind. And of a window that comes back with another of its
 panes active the dashboard hears nothing, so it rests only where its own is the
 active one. What is left – a window brought to the front by a command while the terminal is not
 the program in front – is found by the question every five seconds.
@@ -59,6 +62,10 @@ from typing import Callable, Mapping
 #: most of what a detached dashboard costs: every thirty seconds it was 0.13 %
 #: of a core (90 s), every sixty 0.08 % (660 s).
 STALE_SECONDS = 60.0
+#: And once more this long after: what the panels ask of hub and station is asked
+#: on threads BY that turn, and drawn by the one that follows. That was a minute
+#: later, so a request in NEEDS YOU was up to two minutes old on the pane.
+ANSWERS_SECONDS = 2.0
 #: After a key, and from the start, this long is worked as if somebody looked:
 #: a script that types into a detached pane sees what its key did, and what the
 #: key set going on a thread.
@@ -72,8 +79,11 @@ ASK_SEEN_SECONDS = 30.0
 #: seconds is 0.08 % of a core. With nobody on the server the bit answers
 #: within one turn of the loop, and this is not used.
 ASK_AWAY_SECONDS = 5.0
-#: Not seen, and nobody on the whole server. The bit says when that ends; this
-#: is only for a socket on which it never could, where `chmod` does nothing.
+#: Not seen, and nobody on the whole server BY TMUX'S OWN ANSWER, not by the bit
+#: alone: a socket made again (SIGUSR1, tmux's way to get back a deleted one) has no
+#: bit though somebody is attached, and they came over to a dashboard a minute old.
+#: The bit says when that ends; this is only for a socket on which it never could,
+#: where `chmod` does nothing.
 ASK_EMPTY_SECONDS = 300.0
 #: The bounds every question to tmux has here (`terminal_context`). THE WAIT
 #: STANDS IN THE LOOP THAT READS KEYS, and may: a tmux that does not answer
@@ -96,7 +106,8 @@ class Looked:
         self.away = False
         #: tmux says that it tells its panes of the focus: only then is it asked for (`focus_wanted`).
         self.told_of_focus = False
-        self._ask_now = False
+        self._ask_now = self._others = False
+        self._again = float("inf")
         self._bit: bool | None = None
         self._settings = _settings_files() if settings is None else settings
         self._written = self._stamps()
@@ -113,19 +124,28 @@ class Looked:
         elif not yes:
             self._ask_now = True
 
+    def soon(self) -> None:
+        """Something to draw came from a thread: the next turn is worth it, resting or not."""
+        self._again = self._clock()
+
     def due(self) -> bool:
         now = self._clock()
         if self._can_ask and now - self._touched >= TOUCHED_SECONDS:
             bit = self._somebody_on_the_server()
             wait = (ASK_SEEN_SECONDS if not self.away else
-                    ASK_AWAY_SECONDS if bit else ASK_EMPTY_SECONDS)
+                    ASK_AWAY_SECONDS if bit or self._others else ASK_EMPTY_SECONDS)
             if bit != self._bit or self._ask_now or now - self._asked >= wait:
                 self._bit, self._asked, self._ask_now = bit, now, False
                 self.away = self._out_of_sight()
         if self.away and (written := self._stamps()) != self._written:
             self._written = written
+        elif self.away and now >= self._again:
+            self._again = float("inf")
+            return True                                     # and the minute goes on from the turn before
         elif self.away and now - self._worked < STALE_SECONDS:
             return False
+        else:
+            self._again = now + ANSWERS_SECONDS if self.away else float("inf")
         self._worked = now
         return True
 
@@ -158,7 +178,8 @@ class Looked:
         try:
             answer = run("exec " + shlex.join(["tmux", "-S", self.socket, "list-panes", "-a", "-F",
                                                "#{pane_id} #{pane_tty} #{session_attached} #{focus-events} "
-                                               "#{pane_active} #{window_active_clients}."]),
+                                               "#{pane_active} #{window_active_clients}.",
+                                               ";", "list-clients", "-F", "control #{client_control_mode}"]),
                          timeout=TMUX_SECONDS, max_bytes=TMUX_MAX_OUTPUT)
         except (OSError, subprocess.SubprocessError):
             return False
@@ -167,8 +188,12 @@ class Looked:
         if any(row[1] != self.tty for row in ours):
             self._can_ask = False           # not our terminal, and it will not become it
             return False
+        self._others = any(len(row) == 6 and row[2] != "0" for row in rows)
         self.told_of_focus = any(row[3] in ("1", "on") for row in ours)
-        behind = self.told_of_focus and all(row[4] == "1" and row[5] == "0" for row in ours)
+        # EVERY CLIENT KNOWN TO BE AN ORDINARY ONE, or nothing is behind: a tmux that does not say is a doubt.
+        clients = [row for row in rows if row[0] == "control"]
+        ordinary = bool(clients) and all(row == ["control", "0"] for row in clients)
+        behind = self.told_of_focus and ordinary and all(row[4] == "1" and row[5] == "0" for row in ours)
         return bool(ours) and (behind or all(row[2] == "0" for row in ours))
 
 
