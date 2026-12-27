@@ -1,0 +1,76 @@
+"""The suite's two guards for whoever runs it: their home folder, and their signed-in coding agents (`conftest.py`).
+
+Both were broken in silence for weeks by tests that passed. So this runs a pytest of its own, with a home that has
+something in it and «real» agents on its path, over a file of tests that do what those tests did.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+NAUGHTY = '''
+import os, shutil, subprocess, sys
+from pathlib import Path
+
+def test_it_writes_into_the_home():
+    from collab import skills
+    (Path.home() / ".claude").mkdir(exist_ok=True)
+    subprocess.run([sys.executable, "-m", "collab.cli", "skills", "install", "--agent", "claude-code", "--force"], check=True, timeout=60)
+    assert (Path.home() / ".claude" / "skills" / "collab-join").exists()
+    subprocess.run(["sh", "-c", "echo x > ~/by-a-shell"], check=True)
+
+def test_it_starts_a_model_and_swallows_the_answer():
+    subprocess.run(["claude", "--print", "hello"], capture_output=True)
+
+def test_it_starts_one_by_a_path_written_by_hand():
+    subprocess.run(["codex", "exec", "hello"], capture_output=True, env={"PATH": os.environ["THEIRS"] + ":/usr/bin:/bin"})
+
+def test_it_brings_its_own_and_that_one_answers(tmp_path):
+    own = tmp_path / "claude"
+    own.write_text("#!/bin/sh\\necho mine\\n")
+    own.chmod(0o755)
+    for path in (f"{tmp_path}:{os.environ['PATH']}", f"{tmp_path}:{os.environ['THEIRS']}:/usr/bin:/bin"):
+        done = subprocess.run(["claude"], capture_output=True, text=True, env={**os.environ, "PATH": path})
+        assert done.stdout == "mine\\n"
+'''
+
+
+def test_here_too_the_home_is_not_the_runners():
+    assert Path.home() == Path(os.environ["TESTS_HOME"]) != Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_model_fails(tmp_path):
+    home, theirs = tmp_path / "home", tmp_path / "theirs"
+    kept = home / ".claude" / "skills" / "collab-join"
+    kept.mkdir(parents=True)
+    (kept / "SKILL.md").write_text("theirs")
+    theirs.mkdir()
+    for name in ("claude", "codex"):
+        (theirs / name).write_text(f"#!/bin/sh\necho started >> {tmp_path}/spent\n")
+        (theirs / name).chmod(0o755)
+    # BESIDE THE REAL conftest, in a folder of its own: a file among the tests would be collected by the run that wrote it.
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    for entry in HERE.iterdir():
+        if entry.is_dir() or not entry.name.startswith("test_"):
+            (suite / entry.name).symlink_to(entry)
+    (suite / "test_naughty.py").write_text(NAUGHTY)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TESTS_", "COLLAB_"))}
+    past = [p for p in env["PATH"].split(os.pathsep) if not p.endswith("_floor")]
+    env |= {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "THEIRS": str(theirs), "PATH": os.pathsep.join([str(theirs), *past]),
+            "PYTHONPATH": str(HERE.parent / "src"), "COLLAB_TEST_LOCK": "off", "TESTS_MODEL_CLI_ASKED": str(tmp_path / "asked")}
+    before = sorted((str(p), p.stat().st_mtime_ns) for p in home.rglob("*"))
+    done = subprocess.run([sys.executable, "-m", "pytest", str(suite / "test_naughty.py"), "-q", "-p", "no:cacheprovider", "-W", "ignore",
+                           f"--rootdir={suite}", f"--basetemp={tmp_path / 'inner'}"], cwd=suite, env=env, capture_output=True, text=True, timeout=180)
+    said = done.stdout
+    assert sorted((str(p), p.stat().st_mtime_ns) for p in home.rglob("*")) == before, "the runner's home was touched"
+    assert not (tmp_path / "spent").exists(), "the runner's own agent was started"
+    assert "ERROR test_naughty.py::test_it_starts_a_model_and_swallows_the_answer" in said, said
+    assert "ERROR test_naughty.py::test_it_starts_one_by_a_path_written_by_hand" in said and "codex exec hello" in said
+    assert "4 passed, 2 errors" in said, said[-3000:]

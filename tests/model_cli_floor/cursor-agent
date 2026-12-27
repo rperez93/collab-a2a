@@ -1,0 +1,5 @@
+#!/bin/sh
+# In place of the machine's own coding agents, for everything that a test starts: see tests/conftest.py, «NO TEST STARTS A MODEL».
+[ -n "$TESTS_MODEL_CLI_ASKED" ] && echo "$(basename "$0") $*" | tr '\n' ' ' | cut -c1-300 >> "$TESTS_MODEL_CLI_ASKED"
+echo "tests/conftest.py: a test may not start this machine's own $(basename "$0"); bring a stand-in, first on PATH" >&2
+exit 97

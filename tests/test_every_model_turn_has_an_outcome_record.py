@@ -143,6 +143,7 @@ def test_a_record_that_cannot_be_written_costs_no_turn(world, traced, monkeypatc
 
 # --- the conversation worker's ------------------------------------------------------------------
 
+@pytest.mark.usefixtures("claude_code_participant")         # puts the stand-in that `configure` writes on PATH
 def test_a_workers_turns_have_one_record_each_with_what_they_came_to(conversation, traced, tmp_path):  # noqa: F811
     configure(conversation, tmp_path)
 
