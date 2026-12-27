@@ -432,16 +432,19 @@ def second(n):
     if n % 10 == 0:                                # and the viewer polls every ten
         dash = viewer.dash
         dash.station_at = dash.intakes_at = dash.goals_at = float('-inf')
+    if n % 60 == 0:                                # who keeps a copy of the session, once a minute
+        viewer.dash.standing_at = float('-inf')
     for quarter in range(4):
         dashboard.frame(viewer, 120, 40, now=start + n + quarter / 4)
     until = time.monotonic() + 10
-    while (viewer.dash.station_busy or viewer.dash.intakes_busy or viewer.dash.goals_busy) and time.monotonic() < until:
+    while (viewer.dash.station_busy or viewer.dash.intakes_busy or viewer.dash.goals_busy or viewer.dash.standing_busy) and time.monotonic() < until:
         time.sleep(.001)
 for n in range(600):
     second(n)
 gc.collect(); before, held = rss(), sys.getallocatedblocks()
 for n in range(600, 4200):
     second(n)
+assert viewer.dash.standing['asked']
 gc.collect(); print(before, rss(), sys.getallocatedblocks() - held)
 """
 
@@ -449,7 +452,7 @@ gc.collect(); print(before, rss(), sys.getallocatedblocks() - held)
 def test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte(session8):
     """Plan: growth under 1 MiB an hour. AN HOUR OF WORK, NOT AN HOUR: 14,400
     frames, 3,600 refreshes, 400 changed rosters and 360 rounds of the three
-    polls against the live session, after ten minutes' worth to settle. What
+    polls, 60 of the one about the standby, against the live session, after ten minutes' worth to settle. What
     grows with time alone, or with the terminal, is not in it. Measured: 0.0-0.1 MiB;
     17.4 before the polls stopped building TLS contexts.
 
