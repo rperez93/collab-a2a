@@ -188,6 +188,17 @@ def test_a_pause_stops_new_work_and_lets_reports_through(client, team):
                                        target={"participant": team["cal"]["id"]})))
 
 
+@pytest.mark.parametrize("kind, body, to", [
+    ("launch.request", {"slot": "codex-1"}, False), ("wake.request", {"reason": "human"}, True),
+    ("goal.set", {"objective": "more"}, True)])
+def test_whoever_would_begin_something_is_told_whose_pause_it_is_why_and_what_lifts_it(client, team, kind, body, to):
+    """«new work is paused; running work continues» named nobody, no reason and no way on, and `collab bring` said no more."""
+    _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "outage"})))
+    answer = _send(client, team["ann"], _op(kind, body, **({"target": {"participant": team["bob"]["id"]}} if to else {})))
+    _refused(answer, 409, "paused")
+    assert "new work is paused by cal: “outage” – `collab unpause` lifts it, or `p` on the dashboard" in answer.text
+
+
 def test_only_the_orchestrator_pauses_a_single_orchestrator_session(client, team):
     team["store"].set_policy("single", orchestrator_id=team["ann"]["id"], set_by="test")
     refused = _send(client, team["bob"], _op("assignments.pause", {"reason": "mine"}))

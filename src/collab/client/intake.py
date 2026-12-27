@@ -193,8 +193,9 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     if state == "expired" and had_it(op.get("kind"), outcome):
         raise HadIt(HAD_IT)
     if state in ("refused", "expired"):
+        from ..server.policy import REFUSAL_CHARS
         raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
-                          f"{str(outcome.get('detail') or '')[:200]})")
+                          f"{str(outcome.get('detail') or '')[:REFUSAL_CHARS]})")
     if outcome.get("reason") == "deferred":
         raise StillQueued(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
                           "it stays queued on this machine and is sent again then", str(op.get("op_id") or ""))

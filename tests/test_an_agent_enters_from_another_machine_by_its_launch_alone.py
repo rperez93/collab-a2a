@@ -306,6 +306,13 @@ def test_what_closes_the_door_in_between_closes_it(session_, what):
     assert len(session_.told()) == before, "and nobody is told of one that did not come"
 
 
+def test_an_agent_that_is_let_in_nowhere_for_a_pause_is_told_what_lifts_it(session_):
+    code = session_.invited(session_.launch())
+    session_.policy(paused=True)
+    said = session_.join(code)
+    assert said.status_code == 409 and "`collab unpause` lifts it" in said.text, said.text
+
+
 def test_what_closes_it_after_the_room_was_told_closes_it_too(session_, monkeypatch):
     """The last asking is in the transaction that adds the member."""
     op = session_.launch()

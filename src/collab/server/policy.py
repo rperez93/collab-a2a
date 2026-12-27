@@ -62,6 +62,9 @@ LIMITS = {
     "reasoning_input_tokens_per_hour": 1440 * 8000, "reasoning_output_tokens_per_hour": 1440 * 1000,
 }
 
+#: How much of a refusal's sentence a command prints: the longest of the hub's own (`said_of_the_pause`) is under it.
+REFUSAL_CHARS = 300
+
 #: Operation kinds that START work. A pause stops these and nothing else:
 #: «Pause stops new assignments; running work continues» (4.5) — so reports,
 #: cancellations, recovery and statuses still flow while paused.
@@ -448,6 +451,20 @@ def _pause_record(db) -> dict[str, Any] | None:
         if not ((body.get("policy") or {}).get("paused")):
             break  # the pause began at the revision after this one
     return None
+
+
+def said_of_the_pause(store) -> str:
+    """Why nothing new begins, for whoever asked for something: whose pause, their reason, and what lifts it.
+
+    ONE SENTENCE, WRITTEN BY THE HUB, which knows all three as it refuses. «new work is paused; running work continues»
+    named none, and of all the commands that begin something only `collab goal` found the rest by itself. THE REASON is
+    somebody's words: marked, and cut so that what follows it is never what is lost (`REFUSAL_CHARS`)."""
+    from ..names import label, words
+    found = pause_state(store) or {}
+    by = store.participant_by_id(found["by"]) if found.get("by") else None
+    reason = words(found.get("reason"), 120)
+    return ("new work is paused" + (f" by {label(by.name)}" if by is not None else "") + (f": {reason}" if reason else "")
+            + " – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on")
 
 
 def pause_state(store) -> dict[str, Any] | None:

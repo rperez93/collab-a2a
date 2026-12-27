@@ -738,7 +738,9 @@ def install(app, hub, store, session_id: str, require) -> None:
                                    current_revision=layer.revision, committed=True)
             if not verdict:
                 status = 409 if verdict.code in ("stale_policy", "paused") else 403
-                raise Refused(status, verdict.code, verdict.reason)
+                from .policy import said_of_the_pause
+                raise Refused(status, verdict.code, verdict.reason if verdict.code != "paused"
+                              else await asyncio.to_thread(said_of_the_pause, store))
         now = time.time()
         announced = op
         if op["kind"] == "intake.create":

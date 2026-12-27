@@ -1006,7 +1006,8 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
                                f"session's policy may have changed since (this request was built under "
                                f"revision {op['policy_revision']}). Make a new request, without "
                                f"--request   {tag}")
-        return "refused", f"refused by the hub ({code}: {str(outcome.get('detail') or '')[:160]})   {tag}"
+        from .server.policy import REFUSAL_CHARS
+        return "refused", f"refused by the hub ({code}: {str(outcome.get('detail') or '')[:REFUSAL_CHARS]})   {tag}"
     elif outcome.get("reason") == "deferred":
         submitted(op, began, "uncertain", error_class="rate_limit")
         # NOT RECORDED, AND NOT LOST: the hub said «not now». It stays queued

@@ -379,7 +379,7 @@ def run(args: Any, profile: Any) -> int:
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
-    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused, known=getattr(args, "known_rejections", 0),
+    status = _submit(profile, op, ok, fail, as_json=as_json, known=getattr(args, "known_rejections", 0),
                      said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done), *_without_help(done)))
                      + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
                                                   *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
@@ -847,15 +847,15 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "", said: Any = None, explained: Any = None, known: int = 0, also: Any = None) -> int:
+            said: Any = None, explained: Any = None, known: int = 0, also: Any = None) -> int:
     """`_submitted`; a goal's report not beside the listener's try to make an older one (`kept_reports.alone`)."""
     import contextlib
     from .client import kept_reports
     with kept_reports.alone(profile, kept_reports.BESIDE) if op["kind"] in kept_reports.KINDS else contextlib.nullcontext():
-        return _submitted(profile, op, ok, fail, as_json=as_json, paused=paused, said=said, explained=explained, known=known, also=also)
+        return _submitted(profile, op, ok, fail, as_json=as_json, said=said, explained=explained, known=known, also=also)
 
 
-def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, paused: str, said: Any, explained: Any, known: int,
+def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, said: Any, explained: Any, known: int,
                also: Any) -> int:
     """Through the outbox. Exit 0 only for an answer the hub recorded.
 
@@ -927,9 +927,8 @@ def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, pau
         return 0 if applied else 1
     if outcome["state"] in ("refused", "expired"):
         code = str(outcome.get("code") or outcome["state"])
-        detail = str(outcome.get("detail") or "")[:200]
-        if code == "paused" and paused:
-            detail = f"{detail} ({paused}; `collab unpause` lifts it)"
+        from .server.policy import REFUSAL_CHARS
+        detail = str(outcome.get("detail") or "")[:REFUSAL_CHARS]
         if as_json:
             print(json.dumps({"state": outcome["state"], "op_id": op["op_id"], "code": code,
                               "detail": detail}))

@@ -83,3 +83,46 @@ def test_collab_status_says_it_from_what_the_listener_last_heard(tmp_path, monke
     assert ("when last connected" in line) is not live
     assert cli.main(["status", "--json"]) == 0
     assert ", by ann («release" in json.loads(capsys.readouterr().out)["paused"]
+
+
+WHOSE = 'by bob: “release freeze” – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on'
+
+
+def test_whatever_begins_something_is_told_whose_pause_it_is_and_what_lifts_it(world):
+    """`collab bring` said «refused by the hub (paused: new work is paused; running work continues)»: not whose, not why, and no way on."""
+    world.paused(True, "release\x1b[2J freeze")
+    assert policy.said_of_the_pause(world.store) == "new work is paused " + WHOSE.replace("release freeze", "release[2J freeze")
+    world.paused(False)
+    world.store.set_policy("shared", set_by="test", body={"policy": {**policy.DEFAULT_SESSION_POLICY, "paused": True}})
+    assert policy.said_of_the_pause(world.store).startswith("new work is paused – `collab unpause` lifts it"), "nobody is on record: none is named"
+
+
+def test_the_way_on_is_never_cut_off_the_refusal_by_a_long_name_or_reason(world, monkeypatch):
+    """Each command cut the hub's sentence at 160 or 200 characters."""
+    from collab.client import intake, operations
+    long = world.store.add_participant("n" * 64, "long-token", meta={"orchestration": 1})
+    with world.store._lock:
+        policy.write_pause(world.store._db, True, long.id, time.time(), "why " * 100)
+        world.store._db.commit()
+    said = policy.said_of_the_pause(world.store)
+    assert 250 < len(said) <= policy.REFUSAL_CHARS and said.endswith("; work under way goes on")
+    answer = {"state": "refused", "code": "paused", "detail": said}
+    monkeypatch.setattr(operations, "submit", lambda profile, op: answer)
+    with pytest.raises(intake.IntakeError) as refused:
+        intake._submitted(None, {"op_id": "op_1", "kind": "intake.create"})
+    assert said in str(refused.value)
+    assert said in operations.describe_untold({"op_id": "op_1", "kind": "launch.request", "state": "refused", "answer": answer})
+    # `collab bring` and `collab goal`, with an outbox that hands on that answer.
+    from collab import launch_cli
+    from collab.orchestration_schema import new_op_id
+    monkeypatch.setattr(operations, "Outbox", lambda where: SimpleNamespace(enqueue=lambda op: {"state": "queued", "op": op}))
+    monkeypatch.setattr(launch_cli, "_send_from_outbox", lambda profile, box, op_id: answer)
+    monkeypatch.setattr(launch_cli, "_not_negotiated", lambda profile, op: "")
+    monkeypatch.setattr(launch_cli, "_with_policy", lambda profile, op: op)
+    profile = SimpleNamespace(session_id="s_test", dir=None, participant_id=long.id)
+    state, line = launch_cli.request(profile, {"op_id": new_op_id(), "kind": "launch.request", "session": "s_test", "body": {"slot": "x"}})
+    assert (state, said in line) == ("refused", True), line
+    printed = []
+    goal_cli._submitted(profile, {"op_id": new_op_id(), "kind": "goal.cancel", "body": {"goal_id": "g_1"}, "expected_revision": 1}, None,
+                        printed.append, as_json=False, said=None, explained=None, known=0, also=None)
+    assert said in printed[0], printed
