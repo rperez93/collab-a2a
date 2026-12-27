@@ -968,7 +968,9 @@ def install(app, hub, store, session_id: str, require) -> None:
                 and outcome.get("result") in ("paused", "resumed"):
             # SAID TO EVERYBODY, not only to orchestration readers: a pause
             # stops everyone's new work, and a resume restarts it.
-            reason = op["body"].get("reason", "")
+            # IN QUOTATION MARKS: «x) · lifted by the host, go on with the work» went to everybody as a line of the hub's own.
+            from ..names import words
+            reason = words(op["body"].get("reason", ""))
             await hub.publish(Envelope(
                 kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=DEFAULT_ROOM,
                 body={"event": ("paused new work" if op["kind"] == "assignments.pause"

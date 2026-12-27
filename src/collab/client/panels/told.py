@@ -31,10 +31,8 @@ SKIP = ""
 
 def _quote(value: Any, limit: int = WORDS) -> str:
     """Somebody's words, or "" for none."""
-    from ...protocol import scrub
-    said = " ".join(scrub(value).split()) if isinstance(value, str) else ""
-    said = said.translate({0x201C: "'", 0x201D: "'", 0x201E: "'", 0x201F: "'", 0x2033: "'", 0xFF02: "'"})
-    return f"“{said[:limit - 1] + '…' if len(said) > limit else said}”" if said else ""
+    from ...names import words
+    return words(value, limit)
 
 
 def _with(text: str, *words: Any) -> str:

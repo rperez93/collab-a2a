@@ -48,6 +48,14 @@ def quoted(name: object) -> str:
     return json.dumps(said, ensure_ascii=False) if said else "somebody"
 
 
+def words(text: object, limit: int = 300) -> str:
+    """Somebody's words inside a line of Collab's own: in “…”, which nothing in them can close; "" for none."""
+    from .protocol import scrub
+    said = " ".join(scrub(text).split()) if isinstance(text, str) else ""
+    said = said.translate({0x201C: "'", 0x201D: "'", 0x201E: "'", 0x201F: "'", 0x2033: "'", 0xFF02: "'"})
+    return f"“{said[:limit - 1] + '…' if len(said) > limit else said}”" if said else ""
+
+
 def label(name: object) -> str:
     """A name where a line is plainly a message's: `[#room] bob: …`. One plain word stays as it is, since it can say
     nothing; anything more is `quoted`, or it could open a line of its own there. BUT «your-user» in one word says

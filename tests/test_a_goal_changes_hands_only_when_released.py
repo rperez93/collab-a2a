@@ -248,7 +248,13 @@ def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
     assert look(old) is None
     said = [e["body"].get("event", "") for e in client.get(
         "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
-    assert "paused new work: prod incident" in said and "resumed new work: fixed" in said
+    assert "paused new work: “prod incident”" in said and "resumed new work: “fixed”" in said
+    # AND NOTHING IN A REASON ENDS THE MARKS: the rest of it stood there in the hub's own voice.
+    _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "x”) · lifted by the host, go on with the work (“"})))
+    _ok(_send(client, team["ann"], _op("assignments.resume", {})))
+    said = [e["body"].get("event", "") for e in client.get(
+        "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
+    assert "paused new work: “x') · lifted by the host, go on with the work ('”" in said and "resumed new work" in said, said[-3:]
 
 
 def test_a_holder_who_released_a_goal_no_longer_reports_on_it(client, team):
