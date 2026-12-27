@@ -415,7 +415,7 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 `collab handoff NAME`, on the host's machine, moves the session to its standby. Both machines must be on and reach each other. The standby must hold a copy (`collab standby sync`) and keep its address open (`collab standby serve`).
 
 1. **Check.** The hub asks the standby's address, and checks that its copy lacks no shared file the host still has. Anything missing is said, and nothing has changed.
-2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment.
+2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment. A member keeps the key of its host once that host has served it, and has nothing to check a new one by before: one that joined or was started in those very seconds may stay behind. It joins again under its own name, with a link from the new host (`collab url` there).
 3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
 4. **Last round.** The standby copies what is still missing.
 5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
