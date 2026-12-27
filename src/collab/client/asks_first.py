@@ -81,8 +81,8 @@ class _Proof:
 
     def refused(self, status: int) -> str:
         """Why such a status is no proof, for a person; "" for one that `_settle` speaks of itself."""
-        from ..compatibility import ASKED_TOO_OFTEN, NOT_SHOWN
-        return ASKED_TOO_OFTEN if status == 429 else NOT_SHOWN if status == 404 else ""
+        from ..compatibility import ASKED_TOO_OFTEN, not_shown
+        return ASKED_TOO_OFTEN if status == 429 else not_shown(self.judged.file) if status == 404 else ""
 
     def given(self, said: dict[str, Any]) -> Any:
         """The term that is proved, with its key; else `Former`, or `NotShown` with the reason. JUDGED WHERE EVERY OTHER READER HAS IT

@@ -45,6 +45,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -284,6 +285,25 @@ def write_private(path: Path, doc: dict[str, Any]) -> None:
             os.close(where)
 
 
+#: To the host, at the moment a new key is made for a session that had one. It is the only side that can know, and its members cannot be told in the
+#: session: they refuse to hear it.
+KEY_LOST = ("this session's signing key (host-signing.json) is gone, and a new one is made now. Members know this host by the old one: whoever "
+            "reaches it at a plain http:// address on the network refuses it from here on, and after a handoff every member does. Tell them "
+            "yourself, by another way than this session, that the key was made anew: their collab then names the file to delete, host-term.json. "
+            "If you have a copy of host-signing.json, stop the session and put it back instead")
+
+
+def key_lost(directory: Path | str) -> bool:
+    """Had this session a key, and has none now? BY WHAT THE HOST'S OWN LISTENER KEEPS beside it (`client/host_term.py`), which it learnt as any member does. A
+    session that 2.4 made has none yet, and nobody knows it by one. Where the database alone was put back, nothing here can tell."""
+    if (Path(directory) / FILE).exists():
+        return False
+    try:
+        return key_bytes(json.loads((Path(directory) / "host-term.json").read_text()).get("key")) is not None
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def host_key(directory: Path | str) -> tuple[str, str]:
     """(private, public) of the session kept in `directory`, made the first time.
 
@@ -302,6 +322,8 @@ def _host_key(path: Path) -> tuple[str, str]:
             return private, public
         raise ValueError("not a key")
     except FileNotFoundError:
+        if key_lost(path.parent):
+            logging.getLogger(__name__).warning("%s", KEY_LOST)
         private, public = new_signing_key()
         write_private(path, {"private": private, "public": public})
         return private, public

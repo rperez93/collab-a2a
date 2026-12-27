@@ -406,7 +406,7 @@ A session has at most one standby.
 - **What the address grants.** Nothing. Until the session is handed over it answers 503 to everything but the question of whose machine it is. A member's daemon tries it last, after every other address has failed, and sends its token there only if that host proves a later term (see [How a member knows the host](#how-a-member-knows-the-host)). A member who has been away for longer than the address holds needs a fresh link.
 - **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
 
-The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it.
+The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it. Where it is gone, the host makes a new one as it starts and says so, and every member at a plain `http://` address on a network refuses it until that member's person deletes `host-term.json` ([what to do](troubleshooting.md)).
 
 On the host, the enrolment and the last snapshot are in `replica/` in the session's directory. The snapshot needs as much free disk as the session's file.
 

@@ -199,7 +199,7 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session,
+        from ..compatibility import (ASKED_TOO_OFTEN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session, not_shown,
                                      request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
@@ -228,7 +228,7 @@ class _Asked:
         finally:
             self.response_class = usual
         if proof is not None and status in (404, 429):
-            raise LightError(NOT_SHOWN if status == 404 else ASKED_TOO_OFTEN)
+            raise LightError(not_shown(proof.file) if status == 404 else ASKED_TOO_OFTEN)
         if not named:
             raise _Unsaid(f"{SESSION_UNPROVEN} ({f'it answered {status}' if status != 200 else 'its answer names no session'})")
         if named != self.question.session:

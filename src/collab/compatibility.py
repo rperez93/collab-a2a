@@ -99,7 +99,20 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
 #: NOT «ask for a fresh link» FIRST: the host is off or its link is down, as a rule, and a new link would be a plain one again.
 NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, does not prove to be the host of this session, so nothing '
              'was sent. The host may be off or out of reach, and something else be answering in its place; this is tried again by itself. '
-             'If it stays so, ask its person whether the session runs there')
+             'If it stays so, ask its person, by another way than this address, whether the session runs there')
+
+#: The way back from it, where the file is known (`not_shown`). A host that lost `host-signing.json` makes a new key, and every member at a plain address
+#: refused it for good, was told that the host might be off, and read nowhere of the one file that keeps it so.
+#: THE WARNING IS HALF OF THE SENTENCE: whoever has taken the host's address looks the same from here, and would like nothing better than that this file
+#: is deleted: the next one to answer is then taken for the host, and is sent the token. So it is said what has to be known first, and from whom.
+KEY_KEPT = ('. This machine knows the host by the key in {file}, and a host that has lost its own key and made a new one is never accepted against '
+            'it. Delete that file ONLY after the host\'s person has confirmed, by another way than this address, both that the session runs '
+            'there and that its key was made anew: whoever answers next is then taken for the host, and somebody in its place would ask you '
+            'to do just that')
+
+
+def not_shown(file: str = '') -> str:
+    return NOT_SHOWN + (KEY_KEPT.format(file=file) if file else '')
 
 
 #: Said at a plain address of the network where a key of the host is kept and cannot be read (`host_term.known`).
@@ -264,7 +277,7 @@ class HostProof:
             return SESSION_UNPROVEN
         from .ed25519_check import cannot
         # NOT THE HOST'S FAULT, and a fresh link would not help: said here, since nothing else says it to whoever ran a command.
-        return CANNOT_CHECK.format(why=why) if (why := cannot()) else NOT_SHOWN if self.must_show and (self.term or 1) <= max(1, self.known) else UNPROVEN_HOST
+        return CANNOT_CHECK.format(why=why) if (why := cannot()) else not_shown(self.file) if self.must_show and (self.term or 1) <= max(1, self.known) else UNPROVEN_HOST
 
     @property
     def fault(self) -> str:

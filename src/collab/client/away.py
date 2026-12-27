@@ -88,8 +88,8 @@ ANSWERS = {
     "too_often": ("the host is there and is asked too often from this address, so that it could not prove itself",
                   "nothing: this participant comes back by itself, within a minute of its being asked less"),
     "not_shown": ("something answers where the host was that does not prove to be this session's host, and is sent nothing",
-                  "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person "
-                  "whether the session runs at that address"),
+                  "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person, by "
+                  "another way than that address, whether the session runs there. If its key was made anew, `daemon.log` here says what to do"),
     "by_a_proxy": ("the host's plain address is reached through a proxy, where nobody can tell who answers, so nothing is sent there",
                    "if this machine reaches the host directly, add its address to NO_PROXY and start the listener again; else ask the host for "
                    "an https link"),

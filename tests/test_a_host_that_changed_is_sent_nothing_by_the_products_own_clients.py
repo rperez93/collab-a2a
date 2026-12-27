@@ -421,6 +421,90 @@ def test_the_host_itself_is_joined_again_by_that_invite(door):
     assert _carried(host) == ["invite", "words"], "and with the token it gave the last time"
 
 
+# -- a host that lost its own key --------------------------------------------------------------------------
+
+def _reads(way, profile):
+    with pytest.raises(REFUSED) as end:
+        way(profile)
+    return str(end.value)
+
+
+@pytest.mark.parametrize("way", [*WAYS, "me", "another"])
+@pytest.mark.parametrize("how", ["signs with a key of its own", "says that it knows of no such question"])
+def test_the_way_back_to_a_host_with_a_new_key_is_named_and_what_has_to_be_known_first(door, way, how):
+    """«The host may be off … tried again by itself» was all a member read, for good, of a host whose `host-signing.json` was gone. The file is named, AND
+    that a stranger in the host's place would like it deleted: from here the two look the same."""
+    somebody = door(how)
+    file = session_dir(MINE) / host_term.FILE
+    profile = SessionProfile.load_from(session_dir(MINE))
+    said = _reads((lambda _: _join(somebody, way)) if isinstance(way, str) else way, profile)
+    assert str(file) in said and _carried(somebody) == []
+    for words in ("never accepted against it", "ONLY after the host's person has confirmed, by another way than this address", "somebody in its place"):
+        assert words in said, words
+    assert isinstance(way, str) or away.answered(H.SessionUnproven(said)) == "not_shown"
+
+
+def test_and_so_is_it_where_no_session_is_named(caller):
+    said = _reads(lambda _: _join(caller(None), "another"), None)
+    assert str(session_dir(MINE) / host_term.FILE) in said
+
+
+def test_the_new_key_is_taken_once_that_file_is_deleted(door):
+    host = door("signs with a key of its own")
+    (session_dir(MINE) / host_term.FILE).unlink()
+    _by_a_command(SessionProfile.load_from(session_dir(MINE)))
+    assert _carried(host) == ["token"]
+
+
+@pytest.mark.parametrize("beside, signing, lost", [(json.dumps({"term": 1, "key": KEY[1]}), False, True), (json.dumps({"term": 1, "key": KEY[1]}), True, False),
+                                                   ('{"term": 1}', False, False), (None, False, False), ("{", False, False), ("[]", False, False)])
+def test_the_host_is_told_as_a_new_key_is_made_for_a_session_that_had_one(tmp_path, caplog, beside, signing, lost):
+    """Nobody else can know it, and its members cannot be told in a session they refuse."""
+    if beside is not None:
+        (tmp_path / "host-term.json").write_text(beside)
+    if signing:
+        succession.write_private(tmp_path / succession.FILE, dict(zip(("private", "public"), KEY)))
+    assert succession.key_lost(tmp_path) is lost
+    made = succession.host_key(tmp_path)
+    assert (succession.KEY_LOST in caplog.text) is lost and (made == KEY) is signing
+    caplog.clear()
+    assert succession.host_key(tmp_path) == made and not succession.key_lost(tmp_path) and not caplog.text, "once"
+
+
+@pytest.mark.parametrize("back", [["resume", "SESSION"], ["host", "--resume", "SESSION"]], ids=["resume", "host --resume"])
+def test_the_hosts_own_screen_says_it_when_the_session_is_brought_back(tmp_path, back):
+    """A real host, whose own listener learnt the key as a member does; and its key's file is gone at the next start."""
+    from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
+    alice = Person(tmp_path, "alice")
+
+    def begins(*argv):
+        done = alice(*argv, *(["--no-update-check"] if argv[0] == "host" else []))
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode == 0, said
+        return said
+
+    def until(what):
+        end = time.monotonic() + 30
+        while not what() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert what()
+    try:
+        assert succession.KEY_LOST not in begins("host", "--no-tunnel", "--keep", "--name", "alice")
+        here = next(alice.home.rglob("sessions/*/hub.json")).parent
+        until(lambda: (here / "host-term.json").exists() and (here / succession.FILE).exists())
+        argv = [here.name if one == "SESSION" else one for one in back]
+        alice("kill")
+        assert succession.KEY_LOST not in begins(*argv), "its key is there"
+        alice("kill")
+        before = json.loads((here / succession.FILE).read_text())
+        (here / succession.FILE).unlink()
+        assert succession.KEY_LOST in begins(*argv)
+        until((here / succession.FILE).exists)
+        assert json.loads((here / succession.FILE).read_text())["public"] != before["public"]
+    finally:
+        alice("kill")
+
+
 # -- the file with the key (M3) --------------------------------------------------------------------------
 
 DAMAGED = {"empty": "", "cut off": "{", "nothing in it": "{}", "a list": "[]", "no usable key": '{"term": 1, "key": "x"}', "no term": '{"key": "x"}'}

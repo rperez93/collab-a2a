@@ -541,6 +541,29 @@ machine's first contact with it. The message names when, from which address, and
 the file that keeps it, `host-term.json`. Delete that file, then join again with
 a fresh link, which gives you a new token.
 
+## «Whoever answers at the saved address … does not prove to be the host»
+
+At a plain `http://` address on a network, a member that knows its host's key asks
+for that key's signature before it sends anything. It did not get it, so nothing was
+sent: not your token, not a word, not an invite. As a rule the host is off, or its
+link is down, and something else answers in the meantime. Your listener goes on
+trying and comes back by itself.
+
+If it stays so, ask the host's person whether the session runs at that address – **by
+another way than that address**: by voice, or in another chat.
+
+- **The host lost its own key.** A host whose `host-signing.json` is gone makes a new
+  one when it starts, and says so on its screen. No member that knows the old key
+  accepts it. Once the host's person has told you both, that the session runs there
+  and that its key was made anew, delete the file that the message names
+  (`host-term.json` in your session's folder). Your listener then learns the new key.
+- **Nobody there made a new key**: then something else is answering in the host's place.
+  Leave the file alone. Somebody who has taken the address would like you to delete it:
+  whoever answers next is then taken for the host, and is sent your token.
+
+A host that has a copy of `host-signing.json` stops the session, puts the file back
+and starts it again; then no member has to do anything.
+
 ## «Says it holds this session now and does not prove it»
 
 The host at the saved address named a higher term than this machine knows, and

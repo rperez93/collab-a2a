@@ -809,7 +809,7 @@ def _held_to_its_key(client: HubClient, named: str) -> None:
     from types import SimpleNamespace
 
     from . import host_term
-    from ..compatibility import NOT_SHOWN, in_the_open
+    from ..compatibility import in_the_open, not_shown
     if not in_the_open(client.base_url):
         return
     here, found = _place(client.base_url), []
@@ -819,16 +819,16 @@ def _held_to_its_key(client: HubClient, named: str) -> None:
             if known.key or known.unread:
                 recorded = _recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url)) if one else ()
                 found.append((where.name, folder, here is not None and any(_place(address) == here for address in recorded)))
-    from_here = [session for session, _, at in found if at]
+    from_here = [(session, folder) for session, folder, at in found if at]
     if not named:
         if from_here:
-            raise HubError(f"nothing was joined: {NOT_SHOWN}")
+            raise HubError(f"nothing was joined: {not_shown(str(from_here[0][1] / host_term.FILE))}")
         return
     ours = sorted((row for row in found if row[0] == named), key=lambda row: not row[2])
     if ours:
         client.session, client.state_dir = named, ours[0][1]
     elif from_here and named != client.session:
-        raise _another_there(client.base_url, named, from_here[0])
+        raise _another_there(client.base_url, named, from_here[0][0])
 
 
 def _before_joining(client: HubClient, wanted: str, held: str = "") -> None:

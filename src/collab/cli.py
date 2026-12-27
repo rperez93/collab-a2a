@@ -1033,6 +1033,9 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                else owner.spawn_env(env))
 
         from .server.session import spawn_hub
+        from .succession import KEY_LOST, key_lost
+        if key_lost(cfg.dir):
+            warn(KEY_LOST)
         started = exclusive.stamp_for(child) if (child := spawn_hub(cfg, env, log)) else None
     # The hub is spawned and `hub.json` names it, so a second resume now sees
     # it running. Let go here: what follows is a wait of up to 45 seconds.
