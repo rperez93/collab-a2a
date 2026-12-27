@@ -329,7 +329,12 @@ list.
   than the pin, R11d-2.) From 2.5.0, later than the pin: `collab host`, bare or with
   `--resume`, keeps a session local that was kept local; `--tunnel`, whose word is
   optional now and which `collab resume` has too, or `--primary` publishes it; and
-  a record from before 2.2.0, which does not say, is asked about.
+  a record from before 2.2.0, which does not say, is asked about. From 2.5.1:
+  `collab resume <id>` also brings a hosted session back on the address, the port
+  and under the name it had, where `collab host` takes a free port, and `collab
+  kill` names it with the id. A hub that finds an older collab's shared proxy with
+  no other live session behind it ends that and starts its own build's.
+
 ## Remote consent (later than the pin)
 
 `collab remote` provides offer, pending, show, bind, accept, decline and goal
