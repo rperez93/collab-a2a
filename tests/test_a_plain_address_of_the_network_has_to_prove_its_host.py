@@ -137,6 +137,36 @@ def test_nothing_of_the_members_goes_to_one_that_does_not_show_the_key(at, membe
 
 
 @pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("how", NO_PROOF)
+def test_the_check_before_the_first_token_holds_it_too_where_no_connection_can_be_asked(at, member, monkeypatch, way, how):
+    """Through a proxy of the environment's, or with an httpx that has no place for it (`asks_first.install` says None). The status line asks
+    here first in any case."""
+    monkeypatch.setattr(asks_first, "install", lambda *args: None)
+    monkeypatch.setattr(light_http, "_Question", lambda *args, **kw: None)
+    somebody = at("host")
+    profile = member(somebody.url)
+    if how.startswith("says again"):
+        way(profile)
+        assert somebody.leaked()
+        somebody.raw.clear()
+    somebody.how = how
+    with pytest.raises((H.HubError, light_http.LightError, RuntimeError)) as end:
+        way(profile)
+    assert not somebody.leaked() and somebody.raw
+    said = str(end.value)
+    assert ("asked too often" in said) if how == "is asked too often" else said.startswith("whoever answers at the saved address"), said
+
+
+def test_the_status_lines_own_read_asks_on_its_connection(at, member):
+    """`light_http.check` comes before it, on another connection."""
+    somebody = at("names the key, which anybody can read")
+    profile = member(somebody.url)
+    with pytest.raises(light_http.LightError, match="whoever answers"):
+        light_http._get(profile, "/ext/collab/v1/participants", maximum=65536, token=profile.token, timeout=5, deadline=5)
+    assert not somebody.leaked()
+
+
+@pytest.mark.parametrize("way", WAYS)
 def test_the_host_itself_is_served_as_before(at, member, way):
     """Every host that gave its key signs, from 2.5.0 on: nobody is shut out of a session by this."""
     host = at("host")

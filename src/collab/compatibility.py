@@ -236,7 +236,7 @@ class HostProof:
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
-        if self.silent and (not self.named or (self.term is None and (self.known > 1 or self.must_show))):
+        if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'
         if self.term is None and self.must_show and self.known == 1:
             return 'claimed'                    # it gave us a key once, and says now that it knows of none
