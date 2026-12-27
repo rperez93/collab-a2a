@@ -39,6 +39,7 @@ def test_an_agent_that_joins_reads_the_briefing_it_always_read(live_server, isol
     capsys.readouterr()
     cli._monitor_hint(profile, {})
     cli._skill_list_notice()
+    cli._thread_sharing_notice(profile, {"participants": []})
     print(cli._rules_briefing())
     if pointer := cli._learnings_pointer():
         print(pointer)
@@ -48,6 +49,8 @@ def test_an_agent_that_joins_reads_the_briefing_it_always_read(live_server, isol
     monkeypatch.setenv("COLLAB_HOME", str(isolated / "person-home"))
     told = _joined(live_server, "ann", at_the_plan=True)
     assert not [part for part in FOR_AN_AGENT if part in told] and len(told.splitlines()) < 15, told
+    # What is shared of theirs is theirs to know: both lines about that are a person's too.
+    assert "sharing your installed skill names" in told and "words of a conversation (share_threads)" in told, told
 
 
 @pytest.mark.parametrize("words", [["join", "http://h/#x", "--name", "claude-1", "--keep", "--no-update-check"],
