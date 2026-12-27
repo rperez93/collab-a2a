@@ -30,8 +30,8 @@ the reference pages as you need them.
 | [Resources](resources.md) | Process RSS, CPU, IO, pressure warnings and coordinated heavy tests. |
 | [Settings](settings.md) | CLI, interactive editor and reload behavior. |
 | [2.5.1, the smaller mends](releases/2.5.md) | What 2.5.1 mends beside what its section in the README names. |
-| [Upgrading to 3.0](upgrading-to-3.md) | The next release does not work with 2.x: what 2.5.1 does about it, and how to stay. |
-| [Compatibility](compatibility.md) | Which released clients work with a newer host, and what one that is not collab's can do. |
+| [Upgrading to 3.0](upgrading-to-3.md) | 3.0 does not work with 2.x: how a session moves, what is kept, and the way back. |
+| [Compatibility](compatibility.md) | Which versions work together, how a member comes back after a handoff, and what a client that is not collab's can do. |
 | [A2A: what is kept, and why](a2a-decision.md) | What a client that is not collab's reaches, who uses it, what it costs, and what is removed after 2.5. |
 | [Strong approval](strong-approval.md) | The local passkey pages: enrolling a key and reviewing a request with it. |
 | [Strong approval, the API](strong-approval-api-v1.md) | The contract for approving with Windows Hello or a passkey, and what is live. |

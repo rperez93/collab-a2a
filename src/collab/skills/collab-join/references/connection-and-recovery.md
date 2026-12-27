@@ -139,7 +139,8 @@ anything:**
 ```
 
 A stopped session still holds every message and task. When one is listed as
-kept in this repo, `collab host` brings it back with its history — so resume
+kept in this repo, `collab resume ID` brings it back with its history, on the
+address and port it had — so resume
 it yourself rather than reporting the session lost or asking the other person
 to restart it. Only when nothing at all is listed is nothing actually running,
 and then say so plainly: they host and send a link, or you host and send one.

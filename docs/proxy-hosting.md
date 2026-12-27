@@ -184,8 +184,7 @@ answer. If the answer never arrives, nobody can write until the old host is back
 and hands the same grant over again. If its disk is gone by then, only the copy
 is left, and no command starts a session from it. The host's human
 reads this before approving a handoff. How to hand a session over is in
-[state-storage.md](state-storage.md); what members on the released versions
-2.1.2 to 2.4.0 see during and after one – run from their own tags – is in
+[state-storage.md](state-storage.md); how a member comes back after one is in
 [compatibility.md](compatibility.md).
 
 **Automatic promotion is not built.** No machine takes a session over by itself

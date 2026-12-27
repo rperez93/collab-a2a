@@ -1,10 +1,8 @@
 # collab — agent install
 
-> Collab v2 requires both host and guest to run stable 2.x. Upgrade and restart
-> the hub before reconnecting; an old or unversioned peer is refused. After
-> upgrading, refresh installed guidance with `collab skills install`. Read
-> [the v2 migration guide](https://github.com/rperez93/collab-a2a/blob/main/docs/v2.md)
-> for state, worker, panel and telemetry changes.
+> Collab 3.x works with 3.x alone: the host and every guest run the same major version, and a peer of
+> 2.x is refused before anything is sent. Coming from 2.x, read
+> [upgrading to 3.0](https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md) first: what is kept, the steps, and the way back.
 
 
 Instructions for a coding agent. Run these in order. No prose, no options you

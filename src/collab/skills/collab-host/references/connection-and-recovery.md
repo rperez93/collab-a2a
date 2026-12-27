@@ -225,7 +225,8 @@ collab sessions    # this participant’s saved host and guest sessions
 ```
 
 A session that was stopped shows under *stopped, but kept in this repo* with
-its message count. `collab host` brings it back — same history, new invite, so
+its message count. `collab resume ID` brings it back on the address
+and port it had — same history, new invite, so
 pass on the new link.
 
 
