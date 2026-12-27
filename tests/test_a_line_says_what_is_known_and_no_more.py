@@ -93,3 +93,19 @@ def test_a_task_that_changes_hands_is_told_without_empty_brackets(change, text, 
     body = {"action": "ownership", "id": "T_1", "change": change, "previous_owner_id": "p_1", "handoff_to_id": "", "by_host": False}
     assert Envelope(kind=KIND_TASK, sender="bob", sender_id="p_bob", text=text, body=body).render_line() == f"[task T_1] bob: {text}"
     assert task_line(body) == line, "and in no word of the protocol's"
+
+
+# -- a board on which everything is done --------------------------------------------------------------------------
+
+def test_a_board_with_everything_done_is_not_an_empty_one(ann, capsys):
+    """«no tasks yet» of a board with every task finished. CLOSED, and not «finished or cancelled»: one that failed is neither."""
+    assert "no tasks yet" in _runs(capsys, "task", "list", "--open")[1]
+    _runs(capsys, "task", "propose", "tidy up")
+    _runs(capsys, "task", "propose", "tidy down")
+    rows = cli._client(ann).__enter__().tasks()
+    assert "tidy up" in _runs(capsys, "task", "list", "--open")[1]
+    for row, ends in zip(rows, ("cancel", "fail")):
+        _runs(capsys, "task", "claim", "--id", row["id"])
+        assert _runs(capsys, "task", ends, "--id", row["id"])[0] == 0
+    assert "no open tasks; 2 closed — `collab task list` has them" in _runs(capsys, "task", "list", "--open")[1]
+    assert "tidy up" in _runs(capsys, "task", "list")[1]

@@ -3218,7 +3218,10 @@ def cmd_task(args: argparse.Namespace) -> int:
                     print(json.dumps(tasks, indent=2))
                     return 0
                 if not tasks:
-                    print(dim("  no tasks yet — propose one with `collab task propose \"...\"`"))
+                    # ALL OF THEM ARE DONE is not «no tasks yet», which had somebody propose anew what was finished.
+                    over = len(client.tasks()) if args.open else 0
+                    print(dim(f"  no open tasks; {over} closed — `collab task list` has them" if over
+                              else "  no tasks yet — propose one with `collab task propose \"...\"`"))
                 for t in tasks:
                     owner = said(t.get("owner")) or dim("unclaimed")
                     waits = _waiting_on(t)
