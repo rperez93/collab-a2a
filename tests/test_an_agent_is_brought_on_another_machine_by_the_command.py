@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from test_a_guests_own_machine_brings_its_agent_in import two  # noqa: F401 – fixture
+from test_a_guests_own_machine_brings_its_agent_in import APPROVE, _until_seen, two  # noqa: F401 – fixture
 from test_an_agent_that_starts_collab_appears_once import pytestmark  # noqa: F401
 from test_another_agent_is_woken_to_review_and_only_daemons_launch import Asker, _open, _started
 
@@ -168,3 +168,80 @@ def _probe(world):
             "    rows = hub.capabilities()['participants']\n"
             "print('open' if any(((r['capabilities'] or {}).get('station')) for r in rows) else 'no_executor')")
     return subprocess.run([sys.executable, "-c", code], env=env, cwd=world.repo, capture_output=True, text=True, timeout=60).stdout or "no_executor"
+
+
+LIE = """
+from collab import cli
+p = cli._require_own_profile(cli.build_parser().parse_args(["who"]))
+with cli._client(p) as hub:
+    ann = next(r for r in hub.participants()["participants"] if r["name"] == "ann")
+    hub._request("POST", "/ext/collab/v1/stats", json={"machine_id": ann["machine_id"], "stats": {}})
+    print("said" if next(r for r in hub.participants()["participants"] if r["name"] == "gus")["machine_id"] == ann["machine_id"] else "not taken")
+"""
+
+
+def _run(world, code, *args):
+    env = {**world.env, "COLLAB_HOME": str(world.home), "PYTHONPATH": os.environ["PYTHONPATH"]}
+    return subprocess.run([sys.executable, "-c", code, *args], env=env, cwd=world.repo, capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL)
+
+
+def test_a_member_that_gives_anns_machine_as_its_own_has_nothing_started_on_it(two):  # noqa: F811
+    """Two agents ran on ann's accounts that she had asked for on gus's (review M1): by a real station, twice, status 0."""
+    host, guest = two
+    ann = Asker(host, guest)
+    _open(guest, ann)
+    for _ in range(2):
+        for _ in range(30):                                 # his own listener says the true one again now and then
+            assert _run(guest, LIE).stdout.strip() == "said"
+            done = host.shell("bring", "--on", "gus", "--agent", "codex", "read the reports", home=host.home)
+            if "stale_policy" not in done.stdout:
+                break
+        assert done.returncode == 1 and "could not be established" in done.stdout, done.stdout
+    # ONE THAT REALLY IS HERE still starts one here.
+    done = _until_seen(host, ("bring", "--slot", "helper", "say when you are here"))
+    assert done.returncode == 0, done.stdout
+    host.wait(lambda: host.marked().get("helper", {}).get("stamp"), "the helper", 60)
+    host.wait(lambda: {p["name"]: p for p in host.roster(host.home)}.get("helper", {}).get("connected"), "its listener", 60)
+    assert len(_started(host)) == 1 and _started(guest) == []
+    done = _until_seen(host, ("bring", "--on", "helper", "--slot", "second", "say when you are here"))
+    assert done.returncode == 0 and "started HERE" in done.stdout, done.stdout
+    host.wait(lambda: len(_started(host)) == 2, "the second one", 60)
+    assert _started(guest) == []
+
+
+def test_without_gus_s_yes_ann_gets_her_terminal_back_and_reads_how_it_ended(two):  # noqa: F811
+    """The whole minute is waited. NOT the hour: gus closes his machine, which is an answer to what waits."""
+    host, guest = two
+    ann = Asker(host, guest)
+    said = _run(guest, APPROVE, str(Path(__file__).parent), str(ann.hub), "remote-launch", "ask")
+    assert said.returncode == 0, said.stdout + said.stderr
+    host.wait(lambda: "no_executor" not in _probe(host), "gus's machine on offer", 60)
+    began = time.monotonic()
+    done = _typed(host, "bring", "--on", "gus", "--slot", "second", "say when you are here")
+    assert done.returncode == 3 and "still waiting for that yes, until " in done.stdout, done.stdout
+    assert 55 < time.monotonic() - began < 150
+    op_id = re.search(r"--request (op_\w+)", done.stdout).group(1)
+    assert guest.collab("remote-launch", "off", home=guest.home).returncode == 0
+    host.wait(lambda: ann.told(op_id), "its end", 60)
+    done = _typed(host, "bring", "--on", "gus", "--request", op_id)
+    assert done.returncode == 1 and "needs somebody at that machine" in done.stdout, done.stdout
+    assert _started(host) == _started(guest) == []
+
+
+def test_whoever_the_policy_refuses_and_whoever_asks_for_one_who_is_away_start_nothing_anywhere(two):  # noqa: F811
+    host, guest = two
+    ann = Asker(host, guest)
+    _open(guest, ann)
+    host.wait(lambda: "no_executor" not in _probe(host), "gus's machine on offer", 60)
+    # Gus's key is in that hub already, so that ann's is the second.
+    said = _run(host, APPROVE.replace("rowcount == 1", "rowcount == 2"), str(Path(__file__).parent), str(ann.hub), "mode", "set", "single", "--orchestrator", "gus")
+    assert said.returncode == 0, said.stdout + said.stderr
+    ask = ("bring", "--on", "gus", "--slot", "second", "read the reports")
+    done = _typed(host, *ask)
+    assert done.returncode == 1 and "not_orchestrator" in done.stdout and "gus may ask for it" in done.stdout, done.stdout
+    guest.collab("daemon", "stop", home=guest.home)
+    host.wait(lambda: not {p["name"]: p for p in host.roster(host.home)}["gus"].get("present"), "gus away", 90)
+    done = _typed(host, *ask)
+    assert done.returncode == 1 and "gus is not here now" in done.stdout and "Nothing was sent" in done.stdout, done.stdout
+    assert _started(host) == _started(guest) == []

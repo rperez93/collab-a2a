@@ -210,8 +210,11 @@ mean there what they mean here, and one of them is needed: the slots of that
 machine's team are not known on yours. What runs is that machine's own setting
 for it, in its folders and on its owner's accounts; the request carries no
 command, path or program. A name that is nobody's, or whose listener is away,
-sends nothing. A member on your own machine: the agent starts here, and the
-first line says so. `--on` goes with neither `--wake` nor `--to`.
+sends nothing. A member whose listener runs on your own machine: the agent starts
+here, and the first line says so. **Which machine is NAME's** is taken from the
+key that opened it, by the hub's record, and not from what NAME says of itself: a
+machine that no key has opened yet, or that somebody else's opened, sends
+nothing. `--on` goes with neither `--wake` nor `--to`.
 
 **Whether anything starts is that machine's owner's to say:** `collab
 remote-launch ask` there (each request waits for their yes) or `collab
@@ -246,12 +249,13 @@ starts nothing that you have taken back, nor while the session is paused, nor
 when its policy has changed since: that machine's station asks again as it
 starts.
 
-Stopping the command does not stop the request. It leaves by:
+Stopping the command with Ctrl-C takes back a request that has not gone out, and
+does not stop one that has: it says the id, with how to take it back. It leaves by:
 
 | Status | Meaning |
 |---|---|
 | 0 | the agent has joined |
-| 1 | any other end, or nothing was sent |
+| 1 | any other end, or nothing was sent; also an agent that ran there already, where your brief was not delivered |
 | 2 | the command was written wrongly |
 | 3 | their person's yes is still waited for |
 

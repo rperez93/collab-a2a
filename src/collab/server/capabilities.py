@@ -184,6 +184,7 @@ def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]
 
 def install(app, hub, store, require) -> None:
     from .auth import RateLimiter
+    from .remote_launch_grants import owner_of
     from .review import is_present
     puts = RateLimiter(limit=PUTS_PER_MINUTE, window=60)
 
@@ -191,7 +192,13 @@ def install(app, hub, store, require) -> None:
         state = skills_state(row, person.meta, revoked=person.revoked,
                              connected=hub.is_connected(person.id), now=now)
         policy = policy if policy is not None else store.policy()
-        return {"id": person.id, "name": person.name, "rev": row["rev"] if row else 0,
+        # WHOSE KEY OPENED THE MACHINE THIS MEMBER SAYS IT IS ON, beside the machine it says. The id is the member's own
+        # word; the key is the hub's record. Whoever asks for a launch there aims by the two together: by the word alone
+        # it went to a third member's machine and accounts, or to the asker's own.
+        machine = str(person.meta.get("machine_id") or "")
+        with store._lock:
+            by = owner_of(store._db, machine) if machine and not person.revoked else ""
+        return {"id": person.id, "machine": {"id": machine, "by": by}, "name": person.name, "rev": row["rev"] if row else 0,
                 "state": state, "updated_at": row["updated_at"] if row else None,
                 # THE HUB'S OWN PRESENCE RULE, the one that chooses reviewers
                 # and tie-breakers. `connected` is not it: for half a minute

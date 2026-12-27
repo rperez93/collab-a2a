@@ -260,6 +260,31 @@ class Outbox:
             row["withdrawn"] = withdrawn
             return row
 
+    def withdraw(self, op_id: str, *, never_arrived: bool = False, now: float | None = None) -> str:
+        """Keep a queued op from being sent any more. `unsent`: it had never gone out, and will not. `maybe`: it was sent and
+        no answer came, so the hub may have it. That one is NOT withdrawn – called so, it would be taken for one that
+        nobody has – but held back for a lease, in which the caller asks the hub; `never_arrived`: the hub said no. "" for
+        one that somebody is sending now, or that is not queued."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            row = db.execute("SELECT attempts, lease_until FROM ops WHERE op_id=? AND state='queued'", (op_id,)).fetchone()
+            if row is None or (row[1] > now and not never_arrived):
+                return ""
+            # A lease that ran out with no word is a sender that died in the middle.
+            if (row[0] or row[1]) and not never_arrived:
+                db.execute("UPDATE ops SET lease_until=? WHERE op_id=?", (now + LEASE, op_id))
+                return "maybe"
+            db.execute("UPDATE ops SET state='withdrawn', answer=?, finished_at=?, lease_until=0 WHERE op_id=?",
+                       (json.dumps({"code": "withdrawn", "by": ""}), now, op_id))
+            return "unsent"
+
+    def anew(self, op_id: str) -> None:
+        """Forget one that was never recorded – refused, or withdrawn – so that its id can carry the request as it is built now.
+        Not one refused because the hub has that id with OTHER content: something was recorded under it."""
+        with self._db() as db:
+            db.execute("DELETE FROM ops WHERE op_id=? AND state IN ('refused','withdrawn')"
+                       " AND answer NOT LIKE '%op_id_reused%'", (op_id,))
+
     def claim(self, op_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         """Take an unanswered op to send it now; None if it is finished or
         another sender holds it. The command's inline attempt claims too."""

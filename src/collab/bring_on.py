@@ -38,6 +38,9 @@ CATCH_UP, AT_ONCE = 50, 0.05
 LAST_WORD = 25.0
 #: For this participant's listener to hand the brief over, once the agent has joined. It hears of it on its feed.
 BRIEF_WITHIN = 15.0
+#: And how old a `joined` is when it is asked about again later. A figure of its own: the hub's stamps are whole seconds, and
+#: held against a shorter wait a brief handed over just now was one of «later», without its time.
+LATER = 15.0
 
 #: WHERE A PERSON IS ASKED FOR A YES the request lives the contract's whole hour (`TTL_MAX`): five minutes are time for a
 #: program, not for somebody who has to come to a keyboard (Q13). With `allow` nobody has to, and it stays the five minutes.
@@ -109,51 +112,49 @@ def _roster(hub: Any) -> dict[str, Any]:
             "orchestrator": said.get("orchestrator_id"), "mode": said.get("mode")}
 
 
-def _open_to_us(hub: Any, row: dict[str, Any]) -> tuple[str, float]:
-    """`ask`, `allow` or "" for one member's machine, from the capabilities its listener publishes, and the hub's clock
-    less ours. By the number of that one row, so that one row is read. Not known: "" and nothing is said of it."""
+def _entry(hub: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """One member's own row of the capabilities, with the hub's clock less ours in `offset`; {} for one that cannot be read.
+    By the number of that one row, so that one row is read."""
     from .client.hub_client import HubError
     rev = row.get("cap_rev")
     if type(rev) is not int or rev < 1:
-        return "", 0.0
+        return {}
     try:
         page = hub.capabilities(since=rev - 1, limit=1)
+        found = next((r for r in page["participants"] if r.get("id") == row["id"]), None)
         served = page.get("served_at")
         # A CLOCK, and not a number no calendar has: `NaN` and 1e300 are both JSON to Python, and ended the command
         # in a traceback at the first line with a time in it. Five years is far past any clock that is only wrong.
-        offset = (float(served) - time.time() if type(served) in (int, float) and abs(served - time.time()) < 5 * 365 * 86400
-                  else 0.0)
-        found = next((r for r in page["participants"] if r.get("id") == row["id"]), {})
-        mode = ((found.get("capabilities") or {}).get("station") or {}).get("remote_launch")
-        return mode if mode in ("ask", "allow") else "", offset
+        clock = type(served) in (int, float) and abs(served - time.time()) < 5 * 365 * 86400
+        return {**(found or {}), **({"offset": float(served) - time.time()} if clock else {})}
     except (HubError, OSError, KeyError, TypeError, AttributeError):
-        return "", 0.0
+        return {}
+
+
+def _mode(entry: dict[str, Any]) -> str:
+    """`ask` or `allow` as that member's machine is open; "" where the hub does not say."""
+    doc = entry.get("capabilities")
+    station = doc.get("station") if isinstance(doc, dict) else None
+    mode = station.get("remote_launch") if isinstance(station, dict) else None
+    return mode if mode in ("ask", "allow") else ""
 
 
 def _name_of(rows: list[dict[str, Any]], pid: Any) -> str:
     return next((row["name"] for row in rows if row["id"] == pid), "")
 
 
-def _kept(profile: Any, op_id: str) -> dict[str, Any] | None:
-    """The request of that id as this participant sent it, for a day after its answer; None for one not known here."""
+def _kept(profile: Any, op_id: str) -> tuple[dict[str, Any] | None, str]:
+    """The request of that id as this participant sent it, and what became of the sending, for a day after its answer;
+    (None, "") for one not known here."""
     from .client.operations import Outbox
     box = Outbox(profile.dir)
     row = box.get(op_id) if op_id and box.path.exists() else None
-    return None if row is None or row["op"].get("unreadable") else row["op"]
+    return (None, "") if row is None or row["op"].get("unreadable") else (row["op"], row["state"])
 
 
-def _operation(profile: Any, name: str, machine: str, body: dict[str, str], request_id: str, asks: bool = False) -> dict[str, Any]:
+def _operation(profile: Any, name: str, machine: str, body: dict[str, str], request_id: str, asks: bool) -> dict[str, Any]:
     from . import orchestration_schema as schema
     from .launch_cli import _with_policy
-    kept = _kept(profile, request_id)
-    if kept is not None:
-        # THE REQUEST AS IT WAS SENT, not as it would be built now: a session's policy that moved in between made the
-        # same words «other content» to the hub, and whoever asked how it had ended was refused.
-        was = kept.get("body") if isinstance(kept.get("body"), dict) else {}
-        if (kept.get("kind") != "launch.request" or (kept.get("target") or {}).get("machine") != machine
-                or any(was.get(key) != value for key, value in body.items())):
-            raise NotSent(f"{request_id} is another request: `--request` asks about the same one again. For a new one leave it out")
-        return kept
     if "slot" not in body and "agent_kind" not in body:
         # THEIR slots are not known here, and the one free slot of our own team says nothing of them.
         raise NotSent(f"say which: --agent KIND, or --slot SLOT as {name}'s machine calls it")
@@ -167,12 +168,45 @@ def _operation(profile: Any, name: str, machine: str, body: dict[str, str], requ
     return op
 
 
+def _is_here(profile: Any, pid: str) -> bool:
+    """Is this member one of THIS machine's own? Asked of this machine: me, or a listener that runs here (`private_records`).
+
+    NEVER OF THE ROSTER. What it says of a machine is each member's own word, and everybody can read everybody's: a member
+    that gave the asker's id as its own had two agents started on the asker's machine and accounts, by an asker who had
+    asked for its machine (review M1)."""
+    from .routes import private_records
+    return pid == profile.participant_id or any(one.participant_id == pid for one in private_records(profile.session_id))
+
+
+def _aim(hub: Any, row: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[str, str]:
+    """The machine a request to this member goes to, and how it is open to us ("" where the hub does not say); or `NotSent`.
+
+    BY THE HUB'S RECORD OF WHOSE KEY OPENED IT, which has to be this member's, or that of the member it was brought in by.
+    By the member's word alone it was another's machine that was asked and another who paid (review S1)."""
+    from . import peers
+    name, entry = row["name"], _entry(hub, row)
+    said = entry.get("machine") if isinstance(entry.get("machine"), dict) else {}
+    machine, by = said.get("id"), said.get("by")
+    if not isinstance(machine, str) or not machine or not isinstance(by, str) or not by:
+        raise NotSent(f"which machine is {name}'s could not be established: nobody's key has opened one that {name} is on; {OPENS}")
+    launched = row.get("launched") if isinstance(row.get("launched"), dict) else {}
+    if by not in (row["id"], launched.get("party"), launched.get("counted_with")):
+        raise NotSent(f"which machine is {name}'s could not be established: the one it says it is on was opened by "
+                      f"{_name_of(rows, by) or 'somebody else'}'s key, and that member would pay")
+    if machine == peers.machine_id():
+        raise NotSent(f"which machine is {name}'s could not be established: it says that it is on this one, and no listener here is "
+                      f"{name}'s. To start an agent here, leave `--on` out")
+    owner = row if by == row["id"] else next((one for one in rows if one["id"] == by), row)
+    return machine, _mode(entry if owner is row else _entry(hub, owner))
+
+
 def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str = "", request_id: str = "",
         out: Callable[[str], None] | None = None) -> int | None:
     """Ask for it and say what becomes of it; the command's status. None where NAME is on THIS machine: said, and the
     caller starts it here as it always has."""
-    from . import launch_cli, peers
+    from . import launch_cli
     from .client.hub_client import HubError
+    from .client.operations import Outbox
     from .protocol import scrub
 
     def say(text: str) -> None:
@@ -180,35 +214,49 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
         (out or (lambda line: print(line, flush=True)))(scrub(text))
 
     body = {**({"brief": brief} if brief else {}), **({"slot": slot} if slot else {"agent_kind": agent} if agent else {})}
+    # THE REQUEST AS IT WAS SENT, not as it would be built now: a session's policy that moved in between made the same words
+    # «other content» to the hub, and whoever asked how it had ended was refused. NOT ONE THAT WAS REFUSED, or withdrawn:
+    # it was never recorded, and sent as it was it met the same refusal for ever (review S3).
+    kept, was = _kept(profile, request_id)
+    if kept is not None and was in ("refused", "withdrawn"):
+        old = kept.get("body") if isinstance(kept.get("body"), dict) else {}
+        body = body if "slot" in body or "agent_kind" in body else {**{k: v for k, v in old.items() if k in ("slot", "agent_kind", "brief")}, **body}
+        Outbox(profile.dir).anew(request_id)
+        kept, was = _kept(profile, request_id)
+    op: dict[str, Any] | None = None
     try:
         with launch_cli._hub(profile) as hub:
+            found: dict[str, Any] = {"rows": [], "orchestrator": None}
+            there = kept is not None and kept.get("kind") == "launch.request" and bool((kept.get("target") or {}).get("machine"))
             try:
                 found = _roster(hub)
             except (HubError, OSError) as error:
-                raise NotSent(f"who is in the session could not be read ({str(error)[:200]})") from None
-            rows = [row for row in found["rows"] if row["name"] == name]
-            if len(rows) != 1:
-                raise NotSent(f"nobody in this session is called {name}; `collab who` lists who is")
-            machine = rows[0].get("machine_id")
-            if machine == peers.machine_id():
-                say(f"{name} is on this machine: the agent is started HERE, from your own settings and on your accounts")
-                return None
-            if rows[0].get("present") is not True and _kept(profile, request_id) is None:
-                raise NotSent(f"{name} is not here now, and only their machine could start it")
-            if not isinstance(machine, str) or not machine:
-                raise NotSent(f"{name}'s collab names no machine, so none can be asked")
-            # WHICH WAY IT IS OPEN, where the hub tells the asker: it tells whoever may ask. No word of it otherwise, and
-            # never «closed»: the request is the question, and the hub's answer to it the refusal. Of whoever on that
-            # machine says so: the one who opened it need not be the one that was named.
-            mode = next((how for row in found["rows"] if row.get("machine_id") == machine and (how := _open_to_us(hub, row)[0])), "")
-            op = _operation(profile, name, machine, body, request_id, asks=mode == "ask")
-            what = op["body"].get("slot")
-            what = f"slot {what}" if what else f"an agent of the kind {op['body'].get('agent_kind')}"
-            say(f"asking {name}'s machine for {what}{', with your brief' if op['body'].get('brief') else ''}: their station "
-                "starts it, from their settings and on their accounts. Nothing starts on this machine")
-            if mode in OPEN:
-                say(f"  {OPEN[mode]}")
-            from .client.operations import Outbox
+                if not there:
+                    raise NotSent(f"who is in the session could not be read ({str(error)[:200]})") from None
+            mode = ""
+            if there:
+                # HOW IT ENDED CAN BE ASKED WHOEVER HAS LEFT SINCE, and whatever machine NAME says it is on now: the id is enough.
+                if any(kept["body"].get(key) != value for key, value in body.items()):
+                    raise NotSent(f"{request_id} is another request: `--request` asks about the same one again. For a new one leave it out")
+                op = kept
+                say(f"asking how {request_id} stands: {_what(op)}, asked for on {name}'s machine")
+            else:
+                rows = [row for row in found["rows"] if row["name"] == name]
+                if len(rows) != 1:
+                    raise NotSent(f"nobody in this session is called {name}; `collab who` lists who is")
+                if _is_here(profile, rows[0]["id"]):
+                    say(f"{name} is on this machine: the agent is started HERE, from your own settings and on your accounts")
+                    return None
+                if kept is not None:
+                    raise NotSent(f"{request_id} is another request, for this machine. For a new one leave `--request` out")
+                if rows[0].get("present") is not True:
+                    raise NotSent(f"{name} is not here now, and only their machine could start it")
+                machine, mode = _aim(hub, rows[0], found["rows"])
+                op = _operation(profile, name, machine, body, request_id, asks=mode == "ask")
+                say(f"asking {name}'s machine for {_what(op)}{', with your brief' if op['body'].get('brief') else ''}: their station "
+                    "starts it, from their settings and on their accounts. Nothing starts on this machine")
+                if mode in OPEN:
+                    say(f"  {OPEN[mode]}")
             answer: dict[str, Any] = {}
             state, said = launch_cli.request(profile, op, heard=answer)
             if state != "refused":
@@ -218,14 +266,39 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
                 if state == "refused" and answer.get("code") != "op_id_reused":     # that id's own request may have started one
                     say(f"  nothing was started, there or here{_who_may(answer, found)}")
                 return 1
-            try:
-                return _Watch(profile, hub, op, answer.get("operation") or {}, name, found["rows"], say).run()
-            except KeyboardInterrupt:
-                say(f"  no longer watched; the request goes on. {_ask(name, op)}")
-                return 130
+            return _Watch(profile, hub, op, answer.get("operation") or {}, name, found["rows"], say).run()
+    except KeyboardInterrupt:
+        say(_stopped(profile, name, op))
+        return 130
     except NotSent as why:
-        say(f"collab: {why}. Nothing was sent, and nothing was started")
+        # «NOTHING WAS STARTED» only of a request that is not known here: one that is may have started an agent.
+        say(f"collab: {why}. Nothing was sent now, and " + (f"{request_id} stands as it was" if kept is not None else "nothing was started"))
         return 1
+
+
+def _what(op: dict[str, Any]) -> str:
+    return f"slot {op['body']['slot']}" if op["body"].get("slot") else f"an agent of the kind {op['body'].get('agent_kind')}"
+
+
+def _stopped(profile: Any, name: str, op: dict[str, Any] | None) -> str:
+    """What Ctrl-C leaves behind. A request stopped while it was being sent stayed in the outbox with not a word said: this
+    participant's listener sent it, and an agent started on somebody's accounts after the person had stopped (review S4)."""
+    from .client.operations import Outbox
+    box = Outbox(profile.dir)
+    row = box.get(op["op_id"]) if op is not None and box.path.exists() else None
+    if op is None or row is None:
+        return "  stopped. Nothing was sent, and nothing was started"
+    if row["state"] == "queued" and (left := box.withdraw(op["op_id"])):
+        if left == "unsent":
+            return f"  stopped before it was sent: {op['op_id']} is taken back, and nothing was started"
+        with_box = "it was sent, nobody answered, and your listener sends it again until the hub does"
+    elif row["state"] in ("refused", "withdrawn", "expired"):
+        return f"  stopped. {op['op_id']} was not taken by the hub, and nothing was started"
+    else:
+        with_box = "" if row["state"] == "recorded" else "it was being sent, and your listener sends it again until the hub answers"
+    box.tell_of(op["op_id"], name)
+    return (f"  no longer watched; the request {'may go' if with_box else 'goes'} on{': ' + with_box if with_box else ''}. "
+            f"{_ask(name, op)}; `collab bring --take-back {op['op_id']}` takes it back")
 
 
 def _ask(name: str, op: dict[str, Any]) -> str:
@@ -240,16 +313,25 @@ def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = N
     from .client.operations import Outbox
     from .protocol import scrub
     say = lambda text: (out or print)(scrub(text))            # noqa: E731
-    op = _kept(profile, op_id)
+    op, was = _kept(profile, op_id)
     if op is None or op.get("kind") != "launch.request" or not (op.get("target") or {}).get("machine"):
         say(f"collab: {op_id} is no request of yours to another machine that is known here; nothing was changed")
         return 1
-    row = Outbox(profile.dir).get(op_id) or {}
-    seq = ((row.get("answer") or {}).get("operation") or {}).get("seq")
-    if row.get("state") != "recorded" or type(seq) is not int:
-        say(f"collab: the hub has not taken {op_id} yet, or refused it, so there is nothing to take back; "
-            "`collab status` says what is still queued")
-        return 1
+    box = Outbox(profile.dir)
+    if was == "queued":
+        # KEPT FROM GOING OUT FIRST, so that the listener does not send it behind this.
+        if (left := box.withdraw(op_id)) == "unsent":
+            box.told_away(op_id)
+            say(f"taken back: {op_id} had not been sent, and nothing was started")
+            return 0
+        if not left:
+            say(f"collab: {op_id} is being sent at this moment; type it again in some twenty seconds")
+            return 1
+    elif was in ("refused", "withdrawn"):
+        say(f"{op_id} was never taken by the hub, and nothing was started")
+        return 0
+    seq = (((box.get(op_id) or {}).get("answer") or {}).get("operation") or {}).get("seq")
+    seq = seq if type(seq) is int else 1                    # sent with no answer: looked for from the beginning
     try:
         with launch_cli._hub(profile) as hub:
             watch = _Watch(profile, hub, op, {"seq": seq}, "", [], lambda text: None)
@@ -268,6 +350,11 @@ def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = N
                     hub.submit_op({"op_id": schema.new_op_id(), "kind": "launch.status", "session": profile.session_id,
                                    "body": {"of": op_id, "state": "unavailable", "detail": TAKEN_BACK}})
                 except OpRefused as no:
+                    if no.code == "unknown_operation":
+                        box.withdraw(op_id, never_arrived=True)
+                        box.told_away(op_id)
+                        say(f"taken back: {op_id} never reached the hub, and nothing was started")
+                        return 0
                     if no.code != "expired":
                         raise
                 # WHAT STANDS, and not what was sent: their station may have taken it in the same moment, and the first ending is the one.
@@ -282,7 +369,7 @@ def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = N
         say(f"collab: {op_id} was over already; nothing was changed")
         return 1
     if ended[1].get("detail") == TAKEN_BACK:
-        Outbox(profile.dir).told_away(op_id)
+        box.told_away(op_id)
         say(f"taken back: {op_id}. A yes that comes now starts nothing")
         return 0
     say(f"collab: too late to take back: {'it has joined' if ended[1]['state'] == 'joined' else SAID[ended[1]['state']]}")
@@ -292,6 +379,8 @@ def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = N
 def _who_may(answer: dict[str, Any], found: dict[str, Any]) -> str:
     if answer.get("code") == "no_executor":
         return f"; {OPENS}"
+    if answer.get("code") == "stale_policy":
+        return "; the session's policy had just changed: type the same again in some ten seconds, once your listener has read it"
     if answer.get("code") == "not_orchestrator" and (who := _name_of(found["rows"], found["orchestrator"])):
         return f"; in this session {who} may ask for it, and nobody else"
     return ""
@@ -311,6 +400,7 @@ class _Watch:
         self.over = time.monotonic() + self.ttl      # the end of its life: brought forward once the hub's stamps are known
         self.offset = 0.0                   # the hub's clock less ours
         self.state, self.asks, self.asked_at, self.silent = "", False, "", False
+        self.clocks = False                 # is that known?
         self.leave = time.monotonic() + WATCH       # only where a person is asked, and only until they have answered
 
     def line(self, at: Any, text: str) -> None:
@@ -341,8 +431,8 @@ class _Watch:
     def _their_mode(self) -> None:
         """Does the machine that has it ask its owner each time? Read anew: it may be another member's that carries it out,
         and what was read before the request may have changed."""
-        mode, offset = _open_to_us(self.hub, next((r for r in self.rows if r["id"] == self.executor), {}))
-        self.asks, self.offset = mode == "ask", offset
+        entry = _entry(self.hub, next((r for r in self.rows if r["id"] == self.executor), {}))
+        self.asks, self.offset, self.clocks = _mode(entry) == "ask", entry.get("offset", 0.0), "offset" in entry
 
     def _look(self) -> tuple[bool, tuple[Any, dict[str, Any]] | None]:
         """One page: is there more behind it, and has the request ended?"""
@@ -391,7 +481,8 @@ class _Watch:
         return None
 
     def _ends_at(self) -> None:
-        if made := _seconds(self.asked_at):
+        # ONLY WHERE THE HUB'S CLOCK IS KNOWN: held against ours, one ten minutes behind ended the wait at once.
+        if self.clocks and (made := _seconds(self.asked_at)):
             left = made + self.ttl - (time.time() + self.offset)
             self.over = min(self.over, time.monotonic() + max(0.0, left))
 
@@ -413,10 +504,10 @@ class _Watch:
         except (HubError, OSError):
             pass                                            # its name is a convenience: it has joined
         if said.get("detail") == ALREADY_RUNNING:
+            brief = bool(self.op["body"].get("brief"))
             self.line(at, f"already running there{f' as {who}' if who else ''}: nobody was started"
-                      + ("" if not self.op["body"].get("brief") else
-                         f"; the brief was not handed over – `collab bring --to {who or 'NAME'} \"…\"` gives it to them"))
-            return 0
+                      + (f"; the brief was not delivered – `collab bring --to {who or 'NAME'} \"…\"` gives it to them" if brief else ""))
+            return 1 if brief else 0                        # 0 reads as «done», and nobody has what was to be done
         self.line(at, f"joined{f' as {who}' if who else ''}")
         if not self.op["body"].get("brief"):
             return 0
@@ -424,7 +515,7 @@ class _Watch:
         until, now = time.monotonic() + BRIEF_WITHIN, time.time() + self.offset
         while not (given := self.op["op_id"] in _load(self.profile)["briefed"]) and time.monotonic() < until:
             time.sleep(0.25)
-        if given and now - _seconds(at) > BRIEF_WITHIN:
+        if given and now - _seconds(at) > LATER:
             # ASKED AGAIN LATER: that record has no time in it, and «now» is not when it was.
             self.say("            the brief was handed over")
             return 0

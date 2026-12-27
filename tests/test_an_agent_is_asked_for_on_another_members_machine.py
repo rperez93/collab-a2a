@@ -18,10 +18,11 @@ import resource
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from collab import bring_on, cli, launch_cli, orchestration_schema as schema, peers
+from collab import bring_on, cli, launch_cli, orchestration_schema as schema, peers, routes
 from collab.client import station_forward, station_ipc
 from collab.client.hub_client import HubClient
 from whole_daemon import World, until
@@ -39,6 +40,9 @@ class Asker(World):
         self.here, self.said = [], []
         self.meta("ann", machine_id=peers.machine_id())
         self.meta("cal", machine_id=THERE)
+        self.owned("cal", THERE)
+        self.local = ["ann"]                                # whose listeners run on this machine, as its own registry has them
+        monkeypatch.setattr(routes, "private_records", lambda session="": [SimpleNamespace(participant_id=self.people[n].id) for n in self.local])
         monkeypatch.setattr(cli, "_require_own_profile", lambda args: self.ann)
         monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", False, None))
 
@@ -55,6 +59,12 @@ class Asker(World):
     def meta(self, name, **fields):
         with self.store.edit_meta(self.people[name].id) as meta:
             meta.update(fields)
+
+    def owned(self, name, machine):
+        """The hub's record that this member's enrolled key was the first to open that machine."""
+        with self.store._lock:
+            self.store._db.execute("INSERT OR REPLACE INTO machine_owners VALUES (?,?,1)", (machine, self.people[name].id))
+            self.store._db.commit()
 
     def opened(self, mode="allow", by="cal"):
         with HubClient(self.live["base"], f"{by}-token") as hub:
@@ -136,8 +146,15 @@ def test_a_brief_that_is_not_handed_over_yet_is_not_said_to_be(world):
 def test_an_agent_that_was_there_already_is_not_called_a_new_one(world):
     world.opened()
     world.answers(("joined", {"participant": world.people["hal"].id, "detail": station_forward.ALREADY_RUNNING}))
-    world.bring("--on", "cal", "--slot", "builder", "review")
-    assert "nobody was started" in world.said[-1] and "--to hal" in world.said[-1]
+    # NOT 0: a script reads that as done, and the brief was given to nobody (review S6).
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == 1
+    assert "nobody was started" in world.said[-1] and "not delivered" in world.said[-1] and "--to hal" in world.said[-1]
+
+
+def test_an_agent_that_was_there_already_and_was_to_be_told_nothing_is_what_was_asked_for(world):
+    world.opened()
+    world.answers(("joined", {"participant": world.people["hal"].id, "detail": station_forward.ALREADY_RUNNING}))
+    assert world.bring("--on", "cal", "--slot", "builder") == 0
 
 
 def test_the_same_request_asked_again_starts_nothing_twice_and_needs_no_second_brief(world):
@@ -341,7 +358,7 @@ def test_on_goes_with_neither_wake_nor_to_and_an_empty_name_is_not_here(world, w
 
 
 def test_a_member_on_this_machine_is_where_it_starts_and_that_is_said(world):
-    world.meta("hal", machine_id=peers.machine_id())
+    world.local.append("hal")
     assert world.bring("--on", "hal", "--agent", "codex", "review") == 0
     assert "hal is on this machine" in world.said[0] and "HERE" in world.said[0]
     [op] = world.here
@@ -367,12 +384,167 @@ def test_a_name_or_a_reason_cannot_paint_on_the_askers_terminal(world):
     watch = bring_on._Watch(world.ann, None, {"op_id": "op_" + "0" * 32, "body": {}}, {}, "cal", [], lambda t: said.append(t))
     assert watch._ended("2026-12-27T06:00:00Z", {"state": "failed", "class": "x" * 900, "detail": "y" * 900}) == 1
     assert len(said[0]) < 300
-    world.meta("cal", machine_id="")
     with world.store._lock:
+        world.store._db.execute("DELETE FROM machine_owners")
+        world.store._db.execute("DELETE FROM remote_launch_grants")
         world.store._db.execute("UPDATE participants SET name=? WHERE id=?", ("cal\x1b[2J", world.people["cal"].id))
         world.store._db.commit()
     assert world.bring("--on", "cal\x1b[2J", "--slot", "builder") == 1
-    assert "names no machine" in world.text() and "\x1b" not in world.text()
+    assert "could not be established" in world.text() and "\x1b" not in world.text()
+
+
+def test_a_member_that_says_it_is_on_this_machine_starts_nothing_here(world):
+    """SHOWN IN REVIEW (M1) with two real stations: the asker's machine id read off the roster, posted by another member as
+    its own, and two agents ran on the asker's accounts for one who had asked for them on the other's."""
+    world.opened()
+    with HubClient(world.live["base"], "cal-token") as hub:
+        hub._request("POST", "/ext/collab/v1/stats", json={"machine_id": peers.machine_id(), "stats": {}})
+    for owned in (False, True):                             # and with a key that claimed the id before its owner's did
+        if owned:
+            world.owned("cal", peers.machine_id())
+        assert world.bring("--on", "cal", "--agent", "codex", "read the reports") == 1
+        assert "could not be established" in world.text() and "Nothing was sent" in world.text()
+    assert world.here == [] and world.ops() == []
+    # Away as well: a word of the roster's, whoever's it is (S2).
+    world.live["app"].state.hub._left[world.people["cal"].id] = time.time() - 3600
+    assert world.bring("--on", "cal", "--agent", "codex") == 1 and world.here == []
+
+
+def test_a_member_that_says_it_is_on_somebody_elses_machine_has_nobody_else_pay(world):
+    """`--on hal` went to cal's machine and accounts, and said so only once it had been sent (review S1)."""
+    world.opened()
+    world.meta("hal", machine_id=THERE)
+    world.live["app"].state.store.put_capabilities(world.people["hal"].id, {"rev": 1, "cli": "codex"})
+    assert world.bring("--on", "hal", "--slot", "builder", "review") == 1
+    assert "opened by cal's key" in world.text() and "Nothing was sent" in world.text()
+    # A MACHINE THAT NOBODY'S KEY OPENED is nobody's by any record.
+    world.meta("hal", machine_id="m_00000000000000ee")
+    assert world.bring("--on", "hal", "--slot", "builder", "review") == 1 and "nobody's key has opened" in world.text()
+    assert world.ops() == [] and world.here == []
+
+
+def test_an_agent_that_a_member_brought_in_stands_for_that_members_machine(world, monkeypatch):
+    world.opened()
+    world.meta("hal", machine_id=THERE)
+    world.live["app"].state.store.put_capabilities(world.people["hal"].id, {"rev": 1, "cli": "codex"})
+    real = bring_on._roster
+    monkeypatch.setattr(bring_on, "_roster", lambda hub: (lambda found: {**found, "rows": [
+        {**row, "launched": {"party": world.people["cal"].id}} if row["name"] == "hal" else row for row in found["rows"]]})(real(hub)))
+    world.answers(("failed", {"class": "other"}))
+    assert world.bring("--on", "hal", "--slot", "builder") == 1
+    assert world.ops()[0]["target"] == {"machine": THERE} and "not asked each time" in world.said[1]
+
+
+def test_a_request_refused_for_an_older_policy_can_be_made_again_under_its_id(world, monkeypatch):
+    """The kept one was sent again as it was, and met the same refusal for ever (review S3)."""
+    world.opened()
+    world.store.set_policy("shared", set_by="test")
+    now = world.store.policy().revision
+    revision = [now - 1]
+    monkeypatch.setattr(launch_cli, "_with_policy", lambda p, op: {**op, "policy_revision": revision[0]})
+    asked = ("--on", "cal", "--slot", "builder", "review", "--request", "op_" + "b" * 32)
+    assert world.bring(*asked) == 1 and "stale_policy" in world.text() and "type the same again in some ten seconds" in world.text()
+    revision[0] = now
+    world.answers(("failed", {"class": "other"}))
+    assert world.bring(*asked) == 1 and "stale_policy" not in world.text() and "requested" in world.text()
+    assert len(world.ops()) == 1
+
+
+def test_nothing_is_said_not_to_have_started_that_may_have_and_how_it_ended_can_be_asked_when_its_member_has_gone(world):
+    """«Nothing was started» was said of a request that had brought an agent (review S5)."""
+    world.opened()
+    world.answers(("joined", {"participant": world.people["hal"].id}))
+    assert world.bring("--on", "cal", "--slot", "builder") == 0
+    op_id = world.ops()[0]["op_id"]
+    assert world.bring("--on", "cal", "--slot", "other", "--request", op_id) == 1
+    assert f"{op_id} stands as it was" in world.text() and "nothing was started" not in world.text()
+    world.meta("cal", machine_id="m_00000000000000aa")
+    assert world.bring("--on", "cal", "--request", op_id) == 0 and "joined as hal" in world.text()
+    world.store.revoke(world.people["cal"].id)
+    assert world.bring("--on", "cal", "--request", op_id) == 0 and "joined as hal" in world.text()
+
+
+def _interrupt(monkeypatch, where, name):
+    def stop(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(where, name, stop)
+
+
+def test_ctrl_c_before_it_is_sent_leaves_nothing(world, monkeypatch):
+    world.opened()
+    with monkeypatch.context() as m:
+        _interrupt(m, bring_on, "_roster")
+        assert world.bring("--on", "cal", "--slot", "builder") == 130 and "Nothing was sent" in world.text()
+    # QUEUED, AND NOT YET GONE OUT: the listener sent it later, and an agent started after the person had stopped (S4).
+    from collab.client.operations import Outbox
+    with monkeypatch.context() as m:
+        _interrupt(m, launch_cli, "_send_from_outbox")
+        assert world.bring("--on", "cal", "--slot", "builder") == 130
+    op_id = re.search(r"op_\w+", world.said[-1]).group()
+    assert "is taken back" in world.said[-1]
+    assert Outbox(world.ann.dir).due(now=time.time() + 3600) == [] and world.ops() == []
+    assert world.bring("--take-back", op_id) == 0 and "never taken by the hub" in world.text()
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_ctrl_c_while_it_is_being_sent_says_its_id_and_it_can_be_taken_back(world, monkeypatch, arrived):
+    from collab.client.operations import Outbox
+    world.opened()
+    real = HubClient.submit_op
+
+    def cut(self, op):
+        if arrived:
+            real(self, op)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(HubClient, "submit_op", cut)
+        assert world.bring("--on", "cal", "--slot", "builder") == 130
+    op_id = re.search(r"op_\w+", world.said[-1]).group()
+    assert "may go on" in world.said[-1] and f"--take-back {op_id}" in world.said[-1]
+    assert world.bring("--take-back", op_id) == 1 and "at this moment" in world.text(), "the sender's lease"
+    with Outbox(world.ann.dir)._db() as db:
+        db.execute("UPDATE ops SET lease_until=1")
+    assert world.bring("--take-back", op_id) == 0, world.text()
+    assert ("A yes that comes now starts nothing" if arrived else "never reached the hub") in world.text()
+    assert len(world.ops("launch.status")) == int(arrived)
+    if not arrived:
+        assert Outbox(world.ann.dir).due(now=time.time() + 3600) == []
+
+
+def test_ctrl_c_while_it_is_watched_leaves_the_request_going_and_says_so(world, monkeypatch):
+    world.opened()
+    with monkeypatch.context() as m:
+        _interrupt(m, bring_on._Watch, "_look")
+        assert world.bring("--on", "cal", "--slot", "builder") == 130
+    op_id = world.ops()[0]["op_id"]
+    assert "the request goes on" in world.said[-1] and f"--request {op_id}" in world.said[-1] and f"--take-back {op_id}" in world.said[-1]
+
+
+@pytest.mark.parametrize("life", [3, 3600])
+def test_an_agent_that_joins_after_the_requests_end_is_not_known_to_the_asker(world, monkeypatch, life):
+    """A yes in the last seconds: the hub takes no `joined` once the request is over. An hour of it is made old here."""
+    from collab.client.hub_client import OpRefused
+    monkeypatch.setattr(bring_on, "WATCH", 0.0)
+    world.opened("ask")
+    with monkeypatch.context() as m:
+        m.setattr(schema, "TTL_MAX", life)
+        assert world.bring("--on", "cal", "--slot", "builder", "review") in (1, 3)
+    op_id = world.ops()[0]["op_id"]
+    world.report(op_id, "reserved")
+    world.report(op_id, "started")
+    with world.store._lock:
+        seq, raw = world.store._db.execute("SELECT seq, payload FROM events WHERE kind='op' ORDER BY seq LIMIT 1").fetchone()
+        event = json.loads(raw)
+        event["ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - life - 5))
+        world.store._db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(event), seq))
+        world.store._db.execute("UPDATE operations SET expires_at=? WHERE op_id=?", (time.time() - 5, op_id))
+        world.store._db.commit()
+    with pytest.raises(OpRefused) as late:
+        world.report(op_id, "joined", participant=world.people["hal"].id)
+    assert late.value.code == "expired"
+    monkeypatch.setattr(bring_on, "LAST_WORD", 0.5)
+    assert world.bring("--on", "cal", "--request", op_id) == 1
+    assert "not known how it ended" in world.said[-1] and "An agent may be there" in world.said[-1]
 
 
 def test_what_comes_back_names_nothing_of_the_other_machine(world):
