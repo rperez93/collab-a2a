@@ -479,11 +479,25 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
         return _heard()
 
 
+def _own_hub(profile):
+    """Where the hub that this participant hosts itself listens now, or "".
+
+    BY ITS OWN RECORD, in the session's folder beside the token. The registry's is believed for a loopback address alone, and a
+    hub bound to an address of the network has none: started again without `--port` it was on another port, and its host's own
+    listener said «reconnecting» for as long as that hub ran, while the commands beside it worked. ONLY WHILE THAT PROCESS RUNS, by
+    number, start and boot: a folder copied to another machine names no hub there, and its token goes nowhere by it."""
+    if not getattr(profile, "is_host", False):
+        return ""
+    from .server.session import HubConfig
+    cfg = HubConfig.load(profile.session_id, profile.home)
+    return url(cfg.local_url) if cfg is not None and cfg.hub_stamp().alive() else ""
+
+
 async def _preferred_local(profile, state):
     # One 750ms budget for ALL local candidates, not 750ms per address.
     import asyncio
     deadline = asyncio.get_running_loop().time() + LOCAL_DEADLINE
-    local = trusted_local(profile.session_id)
+    local = trusted_local(profile.session_id) or _own_hub(profile)
     remaining = deadline - asyncio.get_running_loop().time()
     if local and remaining > 0 and await healthy(local, profile.session_id, timeout=remaining):
         return local
