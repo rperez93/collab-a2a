@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from ..protocol import CLIENT_KINDS, EXT_PREFIX, Envelope, RPC_PATH, new_id, surroundings_refusal
+from ..protocol import CLIENT_KINDS, EXT_PREFIX, MAX_FILE_BYTES, Envelope, RPC_PATH, new_id, surroundings_refusal
 
 # httpx IS IMPORTED WHERE IT IS CALLED, not here. cli.py imports this module
 # for every command so that `except HubError` can be written, and httpx at the
@@ -41,6 +41,8 @@ ROSTER_MOST, SNAPSHOT_MOST, JOIN_MOST = 2 * _MIB, 4 * _MIB, 4 * _MIB
 ANSWER_MOST, WHOLE_MOST = 8 * _MIB, 32 * _MIB
 #: Seconds for the whole of one answer. Nothing coming ends it after `DEFAULT_TIMEOUT`.
 ANSWER_WITHIN = 60.0
+#: Seconds for a whole file, there or back: 10 MiB at 6 KiB a second.
+FILE_WITHIN = 1800.0
 
 
 class HubError(RuntimeError):
@@ -301,12 +303,14 @@ class HubClient:
 
         from ..routes import shared_trust
         from ..peers import is_loopback
+        from . import bounded_answer
         from .asks_first import install
         # AN ADDRESS OF THIS MACHINE IS GONE TO DIRECTLY, whatever proxy the environment
         # names: one elsewhere cannot reach it, and one here was handed the token, on
         # connections of its own that nobody could ask whose hub they lead to.
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
                                     verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
+        bounded_answer.install(self._client)
         self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
         self.be_patient(PATIENCE if timeout > PATIENCE else 0.0)        # who wants an answer soon wants a refusal soon too
 
@@ -512,7 +516,7 @@ class HubClient:
         while True:
             try:
                 r = bounded_answer.request(self._client, method, f"{self.base_url}{path}", headers=self._headers(headers),
-                                           maximum=maximum, within=ANSWER_WITHIN, **kw)
+                                           maximum=maximum, within=ANSWER_WITHIN, waited=self._waited, **kw)
             except httpx.HTTPError as exc:
                 raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
             except bounded_answer.Over as exc:
@@ -528,26 +532,27 @@ class HubClient:
             self.recheck_session()
             # The hub says *why* — a stale invite and a revoked token are very
             # different problems, and guessing sends people the wrong way.
-            detail = ""
-            try:
-                detail = str(r.json().get("detail") or "")
-            except ValueError:
-                detail = ""
+            said = _loaded(r.content)
+            detail = str(said.get("detail") or "")[:2000] if isinstance(said, dict) else ""
             raise HubError(detail or "the hub rejected this token — you may have "
                                      "been removed from the session")
         if r.status_code >= 300:
-            _refuse_without_authority(r.status_code, _loaded(r.content))
-            detail = ""
-            try:
-                detail = r.json().get("detail") or r.text
-            except ValueError:
-                detail = r.text
+            _refuse_without_authority(r.status_code, said := _loaded(r.content))
+            detail = said.get("detail") if isinstance(said, dict) else ""
+            if not detail or isinstance(detail, str):
+                detail = (detail or r.text)[:2000]          # a page of whatever stands between may be megabytes
             if r.status_code == 426:
                 from ..compatibility import refused_by_version
                 raise _with_status(HubError(refused_by_version(str(detail))), r)
             raise _with_status(HubError(f"{method} {path} failed ({r.status_code}): {detail}"), r)
+        try:
+            answer = r.json()
+        except (ValueError, RecursionError) as exc:
+            # A 200 THAT IS NO ANSWER: a sign-in page of whatever stands between. A join that had been made ended in a traceback here, without
+            # a word on how to listen.
+            raise MalformedAnswer(f"the hub's answer to {method} {path} could not be read: it is not JSON") from exc
         self._accepted()
-        return r.json()
+        return answer
 
     # --- session --------------------------------------------------------------
 
@@ -667,10 +672,12 @@ class HubClient:
         # the memory before it can reject a flooding or malformed peer.
         import httpx
 
+        from . import bounded_answer
+
         # One deadline for the read AND for asking it again.
         deadline, wait, waited = deadline or time.monotonic() + 15, 0, self._waited()
         try:
-            with self._client.stream(
+            with bounded_answer.clocked(deadline - time.monotonic(), self._waited) as clock, self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
                 headers=self._headers({"Accept-Encoding": "identity"}, authenticated=authenticated), timeout=5.0,
                 follow_redirects=False,
@@ -684,6 +691,7 @@ class HubClient:
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
                         raise HubError(f"{label} page exceeded its 15-second deadline")
+                    clock.body += len(chunk)
                     if len(data) + len(chunk) > maximum:
                         raise TooLarge(f"{label} page exceeded the {maximum // 1024} KiB response limit")
                     data.extend(chunk)
@@ -709,6 +717,8 @@ class HubClient:
                     return parsed
         except httpx.HTTPError as exc:
             raise self._failed(exc, f"cannot read {label} from the hub") from exc
+        except bounded_answer.Over as exc:
+            raise HubError(f"cannot read {label} from the hub: its answer {exc}") from httpx.ReadError(str(exc))
         time.sleep(wait)                    # with the connection given back
         return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
                                      authenticated=authenticated, deadline=deadline, tried=tried + 1)
@@ -765,9 +775,11 @@ class HubClient:
         import json
         import time
 
+        from . import bounded_answer
+
         deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
-            with self._client.stream(
+            with bounded_answer.clocked(OP_DEADLINE, self._waited) as clock, self._client.stream(
                 "POST", f"{self.base_url}{EXT_PREFIX}{path}", json=op,
                 headers=self._headers({"Accept-Encoding": "identity"}),
                 timeout=5.0, follow_redirects=False,
@@ -779,6 +791,7 @@ class HubClient:
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
                         raise HubError(f"the operation answer took over {OP_DEADLINE:g} s")
+                    clock.body += len(chunk)
                     if len(data) + len(chunk) > MAX_OP_RESPONSE:
                         raise HubError("the operation answer exceeded "
                                        f"{MAX_OP_RESPONSE // 1024} KiB")
@@ -786,6 +799,8 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        except bounded_answer.Over as exc:
+            raise HubError(f"{path}: the hub's answer {exc}") from httpx.ReadError(str(exc))
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             # NOT A REFUSAL. A 5xx can come after the commit — a fault while
@@ -845,9 +860,11 @@ class HubClient:
         import json
         import time
 
+        from . import bounded_answer
+
         deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
-            with self._client.stream(
+            with bounded_answer.clocked(OP_DEADLINE, self._waited) as clock, self._client.stream(
                 method, f"{self.base_url}{path}", json=body,
                 headers=self._headers({"Accept-Encoding": "identity"}),
                 timeout=waits, follow_redirects=False,
@@ -857,6 +874,7 @@ class HubClient:
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
                         raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
+                    clock.body += len(chunk)
                     if len(data) + len(chunk) > maximum:
                         self.recheck_session()
                         raise AnswerTooLarge(f"{path}: answer over {maximum // 1024} KiB")
@@ -864,6 +882,8 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        except bounded_answer.Over as exc:
+            raise HubError(f"{path}: the hub's answer {exc}") from httpx.ReadError(str(exc))
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             raise HubError(f"{path}: the hub failed while answering ({status})")
@@ -1339,6 +1359,8 @@ class HubClient:
                     source: str = "", waited: dict[str, Any] | None = None) -> dict[str, Any]:
         import httpx
 
+        from . import bounded_answer
+
         params: dict[str, Any] = {k: str(v).lower() for k, v in (waited or {}).items()}
         if to_id:
             params["to_id"] = to_id
@@ -1355,29 +1377,35 @@ class HubClient:
         with path.open("rb") as fh:
             files = {"file": (path.name, fh, "application/octet-stream")}
             try:
-                r = self._client.post(
-                    f"{self.base_url}{EXT_PREFIX}/files" + ("/by-id" if to_id else ""),
-                    headers=self._headers(), files=files, params=params,
+                # A REDIRECT IS NEVER FOLLOWED, as `_request` never follows: the bearer
+                # header goes wherever a redirect points, and behind the
+                # shared proxy a relative Location such as `/files` is
+                # the bare domain — the PRIMARY session, not this one.
+                r = bounded_answer.request(
+                    self._client, "POST", f"{self.base_url}{EXT_PREFIX}/files" + ("/by-id" if to_id else ""),
+                    headers=self._headers(), files=files, params=params, waited=self._waited,
+                    maximum=bounded_answer.SMALL, within=FILE_WITHIN,
                     timeout=120.0,  # a 10MB upload over a tunnel needs room
-                    # NEVER FOLLOWED, as `_request` never follows: the bearer
-                    # header goes wherever a redirect points, and behind the
-                    # shared proxy a relative Location such as `/files` is
-                    # the bare domain — the PRIMARY session, not this one.
-                    follow_redirects=False,
                 )
             except httpx.HTTPError as exc:
                 raise self._failed(exc, "upload failed") from exc
+            except bounded_answer.Over as exc:
+                raise HubError(f"the hub's answer to the upload {exc}, and was not read; the file may have arrived") from httpx.ReadError(str(exc))
         if r.is_redirect:
             raise HubError(f"upload refused: the hub answered {r.status_code} "
                            "with a redirect, which is not followed")
         if r.status_code == 413:
-            raise HubError(r.json().get("detail", "file too large"))
+            said = _loaded(r.content)
+            raise HubError(str(said.get("detail") or "file too large") if isinstance(said, dict) else "file too large")
         if r.status_code == 401:
             self.recheck_session()
         if r.status_code >= 400:
             _refuse_without_authority(r.status_code, _loaded(r.content))
             raise _with_status(HubError(f"upload failed ({r.status_code}): {r.text}"), r)
-        return r.json()
+        try:
+            return r.json()
+        except (ValueError, RecursionError) as exc:
+            raise MalformedAnswer("the hub's answer to the upload could not be read: it is not JSON; the file may have arrived") from exc
 
     def list_files(self, *, include_ended: bool = False) -> list[dict[str, Any]]:
         return self.file_listing(include_ended=include_ended)["files"]
@@ -1391,10 +1419,14 @@ class HubClient:
         """Stream a file to disk and return its path plus the server's checksum."""
         import httpx
 
+        from . import bounded_answer
+
         url = f"{self.base_url}{EXT_PREFIX}/files/{file_id}/content"
         try:
-            with self._client.stream("GET", url, headers=self._headers(),
-                                     timeout=120.0, follow_redirects=False) as r:
+            # As it is, and not packed: what is counted is then what comes and what is written.
+            with bounded_answer.clocked(FILE_WITHIN, self._waited) as clock, self._client.stream(
+                    "GET", url, headers=self._headers({"Accept-Encoding": "identity"}),
+                    timeout=120.0, follow_redirects=False) as r:
                 # Never followed: see `upload_file`.
                 if r.is_redirect:
                     raise HubError(f"download refused: the hub answered "
@@ -1405,8 +1437,10 @@ class HubClient:
                 if r.status_code == 401:
                     self.recheck_session()
                 if r.status_code >= 400:
-                    r.read()
-                    raise HubError(f"download failed ({r.status_code}): {r.text}")
+                    why = bytes(bounded_answer.taken(r, bounded_answer.SMALL, FILE_WITHIN, clock).data).decode("utf-8", "replace")
+                    raise HubError(f"download failed ({r.status_code}): {why}")
+                if r.headers.get("content-encoding", "identity") != "identity":
+                    raise bounded_answer.Over("came in an encoding that was not asked for")
                 # A PEER CHOSE THE NAME, and this is a folder of the person's: it wrote over whatever was there, a
                 # `.envrc` among them, and an id with `../` in it went a folder up where the hub named no file. The
                 # last part of either, and NEVER OVER A FILE: made here (`x` follows no link either), or not at all.
@@ -1425,7 +1459,13 @@ class HubClient:
                     raise HubError(f"the file could not be saved as {dest}: {exc}") from exc
                 try:
                     with out:
-                        for chunk in r.iter_bytes():
+                        size = 0
+                        for chunk in r.iter_raw():
+                            clock.left()
+                            clock.body += len(chunk)
+                            # NO FILE OF A SESSION IS LARGER, and the disk is the person's.
+                            if (size := size + len(chunk)) > MAX_FILE_BYTES:
+                                raise bounded_answer.Over(f"was over {MAX_FILE_BYTES // _MIB} MiB, which no file of a session is")
                             digest.update(chunk)
                             out.write(chunk)
                 except BaseException:
@@ -1434,6 +1474,8 @@ class HubClient:
                 return dest, digest.hexdigest()
         except httpx.HTTPError as exc:
             raise self._failed(exc, "download failed") from exc
+        except bounded_answer.Over as exc:
+            raise HubError(f"download failed: the hub's answer {exc}, and nothing was kept of it") from httpx.ReadError(str(exc))
 
     def ack_file(self, file_id: str) -> dict[str, Any]:
         return self._request("POST", f"{EXT_PREFIX}/files/{file_id}/ack")

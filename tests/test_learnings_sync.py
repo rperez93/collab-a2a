@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import pytest
+from listener_stand_ins import Told
 
 from collab import config as cfg, learnings as L
 from collab.client import daemon as d
@@ -30,7 +31,7 @@ from collab.config import SessionProfile
 from collab.protocol import KIND_CHAT, Envelope
 
 
-class _Http:
+class _Http(Told):
     """An http client that records what would have been posted."""
 
     def __init__(self, fails: bool = False):

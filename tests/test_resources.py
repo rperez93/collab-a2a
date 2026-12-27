@@ -2,6 +2,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+from listener_stand_ins import Told
 from collab.resources import Sampler, sanitise
 
 
@@ -171,7 +172,7 @@ def test_publisher_caches_sample_and_honors_stats_optout(tmp_path, monkeypatch):
         return {'observed_at': 100, 'source': 'linux-procfs', 'roles': {}, 'machine': {}}
     monkeypatch.setattr(resources, 'collect', collect)
     monkeypatch.setattr(daemon, 'share_stats_enabled', lambda: True)
-    class Client:
+    class Client(Told):
         def __init__(self):
             self.payloads = []
         async def post(self, url, **kwargs):
@@ -372,7 +373,7 @@ def test_slow_collector_does_not_accumulate_threads_or_block_stats(tmp_path, mon
     monkeypatch.setattr(resources, 'PUBLISH_WAIT_SECONDS', .02)
     monkeypatch.setattr(daemon, 'share_stats_enabled', lambda: True)
     payloads = []
-    class Client:
+    class Client(Told):
         async def post(self, url, **kwargs):
             payloads.append(kwargs['json'])
             return SimpleNamespace(status_code=200)
@@ -399,7 +400,7 @@ def test_broken_collector_does_not_suppress_quota_publication(tmp_path, monkeypa
     monkeypatch.setattr(resources, 'collect', broken)
     monkeypatch.setattr(daemon, 'share_stats_enabled', lambda: True)
     payloads = []
-    class Client:
+    class Client(Told):
         async def post(self,url,**kwargs):
             payloads.append(kwargs['json'])
             return SimpleNamespace(status_code=200)
@@ -425,7 +426,7 @@ def test_slow_sampler_initialization_is_also_off_loop(tmp_path, monkeypatch):
     monkeypatch.setattr(resources, 'collect', lambda *args: None)
     monkeypatch.setattr(resources, 'PUBLISH_WAIT_SECONDS', .02)
     monkeypatch.setattr(daemon, 'share_stats_enabled', lambda: True)
-    class Client:
+    class Client(Told):
         async def post(self,url,**kwargs):
             return SimpleNamespace(status_code=200)
     async def run():

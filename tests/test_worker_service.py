@@ -770,7 +770,7 @@ async def test_daemon_upload_sends_the_delivery_key_refuses_changed_bytes_and_ha
             sent.append(kw["params"])
             async def body():
                 yield b'{"id": "f_1"}'
-            yield SimpleNamespace(status_code=200, aiter_bytes=body)
+            yield SimpleNamespace(status_code=200, aiter_raw=body)
     conversation.daemon._http = Http()
     message = {"id": "o_9", "stash": str(stash), "name": "s.bin", "to": "bob", "to_id": "p_b",
                "sha256": hashlib.sha256(b"abc").hexdigest()}

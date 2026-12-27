@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 
 import httpx
 import pytest
+from listener_stand_ins import feed_of
 
 from collab import peers, routes
 from collab.client import onboard
@@ -279,10 +280,7 @@ async def test_route_change_cancellation_finishes_the_already_recorded_local_del
         await release.wait()
         delivered.append(env.seq)
     class Source:
-        response = httpx.Response(200, request=httpx.Request("GET", "http://hub/events"))
-        async def aiter_sse(self):
-            yield SimpleNamespace(event="collab", data=json.dumps(event.to_dict()))
-            await asyncio.Event().wait()
+        response = feed_of([("collab", json.dumps(event.to_dict()))], asyncio.Event().wait)
     @asynccontextmanager
     async def source(*args, **kwargs):
         yield Source()

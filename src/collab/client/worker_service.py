@@ -909,7 +909,8 @@ class Conversation:
             message.pop("retention_note", None)
             async with self.daemon._http.stream(
                     "POST", f"{self.daemon.profile.url}{EXT_PREFIX}/{route}",
-                    headers=request_headers(self.daemon.profile.token), params=params,
+                    # NOT PACKED: one packed piece is unpacked whole before the cap below can look at it.
+                    headers=request_headers(self.daemon.profile.token, {"Accept-Encoding": "identity"}), params=params,
                     files={"file": (message["name"], data, "application/octet-stream")},
                     timeout=timeout) as response:
                 status = response.status_code
@@ -917,7 +918,7 @@ class Conversation:
                     return status
                 body = bytearray()
                 answer = None
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_raw():
                     # PER BYTE, NOT PER CHUNK: keep at most one byte past the
                     # cap, so one huge chunk is never copied into `body`.
                     body += chunk[:self.MAX_UPLOAD_ANSWER + 1 - len(body)]

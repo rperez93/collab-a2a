@@ -37,7 +37,7 @@ from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_A
                         KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         now_iso, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
-from . import asks_first, exclusive
+from . import asks_first, bounded_answer, exclusive
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
 # that is not the daemon — `collab status`, the viewer, the join, the status
 # line — reads the pid file, `status.json` and the watchers directory, and
@@ -479,6 +479,19 @@ CAPABILITIES_EVERY = 15.0
 #: How often `pending_for_you` is recomputed for status.json. The heartbeat
 #: writes every three seconds; the strip it feeds is read by a person.
 PENDING_EVERY = 15.0
+
+
+#: Seconds for the hub's whole answer to something this listener tells it, and for the head of its feed.
+TOLD_WITHIN, FEED_HEAD_WITHIN = 20.0, 60.0
+
+
+async def _tell(client: httpx.AsyncClient, url: str, token: str, body: Any, timeout: float = 10.0) -> Any:
+    """A post of this listener's own. ITS ANSWER HAS A BOUND as every read has: `client.post` keeps all that comes, and a host that did not
+    stop answering a status of three words had 1.4 GiB of a listener in four seconds. What went past it is a connection that failed."""
+    try:
+        return await bounded_answer.ask(client, "POST", url, headers=request_headers(token), json=body, within=TOLD_WITHIN, timeout=timeout)
+    except bounded_answer.Over as exc:
+        raise httpx.ReadError(f"the hub's answer {exc}") from exc
 
 
 class Daemon:
@@ -2552,9 +2565,7 @@ class Daemon:
             # Once per daemon lifetime, whatever happened while it was down and
             # whether or not stats are shared: off means no list on the hub.
             try:
-                r = await client.post(f"{self.profile.url}{EXT_PREFIX}/stats",
-                                      headers=request_headers(self.profile.token),
-                                      json={"skills": []}, timeout=10.0)
+                r = await _tell(client, f"{self.profile.url}{EXT_PREFIX}/stats", self.profile.token, {"skills": []})
                 self._skills_withdrawn = r.status_code == 200
             except httpx.HTTPError:
                 pass
@@ -2566,9 +2577,7 @@ class Daemon:
                 skills = await self._installed_skills()
                 if skills != getattr(self, "_skills_sent_alone", None):
                     try:
-                        r = await client.post(f"{self.profile.url}{EXT_PREFIX}/stats",
-                                              headers=request_headers(self.profile.token),
-                                              json={"skills": skills}, timeout=10.0)
+                        r = await _tell(client, f"{self.profile.url}{EXT_PREFIX}/stats", self.profile.token, {"skills": skills})
                         if r.status_code == 200:
                             self._skills_sent_alone = skills
                     except httpx.HTTPError:
@@ -2636,11 +2645,7 @@ class Daemon:
         if not share_stats_enabled():
             return
         try:
-            r = await client.post(
-                f"{self.profile.url}{EXT_PREFIX}/stats",
-                headers=request_headers(self.profile.token),
-                json=payload, timeout=10.0,
-            )
+            r = await _tell(client, f"{self.profile.url}{EXT_PREFIX}/stats", self.profile.token, payload)
             if r.status_code == 200:
                 self._last_stats = payload
                 self._stats_sent_at = time.time()
@@ -2696,11 +2701,7 @@ class Daemon:
         if mine == self._last_activity and not renew_due:
             return
         try:
-            r = await client.post(
-                f"{self.profile.url}{EXT_PREFIX}/activity",
-                headers=request_headers(self.profile.token),
-                json=mine, timeout=10.0,
-            )
+            r = await _tell(client, f"{self.profile.url}{EXT_PREFIX}/activity", self.profile.token, mine)
             if r.status_code == 200:
                 self._last_activity = mine
                 self._activity_sent_at = time.time()
@@ -4523,10 +4524,7 @@ class Daemon:
         if self._http is None:
             return
         try:
-            await self._http.post(
-                f"{self.profile.url}{EXT_PREFIX}/messages",
-                headers=request_headers(self.profile.token),
-                json=payload, timeout=15.0)
+            await _tell(self._http, f"{self.profile.url}{EXT_PREFIX}/messages", self.profile.token, payload, timeout=15.0)
         except (httpx.HTTPError, AttributeError, TypeError, RuntimeError) as exc:
             logger.warning("could not publish a learning (%r)", exc)
             raise
@@ -4577,10 +4575,7 @@ class Daemon:
                            f" times — nothing is reaching me. {detail[:120]}")
         logger.error("%s", self._wake_note)
         try:
-            await self._http.post(          # type: ignore[union-attr]
-                f"{self.profile.url}{EXT_PREFIX}/messages",
-                headers=request_headers(self.profile.token),
-                json={"kind": KIND_CHAT, "text":
+            await _tell(self._http, f"{self.profile.url}{EXT_PREFIX}/messages", self.profile.token, {"kind": KIND_CHAT, "text":
                       "my agent is not being reached — for over an hour nothing"
                       f" could be typed to it: {why}. Messages are reaching my"
                       " machine and going unread. Assume I have not seen"
@@ -4850,7 +4845,6 @@ class Daemon:
     ROSTER_WITHIN = 20.0
 
     async def _fetch_snapshot(self, client: httpx.AsyncClient) -> None:
-        from . import bounded_answer
         from .hub_client import ROSTER_MOST
         try:
             from .. import routes
@@ -4864,8 +4858,8 @@ class Daemon:
                     if getattr(self, "_snapshot_target", None) == target else None)
             # BOUNDED, and this one first of all: it is read every few seconds for as long as the listener runs, and a host that did not
             # stop had all of this machine's memory.
-            r = await bounded_answer.get(
-                client, f"{self.profile.url}{EXT_PREFIX}/participants",
+            r = await bounded_answer.ask(
+                client, "GET", f"{self.profile.url}{EXT_PREFIX}/participants",
                 headers=request_headers(self.profile.token,
                                         {roster_clocks.OFFER: "1", **({"If-None-Match": etag} if etag else {})}),
                 maximum=ROSTER_MOST, within=Daemon.ROSTER_WITHIN, timeout=10.0,
@@ -5733,6 +5727,7 @@ class Daemon:
                     # when a hub ends goes out on new ones, before the stream's end is seen
                     # here, to whoever has the port by then.
                     from . import host_term
+                    bounded_answer.install(client)
                     session = getattr(self.profile, "session_id", "") or ""
                     asks = asks_first.install(client, lambda: self.profile.url, lambda: session, lambda: host_term.known(self.profile.dir),
                                                lambda: self.profile.token)
@@ -5847,7 +5842,9 @@ class Daemon:
         headers = request_headers(self.profile.token, {"Last-Event-ID": str(resume)})
 
         url = f"{self.profile.url}{EXT_PREFIX}/events"
-        async with aconnect_sse(client, "GET", url, headers=headers) as source:
+        # AS IT COMES, not packed: a line and an event are held to a size, and what is packed has none until it is unpacked.
+        headers["Accept-Encoding"] = "identity"
+        async with bounded_answer.begun(client, aconnect_sse(client, "GET", url, headers=headers), FEED_HEAD_WITHIN) as source:
             if source.response.status_code == 401:
                 self.state = "unauthorized"
                 self.write_status()
@@ -5866,7 +5863,7 @@ class Daemon:
             self.failures, self._away_since, self._ever_live = 0, None, True
             self.write_status()
 
-            async for event in source.aiter_sse():
+            async for event in bounded_answer.events(source.response):
                 self.last_event_at = time.time()
                 if self._stop.is_set():
                     break

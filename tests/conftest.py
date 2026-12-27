@@ -186,7 +186,8 @@ _subprocess.Popen.__init__ = _start_on_the_floor
 
 def _as_from_a_socket(answers):
     """AN ANSWER OF `httpx.MockTransport` IS READ ALREADY where it was made from `json=` or `content=`, and cannot be read a piece at a time.
-    None is that comes from a socket, and collab reads its host's under a bound (`client/bounded_answer.py`)."""
+    None is that comes from a socket, and collab reads its host's under a bound (`client/bounded_answer.py`).
+    IT COMES IN ONE PIECE, and no bound is held with it: `test_no_answer_of_the_hubs_is_read_without_a_bound` has a host of its own."""
     import httpx
 
     def unread(answer):

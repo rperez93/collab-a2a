@@ -266,6 +266,7 @@ def _post(client, path: str, body: dict) -> dict:
     import json
     import time
     import httpx
+    from . import bounded_answer
     from .hub_client import HubError
     try:
         # The host compatibility check happens here, before any bearer or
@@ -276,7 +277,8 @@ def _post(client, path: str, body: dict) -> dict:
         raise (_out_of_reach if away(exc) else _Refused)(not_sent(exc)) from exc
     deadline = time.monotonic() + SEND_SECONDS
     try:
-        with client._client.stream("POST", f"{client.base_url}{path}", json=body,
+        with bounded_answer.clocked(SEND_SECONDS, client._waited) as clock, client._client.stream(
+                                   "POST", f"{client.base_url}{path}", json=body,
                                    headers=headers,
                                    timeout=httpx.Timeout(READ_SECONDS, connect=READ_SECONDS),
                                    follow_redirects=False) as response:
@@ -284,6 +286,7 @@ def _post(client, path: str, body: dict) -> dict:
             for chunk in response.iter_raw():
                 if time.monotonic() > deadline:
                     raise _Unknown(f"the hub's answer took longer than {SEND_SECONDS:g} s")
+                clock.body += len(chunk)
                 if len(data) + len(chunk) > MAX_RECEIPT:
                     raise _Unknown(f"the hub's answer exceeded {MAX_RECEIPT // 1024} KiB")
                 data.extend(chunk)
@@ -292,6 +295,8 @@ def _post(client, path: str, body: dict) -> dict:
         raise _out_of_reach(f"cannot reach the hub: {exc}; nothing was sent") from exc
     except httpx.HTTPError as exc:
         raise _Unknown(f"the connection failed after the request was sent: {exc}") from exc
+    except bounded_answer.Over as exc:
+        raise _Unknown(f"the hub's answer {exc}") from exc
     try:
         parsed = json.loads(data) if data else {}
     except (ValueError, UnicodeError, RecursionError):

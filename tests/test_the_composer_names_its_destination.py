@@ -699,7 +699,7 @@ def test_a_trickling_hub_is_cut_off_at_the_whole_exchange_deadline(tmp_path, mon
         receipt, wall, _cpu, _ = _measure(hub.base, monkeypatch, tmp_path, READ_SECONDS=0.5, SEND_SECONDS=1.0)
     finally:
         hub.close()
-    assert receipt.unknown and "longer than" in receipt.detail
+    assert receipt.unknown and "not at its end after 1 seconds" in receipt.detail
     assert wall < 2.5, wall
 
 

@@ -94,11 +94,13 @@ class ApprovalClient:
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         import httpx
 
+        from . import bounded_answer
+
         # BEFORE THE CLOCK: a host that is asked too often is waited for in here (`HubClient.be_patient`), and that is none of this answer's time.
         headers = self.hub._headers({"Accept-Encoding": "identity"})
         deadline = time.monotonic() + DEADLINE
         try:
-            with self.hub._client.stream(
+            with bounded_answer.clocked(DEADLINE, self.hub._waited) as clock, self.hub._client.stream(
                     method, f"{self.hub.base_url}{PREFIX}{path}",
                     json=body if method == "POST" else None,
                     headers=headers,
@@ -107,12 +109,15 @@ class ApprovalClient:
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
                         raise Uncertain(f"{path}: no complete answer within {DEADLINE:.0f} s")
+                    clock.body += len(chunk)
                     if len(data) + len(chunk) > MAX_RESPONSE:
                         raise Uncertain(f"{path}: answer over {MAX_RESPONSE // 1024} KiB")
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise Uncertain(f"{path}: {type(exc).__name__}") from None
+        except bounded_answer.Over as exc:
+            raise Uncertain(f"{path}: the answer {exc}") from None
         try:
             parsed = json.loads(data)
         except (ValueError, UnicodeError, RecursionError):

@@ -49,7 +49,7 @@ def test_the_commands_that_do_go_out_still_can(monkeypatch):
         def json(self):
             return {"tag_name": "v0.0.1", "tunnels": []}
 
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    monkeypatch.setattr(tunnel, "_ask", lambda *a, **k: R())
     monkeypatch.setattr(update, "_read", lambda *a, **k: R().json())
     monkeypatch.setenv("COLLAB_NO_UPDATE_CHECK", "0")
     monkeypatch.setattr(update, "read_cache", lambda: None)

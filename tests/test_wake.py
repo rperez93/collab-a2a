@@ -26,6 +26,7 @@ import sys
 import time
 
 import pytest
+from listener_stand_ins import Told
 
 from collab import cli, config as cfg, owner, wake
 from collab.client import daemon as d
@@ -738,7 +739,7 @@ def test_the_room_is_told_when_nothing_is_reaching_the_agent(profile):
     daemon = a_daemon(profile)
     said = []
 
-    class Http:
+    class Http(Told):
         async def post(self, url, **kwargs):
             # Only what was said IN THE ROOM. The same client also carries the
             # roster updates for the woken turn, which are not announcements.
@@ -774,7 +775,7 @@ def test_the_room_is_told_after_an_hour_of_not_now_and_why(profile, says, told):
     daemon = a_daemon(profile)
     said = []
 
-    class Http:
+    class Http(Told):
         async def post(self, url, **kwargs):
             if url.endswith("/messages"):
                 said.append(kwargs.get("json", {}).get("text", ""))

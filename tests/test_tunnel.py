@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import httpx
 import pytest
 import time
 
@@ -165,12 +166,9 @@ def test_agents_on_other_api_ports_are_found(monkeypatch):
         if url.endswith("4041/api/tunnels"):
             return R({"tunnels": [{"public_url": "https://found.ngrok-free.app",
                                    "config": {"addr": "http://localhost:9000"}}]})
-        raise httpx.HTTPError("nothing here")
+        raise httpx.ConnectError("nothing here")
 
-    # On the httpx module, not `t.httpx`: the tunnel module imports httpx
-    # where it probes, so cli.py can import it without importing httpx.
-    import httpx
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(t, "_ask", fake_get)
     assert t._existing_tunnel(9000) == "https://found.ngrok-free.app"
     assert "https://found.ngrok-free.app" in t._tunnel_urls()
 
@@ -496,8 +494,7 @@ def test_the_override_never_hides_our_own_tunnel_from_alive(monkeypatch):
                 return {"tunnels": [{"public_url": "https://ours.ngrok-free.app"}]}
         return R()
 
-    import httpx
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(t, "_ask", fake_get)
     monkeypatch.setenv(t.API_PORTS_ENV, "")
     assert t.Tunnel("https://ours.ngrok-free.app").alive()
     assert asked and all(":404" in url for url in asked)
@@ -521,8 +518,7 @@ def test_an_empty_override_never_reaches_the_machines_agent(monkeypatch):
                                      "config": {"addr": "http://localhost:9000"}}]}
         return R()
 
-    import httpx
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(t, "_ask", fake_get)
     monkeypatch.setenv(t.API_PORTS_ENV, "")
     assert t._existing_tunnel(9000) is None
     assert asked == []
