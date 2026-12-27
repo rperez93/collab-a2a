@@ -316,6 +316,10 @@ planned handoff and one that joins at the new host; whole memory, in MiB, of 57.
 | After ten idle minutes there | 58.5, 58.0, and 57.3 | 50.5, 50.4, and 49.5 |
 | After five more with two messages a second | 59.2, 58.7, 58.1 | 51.3, 51.1, 50.2 |
 
+A check costs the same 0.07 ms of processor time by either way, and with nothing to do a listener used 0.62 to 0.65% of a core after a handoff, where it was
+0.61 to 0.63% in 2.5.0 (three listeners each for 144 seconds, side by side on a machine at rest, one run): no difference that one run can show. Their whole memory
+was 48.5 to 48.9 MiB there, 200 seconds after the handoff, against 56.3 to 56.6.
+
 What is believed is the same: 9,590 inputs, forged ones and keys made to deceive among them, had one answer from both
 (`benchmarks/ed25519_paths.py`). Eight listeners at work after a handoff, over hours, were not measured with this.
 
@@ -371,7 +375,8 @@ and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.p
 holds the bounds and lists what it does not measure or finds not met, and why. It looks at a listener about a minute old, in a session never handed
 over. `tests/test_a_listener_takes_no_step_in_two_hours_of_beats.py` looks further: a whole listener does by itself in about two minutes what it
 does in two hours, and has to stay under 60 MB without one of the steps above, while one without that mend takes one beside it. What comes
-with messages, connections or real time it does not see, the slow rise among it. That is what the runs of hours are for, and
+with messages, connections or real time it does not see, the slow rise among it: in nineteen hours of beats two listeners rose by 0.02 and 0.03 MiB an
+hour of their clock, where those at work rose by 0.29 to 0.31. That is what the runs of hours are for, and
 `benchmarks/growth.py run … --handoff-at 40` takes a session through a handoff in them.
 
 ## What other people's talk costs an agent that takes no part
