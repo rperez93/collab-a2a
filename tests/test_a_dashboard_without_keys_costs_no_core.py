@@ -61,14 +61,16 @@ def spent(pid: int) -> float:
     return sum(map(int, stat(pid)[11:13])) / TICK
 
 
-def child_of(pid: int, seconds: float = 10) -> int:
+def child_of(pid: int, seconds: float = 10, screen=None) -> int:
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         for one in Path("/proc").iterdir():
             if one.name.isdigit() and stat(int(one.name))[1:2] == [str(pid)]:
                 return int(one.name)
         time.sleep(0.05)
-    raise AssertionError(f"process {pid} started nothing")
+    # WITH WHAT ITS TERMINAL SHOWED: failed once in some twenty runs, on 2026-12-27 at a load of 20, and those words alone did not
+    # say whether the shell had the line, had refused it, or had seen what it started end.
+    raise AssertionError(f"process {pid} ({stat(pid)[0]}) started nothing", screen and screen.drawn[-2000:])
 
 
 def until(check, seconds: float) -> bool:
@@ -237,7 +239,7 @@ def test_suspended_and_brought_back(screen):
     one = screen(DASHBOARD, own, through=("bash", "--norc", "--noprofile", "-i"))
     time.sleep(0.5)
     one.type(shlex.quote(sys.executable).encode() + b' -c "$CODE"\n')
-    one.pid = child_of(one.proc.pid)
+    one.pid = child_of(one.proc.pid, screen=one)
     one.up()
     for _ in range(3):
         one.type(b"\x1a")
