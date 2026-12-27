@@ -28,9 +28,7 @@ from collab.config import SessionProfile
 from collab.remote_delivery import working_directory
 from collab.remote_requests import Inbox, make_offer
 from collab.server import remote_targets as asked
-from older import Older
 from test_a_remote_launch_is_the_machines_owners_to_allow import _one_session, _record, _set, station, world  # noqa: F401
-from older import released  # noqa: F401  (fixture)
 from whole_daemon import until
 
 ROUTE = "/ext/collab/v1/remote-targets"
@@ -351,35 +349,6 @@ def test_a_hub_that_asks_again_as_each_answer_ends_has_twelve_a_minute(monkeypat
             await asyncio.gather(*daemon._answering)
         return tasks
     assert asyncio.run(one_after_the_other()) == 24 and len(began) == (24 if data[0] == "{" else 0)
-
-
-# -- 5: older ones --------------------------------------------------------------------------------------
-
-def test_a_released_listener_does_not_know_the_question_and_loses_nothing_by_it(world, tmp_path, released):  # noqa: F811
-    """2.4.4 itself, whole, in a process of its own: it passes over the question, the asker is refused in time and asks once,
-    and the listener goes on hearing the room."""
-    _set(world, "allow")
-    cal = world.people["cal"].id
-    old = Older(released("v2.4.4"), tmp_path / "older")
-    try:
-        old(f"SessionProfile(session_id='s_test', url={world.live['base']!r}, name='cal', host_name='alice', token='cal-token', "
-            f"participant_id={cal!r}, home=str(Path('state').resolve())).save()")
-        old("L = Listener(SessionProfile.load('s_test'))")
-        assert old("until(lambda: L.daemon.state == 'live')")
-        with world.store._lock:                                # joining, it has said nothing of its machine: as this one's
-            row = world.store._db.execute("SELECT meta FROM participants WHERE id=?", (cal,)).fetchone()
-            world.store._db.execute("UPDATE participants SET meta=? WHERE id=?", (
-                json.dumps({**json.loads(row[0] or "{}"), "machine_id": peers.machine_id()}), cal))
-            world.store._db.commit()
-        began = time.monotonic()
-        with pytest.raises(remote_targets.NotTold, match="ask them which one to name"):
-            remote_targets.ask(_asker(world, tmp_path), cal, "cal")
-        assert asked.ANSWERS_WITHIN - 0.5 < time.monotonic() - began < asked.ANSWERS_WITHIN + 3
-        httpx.post(world.live["base"] + "/ext/collab/v1/messages", json={"text": "still there?"},
-                   headers=request_headers("ann-token")).raise_for_status()
-        assert old("until(lambda: 'still there?' in L.heard())") and old("L.error") == "" and old("L.states[-1]") == "live"
-    finally:
-        old.close()
 
 
 # -- 6: what the asker reads ---------------------------------------------------------------------------

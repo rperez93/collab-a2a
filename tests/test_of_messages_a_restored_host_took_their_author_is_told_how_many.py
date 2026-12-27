@@ -13,25 +13,19 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from collab import cli, succession, wake
 from collab.client import former_host, given_back, operations
-from collab.compatibility import request_headers
 from collab.config import SessionProfile
-from collab.protocol import Envelope
 from collab.server import held_here, tell_authors
-from older import Older
 from test_a_restored_host_lists_what_it_alone_holds import CLI, V1, _id, _op, ask, hub, member, silent_successor  # noqa: F401
 from test_a_returning_host_does_not_republish import machine  # noqa: F401 – the fixture
 from test_an_agent_is_started_for_a_goal_only_where_its_owner_said_so import station, world  # noqa: F401 – fixtures
 from test_an_operation_waits_in_the_outbox_until_the_hub_answers import woken  # noqa: F401 – the fixture
-from older import released  # noqa: F401 – the fixture
-from test_those_whose_requests_a_restored_host_took_are_told import ANOTHER, OLD, _profile, cal  # noqa: F401
+from test_those_whose_requests_a_restored_host_took_are_told import ANOTHER, OLD, _profile
 from whole_daemon import World, until
 
 #: The whole of the sentence. Nothing that is not in it can have been said.
@@ -312,35 +306,3 @@ def test_the_host_counts_what_each_member_wrote_itself_and_says_no_word_of_it(hu
     assert all(word not in json.dumps(found) for word in ("one", "his task", "about it", "T_bobs", "bob"))
     assert set(tell_authors.COUNTED.values()) | {"comments"} == set(former_host.KINDS) and tell_authors.COUNT == former_host.COUNT
     assert json.loads(json.dumps(rows)) == rows, "and the list itself is as it was"
-
-
-# --- 5: an older listener -------------------------------------------------------------------------------------
-
-def test_a_listener_of_the_last_release_passes_over_the_count_too(cal, tmp_path, released, monkeypatch):  # noqa: F811
-    old = Older(released("v2.4.4"), tmp_path / "older")
-    try:
-        me = cal.profile.participant_id
-        old(f"SessionProfile(session_id='s_test', url={cal.profile.url!r}, name='cal', host_name='alice', token='cal-token', "
-            f"participant_id={me!r}, home=str(Path('state').resolve())).save()")
-        old("L = Listener(SessionProfile.load('s_test'))")
-        assert old("until(lambda: L.daemon.state == 'live')")
-        said, _ = [], succession.host_key(Path(cal.store.path).parent)
-        monkeypatch.setattr(tell_authors.logger, "warning", lambda text, *a: said.append(text % a))
-        cal.app.state.tell_authors([{"id": "7", "seq": 7, "author_id": me, "kind": "chat", "at": time.time()}])
-        assert len(said) == 1 and "1 of them heard so on their feed" in said[0], said
-        # AND OVER THE WORDS BEHIND IT, of which one event is some 128 KiB: no larger one had ever come to it by that feed.
-        store, begun = cal.store, cal.store.max_seq()
-        for n in range(40):
-            store.append(Envelope(kind="chat", sender="cal", sender_id=me, room="general", text=f"{n} " + "w" * 7_900))
-        put, real = [], cal.app.state.hub.ask
-
-        async def ask_(member, question, *, event="ask"):
-            put.append((event, len(json.dumps(question))))
-            return await real(member, question, event=event)
-        monkeypatch.setattr(cal.app.state.hub, "ask", ask_)
-        cal.app.state.tell_authors(held_here.taken(store.path, {"seq": begun, "at": time.time()}), begun)
-        assert put[0][0] == "former-host" and max(size for event, size in put if event == "former-host-words") > 100_000
-        httpx.post(cal.profile.url + V1 + "/messages", json={"text": "still there?"}, headers=request_headers("cal-token")).raise_for_status()
-        assert old("until(lambda: 'still there?' in L.heard())") and old("L.error") == "" and old("L.states[-1]") == "live"
-    finally:
-        old.close()

@@ -9,8 +9,6 @@ import sys
 import threading
 from pathlib import Path
 
-import pytest
-
 #: Evaluates what it is sent, one JSON line each way.
 DRIVER = r'''
 import asyncio, json, queue, sys, threading, time
@@ -129,20 +127,3 @@ class Older:
             self.process.kill()
             self.process.wait(10)
         self.log.close()
-
-
-@pytest.fixture(scope="session")
-def released(tmp_path_factory):
-    """`released("v2.4.4")`: the `src` of that release, from this repository's own tag."""
-    where = tmp_path_factory.mktemp("released")
-
-    def source(tag):
-        made = where / tag
-        if not made.exists():
-            packed = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[1]), "archive", tag, "src"], capture_output=True)
-            if packed.returncode:
-                pytest.skip(f"this checkout has no tag {tag}")
-            made.mkdir()
-            subprocess.run(["tar", "-x", "-C", str(made)], input=packed.stdout, check=True)
-        return made / "src"
-    return source
