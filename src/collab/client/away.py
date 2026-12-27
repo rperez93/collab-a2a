@@ -28,9 +28,10 @@ AFTER = 60.0
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
+    from ..compatibility import ASKED_TOO_OFTEN
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -47,6 +48,8 @@ def answered(fault: BaseException | None) -> str:
             return "refused"                    # of a request that carried the token
         if code == 426:
             return "unreadable"                 # it speaks another version
+        if said.startswith(ASKED_TOO_OFTEN):
+            return "too_often"
         if type(fault) is RuntimeError and said.startswith("host "):
             return "unreadable"                 # `compatibility`: too long, compressed, no JSON, no version that fits
         fault = fault.__cause__ or fault.__context__
@@ -76,6 +79,8 @@ NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
 ANSWERS = {
     "moved": ("the session has moved from the host this participant knew", NEW_HOST),
     "says_moved": ("the address this participant knew says that the session has moved", NEW_HOST),
+    "too_often": ("the host is there and is asked too often from this address, so that it could not prove itself",
+                  "nothing: this participant comes back by itself, within a minute of its being asked less"),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),

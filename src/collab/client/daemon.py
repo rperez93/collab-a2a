@@ -5532,7 +5532,9 @@ class Daemon:
                 if self.profile.url != asked:
                     continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
-                    raise NoRoute("no authenticated session route is reachable", routes.worst(heard))
+                    how = routes.worst(heard)
+                    raise NoRoute("no authenticated session route is reachable" + (
+                        ": the host is asked too often from this address and could not prove itself" if how == "too_often" else ""), how)
                 if selected != self.profile.url:
                     self.profile.url = selected
                     self._save_profile()

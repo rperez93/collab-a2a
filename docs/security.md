@@ -640,14 +640,23 @@ keep that from becoming «a teammate can run a command on my computer»:
 
 - **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
   `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
-  per address. A member that sends a random number gets proof of whose host it
+  per address – and for a question that names a member, 60 for that member at that
+  address and 600 for all members there. A member that sends a random number gets proof of whose host it
   is, too; a stranger that sends one gets an answer of the same shape that
-  proves nothing to it and does not say who is a member (`docs/state-storage.md`,
+  proves nothing to it (`docs/state-storage.md`,
   «How a member knows the host»). The hub asks it of its own public address – with no
   credentials, no invite and no redirect followed – to learn whether that
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer
   is a routing check, never a reason to trust the address.
+- **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
+  asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
+  computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 60 there for as long as they go on.
+  Your commands are then refused, with the reason and the time to try again; nothing is sent and nothing is lost without a word, and your listener comes
+  back by itself when they stop. From any other address they take nothing from you. The hub's diagnostics say when a count is used up, at most
+  three lines a minute. Somebody who has such a digest can also learn from the limit whether it is still a member's; it cannot be guessed.
+  Which address it is, the hub knows from the connection, and from this computer's tunnel by the LAST address in `X-Forwarded-For`: a tunnel that passes on what
+  a stranger wrote there and adds nothing would let them choose it. That ngrok adds the real one is assumed here and was not tested.
 - **The web framework's own pages answer without a token too**, as they did
   before 2.5.0: `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
   show anybody who can reach the hub the names and shapes of its routes and the

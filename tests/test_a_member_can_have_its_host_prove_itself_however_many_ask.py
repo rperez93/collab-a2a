@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import http.server
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -91,6 +92,126 @@ def test_a_member_that_joined_just_now_is_known_within_a_second(monkeypatch):
     assert _answered(_ask(questions, "a", NAMES[1], 100)) == 60, "counted with the address, as somebody unknown"
     clock[0] += identity_limit.READ_AGAIN
     assert _answered(_ask(questions, "a", NAMES[1], 100)) == 60, "and now for itself"
+
+
+def test_where_the_ceiling_stops():
+    """By what listeners were counted to ask: twenty times each in the minute after a handoff, five in any other. The thirteenth and the twentieth have theirs in both, and
+    one command every six seconds beside it. It ends at the thirty-first in that one minute, and at the hundred and twenty-first after it."""
+    many = [(f"p_{n}", f"{n:064x}") for n in range(140)]
+    names = [succession.who(hashed) for _, hashed in many]
+
+    def served(listeners, each):
+        questions = identity_limit.Questions(lambda: many)
+        return sum(_answered(_ask(questions, "10.0.0.1", name, each)) == each for name in names[:listeners])
+    assert [served(n, 20 + 10) for n in (12, 13, 20)] == [12, 13, 20]
+    assert served(30, 20) == 30 == served(31, 20)
+    assert served(120, 5) == 120 == served(121, 5)
+
+
+@pytest.mark.parametrize("peer, said, counted", [
+    ("203.0.113.9", "1.1.1.{n}", "203.0.113.9"),             # a stranger that reaches the hub itself, and names another address each time
+    ("127.0.0.1", "1.1.1.{n}, 198.51.100.7", "198.51.100.7"),  # through a tunnel's program here, which adds the address it was reached from
+    ("127.0.0.1", "", "127.0.0.1"),                          # somebody on this computer
+])
+def test_a_stranger_does_not_choose_the_address_it_is_counted_by(session, peer, said, counted):
+    """The hub's own wrapping, as `hub_main` serves it. Only from this computer is a forwarded address believed, and of a list the last one that is not this
+    computer's. WHAT IS LEFT: a program ON this computer can say any address, as it always could."""
+    from collab.server.connections import Crowd, behind_a_proxy, limit
+    seen = []
+
+    async def noted(scope, receive, send):
+        if scope["type"] == "http":
+            seen.append(scope["client"][0])
+        await session["app"](scope, receive, send)
+
+    async def ask():
+        hub = httpx.ASGITransport(app=behind_a_proxy(noted, Crowd(limit())), client=(peer, 4000))
+        async with httpx.AsyncClient(transport=hub, base_url="http://hub") as client:
+            return [(await client.get(f"{V1}/identity", headers={"X-Forwarded-For": said.format(n=n)} if said else {})).status_code for n in range(70)]
+    codes = asyncio.run(ask())
+    assert set(seen) == {counted} and codes.count(200) == 60 and codes[60:] == [429] * 10
+
+
+def test_the_shared_proxy_passes_on_who_came_and_not_what_they_say_of_it():
+    from starlette.datastructures import Headers
+
+    from collab.proxy import forward_headers
+    came = Headers(raw=[(b"x-forwarded-for", b"1.1.1.1"), (b"accept", b"*/*"), (b"x-forwarded-for", b"2.2.2.2")])
+    out = forward_headers(came, "198.51.100.7", "https")
+    assert [v for k, v in out.items() if k.lower() == "x-forwarded-for"] == ["198.51.100.7"], "a second one beside ours would be the stranger's word"
+
+
+def test_those_who_come_while_the_names_are_read_wait_for_that_read():
+    """Twelve at once at a hub just started, where strangers had used up what their address has for nobody: eleven were told «in 60 s»."""
+    reads = []
+
+    def slow():
+        reads.append(1)
+        time.sleep(0.05)
+        return MEMBERS
+    questions = identity_limit.Questions(slow)
+    questions._nobody.limit = 0
+
+    async def at_once():
+        return await asyncio.gather(*(questions.wait("a", name) for name in NAMES))
+    assert asyncio.run(at_once()) == [0] * 12 and len(reads) == 1
+
+
+def test_a_question_that_is_refused_is_counted_nowhere():
+    """Each count is looked at before any is added to. A member that the ceiling refused lost its own sixty; the other way round one member's surplus would use up
+    the six hundred of all."""
+    questions = identity_limit.Questions(lambda: MEMBERS)
+    for name in NAMES[:10]:
+        _ask(questions, "a", name, 100)                      # sixty each: the ceiling, and four hundred refused
+    assert _answered(_ask(questions, "a", NAMES[10], 70)) == 0
+    questions._all._hits.clear()                             # the minute is over for the ceiling
+    assert _answered(_ask(questions, "a", NAMES[10], 70)) == 60
+    questions = identity_limit.Questions(lambda: MEMBERS)
+    _ask(questions, "a", NAMES[0], 5000)
+    assert _answered(_ask(questions, "a", NAMES[1], 70)) == 60
+    _ask(questions, "a", times=5000)                         # nobody's questions are none of theirs
+    assert len(questions._all._hits["a"]) == 120
+
+
+def test_a_failed_read_is_no_refusal_and_is_not_tried_at_each_question(client, session, monkeypatch):
+    """The database is held or gone for a moment: whoever asks is counted as nobody, and answered."""
+    import sqlite3
+    tried = []
+
+    def broken():
+        tried.append(1)
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(session["store"], "who_knows", broken)
+    codes = [client.get(f"{V1}/identity?who={n:064x}").status_code for n in range(70)]
+    assert codes == [200] * 60 + [429] * 10 and len(tried) <= 3
+
+
+def test_the_hub_says_when_it_will_answer_again(client):
+    answers = [client.get(f"{V1}/identity") for _ in range(61)]
+    assert answers[59].status_code == 200 and answers[60].status_code == 429
+    assert 55 <= int(answers[60].headers["Retry-After"]) <= 60
+
+
+def test_the_hosts_person_can_see_it_and_a_flood_is_no_flood_of_lines(monkeypatch):
+    """At most one line a minute for each of the three counts, with the member's id and neither the digest nor the address."""
+    lines, clock = [], [1000.0]
+    monkeypatch.setattr(identity_limit.diagnostics, "log", lambda event, **more: lines.append((event, more)))
+    monkeypatch.setattr(identity_limit.time, "monotonic", lambda: clock[0])
+    questions = identity_limit.Questions(lambda: MEMBERS)
+
+    def flood():
+        for name in NAMES:
+            _ask(questions, "6.6.6.6", name, 100)
+        _ask(questions, "6.6.6.6", times=5000)
+    flood()
+    assert [(e, m["count"]) for e, m in lines] == [("identity_limit", w) for w in ("member", "address", "nobody")]
+    assert lines[0][1]["who"] == "p_0" and "who" not in lines[2][1]
+    assert not any(NAMES[0] in str(line) or "6.6.6.6" in str(line) for line in lines)
+    flood()
+    assert len(lines) == 3
+    clock[0] += 60
+    flood()
+    assert len(lines) == 6
 
 
 # --- what a member does with «too often» -----------------------------------------------------------------
@@ -180,7 +301,12 @@ def test_none_waits_for_ever_and_the_reason_is_the_true_one(hub, check, asked, m
         check(hub)
     lasted = time.monotonic() - began
     assert lasted < most and len(hub.asked) == asked, lasted
-    assert ASKED_TOO_OFTEN in str(refused.value) and "nothing was sent" in str(refused.value) and SESSION_UNPROVEN not in str(refused.value)
+    said = str(refused.value)
+    assert ASKED_TOO_OFTEN in said and "nothing was sent" in said and SESSION_UNPROVEN not in said
+    # WHEN, by the hub's own word: an agent that reads «run it again» does, at once and again.
+    then = time.strptime(re.search(r"Before (\d\d:\d\d:\d\d) the answer is the same; run it once after that", said)[1], "%H:%M:%S")
+    left = ((then.tm_hour * 60 + then.tm_min) * 60 + then.tm_sec - (lambda t: (t.tm_hour * 60 + t.tm_min) * 60 + t.tm_sec)(time.localtime())) % 86400
+    assert int(hub.retry_after) - 2 <= left <= int(hub.retry_after) + 2
 
 
 @pytest.mark.parametrize("named, seconds", [("0", 1), ("7", 7), ("", 3), ("-5", 3), ("9" * 400, 3), ("²", 3), ("1.5", 3), ("Wed, 21 Oct 2026 07:28:00 GMT", 3)])
@@ -188,6 +314,7 @@ def test_what_a_hub_says_of_when_is_a_small_number_or_nothing(named, seconds):
     """It is somebody else's word: never no wait at all, and never an error over it."""
     proof = HostProof("s_1", succession.Term(2, succession.new_signing_key()[1]), "t")
     assert not proof.take(429, None, named) and proof.take(200, {"session_id": "s_1"})
+    assert proof.too_often
     assert proof.ask_again_in(0, 14.0) == proof.ask_again_in(1, 14.0) == seconds
     assert proof.ask_again_in(2, 14.0) == 0 == proof.ask_again_in(0, seconds + 0.5)
 
@@ -219,10 +346,62 @@ def _env(p, own):
             "COLLAB_NO_WORKER": "1", "COLLAB_NO_TUNNEL": "1", "COLLAB_STATE_DIR": str(own / "state"), "COLLAB_PEERS_DIR": str(own / "peers")}
 
 
-@pytest.mark.parametrize("many", [8, 12])
+@pytest.mark.parametrize("hub", [(99, "4")], indirect=True, ids=[""])
+def test_the_reason_stands_where_the_next_try_runs_out_of_time(hub, check, monkeypatch):
+    """Each try was judged by itself, and the last one's silence hid what the hub had said before: «did not say which session», or an error without a word."""
+    real = hub.server.RequestHandlerClass.do_GET
+
+    def slow_later(self):
+        if hub.asked:                                        # the first refusal comes at once, and all after it so
+            time.sleep(4.5)
+        return real(self)
+    monkeypatch.setattr(hub.server.RequestHandlerClass, "do_GET", slow_later)
+    began = time.monotonic()
+    with pytest.raises(RuntimeError) as refused:
+        check(hub)
+    assert ASKED_TOO_OFTEN in str(refused.value) and time.monotonic() - began < 21
+
+
+def test_a_command_waits_no_longer_for_all_its_tries_than_for_one(tmp_path):
+    """`HubClient` gives each read of the first try fifteen seconds of its own, as ever; the tries after it share what is left of one."""
+    hub, given = Hub(99, "2"), []
+    try:
+        with HubClient(hub.url, "t", session="s_1") as client:
+            real = client._bounded_request
+            client._bounded_request = lambda *a, **k: given.append(k.get("deadline")) or real(*a, **k)
+            began = time.monotonic()
+            client._ask_host(succession.Term(2, hub.key[1]))
+        later = [d for d in given if d is not None]
+        assert len(given) == 6 and given[:2] == [None, None] and len(later) == 4 and max(later) <= began + 15.5
+    finally:
+        hub.close()
+
+
+def test_a_request_the_hub_refused_is_not_said_to_have_stayed_here(tmp_path):
+    """«Nothing was sent» is true of the question before a request, and not of the one after its refusal."""
+    hub = Hub(99, "50")
+    try:
+        with HubClient(hub.url, "t", session="s_1") as client:
+            client.state_dir = tmp_path
+            host_term.remember(tmp_path, succession.Term(2, hub.key[1]))
+            with pytest.raises(SessionUnproven) as refused:
+                client.recheck_session()
+        assert "the host refused this request, and is asked too often" in str(refused.value) and "nothing was sent" not in str(refused.value)
+    finally:
+        hub.close()
+
+
+def test_what_says_429_to_everything_has_not_said_whose_address_it_is():
+    """A tunnel over its own limit does, and no hub of ours. Nor is it waited for: that was not so before, and it says nothing of a proof."""
+    proof = HostProof("s_1", succession.Term(2, succession.new_signing_key()[1]), "t")
+    assert not proof.take(429, None, "2") and not proof.take(429, None, "2")
+    assert not proof.too_often and proof.why == SESSION_UNPROVEN and proof.ask_again_in(0, 14.0) == 0
+
+
+@pytest.mark.parametrize("many", [8, 20])
 def test_after_a_handoff_every_listener_follows_and_every_message_arrives(world, tmp_path, many):  # noqa: F811
     """Real listeners at one address, a real new host, and a message of each member every five seconds through the first minute, each by a client of its own as a
-    command makes one. With the count of 2.5.0 the logs say «SessionUnproven» and messages are missing, in both sizes."""
+    command makes one. With the count of 2.5.0 eight of them had 85 of 96 messages refused, and 32 lines «SessionUnproven» in their logs."""
     people = [f"m{n}" for n in range(many)]
     for name in people:
         _join(world, name, tmp_path / f"home-{name}")
@@ -237,10 +416,18 @@ def test_after_a_handoff_every_listener_follows_and_every_message_arrives(world,
         for name in people:
             _until(lambda: world.ids[name] in world.app.state.can_check_a_host, 60)
             _until(lambda: routes.load(world.profiles[name]).get("standby_url") == world.new, 60)
+            # CONNECTED, AND WITH THE HOST'S KEY KEPT: one that is neither when the session goes needs a fresh link, and the command says so by name.
+            _until(lambda: world.ids[name] in world.app.state.hub.connected() and host_term.known(world.profiles[name].dir) == 1, 60)
         assert world.run("alice", "handoff", "bob") == 0
         handed = time.monotonic()
         for name in people:
-            _until(lambda: host_term.known(world.profiles[name].dir) == 2, 60)
+            try:
+                _until(lambda: host_term.known(world.profiles[name].dir) == 2, 60)
+            except AssertionError:
+                # WITH EVERY LOG. It came once in some fifty runs, 2026-12-27, and the logs had gone with the folder.
+                said = {n: (world.profiles[n].dir / "daemon.log").read_text(errors="replace")[-3000:] for n in people}
+                behind = [n for n in people if host_term.known(world.profiles[n].dir) != 2]
+                pytest.fail(f"{behind} did not follow in 60 s\n" + "\n".join(f"=== {n}\n{said[n]}" for n in (*behind, *(n for n in people if n not in behind))))
         refused, sent = [], 0
         while time.monotonic() - handed < 60:
             for name in people:
@@ -295,3 +482,55 @@ def test_a_member_whose_name_somebody_uses_up_at_its_own_address_is_told_the_tru
         assert other.snapshot()
     with pytest.raises(SessionUnproven):
         world.client(cal).snapshot()
+
+
+def test_a_listener_that_was_shut_out_so_comes_back_by_itself(world, tmp_path):  # noqa: F811
+    """Its name is used up at its own address when it starts, and for as long as somebody goes on. It says why, in its log and to its person; and when they stop it is at its
+    host again, with what was said meanwhile, and nobody did anything.
+
+    THE STATUS SPEAKS OF AN ABSENCE AFTER A MINUTE, and by then a question of its own may have got through: sixty a minute come free for whoever is quicker. So what
+    it would say is asked of the words themselves, from what the listener's own fault was."""
+    from collab import routes as R
+    from collab.client import away
+    from collab.client.daemon import NoRoute
+    assert R.worst(["says_moved", "", "too_often"]) == "too_often" == away.answered(NoRoute("x", "too_often"))
+    world.standby()
+    world.member_knows_the_way()
+    assert world.run("alice", "handoff", "bob") == 0
+    cal = world.cal
+    cal.url = world.new
+    cal.save(make_current=False)
+    with world.client(cal) as client:
+        client.snapshot()
+    name, stop = succession.who(hashlib.sha256(cal.token.encode()).hexdigest()), threading.Event()
+
+    def use_up():
+        with httpx.Client() as other:
+            while not stop.is_set():
+                other.get(f"{world.new}{V1}/identity?who={name}")
+                stop.wait(0.05)
+    somebody = threading.Thread(target=use_up)
+    somebody.start()
+    _until(lambda: httpx.get(f"{world.new}{V1}/identity?who={name}").status_code == 429)
+    status = cal.dir / "status.json"
+    with (tmp_path / "out").open("w") as out:
+        listener = subprocess.Popen([sys.executable, "-m", "collab.daemon_main", "s_test"], env=_env(cal, tmp_path / "os-cal"), cwd=tmp_path, stdout=out, stderr=out,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        log = cal.dir / "daemon.log"
+        _until(lambda: log.exists() and "could not prove itself" in log.read_text(), 60)
+        assert json.loads(status.read_text())["state"] == "reconnecting"
+        long_ago = {"state": "reconnecting", "away": {"since": time.time() - 90, "ever": True, "last_seq": 1, "how": "too_often"}}
+        assert "asked too often" in " ".join(away.lines(away.seen(long_ago, state="reconnecting"), time.time()))
+        assert world.say("bob", "while cal was shut out", base=world.new)
+        stop.set()
+        somebody.join(10)
+        stopped = time.monotonic()
+        _until(lambda: json.loads(status.read_text())["state"] == "live", 120)
+        print(f"\nat its host again {time.monotonic() - stopped:.0f} s after they stopped")
+        _until(lambda: "while cal was shut out" in (cal.dir / "inbox.jsonl").read_text(), 30)
+        assert not json.loads(status.read_text()).get("away")
+    finally:
+        stop.set()
+        listener.terminate()
+        listener.wait(20)

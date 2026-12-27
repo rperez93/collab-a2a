@@ -349,7 +349,7 @@ class HubClient:
             self.check_host()
         except WrongSession as exc:
             from ..compatibility import ASKED_TOO_OFTEN
-            if str(exc) == ASKED_TOO_OFTEN:         # and not «nothing was sent»: this request was
+            if str(exc).startswith(ASKED_TOO_OFTEN):         # and not «nothing was sent»: this request was
                 refused = SessionUnproven("the host refused this request, and is asked too often just now to prove that it is this session's")
             raise (refused if isinstance(exc, SessionUnproven) else exc) from None
         except HubError:                    # not a Collab hub at all, or no answer
@@ -405,9 +405,9 @@ class HubClient:
     def _ask_host(self, known: int = 0) -> Any:
         from ..compatibility import SESSION_ROUTES, HostProof
         # One clock for all of it, once it is asked again; the first time each read has its own, as every read here.
-        until, deadline = time.monotonic() + 15, None
+        until, deadline, proof = time.monotonic() + 15, None, None
         for tried in range(3):
-            proof = HostProof(self.session, known, self.token or "" if self.session else "")
+            proof = HostProof(self.session, known, self.token or "" if self.session else "", proof)
             for path, maximum in SESSION_ROUTES:
                 named = ""
                 try:

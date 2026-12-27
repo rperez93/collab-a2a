@@ -119,6 +119,13 @@ class RateLimiter:
         q.append(now)
         return True
 
+    def free(self, key: str) -> bool:
+        """Whether `allow` would say yes now, and nothing is counted by asking."""
+        q, now = self._hits.get(key), time.time()
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return not q or len(q) < self.limit
+
     def retry_after(self, key: str) -> int:
         """Whole seconds until `key` may try again; 0 if it may now.
 

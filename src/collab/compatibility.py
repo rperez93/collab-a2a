@@ -45,13 +45,13 @@ SESSION_UNPROVEN = ('the saved address did not say which session it answers for;
                     'no token was sent')
 
 
-#: Said when `/identity` was refused for being asked too often (429), and a proof was needed. The hub DID answer, and a person who read
-#: «did not say which session» looked for a wrong address (2.5.0, after a handoff).
-ASKED_TOO_OFTEN = ('the hub is asked too often from here just now, so that its host could not be proved; '
-                   'nothing was sent – wait a minute and run it again')
+#: Said when the hub named this session and refused `/identity` for being asked too often (429), and a proof was needed. The hub DID answer, and a
+#: person who read «did not say which session» looked for a wrong address (2.5.0, after a handoff). WITH THE TIME and not «in a minute»: an agent takes
+#: «run it again» for something to do now, and again.
+ASKED_TOO_OFTEN = 'the hub is asked too often from here just now, so that its host could not be proved; nothing was sent'
 
-#: Until it is asked again, in seconds, where a hub does not say (up to 2.5.0).
-ASK_AGAIN = 3
+#: Until it is asked again, in seconds, where a hub does not say (up to 2.5.0); and what a person is told then, by when all sixty are free again.
+ASK_AGAIN, ALL_FREE_AGAIN = 3, 60
 
 
 def named_session(status: int, answer: Any) -> str | None:
@@ -123,21 +123,26 @@ class HostProof:
     could not tell.
     """
 
-    def __init__(self, session: str, known: int = 0, token: str = '') -> None:
+    def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None) -> None:
         from .succession import Question
         # A term without its host's key is one that was only ever claimed.
         self.session, self.known = session, known if getattr(known, 'key', '') else 0
         self.named, self.term, self.silent = '', None, False
         self.question, self.token, self.said = Question(token), token, {}
-        #: The hub refused the question for its number, and what it said of when to ask again.
-        self.too_often, self.named_wait = False, ''
+        #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
+        self.refused_for_number, self.named_wait = False, None
+        #: The try before this one, whose refusal is still the reason where this one had no answer at all.
+        self.before = before if before is not None and before.too_often else None
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
 
     def take(self, status: int, answer: Any, retry_after: Any = '') -> bool:
         if status == 429:
-            self.too_often, self.named_wait = True, str(retry_after or '')
+            named = str(retry_after or '')
+            self.refused_for_number = True
+            # Somebody else's word: a small number, or nothing.
+            self.named_wait = max(1, int(named)) if named.isascii() and named.isdigit() and len(named) < 5 else None
         found = named_session(status, answer)
         if found is None:
             self.silent = True
@@ -154,6 +159,12 @@ class HostProof:
             return None
         return self.question.believed(self.said, self.session, self.term, self.known)
 
+    @property
+    def too_often(self) -> bool:
+        """The proof alone was refused, and for its number. NOT WHERE NO SESSION WAS NAMED: no hub refuses `/health` so, and whatever answers 429 to both, a
+        tunnel say, has not said whose address it is."""
+        return self.refused_for_number and bool(self.named) and self.named == self.session
+
     def ask_again_in(self, tried: int, left: float) -> int:
         """Seconds after which all of it is worth asking again, with a new proof; 0 for «this is the answer».
 
@@ -161,14 +172,16 @@ class HostProof:
         longer than the caller has `left`: a hub that says «in 40 seconds» is not waited for at all, and the caller says why."""
         if not self.too_often or tried >= 2 or self.fault not in ('unproven', 'claimed'):
             return 0
-        wait = max(1, int(self.named_wait)) if self.named_wait.isascii() and self.named_wait.isdigit() and len(self.named_wait) < 5 else ASK_AGAIN
+        wait = self.named_wait or ASK_AGAIN
         return wait if wait + 1 < left else 0
 
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
-        if self.too_often:
-            return ASKED_TOO_OFTEN
+        if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
+            import time
+            then = time.strftime('%H:%M:%S', time.localtime(time.time() + (refused.named_wait or ALL_FREE_AGAIN) + 1))
+            return f'{ASKED_TOO_OFTEN}. Before {then} the answer is the same; run it once after that'
         if self.fault != 'claimed':
             return SESSION_UNPROVEN
         from .ed25519_check import cannot
@@ -243,8 +256,9 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             raise RuntimeError(reason)
         if not session:
             return None
+        nonlocal proof
         for tried in range(3):
-            proof = HostProof(session, known_term, token)
+            proof = HostProof(session, known_term, token, proof)
             for path, maximum in SESSION_ROUTES:
                 try:
                     answer, status = await fetch(proof.asked(path), maximum)
@@ -259,8 +273,14 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             from .client.hub_client import WRONG_SESSION
             raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, proof.why))
         return proof.proved
-    until = time.monotonic() + 15
-    return await asyncio.wait_for(read(), timeout=15)
+    until, proof = time.monotonic() + 15, None
+    try:
+        return await asyncio.wait_for(read(), timeout=15)
+    except asyncio.TimeoutError:
+        # ITS TEXT IS EMPTY, and what the hub said before the time ran out is the reason.
+        if proof is not None and (proof.too_often or proof.before is not None):
+            raise RuntimeError(proof.why) from None
+        raise
 
 
 def advertisement() -> dict[str, Any]:

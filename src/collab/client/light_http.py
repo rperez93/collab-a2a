@@ -357,8 +357,9 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return None
+    proof = None
     for tried in range(3):
-        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""))
+        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""), proof)
         for path, maximum in SESSION_ROUTES:
             named = ""
             try:

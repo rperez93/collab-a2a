@@ -459,7 +459,7 @@ def test_one_route_that_answers_is_enough(tmp_path, old_port, monkeypatch):
 
     def limited(self, method, path, **kw):
         if path.endswith("/identity"):
-            raise H._with_status(H.HubError("slow down"), type("R", (), {"status_code": 429})())
+            raise H._with_status(H.HubError("slow down"), type("R", (), {"status_code": 429, "headers": {}})())
         return real(self, method, path, **kw)
     monkeypatch.setattr(H.HubClient, "_bounded_request", limited)
     for health, right in ((MINE, True), (OTHER, False)):

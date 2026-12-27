@@ -413,7 +413,7 @@ HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_rout
 
 
 def _heard(how=""):
-    """Note it and say no: `another_session`, `unreadable`, `says_moved`, or "" for one that gave no answer of a host's."""
+    """Note it and say no: `another_session`, `unreadable`, `says_moved`, `too_often`, or "" for one that gave no answer of a host's."""
     if (said := HEARD.get()) is not None:
         said.append(how)
     return False
@@ -425,6 +425,10 @@ def worst(heard):
     unless every address answered, and of answers that differ only that they were of no use. But where one SAYS THAT
     THE SESSION HAS MOVED, that is told whoever else is silent, as what it says: this check proves nobody, and any
     program that knows the session's id can say it."""
+    if "too_often" in heard:
+        # BEFORE THE OTHERS: this one was asked for a proof, named the session, and refused for the number of questions alone. The former host beside
+        # it says «moved» all the while, and a person was told to ask for a link that is not needed.
+        return "too_often"
     if "says_moved" in heard:
         return "says_moved"
     if not heard or "" in heard:
@@ -562,12 +566,12 @@ async def _successor(profile, state, tried=()):
     if url(profile.url) not in ("", *tried, *wanted):
         wanted.append(url(profile.url))
     for where in wanted:
-        proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
+        proved, how = await _asked_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
         # ABOVE 1, not above the one known: a command may have kept the new term
         # before the daemon that asks here has been served at the new address.
         if proved is not None and proved > 1:
             return where
-        _heard()                                # a standby that does not hold the session, as a rule
+        _heard(how)                             # a standby that does not hold the session, as a rule
     return ""
 
 
@@ -579,15 +583,20 @@ def proved_at(where, session_id, known, *, timeout):
 
 
 async def _proved_at(where, session_id, known, token, timeout):
+    return (await _asked_at(where, session_id, known, token, timeout))[0]
+
+
+async def _asked_at(where, session_id, known, token, timeout):
+    """(the term that a host at `where` proves or None, what to say of it where it proves none: `_heard`)."""
     import asyncio
     import httpx
-    from .compatibility import check_host
+    from .compatibility import ASKED_TOO_OFTEN, check_host
     from .peers import is_loopback
     if not known or not (where.startswith("https://") or is_loopback(where)):
-        return None
+        return None, ""
     try:
         async with httpx.AsyncClient(timeout=timeout, verify=shared_trust(), limits=httpx.Limits(
                 max_connections=2, max_keepalive_connections=1)) as client:
-            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout)
-    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
-        return None
+            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout), ""
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError) as exc:
+        return None, "too_often" if str(exc).startswith(ASKED_TOO_OFTEN) else ""

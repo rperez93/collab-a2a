@@ -432,4 +432,11 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 
 **Never copy a standby's state directory to another machine**, and do not run a clone of that machine beside it. The grant goes to one machine: the first that asks. If that is the clone, the clone gets the session and the real standby is refused. A clone made before that and asking second is refused. A clone made afterwards holds everything the new host holds; if both run, there are two hosts under one term, and nobody can tell them apart.
 
+**In the first minute after it** each listener asks the new host to prove itself about twenty times, and each message or command once. The hub answers a member 60 of those
+a minute from one address, and 600 for all members at one address. Listeners alone: thirty at one address – one computer, or one office – are all answered, and the
+thirty-first is not. Where each also sends a message every five seconds it is eighteen by the same count; twenty real listeners were tried so, and none of 220 messages was refused. Who is not is told until when to wait, nothing is sent, and its listener comes back by
+itself. **It is the host that has to be updated for this.** A 2.5.0 host answers 60 a minute for the whole address: with eight
+listeners there, 85 of 96 messages of that minute were refused, whatever the members run. Members on 2.5.0 at a newer host are served like the others; a command of theirs can wait up to
+ten seconds where it used to go on at once, and only when a count is used up.
+
 **Afterwards.** The new host has its own link (`collab url` there); links shared before no longer work. The new host's human enrols an approval key of their own before approving anything as the host.

@@ -162,8 +162,9 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
         out["at"] = [at]
         out["at_signature"] = sign(key[0], "identity at", {**said, "at": [at]})
     if type(whose) is str and len(whose) == 64:
-        # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise:
-        # a refusal would tell a stranger which digests are members.
+        # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise: this
+        # answer does not say which digests are members. How OFTEN one is answered can
+        # (`server/identity_limit.py`), to somebody who has the digest already.
         out["first"] = _first(token_hash or os.urandom(32).hex(), said)
     return out
 
