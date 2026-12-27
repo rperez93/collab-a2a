@@ -165,6 +165,9 @@ def test_every_key_of_the_dashboard_is_on_one_side_of_the_table():
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 def test_in_a_real_terminal_a_line_opens_nothing_and_a_held_arrow_moves(tmp_path):
     """By execution: the whole line in one write and its Enter 0.2 s later, which is how collab's own `pane_typing` types."""
+    # What an open composer says wherever its focus is. «Enter: send» comes only after Tab: one that the «m» of a line had
+    # just opened did not say it, and passed for closed.
+    OPEN = "Esc: keep draft"
     script, sent = tmp_path / "world.py", tmp_path / "sent"
     script.write_text(f"""
 from collab import demo
@@ -179,6 +182,7 @@ composer.Composer.__init__ = init
 m = demo.model(); m.refresh_side = lambda: None
 tui.run(m.profile, view="dashboard", model=m)
 print("ENDED")
+import time; time.sleep(60)     # tmux goes with its last pane, and nobody could have read that word
 """)
     name = f"collab-line-{os.getpid()}-{time.monotonic_ns() % 100000}"
     env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")} | {
@@ -196,6 +200,12 @@ print("ENDED")
             assert time.monotonic() < until, (what, there, screen)
             time.sleep(.05)
         return screen
+
+    def by_hand(*keys):
+        """The person's own, a tenth of a second apart. Sent as soon as the screen showed the last one, a Tab came within
+        `APART_S` of the «m» before it, and the two were a line."""
+        time.sleep(.1)
+        call("send-keys", *keys)
     try:
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
         see("NEEDS YOU")
@@ -206,22 +216,22 @@ print("ENDED")
             call("send-keys", "Enter")
             time.sleep(.3)
             screen = see("NEEDS YOU")
-            assert "Enter: send" not in screen and "HEALTH" in screen and "ENDED" not in screen and not sent.exists(), (line, screen)
-            call("send-keys", "Down")                       # the person's own, by itself: the notice goes
+            assert OPEN not in screen and "HEALTH" in screen and "ENDED" not in screen and not sent.exists(), (line, screen)
+            by_hand("Down")                                 # the person's own, by itself: the notice goes
             see("a line came all at once", there=False)
         before = next(row for row in see("▸").splitlines() if "▸" in row)
         call("send-keys", *["Down"] * 41)
         time.sleep(.5)
         assert next(row for row in see("▸").splitlines() if "▸" in row) != before, "forty-one steps, and none was taken"
-        call("send-keys", "-l", "m")
-        see("Enter: send")
-        call("send-keys", "Tab")
-        call("send-keys", "-l", "pasted: quite many words")
+        by_hand("m")
+        see(OPEN)
+        by_hand("Tab")
+        by_hand("-l", "pasted: quite many words")
         see("pasted: quite many words")
-        call("send-keys", "Escape")
-        see("Enter: send", there=False)
-        call("send-keys", "-l", "q")
-        call("send-keys", "-l", "q")                        # twice: a draft is kept behind the first
+        by_hand("Escape")
+        see(OPEN, there=False)
+        by_hand("q")
+        by_hand("q")                                        # twice: a draft is kept behind the first
         see("ENDED")
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], env=env, capture_output=True, timeout=10)
