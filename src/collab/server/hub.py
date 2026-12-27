@@ -807,7 +807,8 @@ class Hub:
             # only what is everybody's keeps both: identical, and silent about
             # what is not theirs.
             "messages": self.store.count_public(KIND_CHAT),
-            "recent": [e.to_dict() for e in self.store.history(viewer=viewer, limit=history)
+            # Shown as it is, by `collab who --json` too: a message that waited says so in its words.
+            "recent": [e.for_reader() for e in self.store.history(viewer=viewer, limit=history)
                        if event_visible_to_receiver(e, remote_consent)],
             "seq": self.store.max_seq(),
             # The session's roster revision (S2.1): a reader holding a lower

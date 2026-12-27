@@ -71,7 +71,7 @@ class Bridge:
     async def broadcast(self, env: Envelope) -> None:
         if not self._clients:
             return
-        payload = json.dumps(env.to_dict(), ensure_ascii=False)
+        payload = json.dumps(env.for_reader(), ensure_ascii=False)       # `collab status` names this feed to an agent
         async def send(ws):
             try:
                 await asyncio.wait_for(ws.send(payload), timeout=SEND_SECONDS)

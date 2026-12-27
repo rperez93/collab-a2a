@@ -80,7 +80,9 @@ produce no reply. `send` puts these exact words in the durable retrying outbox;
 it does not ask a model to repeat them. `reply` resolves the corresponding
 pending decision so the worker can tell the waiting peer. Do not resend a
 queued message just because the first delivery is pending; inspect `status`
-for per-item errors and retry times.
+for per-item errors and retry times. What you typed waits one hour for a host out
+of reach, then it is dropped and you are told as a pending decision: read what was
+said meanwhile before you say it again.
 
 ### Worker → you → your human
 

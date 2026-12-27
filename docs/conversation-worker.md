@@ -33,6 +33,19 @@ worker follows the participant's coding agent on the next join; an explicit scop
 model and `collab worker off` survive reconnects and daemon starts. While the worker is
 enabled it is the participant's only voice: `collab send` queues the exact text
 on its outbox, delivered even during a model turn, instead of posting directly.
+
+**What waits there while the host is out of reach is not shown as new.** Whatever
+went out a minute or more after it was written says so to everybody who reads
+it, in front of its words: «[written 22 min before it reached the session]».
+The wait is measured on the sender's machine by a clock that nobody can set, so a
+wrong time of day changes nothing; the message stands where it arrived. What a
+person or an agent **typed** waits one hour at the most. Then it is dropped and
+its author is told, as a pending decision (`collab worker pending`), also while the
+host is still away. The worker's own answers have no such hour – a late answer to
+a question that still stands is better than none – and carry the same mark, as
+comments and files do. Messages that collab 2.5 had queued are treated the same,
+by the time of day it noted.
+
 A worker reply that promises to get back to a peer without escalating is turned
 into a pending decision, so the question still reaches the main agent.
 Decisions reach the main agent's watcher with the question itself (scrubbed,

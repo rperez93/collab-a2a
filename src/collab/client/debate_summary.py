@@ -221,7 +221,7 @@ class Summing(Paid):
             held = inbox.before(inbox.last_seq() + 1, THREAD_BACK, only=KIND_CHAT)
         finally:
             inbox.close()
-        return [(int(e.seq), f"{e.sender}: {(e.text or '')[:SAID_MAX]}") for e in held
+        return [(int(e.seq), f"{e.sender}: {e.words()[:SAID_MAX]}") for e in held
                 if e.seq and e.thread == thread and (e.room or DEFAULT_ROOM) == room and not (e.to or e.to_id)
                 and "debate_summary" not in (e.body or {})]
 

@@ -1456,7 +1456,8 @@ class Waker:
             return False            # said before anybody asked to be told
         when = self.now()
         self.ensure()
-        text = str(env.text or "")
+        # AS IT IS TO BE READ: words that had waited on their sender's machine say so in themselves.
+        text = env.words()
         if env.kind == KIND_EXCERPT:
             text = excerpt_line(env.body)       # that there is one: its words are in no event, and so in no line here
         line = json.dumps({

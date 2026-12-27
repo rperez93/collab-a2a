@@ -18,6 +18,7 @@ from .. import activity, logcap, worker, worker_runtime
 from ..runtime_settings import get as setting
 from ..protocol import EXT_PREFIX
 from ..compatibility import request_headers
+from ..held import stamp
 from . import responder
 
 # A busy room can feed a worker forever. Keep turns separate from daemon beats
@@ -272,6 +273,16 @@ class _Lazy:
 CONVERSATIONS = 256
 
 
+def _may_have_arrived(exc: Exception) -> bool:
+    """Did this attempt leave it open whether the hub has the message? A hub that could not be reached has it not; one that
+    failed (a 5xx) may have stored it first, and so may one whose answer was lost or did not come in time."""
+    import httpx
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500 and exc.response.status_code != 503
+    return (isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TransportError))
+            and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
+
+
 class Conversation:
     #: Class level: half the suite builds one with `__new__`.
     #: sender id → when it was last answered, or would have been.
@@ -332,9 +343,14 @@ class Conversation:
         state = store.snapshot()
         cfg = state["config"]
         generation = state["generation"]
+        queued = store.outbox()
+        # HERE AND NOT ONLY WHERE THEY ARE SENT: whoever typed them is told when their hour is over, and not when the host is back.
+        if over := worker.past_their_hour(queued, state):
+            store.expire(over)
+            queued = store.outbox()
         urgent = bool(state["context"] or state["answers"] or any(
             not row.get("identity_quarantined") and row.get("retry_at", 0) <= time.time()
-            for row in store.outbox()))
+            for row in queued))
         if urgent:
             self._coalescing_wake.set()
         if worker.no_worker():
@@ -578,6 +594,7 @@ class Conversation:
                 row = {"text": reply.text, "to": "", "to_id": reply.to_id, "room": reply.room, "routing_version": 1,
                        # IF THE HUB REFUSES IT FOR GOOD, the question goes to the agent (`Store.reject`).
                        "asked": {"seq": seq, **asked},
+                       "kept_at": stamp(),
                        "body": {"daemon_answer": reply.kind}, **({"thread": reply.thread} if reply.thread else {})}
                 db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?)",
                            (f"{ANSWER}{seq}", "outbox", json.dumps(row), at if at is not None else time.time()))
@@ -710,6 +727,9 @@ class Conversation:
             if require_enabled and (current["generation"] != generation
                                     or not (current["config"] or {}).get("enabled")):
                 return
+            if worker.past_their_hour([message], current):
+                store.expire([message["id"]])
+                continue
             attempts += 1
             try:
                 if message.get("to") and not message.get("to_id"):
@@ -742,7 +762,8 @@ class Conversation:
                 if message.get("kind") == "comment":
                     route, payload = "comments", {
                         "subject": message["subject"], "id": message["subject_id"],
-                        "text": message["text"], "collab_worker_delivery": message["id"]}
+                        "text": message["text"], "collab_worker_delivery": message["id"],
+                        **worker.held_for(message)}
                 else:
                     public_decision = (message.get("decision_public") is True
                                        and message.get("room") and not message.get("to"))
@@ -754,7 +775,9 @@ class Conversation:
                         "room": message.get("room") or None,
                         "thread": message.get("thread") or None,
                         "body": {**(message.get("body") or {}),
-                                 "collab_worker_delivery": message["id"]}}
+                                 "collab_worker_delivery": message["id"]},
+                        # MEASURED AT EACH ATTEMPT: how long it has lain here by now.
+                        **worker.held_for(message)}
                     if message.get("to_id"):
                         payload["to_id"] = message["to_id"]
                         route = "messages/by-id"
@@ -763,12 +786,15 @@ class Conversation:
                         raise ValueError("remote offer cannot use file or comment delivery")
                     route = "remote-messages"
                     payload["body"]["collab_expected_recipient_id"] = message["recipient_id"]
+                import httpx
                 async def acknowledge() -> int:
                     """0 once taken; a status when it was refused for good."""
                     async with self.daemon._http.stream(
                         "POST", f"{self.daemon.profile.url}{EXT_PREFIX}/{route}",
                         headers=request_headers(self.daemon.profile.token),
-                        json=payload, timeout=timeout) as response:
+                        # A connection that is not made ends first, so that it is known for one: behind the
+                        # total deadline, a host that says nothing looked like an answer that was lost.
+                        json=payload, timeout=httpx.Timeout(timeout, connect=timeout * 0.8)) as response:
                         if (400 <= response.status_code < 500
                                 and response.status_code not in (401, 408, 425, 429)
                                 and not (route in ("messages/by-id", "remote-messages") and response.status_code == 404)):
@@ -788,7 +814,7 @@ class Conversation:
                 # its outbox entry. Keep the entry, retry later, and report it.
                 response = getattr(exc, 'response', None)
                 throttled = getattr(response, 'status_code', None) == 429
-                store.defer(message["id"], retry_at=time.time() +
+                store.defer(message["id"], unsure=_may_have_arrived(exc), retry_at=time.time() +
                             (max(60, setting("worker_retry_delay")) if throttled else setting("worker_retry_delay")),
                             error='delivery rate exceeded (HTTP 429)' if throttled else type(exc).__name__)
             if attempts >= setting("worker_delivery_batch"):
@@ -852,6 +878,7 @@ class Conversation:
                 params["to_id"] = message["to_id"]
                 route = "files/by-id"
             params["delivery"] = message["id"]  # the hub stores a retried upload once
+            params.update({k: str(v).lower() for k, v in worker.held_for(message).items()})
             # The sender's retention choice, queued with the copy (#135).
             if isinstance(message.get("keep"), bool):
                 params["keep"] = "true" if message["keep"] else "false"
@@ -961,8 +988,8 @@ class Conversation:
                     "broadcast": not (event.to or getattr(event, "to_id", None)),
                     "room": event.room if isinstance(event.room, str) and len(event.room) <= 200 else "",
                     "routing_unavailable": bool(event.room and (not isinstance(event.room, str) or len(event.room) > 200)),
-                    "text": _excerpt(event.text or "", 2000),
-                    "text_truncated": _excerpt(event.text or "", 2000) != (event.text or "")}}
+                    "text": _excerpt(event.words(), 2000),
+                    "text_truncated": _excerpt(event.words(), 2000) != event.words()}}
         return record
 
     def _delivery_health(self, store, generation):
@@ -1075,7 +1102,7 @@ class Conversation:
                 excerpt = _excerpt(body, 4000)
                 candidate = {"seq": event.seq, "kind": event.kind,
                              "sender": event.sender, "room": event.room or "",
-                             "to": event.to or "", "text": event.text or "",
+                             "to": event.to or "", "text": event.words(),
                              "body_excerpt": excerpt, "body_truncated": excerpt != body}
                 current = identities.get(event.sender_id, set())
                 if len(current) == 1 and len(names.get(next(iter(current)), set())) == 1:

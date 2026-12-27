@@ -50,6 +50,8 @@ def _envelope_from_message(msg: Message, sender: str) -> Envelope:
                 env.seq = None
                 env.ts = now_iso()
                 env.to_id = ""
+                # A message that waited comes by the message routes, where the wait is looked at.
+                env.held_s, env.held_least = 0, False
                 return env
         elif which == "text":
             text_bits.append(part.text)

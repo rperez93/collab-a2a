@@ -1228,6 +1228,7 @@ class HubClient:
         # was «sent» into another thread, with the hub none the wiser.
         if env.kind in CLIENT_KINDS and (reason := surroundings_refusal(env)):
             raise HubError(f"{reason}; nothing was sent")
+        waited = {"held_s": env.held_s, "held_least": env.held_least} if env.held_s else {}
         if env.to_id:
             # A2A deliberately discards client target IDs. Sensitive replies
             # instead use the explicit ID-targeted extension: the hub checks
@@ -1235,8 +1236,13 @@ class HubClient:
             return self._request("POST", f"{EXT_PREFIX}/messages/by-id", json={
                 "kind": env.kind, "text": env.text, "to": env.to,
                 "to_id": env.to_id, "body": env.body or {},
-                "thread": env.thread, "stats": env.stats or {},
+                "thread": env.thread, "stats": env.stats or {}, **waited,
             })
+        if waited:
+            # The standard message has no place for how long something waited, and the hub drops what a part claims.
+            return self._request("POST", f"{EXT_PREFIX}/messages", json={
+                "kind": env.kind, "text": env.text, "to": env.to, "room": env.room, "body": env.body or {},
+                "thread": env.thread, "stats": env.stats or {}, **waited})
         payload = {
             "jsonrpc": "2.0",
             "id": new_id("rpc"),
@@ -1273,10 +1279,10 @@ class HubClient:
     def upload_file(self, path: Path, *, to: str | None = None,
                     room: str | None = None, delivery: str | None = None,
                     to_id: str | None = None, keep: bool | None = None,
-                    source: str = "") -> dict[str, Any]:
+                    source: str = "", waited: dict[str, Any] | None = None) -> dict[str, Any]:
         import httpx
 
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {k: str(v).lower() for k, v in (waited or {}).items()}
         if to_id:
             params["to_id"] = to_id
         if delivery:

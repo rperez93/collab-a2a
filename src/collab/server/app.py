@@ -608,6 +608,19 @@ def create_app(
 
     join_limiter = RateLimiter(limit=10, window=60.0)
 
+    def _held(said: Any) -> dict[str, Any]:
+        """How long what is sent had waited at its sender's (`collab.held`), as the envelope has it.
+
+        THE SENDER'S WORD, held to what can be true at all. It moves nothing: the message has the number and the
+        time of its arrival, whatever is said here."""
+        from ..held import refusal
+        value = said.get("held_s")
+        if value is None:
+            return {}
+        if reason := refusal(value):
+            raise HTTPException(status_code=400, detail=reason)
+        return {"held_s": int(value), "held_least": said.get("held_least") is True}
+
     def resolve_target(name: str | None, participant_id: str | None = None) -> tuple[str, str]:
         """Turn a DM target into ``(display_name, participant_id)``.
 
@@ -895,6 +908,7 @@ def create_app(
         explicit_target = body.get("to_id", body.get("toId"))
         if ("to_id" in body or "toId" in body) and not isinstance(explicit_target, str):
             raise HTTPException(status_code=400, detail="invalid target participant ID")
+        waited = _held(body)
         to_name, to_id = resolve_target(body.get("to"), explicit_target)
         env = Envelope(
             kind=kind,
@@ -907,6 +921,7 @@ def create_app(
             sender_id=user.id,
             body=dict(body.get("body") or {}),
             stats=dict(body.get("stats") or {}),
+            **waited,
         )
         try:
             env = await hub.publish(env)
@@ -1914,13 +1929,15 @@ def create_app(
         room = str(exists.get("room") or DEFAULT_ROOM)
         # A worker-delivered comment carries its outbox id: the comment id is
         # derived from it per sender, so an uncertain retry cannot add it twice.
+        waited = _held(body)
         key = body.get("collab_worker_delivery")
         comment_id = (new_id("C") if not isinstance(key, str) or not 0 < len(key) <= 80
                       else "C_" + hashlib.sha256(f"{user.id}|{key}".encode()).hexdigest()[:20])
         try:
             record = await asyncio.to_thread(
-                store.add_comment, comment_id, subject=subject,
-                subject_id=subject_id, author=user.name, text=text)
+                store.add_comment, comment_id, subject=subject, subject_id=subject_id, author=user.name,
+                # Read from the board later, where the event's own mark is not: it is kept with the words.
+                text=" ".join(filter(None, (Envelope(kind=KIND_TASK, **waited).mark(), text))))
         except sqlite3.IntegrityError:
             from .authority import refusal_passes
             refusal_passes()
@@ -1934,6 +1951,7 @@ def create_app(
             sender=user.name, sender_id=user.id, room=room, text=text,
             body={"action": "comment", "id": subject_id, "text": text,
                   "title": exists.get("title", "")},
+            **waited,
         ))
         return {"comment": record}
 
@@ -2230,8 +2248,10 @@ def create_app(
     async def upload_file(request: Request,
                           to: str | None = None, room: str | None = None,
                           delivery: str | None = None, to_id: str | None = None,
-                          keep: bool | None = None, source: str = '') -> dict[str, Any]:
+                          keep: bool | None = None, source: str = '',
+                          held_s: float | None = None, held_least: bool = False) -> dict[str, Any]:
         user = _require(request)
+        waited = _held({"held_s": held_s, "held_least": held_least})
         # ONE FILE AND NOTHING BESIDE IT, read here and not by the framework: that keeps the FIELDS of a form in memory, a
         # thousand of 1 MiB each, where a file goes to the disk. Sixty uploads of fields that never ended were 609 MiB of
         # one participant's, and in no count (a reader of the bounds, 2026-12-27). None of ours sends any.
@@ -2241,12 +2261,12 @@ def create_app(
         try:
             if not isinstance(file := form.get("file"), Upload):
                 raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
-            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source)
+            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source, waited)
         finally:
             await form.close()
 
     async def _take_file(request: Request, user: Any, file: Upload, to: str | None, room: str | None, delivery: str | None,
-                         to_id: str | None, keep: bool | None, source: str) -> dict[str, Any]:
+                         to_id: str | None, keep: bool | None, source: str, waited: dict[str, Any]) -> dict[str, Any]:
         try:
             source = durable_source(source)
         except ValueError as exc:
@@ -2267,7 +2287,7 @@ def create_app(
             if (existing := store.get_file(file_id)) is not None and (
                     existing["state"] != "available" or _blob(file_id).exists()):
                 if existing["state"] == "available":
-                    await _announce(existing, user)  # a retry repairs a lost announcement
+                    await _announce(existing, user, waited)  # a retry repairs a lost announcement
                 return {**_file_view(existing), "duplicate": True}
         else:
             file_id = new_id("f")
@@ -2342,17 +2362,17 @@ def create_app(
                 target.unlink()
             if not final.exists():
                 raise HTTPException(status_code=409, detail="this delivery was stored with other bytes")
-            await _announce(existing, user)
+            await _announce(existing, user, waited)
             return {**_file_view(existing), "duplicate": True}
         except BaseException:
             with contextlib.suppress(OSError):
                 target.unlink()
             raise
         os.replace(target, final)
-        await _announce(record, user)
+        await _announce(record, user, waited)
         return _file_view(record)
 
-    async def _announce(record: dict[str, Any], user) -> None:
+    async def _announce(record: dict[str, Any], user, waited: dict[str, Any]) -> None:
         """Publish a file's event once its blob is in place, at most once.
 
         A retry that finds the record stored but never announced (the first
@@ -2379,6 +2399,7 @@ def create_app(
                   "kept": bool(record.get("kept")), "owner": user.name,
                   "source": record.get("source") or "",
                   "collab_worker_delivery": f"file:{file_id}"},
+            **waited,
         ))
 
     @app.get(f"{EXT_PREFIX}/files", tags=["collab"])

@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .held import SAID_FROM, TYPED_LIFETIME, length, stamp, waited
 from .private_dirs import private_folder
 
 MAX_TEXT = 16000
@@ -300,6 +301,23 @@ def _asker(entry: dict[str, Any]) -> tuple[str, str]:
             str(source.get("room") or "") if source.get("broadcast") else "")
 
 
+def held_for(record: dict[str, Any]) -> dict[str, Any]:
+    """What the hub is told with this record: how long it has lain here (`collab.held`)."""
+    seconds, least = waited(record.get("kept_at"), record.get("created_at"))
+    return {} if seconds < SAID_FROM else {"held_s": seconds, **({"held_least": True} if least else {})}
+
+
+def past_their_hour(records: list[dict[str, Any]], state: dict[str, Any]) -> list[str]:
+    """The words that a person or an agent TYPED and that have waited longer than such words may.
+
+    A record that collab 2.5 left does not say that it was typed; what it noted of the agent's own last messages does."""
+    typed = {entry.get("id") for entry in state.get("main_sent", [])}
+    return [r["id"] for r in records if r.get("kind") not in ("file", "comment") and not r.get("recipient_id")
+            and not r.get("identity_quarantined")
+            and (r.get("typed") is True or ("kept_at" not in r and r["id"] in typed))
+            and waited(r.get("kept_at"), r.get("created_at"))[0] >= TYPED_LIFETIME]
+
+
 class Store:
     def __init__(self, root: Path | str):
         self.path = Path(root) / "worker.db"
@@ -360,6 +378,9 @@ class Store:
         if db.execute("SELECT COUNT(*) FROM records").fetchone()[0] >= MAX_PENDING:
             raise ValueError("worker has too many pending records; resolve its decisions or delivery errors")
         rid = kind[0] + "_" + uuid.uuid4().hex
+        if kind == "outbox":
+            # FOR WHOEVER READS IT: what waits here for a host out of reach says how long, when it goes out (`held_for`).
+            data = {**data, "kept_at": stamp()}
         db.execute("INSERT INTO records VALUES (?,?,?,?)", (rid, kind, json.dumps(data), time.time()))
         return rid
 
@@ -761,7 +782,9 @@ class Store:
                 raise ValueError("start the worker before queueing a message")
             data = {"text": text, "to": to, "to_id": to_id, "room": room, "routing_version": 1}
             if recipient_id:
-                data["recipient_id"] = recipient_id
+                data["recipient_id"] = recipient_id      # an offer: it has a life of its own
+            else:
+                data["typed"] = True
             if thread:
                 data["thread"] = thread
             if body:
@@ -877,6 +900,33 @@ class Store:
                 detail = f"{data['text'][:300]!r}. Resend it to a valid address or drop it."
             self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
                 f"Your message to {target} could not be delivered ({reason}): " + detail)})
+
+    def expire(self, record_ids) -> None:
+        """Words that somebody typed, past their hour: dropped, and whoever typed them is told, where a refused one is told.
+
+        Without it they went out whenever the host was back, hours later; and a message to a member who had left was tried
+        without end. The worker's own answers have no such hour: a late answer to a question that still stands is better than
+        none, and it says how late it is. ONE NOTICE FOR ALL that end together: each is a turn of the agent's."""
+        sure, unsure = [], []
+        with self._db() as db:
+            state = self._state(db)
+            for record_id in record_ids:
+                row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+                if row is None:
+                    continue
+                data = json.loads(row[0])
+                db.execute("DELETE FROM records WHERE id=?", (record_id,))
+                self._mark_sent(state, record_id, "failed")
+                target = "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general")
+                (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text'][:300]!r}")
+            self._save(db, state)
+            for ended, what in ((sure, "NOT delivered. Read what was said meanwhile, and say again only what is still true"),
+                                (unsure, "sent, and no answer came back: the session may or may not have it. Look at the "
+                                         "conversation before you say it again")):
+                if ended:
+                    more = f" … and {len(ended) - 10} more" if len(ended) > 10 else ""
+                    self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
+                        f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[:10]) + more)})
 
     def enabled(self) -> bool:
         """Whether the worker is this participant's voice right now.
@@ -1214,8 +1264,8 @@ class Store:
                         f"until `collab file list` shows the host kept it.")})
         _drop_stash(row)
 
-    def defer(self, record_id: str, *, retry_at: float, error: str) -> bool:
-        """Defer one reply without holding up unrelated peers' conversations."""
+    def defer(self, record_id: str, *, retry_at: float, error: str, unsure: bool = False) -> bool:
+        """Defer one reply without holding up unrelated peers' conversations. `unsure`: this attempt may have stored it."""
         if not isinstance(retry_at, (int, float)) or not math.isfinite(retry_at) or retry_at < 0:
             raise ValueError("outbox retry time must be a finite non-negative timestamp")
         bounded_error = str(error).encode("utf-8", errors="replace")[:MAX_TEXT].decode("utf-8", errors="ignore")
@@ -1224,7 +1274,7 @@ class Store:
             if row is None:
                 return False
             record = json.loads(row[0])
-            record.update(retry_at=retry_at, error=bounded_error)
+            record.update(retry_at=retry_at, error=bounded_error, **({"unsure": True} if unsure else {}))
             db.execute("UPDATE records SET data=? WHERE id=? AND kind='outbox'", (json.dumps(record), record_id))
             return True
 

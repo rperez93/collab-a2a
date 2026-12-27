@@ -901,6 +901,32 @@ class Envelope:
     #: Optional self-reported usage, piggybacked on any message. Riding along
     #: with normal traffic keeps it current without a separate heartbeat.
     stats: dict[str, Any] = field(default_factory=dict)
+    #: Whole seconds that it waited on its sender's machine before it was sent, as the sender's machine
+    #: measured it (`collab.held`); 0 for one that went out at once. Never said by the field alone: see `mark`.
+    held_s: int = 0
+    #: The wait is a minimum: the sender's machine could not measure more.
+    held_least: bool = False
+
+    def mark(self) -> str:
+        """«[written 22 min before it reached the session]», or "" for words that are new."""
+        from .held import mark
+        return mark(self.held_s, self.held_least)
+
+    def words(self) -> str:
+        """The text as whoever reads it is to be given it: the mark IN FRONT, where a cut at the end of a long
+        message or of a narrow pane cannot take it away. `text` stays what the sender wrote, for whatever
+        compares or parses it."""
+        return " ".join(filter(None, (self.mark(), self.text)))
+
+    def for_reader(self) -> dict[str, Any]:
+        """`to_dict` for an agent that is given the JSON itself: the mark is in the WORDS, since a field beside
+        them is what a reader in a hurry does not look at. The fields go, so that no second reader adds it twice."""
+        d = self.to_dict()
+        if self.mark():
+            d.pop("held_s", None)
+            d.pop("held_least", None)
+            d["text"] = self.words()
+        return d
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -936,11 +962,16 @@ class Envelope:
             # snapshot and live delivery goes through here, so a row stored
             # before the hub sanitised message stats is never relayed as it is.
             d["stats"] = stats
+        if self.held_s:
+            d["held_s"] = self.held_s
+            if self.held_least:
+                d["held_least"] = True
         return sound(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Envelope:
-        seq = d.get("seq")
+        from .held import refusal
+        seq, held = d.get("seq"), d.get("held_s")
         return cls(
             kind=str(d.get("kind") or KIND_CHAT),
             text=str(d.get("text") or ""),
@@ -955,6 +986,8 @@ class Envelope:
             sender_id=str(d.get("fromId") or ""),
             to_id=str(d.get("toId") or ""),
             stats=dict(d.get("stats") or {}),
+            held_s=0 if held is None or refusal(held) else int(held),
+            held_least=d.get("held_least") is True,
         )
 
     def is_direct(self) -> bool:
@@ -972,7 +1005,10 @@ class Envelope:
         characters on the way out (see `scrub`): a name carrying an escape
         sequence must not get to rewrite the reader's screen.
         """
-        return display_text(scrub(self._render_line()), peer=self.kind != KIND_SYSTEM)
+        line = self._render_line()
+        if self.kind != KIND_CHAT and (waited := self.mark()):
+            line = f"{waited} {line}"           # a file or a comment that waited; a chat has it before its words
+        return display_text(scrub(line), peer=self.kind != KIND_SYSTEM)
 
     def _render_line(self) -> str:
         from .names import label
@@ -981,7 +1017,7 @@ class Envelope:
             return f"{HUB_LABEL} ! {self.text or self.body}"
         if self.kind == KIND_CHAT:
             where = f"dm→{label(self.to)}" if self.is_direct() else f"#{self.room}"
-            return f"[{where}] {who_said}: {self.text}"
+            return f"[{where}] {who_said}: {self.words()}"
         if self.kind == KIND_HELLO:
             b = self.body
             bits = [x for x in (b.get("repo"), b.get("branch")) if x]

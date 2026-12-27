@@ -2476,7 +2476,7 @@ def _json_line(row: Any) -> str:
 
 
 def _format(env: Envelope, as_json: bool) -> str:
-    return _json_line(env.to_dict()) if as_json else env.render_line()
+    return _json_line(env.for_reader()) if as_json else env.render_line()
 
 
 #: How often a followed stream looks for a reminder the daemon has left. Not
@@ -8078,6 +8078,11 @@ def cmd_worker(args: argparse.Namespace) -> int:
         elif args.worker_action == "off":
             # Queued main-agent sends are delivered before the worker stops:
             # left behind, a later start posted them stale and out of order.
+            # Not what is past its hour: that is dropped, and said, as the listener does it.
+            from .worker import held_for, past_their_hour
+            if over := past_their_hour(store.outbox(), store.snapshot()):
+                store.expire(over)
+                warn(f"{len(over)} message(s) had waited over an hour for the host and were NOT sent; `collab worker pending` has them")
             queued = store.outbox()
             from .protocol import EXT_PREFIX as protocol_prefix
             if queued:
@@ -8101,7 +8106,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
                                                    to_id=record.get("to_id") or None, room=None if record.get("to") else (record.get("room") or None),
                                                    delivery=record["id"],
                                                    keep=record.get("keep") if isinstance(record.get("keep"), bool) else None,
-                                                   source=record.get("source") or "")
+                                                   source=record.get("source") or "", waited=held_for(record))
                                 from .file_retention import unconfirmed_retention
                                 note = unconfirmed_retention(uploaded, record.get("keep"), record.get("source"))
                                 if note:
@@ -8111,7 +8116,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
                             if record.get("kind") == "comment":
                                 client._request("POST", f"{protocol_prefix}/comments", json={
                                     "subject": record["subject"], "id": record["subject_id"],
-                                    "text": record["text"], "collab_worker_delivery": record["id"]})
+                                    "text": record["text"], "collab_worker_delivery": record["id"],
+                                    **held_for(record)})
                                 store.acknowledge(record["id"])
                                 continue
                             if record.get("decision_delivery") and not (record.get("to_id") or (
@@ -8121,7 +8127,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
                                 client._request("POST", f"{protocol_prefix}/remote-messages", json={
                                     "kind": KIND_CHAT, "text": record["text"],
                                     "to": record.get("to") or None, "to_id": record["to_id"],
-                                    "room": None, "thread": record.get("thread") or None,
+                                    "room": None, "thread": record.get("thread") or None, **held_for(record),
                                     "body": {**(record.get("body") or {}),
                                              "collab_worker_delivery": record["id"],
                                              "collab_expected_recipient_id": record["recipient_id"]}})
@@ -8130,7 +8136,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
                             client.send(Envelope(kind=KIND_CHAT, text=record["text"], sender=profile.name,
                                                  to=record.get("to") or None, to_id=record.get("to_id") or None,
                                                  room=None if record.get("to") else (record.get("room") or None),
-                                                 thread=record.get("thread") or None,
+                                                 thread=record.get("thread") or None, **held_for(record),
                                                  body={**(record.get("body") or {}),
                                                        "collab_worker_delivery": record["id"]}))
                             store.acknowledge(record["id"])

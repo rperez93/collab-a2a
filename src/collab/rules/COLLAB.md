@@ -12,6 +12,8 @@ own provider and its lower-tier model (Claude Code → Haiku 5.5, Codex → Luna
 Antigravity → `gemini-4-hydrogen-low`);
 an unrecognised host gets none. It may make model calls as messages arrive.
 While it is on, `collab send` is queued through it rather than posted directly.
+A message that begins with «[written 22 min before it reached the session]» waited on its
+sender's machine: read what was said since before you act on it.
 Answer its decisions yourself when you can. When only your human can decide, ask
 them in your own interface, run `collab worker reply ID --awaiting-human 'note'`
 so the peer knows, then relay their answer with `collab worker reply ID '...'`. Its initial scope permits coordination using supplied facts and

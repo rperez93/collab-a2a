@@ -139,7 +139,7 @@ def work(snapshot: Any, events: Iterable[Any], me_id: str, me_name: str) -> dict
                  "objective": _text(goal.get("objective"), WORDS)} if isinstance(goal, dict) and goal.get("objective") else None,
         "messages": {"available": True, "more": len(chats) > MESSAGES, "rows": [
             {"seq": e.seq, "at": e.ts, "sender": e.sender, "sender_id": e.sender_id, "to": e.to or "", "room": e.room or "",
-             "thread": e.thread or "", "direct": bool(e.to or e.to_id), "text": _text(e.text, SAID)} for e in chats[-MESSAGES:]]}}
+             "thread": e.thread or "", "direct": bool(e.to or e.to_id), "text": _text(e.words(), SAID)} for e in chats[-MESSAGES:]]}}
 
 
 def _held_here(profile: Any) -> dict[str, Any]:

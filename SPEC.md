@@ -62,10 +62,22 @@ Every collab payload travels inside a standard A2A `Message` as a structured
   "text":   "on it, starting now",
   "body":   { },                      // kind-specific, see below
   "stats":  { },                      // optional self-reported usage
+  "held_s": 1325,                     // optional: seconds it waited on its sender's machine
+  "held_least": true,                 // optional: that wait is a minimum
   "seq":    412,                      // hub-assigned, monotonic per session
   "ts":     "2026-08-30T18:48:02Z"    // always UTC
 }
 ```
+
+`held_s` is **the sender's word** for how long a message lay on the sender's
+machine before it was sent, because the host was out of reach. It is a length
+and not a time of day, since two machines' clocks differ. The hub refuses one
+that is negative, over 30 days or no number (`400`), and gives the message the
+`seq` and `ts` of its **arrival**: it is never put back among older ones. The
+message, comment and file routes take it; one in a `SendMessage` part is dropped.
+Whoever shows a message with `held_s` of 60 or more says it **in the words**, in
+front of them: «[written 22 min before it reached the session]». A field beside
+the words is not enough: an agent that takes old words for new ones acts on them.
 
 `text` is at most 8 000 characters. A longer message is **refused**, on both
 routes, with the size, the limit and the alternative — a file, or two messages

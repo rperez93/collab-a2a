@@ -1405,6 +1405,8 @@ _SYSTEM = (KIND_HELLO, KIND_PRESENCE, KIND_SYSTEM)
 def _body_lines(env: Envelope, width: int) -> list[str]:
     """An event's text, already wrapped to the inside width of the bubble."""
     def wrap(value: object, size: int) -> list[str]:
+        # WHATEVER WAITED ON ITS SENDER'S MACHINE SAYS SO, before its words: a fold or a cut takes the end.
+        value = f"{waited} {value}" if (waited := env.mark()) else value
         return _wrap(display_text(value, peer=env.kind != KIND_SYSTEM), size)
 
     if env.kind == KIND_CHAT:
