@@ -355,7 +355,10 @@ def test_9_a_brief_given_with_bring_to_reaches_that_agent_once(world):
         last = time.time()
     # AND ONE TRY THAT COMES TO NOTHING: a prompt that is not free, or a pane that does not answer in time beside other
     # programs, is tried again after `RETRY_PAUSE`, 120 s. Without it one such try was past the bound of 129 s, whatever
-    # came after; seen once, in a run of 46 minutes. What the waker says of itself goes into the message: that run left nothing.
+    # came after. OPEN: this failed once, on 2026-12-27 in a run of 46 minutes, «timed out after 128.979 s», and WHY the
+    # brief had not come is not known, nor that it was such a try; that run left nothing to read. No limit of the hub's was
+    # met when the file was run again with each refusal written down. If it fails with this much room, the cause is another:
+    # what the waker says of itself is in the message now.
     bound = max(0.0, last + config["min_gap"] + config["settle"] - time.time()) + RETRY_PAUSE + 30
     try:
         world.wait(lambda: delivered in world.stub_logs().get(builder, ""), "the brief in the builder's pane", bound)
