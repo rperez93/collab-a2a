@@ -105,6 +105,8 @@ class State:
         self.pasted = False
         self.undo_open: Any = None
         self.dropping = False
+        #: The last key came by itself (`taken`).
+        self.alone = True
         #: Answers on their way: (request, question) → (to whom, the words, the operation).
         self.queued_answers: dict[tuple[str, str], tuple[str, str, str]] = {}
         #: The notice at the foot and since when it stands (`_lapse`).
@@ -977,13 +979,44 @@ def feedback(tui, text: str) -> str:
     return f"recorded {kind} on seq {tui.dash.feedback_seq} ({entry['id']}) – `collab feedback draft` shows it"
 
 
-def handle(tui, key: int) -> bool:
-    """Dashboard keys. True when the key was the dashboard's."""
-    dash = tui.dash
+#: THE KEYS THAT OPEN SOMETHING OR ACT, which none of the letters of a line that came all at once may be. A line of a
+#: program's, or a paste into the wrong window, acted by its letters: its «m» opened the composer, the rest of it was a message
+#: there, and an Enter a moment later sent it to the room.
+#:
+#: | opens or acts: never by a line    | only shows or moves: always            |
+#: |-----------------------------------|----------------------------------------|
+#: | `m` composer · `a` answer         | arrows, `j` `k`, page keys             |
+#: | `:` layout · `!` feedback · `?` ask | Tab, `1`–`5`, `z`, `b`               |
+#: | `s` starts an agent · `c` goes to its window | Esc, the wheel              |
+#: | `r` runs a script · `p` pause · `u` undo |                                 |
+#: | `q` ends the viewer               |                                        |
+#:
+#: A HELD ARROW repeats every 30 ms, and when the screen is slow several wait at once: so what only moves is never asked.
+ACTS = frozenset(map(ord, "ma:!?scrpuqQ"))
+
+
+def taken(tui, key: int) -> bool:
+    """Is this key one of a line that came all at once, and not the person's? Then nothing else has it. Asked of every key,
+    before the composer and before anything here (`Tui.handle`). WHERE SOMETHING IS OPEN, a composer or a line, everything
+    that comes is text for it, a paste above all."""
     from . import answering
-    alone = answering.alone(tui)
+    dash, composer = tui.dash, getattr(tui, "composer", None)
+    dash.alone = alone = answering.alone(tui)
     if answering.opened_by_a_line(tui, alone):
         return True
+    if alone or key not in ACTS or dash.prompt is not None or composer is not None and composer.is_open:
+        return False
+    answering.drop(dash)
+    return True
+
+
+def handle(tui, key: int, *, asked: bool = False) -> bool:
+    """Dashboard keys. True when the key was the dashboard's. `asked`: `taken` was, by whoever calls."""
+    dash = tui.dash
+    from . import answering
+    if not asked and taken(tui, key):
+        return True
+    alone = dash.alone
     if dash.prompt is not None and dash.prompt_kind == "a":
         answering.handle(tui, key, alone)
         return True
@@ -991,8 +1024,12 @@ def handle(tui, key: int) -> bool:
         handle_prompt(tui, key)
         return True
     dash.notice = ""
+
+    def shut() -> None:
+        dash.prompt = None
     if key == ord("?"):
         dash.prompt, dash.prompt_kind = "", "?"
+        answering.opened(tui, shut)
         return True
     if dash.asked is not None:
         from . import ask_record
@@ -1000,6 +1037,7 @@ def handle(tui, key: int) -> bool:
             return True
     if key == ord(":"):
         dash.prompt, dash.prompt_kind = "", ":"
+        answering.opened(tui, shut)
         return True
     if key == ord("a"):
         if alone:                                       # and not a letter of a line that something typed in here
@@ -1019,6 +1057,7 @@ def handle(tui, key: int) -> bool:
             dash.notice = "no event to give feedback on yet – `collab feedback --missing \"…\"` marks a gap"
             return True
         dash.prompt, dash.prompt_kind, dash.feedback_seq = "", "!", shown[-1].seq
+        answering.opened(tui, shut)
         return True
     if dash.over is not None:
         step = {curses.KEY_UP: 1, ord("k"): 1, curses.KEY_DOWN: -1, ord("j"): -1, curses.KEY_PPAGE: 10, curses.KEY_NPAGE: -10}.get(key)

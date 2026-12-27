@@ -2183,6 +2183,10 @@ def roster_rows(model: Model, width: int, *,
 class Tui:
     #: Read older messages in until the pane is full (`_filled`): where nobody said how many to open with.
     fill = False
+    #: A loop reads the keys, so the time between two of them says something (`answering.alone`); and this one was waiting
+    #: behind another.
+    timed = False
+    together = False
     """The viewer.
 
     ``view`` selects what this window shows: both panes, or just one of them.
@@ -3397,6 +3401,10 @@ class Tui:
             self.focus = "chat"
             if key == curses.KEY_MOUSE:
                 return True     # the dashboard has no mouse targets yet
+            # BEFORE THE COMPOSER AND BEFORE «q»: a letter of a line that came all at once is a key for nothing.
+            from . import dashboard
+            if dashboard.taken(self, key):
+                return True
         elif self.view != "both":
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
@@ -3418,21 +3426,16 @@ class Tui:
         if guarded and key in (ord("q"), ord("Q")):
             composer.notice = "press q again to quit – the unsent draft is lost when the viewer closes"
             return True
-        if self.dash is not None and self.dash.dropping and key in (ord("m"), ord("q"), ord("Q")):
-            # THE TWO KEYS THAT ARE TAKEN HERE, before the dashboard has any: a line that is being dropped has them too, and
-            # its «m» opened the composer for the rest of it, its «q» ended the viewer.
-            from . import dashboard
-            dashboard.handle(self, key)
-            if self.dash.dropping:
-                return True
         if key == ord("m") and not (self.dash is not None and self.dash.prompt is not None):
             self.open_composer()
+            if self.dash is not None:
+                from . import answering
+                answering.opened(self, self.composer.close)     # where the next key shows that a line had opened it
             return True
         if self.view == "dashboard":
             if key in (ord("q"), ord("Q")) and self.dash.prompt is None:
                 return False
-            from . import dashboard
-            dashboard.handle(self, key)
+            dashboard.handle(self, key, asked=True)
             return True
         pane = self.roster if self.focus == "roster" else self.chat
         # Deliberately not ESC: terminals send a bare ESC as the first byte of
@@ -4090,6 +4093,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         # answers a keystroke the moment it arrives.
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
+        from .dashboard import ACTS as acts
+        tui.timed = True
         last_side = 0.0
         keys = KeyWait(POLL_SECONDS)
         # The dashboard alone: `collab watch` is opened beside what one works in.
@@ -4133,7 +4138,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     return GONE
                 continue
             keys.came()
-            win.timeout(0)
+            win.timeout(0)                      # and so «what is waiting» below is asked, and not waited for
             somebody = False
             tui.together = False
             try:
@@ -4158,6 +4163,11 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                                          or tui.dash is not None and tui.dash.has_open()):
                             tui.handle(27)
                         break
+                    if tui.dash is not None and not tui.together and key in acts and (behind := win.getch()) != -1:
+                        # MORE IS WAITING BEHIND A KEY THAT ACTS: the first letter of a line. «q» could not be taken back. Asked
+                        # of those keys alone: whatever only moves is not looked behind.
+                        curses.ungetch(behind)
+                        tui.together = True
                     if key == curses.KEY_RESIZE:
                         _on_resize(win)
                     elif not tui.handle(key):

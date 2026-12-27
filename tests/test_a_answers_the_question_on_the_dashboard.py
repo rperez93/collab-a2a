@@ -36,7 +36,7 @@ def world(tmp_path, monkeypatch):
     viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
     viewer.dash.local_machine, viewer.dash.intakes_gone, viewer.model.own_stats = HERE, True, {}
     viewer.model.snapshot = {"participants": [{"id": "p_me", "name": "ann"}, {"id": "p_c", "name": "claude-1"}]}
-    viewer.sent, clock = [], [0.0]
+    viewer.sent, clock, viewer.timed = [], [0.0], True      # as where a loop reads the keys
     monkeypatch.setattr(answering.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(I, "answer", lambda profile, i, q, text: viewer.sent.append((i, q, text)) or {"id": i, "question_id": q})
 

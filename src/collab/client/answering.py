@@ -35,10 +35,12 @@ ROWS = 3
 
 
 def alone(tui: Any) -> bool:
-    """Did this key come by itself? Asked once for every key, since it is measured from the one before."""
+    """Did this key come by itself? Asked once for every key, since it is measured from the one before. By the loop, which
+    found it waiting behind another, and by the time between the two WHERE A LOOP READS THEM (`Tui.timed`): whoever calls
+    the handler key after key, as a test does, types faster than any hand and is no line that arrived."""
     now, before = time.monotonic(), tui.dash.key_at
     tui.dash.key_at = now
-    return not getattr(tui, "together", False) and now - before >= APART_S
+    return not getattr(tui, "together", False) and (now - before >= APART_S or not getattr(tui, "timed", False))
 
 
 def opened(tui: Any, undo: Any) -> None:
@@ -56,9 +58,14 @@ def opened_by_a_line(tui: Any, by_itself: bool) -> bool:
         return False
     if undo is not None:
         undo()
-        dash.dropping = True
-        dash.notice = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
+        drop(dash)
     return dash.dropping
+
+
+def drop(dash: Any) -> None:
+    """The rest of the line goes too, whatever its letters are keys for, and the person is told once."""
+    dash.dropping = True
+    dash.notice = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
 
 
 def begin(tui: Any) -> None:

@@ -85,6 +85,13 @@ where it took 470. All of it is per change, and never per second.
 | `p` | names the command that pauses new work for everybody, `collab pause`; it wants a reason, so the key does not pause by itself |
 | `q` | quit |
 
+**A line that arrives all at once is a key for nothing.** Typed by a program, or pasted
+into the wrong window, it opens no composer, no line and no answer, starts and pauses
+nothing and does not end the viewer by a letter it happens to have; you are told once at
+the foot. What you paste into a composer or a line that you opened yourself is taken as
+text. Keys that only show or move something – the arrows, a held one too – are never
+asked.
+
 **NEEDS YOU** lists what is waiting for you, and nothing else. Each line is drawn
 only when the daemon reports its figure, so an older daemon draws nothing
 rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
