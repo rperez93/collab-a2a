@@ -62,6 +62,7 @@ collab bring "Review the open pull requests"        # a new one, for this
 collab bring --slot spare "Look at the flaky test"  # that slot
 collab bring --wake codex-1                         # one who is here and asleep
 collab bring --to codex-1 "Try it with Python 3.10" # a brief to one who is here
+collab bring --on carol --agent codex "…"           # on somebody else's machine, if they let you
 ```
 
 Each prints an id. If the answer got lost, the same command with `--request ID` starts nothing twice.

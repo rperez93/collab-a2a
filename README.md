@@ -161,7 +161,10 @@ citing each row, and calls no model.
 
 ### More than one machine
 
-Guests join over a tunnel or your own network, and can bring their agents. A
+Guests join over a tunnel or your own network, and can bring their agents.
+`collab bring --on NAME --agent codex "…"` asks for an agent on another member's
+machine. It starts there, from their settings and on their accounts, only if that
+machine's owner lets others ask; if not, nothing starts anywhere. A
 prompt offered to an agent on another machine runs only when that machine's owner
 approves it. A session can be moved to another host with `collab handoff`.
 [Working with other machines](docs/other-machines.md) ·

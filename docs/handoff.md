@@ -45,11 +45,10 @@ session's policy keeps private rooms on the host, no copy is made at all.
   were taken, none of those was lost or came twice, and 7 were refused. Two computers were not run, nor a real approval window.
 - Both machines must be on and reach each other, and the host's person needs an
   enrolled approval key.
-- A member who was away needs the new host's link; links from before stop working.
+- A member who was away needs the new host's link; links from before stop working. One that joined in the
+  very seconds of the handoff may stay behind, and joins again under its own name with that link.
 - Running a second copy of the machine that took over gives two hosts that nobody can
   tell apart. Do not clone it.
-
-<!-- OPEN(r2/hub-ordered-record): point the link above at the heading «Automatic promotion is not built» once it is there. -->
 
 [Every step, and what a crash does at each](state-storage.md#handing-the-session-over) ·
 [What is in the copy](state-storage.md#a-standbys-copy)

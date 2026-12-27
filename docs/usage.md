@@ -139,10 +139,12 @@ of the file being rewritten, so `reported_at` keeps moving for as long as the
 route is alive. When it stops, `collab check` says which half stopped and how to
 fix it — the status line handed collab figures it could attribute to no session
 (start the agent with `COLLAB_HOME=<its state dir>` in its environment, or
-`collab statusline install` with it set, so the hook carries it), the polled
+`collab statusline install` with it set, so the hook carries it; or report by
+hand, which stands for thirty minutes), the polled
 command failing (with its last line of stderr), sharing switched off, the hub
 refusing the report, or the route simply gone quiet — and `collab stats` prints
-the same line under your own row. Nothing is ever guessed: when the process tree
+the same line under your own row. Doing what the line says ends it: a usage
+command that was cleared or replaced is no longer called failing. Nothing is ever guessed: when the process tree
 cannot prove which agent the figures came from, they are not written anywhere,
 however many sessions the repository holds, and the reason is reported instead —
 a wrong attribution is silent, an unattributed one is not.

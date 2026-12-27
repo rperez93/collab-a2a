@@ -91,7 +91,36 @@ brings it into the session. The host is not asked; everybody is told before it e
 - The host's person can end that with `collab mode agents deny`, and `collab kick NAME
   --with-brought` removes a member together with their agents.
 
-<!-- OPEN(r2/bring): asking for an agent on another machine, once the parser of this tree has it. -->
+## Ask for an agent on another member's machine
+
+```bash
+collab bring --on carol --agent codex "Review the open pull requests"
+collab bring --on carol --request OP          # how it stands; starts nothing twice
+collab bring --take-back OP                   # no longer wanted
+```
+
+It starts a **new** agent on Carol's machine, from their settings and on their accounts,
+and only if they have opened that machine to others ([below](#let-others-start-agents-on-your-machine)).
+If they have not, or say no, nothing starts anywhere, on yours neither.
+
+If they want to be asked each time, your request waits for their yes for an hour. The command watches for a
+minute, tells you until when they can answer, and ends; how it came out is told to you once. Your
+brief is part of the request, and everybody in the session can read it.
+[Each line it prints, and what it means](remote-requests.md#an-agent-on-another-members-machine)
+
+Run between two hosts in containers on one computer:
+
+| | |
+|---|---|
+| a machine set to `allow` | the agent joined there, once, and had read its brief once; request to brief took 4 seconds, and nothing started on the asker's |
+| asked again with the same id after it had joined | no second agent |
+| a closed machine | refused, with what its owner would type; status 1 |
+| a machine set to `ask` | the command left after a minute with status 3; the yes came a minute later, and the agent joined with its brief |
+| taken back | a yes that came later was refused |
+| a member who claims somebody else's machine as theirs | refused, and nothing was sent |
+
+Not tried there: the same request again before the agent has joined, an hour that ends without a yes, a name on your own machine,
+and a member who is away.
 
 ## Ask an agent on another machine
 
@@ -111,7 +140,8 @@ collab remote-launch allow      # without asking, within your own limits
 collab remote-launch off
 ```
 
-A request names one of your slots and carries a brief. It cannot carry a command, a path
+Whoever may ask for a launch – every member of a shared session – can read that your machine
+takes them, and whether you approve each one. A request names one of your slots, or a kind of agent, and carries a brief. It cannot carry a command, a path
 or an argument: which program runs is in your settings alone. Read [what the key holds,
 and what the host can still do](security.md#starting-agents-and-shared-orchestration-250)
 before you choose `allow`.
@@ -120,8 +150,8 @@ before you choose `allow`.
 
 <!-- OPEN(r2/hosts): link «run between two hosts» to orchestration-protocol.md#between-two-hosts once it is merged. -->
 - An agent on another machine cannot be woken from yours; the hub refuses it.
-- All of this was run between two hosts that share no file: containers on one computer, with
-  stand-ins for the agents and for the approval window. Two computers were not run, nor a
+- Joining, messages, goals, remote offers, `collab bring --on` and a handoff were run between two hosts that share no
+  file: containers on one computer, with stand-ins for the agents and for the approval window. Two computers were not run, nor a
   tunnel, a sleeping laptop or another operating system.
 - A command typed while the host is out of reach is refused where it is typed. What the
   host's side sends meanwhile arrives when the link is back.
