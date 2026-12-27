@@ -244,6 +244,26 @@ def test_a_collab_of_before_says_no_rhythm_and_reads_as_it_did(two):
     assert "not_heard_since" not in _row(live, "ann-token", bob)
 
 
+def test_a_hub_that_was_started_again_calls_nobody_silent_for_its_own_absence(two):
+    """It was away for ten minutes, and everybody's last word is older than that. It keeps none of it: whoever comes back has their
+    whole patience, and one whose feed is there before their first read is not judged at all."""
+    live, made, bob = two
+    _get(live, "bob-token", **{roster_clocks.EVERY: "3"})
+    _later(live, made, 70)
+    assert "not_heard_since" in _row(live, "ann-token", bob), "or this shows nothing"
+    made.clock.at += 600
+    clock, hub = made.clock, live["app"].state.hub
+    hub.last_heard = again = L.LastHeard(clock=clock)       # as `Hub.__init__` makes it: nothing is read from a disk
+    again.clock = clock
+    _later(live, again, 100)
+    assert "not_heard_since" not in _row(live, "ann-token", bob)
+    _get(live, "bob-token", **{roster_clocks.EVERY: "3"})
+    _later(live, again, 60)
+    assert "not_heard_since" not in _row(live, "ann-token", bob)
+    _later(live, again, 10)
+    assert "not_heard_since" in _row(live, "ann-token", bob)
+
+
 def test_a_closed_feed_is_offline_and_nothing_else(live_server):
     store, hub = live_server["store"], live_server["app"].state.hub
     store.add_participant("ann", "ann-token")
