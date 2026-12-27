@@ -6,7 +6,6 @@ session that had been handed over once. Here the address is loopback and is SAID
 from __future__ import annotations
 
 import json
-import time
 from urllib.parse import parse_qsl
 
 import httpx
@@ -108,9 +107,9 @@ def _by_the_listener(profile):
 
     async def go():
         async with httpx.AsyncClient() as client:
-            asks = asks_first.install(client, lambda: profile.url, lambda: MINE, lambda: host_term.known(profile.dir))
+            asks = asks_first.install(client, lambda: profile.url, lambda: MINE, lambda: host_term.known(profile.dir), lambda: profile.token)
             await asks_first.prove(client, profile.url, MINE, asks, lambda c, base: compatibility.check_host(
-                c, base, session=MINE, known_term=host_term.known(profile.dir), token=profile.token))
+                c, base, session=MINE, known_term=host_term.known(profile.dir), token=profile.token, shown=asks.shown if asks else None))
             await client.get(profile.url + "/ext/collab/v1/participants", headers={"Authorization": f"Bearer {profile.token}"})
     asyncio.run(go())
 
@@ -136,13 +135,12 @@ def test_nothing_of_the_members_goes_to_one_that_does_not_show_the_key(at, membe
     assert "fresh link" not in said, "the first thing to try would be a plain link again"
 
 
-@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("way", [_by_a_command, _by_the_listener])
 @pytest.mark.parametrize("how", NO_PROOF)
 def test_the_check_before_the_first_token_holds_it_too_where_no_connection_can_be_asked(at, member, monkeypatch, way, how):
-    """Through a proxy of the environment's, or with an httpx that has no place for it (`asks_first.install` says None). The status line asks
-    here first in any case."""
+    """Through a proxy of the environment's, or with an httpx that has no place for it (`asks_first.install` says None). The status line has a
+    client of its own, which can always ask."""
     monkeypatch.setattr(asks_first, "install", lambda *args: None)
-    monkeypatch.setattr(light_http, "_Question", lambda *args, **kw: None)
     somebody = at("host")
     profile = member(somebody.url)
     if how.startswith("says again"):
@@ -241,12 +239,12 @@ def test_an_address_of_this_machines_own_is_not_the_network():
     assert compatibility.in_the_open(f"http://{mine}:7700") is False
 
 
-def test_a_command_costs_two_questions_and_a_moment(at, member):
-    """Against the number that a host answers in a minute (60 to an address on 2.5.0): one on the connection, one for the session's term."""
+@pytest.mark.parametrize("way", WAYS)
+def test_no_request_costs_the_host_more_than_one_proof(at, member, way):
+    """A host answers sixty a minute to one address on 2.5.0, and to one member later. ONE FOR EACH CONNECTION: this one ends every connection
+    after its answer, so each request that is counted here had one of its own. By name, so that a later host counts it for the member."""
     host = at("host")
-    profile = member(host.url)
-    began = time.monotonic()
-    _by_a_command(profile)
-    asked = sum(b"/identity" in raw.split(b"\r\n")[0] for raw in host.raw)
-    print(f"\n{asked} questions, {(time.monotonic() - began) * 1000:.0f} ms, {len(host.raw)} requests")
-    assert asked <= 6, "this host ends every connection after its answer, so each request has one of its own"
+    way(member(host.url))
+    lines = [raw.split(b"\r\n")[0].split(b" ")[1].decode() for raw in host.raw]
+    proofs, others = [one for one in lines if "/identity" in one], [one for one in lines if "/identity" not in one and "/health" not in one]
+    assert len(proofs) <= len(others) and all("who=" in one for one in proofs), lines

@@ -172,6 +172,7 @@ class _Question(NamedTuple):
     session: str
     apart: bool = False
     known: Any = None               # what is kept of its host (`host_term.known`), to be shown at a plain address of the network
+    token: str = ""                 # whose question that is; it goes out as a digest of its digest
 
 
 class _Asked:
@@ -206,7 +207,7 @@ class _Asked:
         proof = None
         if getattr(self.question.known, "key", "") and in_the_open(self.question.base):
             from ..succession import Question
-            proof = Question()
+            proof = Question(self.question.token)
             path, maximum = "/identity" + proof.query, SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on
@@ -364,7 +365,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     raises `LightError` with `WRONG_SESSION` and never names the other session;
     a former host of this session, with `host_term.said` (H6.1). Returns the term
     the host proved, if it did."""
-    from ..compatibility import SESSION_ROUTES, HostProof, incompatibility
+    from ..compatibility import SESSION_ROUTES, HostProof, in_the_open, incompatibility
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
@@ -380,6 +381,9 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
         raise LightError(reason + "; no bearer was sent")
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
+        return None
+    if getattr(host_term.known(getattr(profile, "dir", None)), "key", "") and in_the_open(str(profile.url)):
+        # EACH READ THAT CARRIES A TOKEN ASKS FOR IT ON ITS OWN CONNECTION there (`_Asked`), and one proof is enough: a host counts them.
         return None
     proof = None
     for tried in range(3):
@@ -426,7 +430,7 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
             context = _system_trust()
     session = str(getattr(profile, "session_id", "") or "")
     from . import host_term
-    question = _Question(base, session, known=host_term.known(getattr(profile, "dir", None))) if token and session else None
+    question = _Question(base, session, known=host_term.known(getattr(profile, "dir", None)), token=token) if token and session else None
 
     def opened() -> Any:
         # A new one each time: urllib rewrites a request that goes through a proxy.

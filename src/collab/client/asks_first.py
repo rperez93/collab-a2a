@@ -47,6 +47,8 @@ _said = False
 SECONDS = 5.0
 #: Between a bad answer and the second try, both within `SECONDS`.
 PAUSE = 0.25
+#: How long a proof on a connection stands for the check that comes before the first token: that check follows within the same exchange.
+SHOWN_SECONDS = 15.0
 #: What `/health` may weigh. Hubs before 2.4.1 list who is connected.
 MOST = 256 * 1024
 
@@ -64,9 +66,11 @@ class NotShown(NotSaid):
 class _Proof:
     """What a connection to a plain address of the network is asked for: the signature of the key that `known` came with."""
 
-    def __init__(self, session: str, known: Any) -> None:
+    def __init__(self, session: str, known: Any, token: str = "") -> None:
         from ..succession import Question
-        self.session, self.known, self.question = session, known, Question()
+        # BY NAME (a digest of the token's digest), as the other question goes: a host counts them for each member, and those that name nobody
+        # for the whole address together.
+        self.session, self.known, self.question = session, known, Question(token)
         self.path = "/identity" + self.question.query
 
     def refused(self, status: int) -> str:
@@ -74,10 +78,13 @@ class _Proof:
         from ..compatibility import ASKED_TOO_OFTEN, NOT_SHOWN
         return ASKED_TOO_OFTEN if status == 429 else NOT_SHOWN if status == 404 else ""
 
-    def given(self, said: dict[str, Any]) -> bool:
+    def given(self, said: dict[str, Any]) -> Any:
+        """The term that is proved, with its key; None for no proof."""
         from ..compatibility import named_term
         term = named_term(said)
-        return term is not None and self.question.shown(said, self.session, term, self.known)
+        if term is None or not self.question.shown(said, self.session, term, self.known):
+            return None
+        return self.question.believed(said, self.session, term, self.known)
 
 
 class WrongHub(httpcore.ConnectError):
@@ -119,7 +126,7 @@ def _exchange(base: str, path: str = "/health") -> Generator[bytes | None, bytes
             raise ValueError("no answer")
 
 
-def _settle(answer: tuple[int, bytes, bool], session: str, proof: _Proof | None = None) -> bool:
+def _settle(answer: tuple[int, bytes, bool], session: str, proof: _Proof | None = None, shown: Callable[[Any], None] | None = None) -> bool:
     """Is it this session's? Then whether the connection can be used; else `WrongHub`, or `NotSaid` with what was seen."""
     status, body, again = answer
     if proof is not None and (why := proof.refused(status)):
@@ -135,9 +142,11 @@ def _settle(answer: tuple[int, bytes, bool], session: str, proof: _Proof | None 
         raise NotSaid("its answer names no session")
     if named != session:
         raise WrongHub("another session answers there")
-    if proof is not None and not proof.given(said):
-        from ..compatibility import NOT_SHOWN
-        raise NotShown(NOT_SHOWN)
+    if proof is not None:
+        if (term := proof.given(said)) is None:
+            from ..compatibility import NOT_SHOWN
+            raise NotShown(NOT_SHOWN)
+        shown(term)
     return again
 
 
@@ -151,8 +160,10 @@ def _failed(exc: BaseException) -> NotSaid:
 
 
 class _Asks:
-    def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None = None) -> None:
-        self.inner, self.base, self.session, self.known = inner, base, session, known
+    def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None = None,
+                 token: Callable[[], str] | None = None) -> None:
+        self.inner, self.base, self.session, self.known, self.token = inner, base, session, known, token
+        self._shown: tuple[str, Any, float] | None = None
         #: Set where a connection that was asked is of no use afterwards (`prove`): it is asked, and the next one used.
         self.apart = False
 
@@ -169,7 +180,19 @@ class _Asks:
         """A new question for each connection: an answer that was read on the way is no answer to the next."""
         from ..compatibility import in_the_open
         known = self.known() if self.known is not None else None
-        return _Proof(session, known) if getattr(known, "key", "") and in_the_open(base) else None
+        return _Proof(session, known, (self.token() or "") if self.token is not None else "") if getattr(known, "key", "") and in_the_open(base) else None
+
+    def _was_shown(self, base: str) -> Callable[[Any], None]:
+        def note(term: Any) -> None:
+            self._shown = base, term, time.monotonic()
+        return note
+
+    def shown(self, base: str) -> Any:
+        """The term that the host at this plain address has just proved on a connection of this client's, else None. NOBODY ASKS FOR IT
+        A SECOND TIME by a request: it is counted at the host, sixty a minute, and eight members at one address of a 2.5.0 host asked
+        187 in one; two commands of three were refused, and after a cut not all of them had come back in four minutes."""
+        at = self._shown
+        return at[1] if at is not None and at[0] == base and time.monotonic() - at[2] < SHOWN_SECONDS else None
 
 
 class Asks(_Asks, httpcore.NetworkBackend):
@@ -207,7 +230,7 @@ class Asks(_Asks, httpcore.NetworkBackend):
                     data = stream.read(65536, timeout=left)
         except StopIteration as done:
             try:
-                if _settle(done.value, session, proof) and not self.apart:
+                if _settle(done.value, session, proof, self._was_shown(base)) and not self.apart:
                     return stream
             except BaseException:
                 stream.close()
@@ -282,7 +305,7 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
                 try:
                     out = talk.send(data)
                 except StopIteration as done:
-                    again = _settle(done.value, session, proof) and not self.apart
+                    again = _settle(done.value, session, proof, self._was_shown(base)) and not self.apart
                     break
                 if out is not None:
                     await stream.write(out, timeout=left)
@@ -328,9 +351,11 @@ class _AsyncTls(httpcore.AsyncNetworkStream):
         return self.stream.get_extra_info(info)
 
 
-def install(client: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None = None) -> _Asks | None:
+def install(client: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None = None,
+            token: Callable[[], str] | None = None) -> _Asks | None:
     """Let an httpx client ask on every connection it opens whether `base()` is `session()`'s hub; "" for the session asks
-    nothing. `known()` is the term kept of its host, with its key (`host_term.known`), for a plain address of the network. None where it cannot: another transport, or a proxy of the environment's in between."""
+    nothing. `known()` is the term kept of its host, with its key (`host_term.known`), and `token()` whose question it is, for a plain
+    address of the network. None where it cannot: another transport, or a proxy of the environment's in between."""
     import httpx
     transport = getattr(client, "_transport", None)
     pool = getattr(transport, "_pool", None)
@@ -347,7 +372,7 @@ def install(client: Any, base: Callable[[], str], session: Callable[[], str], kn
     except AttributeError:
         _say_that_it_cannot(httpx.__version__)
         return None
-    pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session, known)
+    pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session, known, token)
     return asks
 
 

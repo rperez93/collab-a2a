@@ -284,7 +284,7 @@ class HubClient:
         # connections of its own that nobody could ask whose hub they lead to.
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
                                     verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
-        self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known)
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
 
     def _known(self) -> Any:
         from . import host_term
@@ -386,8 +386,10 @@ class HubClient:
         missing answer, and since R6-6 neither is a match: no answer, or none
         that names a session, raises `SessionUnproven`.
         """
-        from . import host_term
-        proof = self._ask_host(host_term.known(self.state_dir))
+        if self._asks is not None and (term := self._asks.shown(self.base_url)):
+            self._term_offered = self.served_by = term
+            return
+        proof = self._ask_host(self._known())
         if proof.fault:
             raise (WrongSession() if proof.fault == "wrong" else
                    StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))

@@ -5555,7 +5555,8 @@ class Daemon:
                     # here, to whoever has the port by then.
                     from . import host_term
                     session = getattr(self.profile, "session_id", "") or ""
-                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session, lambda: host_term.known(self.profile.dir))
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session, lambda: host_term.known(self.profile.dir),
+                                               lambda: self.profile.token)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     # And refuse one the session has moved away from: it names a
@@ -5566,7 +5567,7 @@ class Daemon:
                         check_host, session=session, known_term=host_term.known(self.profile.dir),
                         stale_said=host_term.said(self.profile.dir),
                         # Never sent: what a first host's proof is checked with.
-                        token=self.profile.token))
+                        token=self.profile.token, shown=asks.shown if asks is not None else None))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     if self.profile.url != selected:

@@ -252,7 +252,7 @@ class HostProof:
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
-                     stale_said: str = STALE_HOST, *, token: str = "") -> int | None:
+                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -304,6 +304,9 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             raise RuntimeError(reason)
         if not session:
             return None
+        # PROVED ALREADY on the connection that this was asked on, at a plain address of the network (`asks_first`): not asked for again.
+        if shown is not None and (term := shown(base_url)):
+            return term
         nonlocal proof
         for tried in range(3):
             proof = HostProof(session, known_term, token, proof, base_url)
