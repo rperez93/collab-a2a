@@ -87,12 +87,14 @@ def test_one_that_the_group_may_write_to_is_refused_with_the_way_out(two, capsys
     os.umask(0o002)
     path = two.got(two.sent(json.dumps(STATION).encode()))
     capsys.readouterr()
+    refused = 0
     for _ in range(2):                                      # its folder, and the file
         if two.scene("bob", "check") == 0:
             break
-        said = "".join(capsys.readouterr())
+        said, refused = "".join(capsys.readouterr()), refused + 1
         assert "others may write to" in said and "chmod go-w" in said, said
         where = said.split("chmod go-w ", 1)[1].split()[0]
         assert where in (str(path), str(path.parent))
         os.chmod(where, os.stat(where).st_mode & ~0o022)
+    assert refused, "with nothing refused this passed as well"
     assert two.scene("bob", "use") == 0
