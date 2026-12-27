@@ -140,6 +140,9 @@ def test_each_of_our_screens_stops_and_goes_on(desk, code):
         assert not one.stops(0.2) and one.drawn[drawn:] == b""
         one.goes_on()
         assert until(lambda: len(one.drawn) > drawn + 200, 5), "nothing is on the screen after `fg`"
+        if code is DASHBOARD:
+            assert until(lambda: b"\x1b[?25l" in one.drawn[drawn:] and b"\x1b[?1006;1000h" in one.drawn[drawn:], 3), \
+                ("its cursor is seen, or it hears no click", one.drawn[drawn:][:300])
         time.sleep(0.3)
 
 
@@ -182,7 +185,8 @@ def terminal(monkeypatch):
     before = signal.getsignal(signal.SIGTSTP)
 
     class Win:
-        redrawwin = refresh = staticmethod(lambda: None)
+        redrawwin = staticmethod(lambda: said.append("all of it"))
+        refresh = staticmethod(lambda: said.append("painted"))
     yield far, said, Win()
     signal.signal(signal.SIGTSTP, before)
     os.close(near)
@@ -206,7 +210,7 @@ def test_the_key_is_the_one_that_the_person_set(terminal):
     for key in (29, "\x1d"):                                # `getch` has a number, and `get_wch` a letter
         said.clear()
         assert stop.pressed(key)
-        assert said == ["def_prog_mode", "endwin", (0, signal.SIGTSTP, signal.SIG_DFL), "reset_prog_mode"]
+        assert said == ["def_prog_mode", "endwin", (0, signal.SIGTSTP, signal.SIG_DFL), "reset_prog_mode", "all of it", "painted"]
     assert signal.getsignal(signal.SIGTSTP) == stop._told
     before = stop._before
     stop.end()
