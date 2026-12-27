@@ -57,8 +57,8 @@ _WRITES = itertools.count()
 
 from . import attention
 from .config import reminder_settings
-from .protocol import Envelope, scrub, scrub_block
 from .private_dirs import private_folder
+from .protocol import KIND_EXCERPT, Envelope, excerpt_line, scrub, scrub_block
 
 #: Kinds worth a turn. Presence, hello and the roster churn behind them are
 #: bookkeeping — waking an agent to be told that somebody's name is now shown in
@@ -69,7 +69,7 @@ from .private_dirs import private_folder
 # task woke the agent — an asymmetry nothing had decided. What else the kind
 # carries (propose, assign, archive) wakes for the reason a task's propose and
 # claim do: the board changed under you.
-WAKE_KINDS = ("chat", "task", "project", "request", "response")
+WAKE_KINDS = ("chat", "task", "project", "excerpt", "request", "response")
 
 #: How long a poll counts as somebody reading. The same window the status line
 #: and `collab check` use, so all three agree on what «listening» means rather
@@ -1457,6 +1457,8 @@ class Waker:
         when = self.now()
         self.ensure()
         text = str(env.text or "")
+        if env.kind == KIND_EXCERPT:
+            text = excerpt_line(env.body)       # that there is one: its words are in no event, and so in no line here
         line = json.dumps({
             "seq": getattr(env, "seq", None),
             "at": when,

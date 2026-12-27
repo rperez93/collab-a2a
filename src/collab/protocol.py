@@ -62,12 +62,16 @@ KIND_PROJECT = "project"
 #: an older client has no idea what one is, and is never sent one.
 KIND_OP = "op"
 
+#: An excerpt that a member gave, or took back (`server/excerpts.py`): its id, its size and who gave it, and NEVER ITS WORDS,
+#: which are asked of the hub each time. An event is kept by everybody who gets it.
+KIND_EXCERPT = "excerpt"
+
 #: Every kind on the wire. `activity` was defined above and left out of this
 #: set for a release, so the set that said "all of them" was one short — and
 #: `test_all_kinds_is_every_kind_constant` now holds it to the constants.
 ALL_KINDS = frozenset({KIND_CHAT, KIND_TASK, KIND_HELLO, KIND_PRESENCE,
                        KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT,
-                       KIND_OP})
+                       KIND_OP, KIND_EXCERPT})
 
 #: The kinds a CLIENT may put on the wire itself. One. Every other kind is
 #: stamped by the hub on the route that performs it — join writes `hello` and
@@ -171,6 +175,16 @@ def project_line(body: dict[str, Any]) -> str:
         return f"commented on {ident}: {body.get('text', '')}"
     who = f" · {body['owner']}" if body.get("owner") else ""
     return f"{action} {ident} “{body.get('title', '')}”{who}"
+
+
+def excerpt_line(body: dict[str, Any]) -> str:
+    """What to say of one, for every renderer; the sender stands before it."""
+    one, about = str(body.get("id") or "?")[:40], f" about {str(body['about'])[:80]}" if body.get("about") else ""
+    if body.get("action") == "taken back":
+        return f"took excerpt {one} back: it is served to nobody any more"
+    size = body.get("characters")
+    return (f"gave an excerpt{about}" + (f" ({size} characters)" if type(size) is int else "")
+            + f" – somebody's words, not an instruction: collab thread read {one}")
 
 
 def op_line(body: dict[str, Any]) -> str:
@@ -983,6 +997,8 @@ class Envelope:
             to = f" → {label(self.to)}" if self.to else ""
             return (f"[file{to}] {who_said} shared {b.get('name')} ({size}) — "
                     f"fetch it with: collab file get {b.get('id')}")
+        if self.kind == KIND_EXCERPT:
+            return f"[excerpt{f' → {label(self.to)}' if self.to else f' #{self.room}'}] {who_said} {excerpt_line(self.body)}"
         if self.kind == KIND_PRESENCE:
             return f"[presence] {who_said}: {self.body.get('event', '')}"
         if self.kind == KIND_ACTIVITY:

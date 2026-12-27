@@ -99,6 +99,8 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
         doc["skills"] = {"rev": 0, "page_size": 50}
         if skills_count is not None:
             doc["skills"]["count"] = max(0, min(int(skills_count), 10_000))
+    # WHAT OF ITS CONVERSATIONS IT MAY GIVE (S2.8): none unless its owner said so, and then only what they name.
+    doc["share_threads"] = get("share_threads")
     # WHETHER THIS DAEMON REVIEWS (R3.1), from the setting its schedule keeps to:
     # what makes the participant a reviewer in the rule everybody computes.
     from .review_loop import interval

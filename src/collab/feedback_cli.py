@@ -43,6 +43,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from . import instant
+from .excerpt import KEY_PREVIEW, PASSWORD_PREVIEW
 from .private_dirs import private_folder
 
 KINDS = ("helpful", "slow", "incorrect", "redundant", "missed")
@@ -71,9 +72,8 @@ SUSPECT = {
     "an e-mail address": re.compile(r"\b[^\s@]+@[^\s@]+\.[a-z]{2,}\b", re.I),
     "an IP address": re.compile(r"\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"),
     "a home path": re.compile(r"(/home/|/Users/|[A-Z]:\\\\Users\\\\)\S+"),
-    "something shaped like a key or token": re.compile(
-        r"(?i)\b(sk-|ghp_|github_pat_|xox[abprs]-|AKIA|AIza|bearer\s)\S*|\b[A-Za-z0-9+/_=.-]{32,}\b"),
-    "a password": re.compile(r"(?i)\b(pass(word)?|pwd)\s*[=:]\s*\S+"),
+    "something shaped like a key or token": KEY_PREVIEW,
+    "a password": PASSWORD_PREVIEW,
 }
 
 

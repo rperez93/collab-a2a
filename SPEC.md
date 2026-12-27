@@ -52,7 +52,7 @@ Every collab payload travels inside a standard A2A `Message` as a structured
 ```jsonc
 {
   "collab": "v1",
-  "kind":   "chat" | "task" | "file" | "hello" | "presence" | "system" | "activity",
+  "kind":   "chat" | "task" | "file" | "hello" | "presence" | "system" | "activity" | "excerpt",
   "from":   "bob",                    // display name, set by the hub
   "fromId": "p_9f31ac0b21d4",         // stable identity — what routing uses
   "room":   "auth-refactor",          // omitted for direct messages
@@ -204,6 +204,8 @@ public.
 | `GET`/`POST` | `/ext/collab/v1/projects` | list projects with their task counts (`?owner=&archived=`); `propose`, `update`, `assign`, `delete`, `archive` or `unarchive` one |
 | `GET` | `/ext/collab/v1/projects/{id}` | one project, its tasks and its comments |
 | `GET`/`POST` | `/ext/collab/v1/comments` | what was said about a task or a project (`subject` is `task` or `project`, with its `id`); a private room's task has none for anybody outside |
+| `POST`, `GET` | `/ext/collab/v1/excerpts` | give words of a conversation to members (`to`, by id) or to one private room, `{"id": "x_…", "words", "to" or "room", "about"}`; the same id again is the same excerpt. `422` with line, column and kind of thing for words that are refused, never the words. `GET` lists those one gave or may read, without their words |
+| `GET`, `DELETE` | `/ext/collab/v1/excerpts/{id}` | the words, for whoever may read them now (`404` for everybody else, `410` once taken back); `DELETE`, by the author, takes them back |
 | `POST` | `/ext/collab/v1/activity` | say what you are doing, replacing what you said before |
 | `PUT`/`GET` | `/ext/collab/v1/capabilities` | publish your capabilities (≤4 KiB, `orchestration_schema.CAPABILITIES`); read everyone's, paged by roster revision with `?since=&limit=` and a `next` cursor. The thread binding is shown only to yourself and to peers that read operations; `station` (which launches your machine takes) only to yourself and to peers that may ask for a launch. `machine` beside the document is `{id, by}`: the machine the member says it is on, and whose enrolled key opened it by the hub's record |
 | `GET` | `/ext/collab/v1/policy` | the session's current policy revision, mode, orchestrator and record (revision 0 is a session from before modes); `collab mode` shows it |

@@ -70,7 +70,7 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
               "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
               "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0",
-              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes",
+              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes", "/ext/collab/v1/excerpts",
               "/ext/collab/v1/budget", "/ext/collab/v1/goals", "/ext/collab/v1/review",
               # A standby's copy: refused to everybody here, as nobody is one.
               "/ext/collab/v1/replica", "/ext/collab/v1/replica/manifest", "/ext/collab/v1/replica/blocks?n=0",
@@ -113,6 +113,9 @@ def test_every_get_route_is_listed_here(client, session):
               "/ext/collab/v1/identity",
               "/ext/collab/v1/task-pr-capabilities",
               "/ext/collab/v1/shared-skills/{skill_id}",
+              # Keyed by an excerpt's id, and swept with a canary of its own, by name and by room, in
+              # test_words_of_a_conversation_leave_only_by_hand.py.
+              "/ext/collab/v1/excerpts/{excerpt_id}",
               # Keyed by an intake id; swept with markers in a request, a
               # question and an answer by test_a_goal_comes_only_from_a_ready_request.
               "/ext/collab/v1/intakes/{intake_id}",

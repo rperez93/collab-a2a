@@ -547,6 +547,7 @@ class Store:
             from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
             from .thread_disputes import SCHEMA as THREADS_SCHEMA
+            from .excerpts import SCHEMA as EXCERPTS_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -557,7 +558,7 @@ class Store:
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
-                                   + THREADS_SCHEMA)
+                                   + THREADS_SCHEMA + EXCERPTS_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):

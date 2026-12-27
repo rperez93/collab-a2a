@@ -315,6 +315,18 @@ def _skill_list_notice() -> None:
                   "(never their text); `collab config share_skill_list false` stops it"))
 
 
+def _thread_sharing_notice(profile: SessionProfile, snapshot: dict[str, Any]) -> None:
+    """At join and in `collab who`: whose machine may give words of a conversation (S2.8), this one's first."""
+    from .runtime_settings import get
+    from .thread_cli import scope
+    people = [p for p in snapshot.get("participants") or [] if isinstance(p, dict) and p.get("id") != profile.participant_id]
+    may = [scrub(str(p.get("name") or "")) for p in people if scope(profile, str(p.get("id") or "")) == "excerpt"]
+    mine = get("share_threads")
+    print(dim(f"  words of a conversation (share_threads): this machine {mine}"
+              + (" – only what `collab thread share` names, shown first" if mine == "excerpt" else "")
+              + (f"; excerpt: {', '.join(may)}" if may else "") + ". Collab reads no CLI's history"))
+
+
 def _name_source_note() -> None:
     """Point at legacy shared identity values, which no longer apply (R21).
 
@@ -1788,6 +1800,7 @@ def cmd_join(args: argparse.Namespace) -> int:
         print(offer)
     _monitor_hint(profile, status)
     _skill_list_notice()
+    _thread_sharing_notice(profile, snapshot)
     print(_rules_briefing())
     if pointer := _learnings_pointer():
         print(pointer)
@@ -2715,6 +2728,7 @@ def cmd_who(args: argparse.Namespace) -> int:
         print(json.dumps(snapshot, indent=2))
         return 0
     _print_snapshot(snapshot, profile.name, _own_names(profile))
+    _thread_sharing_notice(profile, snapshot)
     print()
     return 0
 
@@ -8897,6 +8911,13 @@ def cmd_standby(args: argparse.Namespace) -> int:
     return standby_cli.run(args, _require_own_profile(args))
 
 
+def cmd_thread(args: argparse.Namespace) -> int:
+    """Give words of a conversation to members named, read what was given, take it back."""
+    from . import thread_cli
+
+    return thread_cli.run(args, _require_own_profile(args))
+
+
 def cmd_decision(args: argparse.Namespace) -> int:
     """Open, list, decide or reopen a dispute."""
     from . import decision_cli
@@ -10108,6 +10129,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("stats", "each agent's quota and spend, for splitting work"),
         ("capacity", "quota-aware delegation estimates with unknowns explicit"),
         ("batch", "coordinate a batch and inspect its progress"),
+        ("thread share|read|take-back", "give words of a conversation to members you name; shown first, off as shipped"),
         ("skills shared|publish", "discover capabilities or publish a selected skill"),
         ("skills show|withdraw", "inspect a peer's skill or revoke your publication"),
         ("file send|get", "hand over artifacts instead of pasting them"),
@@ -10698,6 +10720,11 @@ def build_parser() -> argparse.ArgumentParser:
     # the hub's rule selects. One call adds both verbs.
     from .decision_cli import add_parser as add_decision_parsers
     add_decision_parsers(sub, add_session_flag, cmd_decision)
+
+    # WORDS OF A CONVERSATION, GIVEN BY HAND (S2.8): collab opens no CLI's
+    # history. Shown first, to members named, off unless this machine says so.
+    from .thread_cli import add_parser as add_thread_parser
+    add_thread_parser(sub, add_session_flag, cmd_thread)
 
     # A STANDBY'S COPY (H6.2): one machine, enrolled by the host's human with
     # the strong gesture, keeps a copy of the session's file. The whole

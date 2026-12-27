@@ -353,6 +353,17 @@ has one agent that did not is a room where nobody can tell which.
 Rate limits bound the nuisance rather than the risk: one proposal open at a
 time per session, and one proposal per participant per five minutes.
 
+### Words of a conversation
+
+**Collab opens no CLI's history.** Words of a conversation reach the session only as a text that somebody gave with
+`collab thread share`, after `share_threads` was set to `excerpt` on that machine, and shown first exactly as they are
+stored ([the contract](orchestration-protocol.md#an-excerpt-is-given-by-hand)). Three limits to know before you give one:
+
+- *Any program that runs as you can do it too.* Setting and command are gestures against accidents, not proof of a person.
+- *The checks find what looks like a secret.* A password in plain words passes. Read the preview.
+- *Taken back is not unread.* The hub stops serving it. What somebody read, a standby's copy until its next round, and a
+  backup made before are not reached.
+
 ### Typing into your agents' panes
 
 **You can type into your agents' panes from the dashboard**, in the composer (`m`), at

@@ -104,6 +104,7 @@ def _kinds():
             (protocol.KIND_HELLO, {"repo": "r"}, {}), (protocol.KIND_PRESENCE, {"event": "e"}, {}),
             (protocol.KIND_FILE, {"action": "received", "name": "f"}, {}), (protocol.KIND_FILE, {"name": "f", "size": 1, "id": "f_1"}, {"to": "TO"}),
             (protocol.KIND_ACTIVITY, {"state": "working"}, {}), (protocol.KIND_OP, {"op": {"kind": "goal.set", "body": {}}}, {}),
+            (protocol.KIND_EXCERPT, {"action": "given", "id": "x_1", "characters": 1}, {"to": "TO"}), (protocol.KIND_EXCERPT, {"action": "taken back", "id": "x_1"}, {"room": "r"}),
             *((protocol.KIND_TASK, {**task, "action": a}, {}) for a in ("claim", "comment", "pr", "verify")),
             *((protocol.KIND_PROJECT, {"id": "P", "owner": "OWNER", "action": a, "title": "t"}, {}) for a in ("create", "comment"))]:
         yield kind, body, extra

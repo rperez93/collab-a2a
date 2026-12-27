@@ -37,6 +37,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [reasoning](#reasoning)
 - [dispute](#dispute)
 - [decide](#decide)
+- [thread](#thread)
 - [standby](#standby)
 - [handoff](#handoff)
 - [remote-launch](#remote-launch)
@@ -1134,6 +1135,89 @@ options:
                         (default: the one there now)
   --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
+```
+
+## thread
+
+```text
+usage: collab thread [-h] {share,read,list,take-back} ...
+
+positional arguments:
+  {share,read,list,take-back}
+    share               show a text exactly as it would be stored, then give
+                        it to those named
+    read                print an excerpt that was given to you, or that you
+                        gave; nothing of it is kept here
+    list                the excerpts you gave and those given to you, or one
+                        member's
+    take-back           have the hub serve one of yours to nobody any more,
+                        and tell its readers
+
+options:
+  -h, --help            show this help message and exit
+```
+
+## thread share
+
+```text
+usage: collab thread share [-h] [--to NAME] [--room ROOM] [--about ID]
+                           [--yes DIGEST] [--json] [--session SESSION]
+                           FILE
+
+positional arguments:
+  FILE               the text, in a file; - reads the standard input
+
+options:
+  -h, --help         show this help message and exit
+  --to NAME          a member who may read it (repeat for several)
+  --room ROOM        or the members of one private room
+  --about ID         the task or goal it speaks of; never wider than that
+                     task's private room
+  --yes DIGEST       give it: the digest that the run without this printed
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread read
+
+```text
+usage: collab thread read [-h] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread list
+
+```text
+usage: collab thread list [-h] [--json] [--session SESSION] [NAME]
+
+positional arguments:
+  NAME               only this member's, and what they may share at all
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread take-back
+
+```text
+usage: collab thread take-back [-h] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
 ```
 
 ## standby

@@ -993,6 +993,31 @@ class HubClient:
         data['skill'] = {**data['skill'], **validate_publication(data.get('skill'))}
         return data
 
+    def _excerpts(self, method: str, one: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One of the four routes. SENT ONCE: nothing of it is kept to be sent again, so no answer is said as none."""
+        from ..excerpt import ID, MAX_BYTES
+        if one and not ID.fullmatch(one):
+            raise ValueError("that is not the id of an excerpt (x_ and twenty hex digits)")
+        try:
+            return self._bounded_request(method, f"{EXT_PREFIX}/excerpts" + (f"/{one}" if one else ""), body=body,
+                                         maximum=6 * MAX_BYTES + 256 * 1024, label="excerpt")
+        except HubError as exc:
+            if getattr(exc, "status", 0) in (404, 405) and str(exc).endswith((": Not Found", ": Method Not Allowed")):
+                raise HubError("this session's hub knows no excerpts: its host runs an older collab. Nothing was sent on") from exc
+            raise
+
+    def give_excerpt(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._excerpts("POST", body=body)
+
+    def excerpts(self) -> dict[str, Any]:
+        return self._excerpts("GET")
+
+    def excerpt(self, one: str) -> dict[str, Any]:
+        return self._excerpts("GET", one)
+
+    def take_excerpt_back(self, one: str) -> dict[str, Any]:
+        return self._excerpts("DELETE", one)
+
     def withdraw_skill(self, skill_id: str) -> dict[str, Any]:
         if not re.fullmatch(r"sk_[0-9a-f]{20}", skill_id):
             raise ValueError("invalid shared skill ID")

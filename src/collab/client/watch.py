@@ -22,6 +22,7 @@ from ..protocol import (
     local_clock,
     KIND_ACTIVITY,
     KIND_CHAT,
+    KIND_EXCERPT,
     KIND_FILE,
     KIND_HELLO,
     KIND_OP,
@@ -30,6 +31,7 @@ from ..protocol import (
     KIND_SYSTEM,
     KIND_TASK,
     op_line,
+    excerpt_line,
     project_line,
     task_line,
 )
@@ -55,6 +57,7 @@ KIND_MARK = {
     # rather than a task action is that a reader wants to tell them apart.
     KIND_PROJECT: "▤",
     KIND_FILE: "▣",
+    KIND_EXCERPT: "❝",
     # THE HUB SPEAKING FOR ITSELF. It fell through to a blank and read as
     # though a participant had said it, which is the one thing a `system` line
     # must not do — found by the test that holds these maps to `ALL_KINDS`,
@@ -131,6 +134,9 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
     if env.kind == KIND_OP:
         line = display_label(op_line(env.body))
         return f"{when} {who} {mark} {_paint(line, DIM if _color_enabled() else '')}"
+
+    if env.kind == KIND_EXCERPT:
+        return f"{when} {who} {mark} {_paint(display_label(excerpt_line(env.body)), BOLD if _color_enabled() else '')}"
 
     if env.kind == KIND_PROJECT:
         line = display_label(project_line(env.body))

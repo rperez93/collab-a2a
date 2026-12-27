@@ -23,7 +23,7 @@ try:
 except ImportError:  # daemon locking already requires WSL on Windows
     fcntl = None
 
-KINDS = ("chat", "task", "project", "request", "response")
+KINDS = ("chat", "task", "project", "excerpt", "request", "response")
 
 
 def approval_security(kind: str, body: object = None) -> bool:

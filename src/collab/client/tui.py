@@ -37,6 +37,7 @@ from ..protocol import (
     local_today,
     KIND_ACTIVITY,
     KIND_CHAT,
+    KIND_EXCERPT,
     KIND_FILE,
     KIND_HELLO,
     KIND_OP,
@@ -44,6 +45,7 @@ from ..protocol import (
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
+    excerpt_line,
     project_line,
     op_line,
     task_line,
@@ -283,6 +285,7 @@ KIND_MARK = {
     KIND_TASK: "◆",
     KIND_PROJECT: "▤",
     KIND_FILE: "▣",
+    KIND_EXCERPT: "❝",
     # BOTH OF THESE WERE MISSING, and had been since their kinds were added.
     # `activity` is marked in the watch pane and was not here, so the same
     # event read differently in the two places that are supposed to agree; and
@@ -1421,6 +1424,8 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
         return wrap(task_line(env.body), width)
     if env.kind == KIND_OP:
         return wrap(display_label(op_line(env.body)), width)
+    if env.kind == KIND_EXCERPT:
+        return wrap(excerpt_line(env.body), width)
     if env.kind == KIND_PROJECT:
         return wrap(project_line(env.body), width)
     if env.kind == KIND_FILE:

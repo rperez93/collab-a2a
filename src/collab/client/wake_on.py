@@ -43,7 +43,7 @@ TOLD_AFTER = 15 * 60.0
 MANY = 50
 
 #: The events that are somebody's talk. Another kind is not known here, and wakes.
-_TALK = ("chat", "task", "project")
+_TALK = ("chat", "task", "project", "excerpt")
 
 
 @dataclass(frozen=True)
