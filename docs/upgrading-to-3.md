@@ -15,7 +15,7 @@ Agree on a moment with everybody in the session, and update each machine:
 collab update
 ```
 
-2.5.1 and later say what the step means and ask; without a terminal it takes
+2.5.1 says what the step means and asks; without a terminal it takes
 `collab update --major --yes`, and an agent asks its person first. [Older versions](#what-collab-update-does) take it without a word.
 
 An update changes files and not running programs: a hub and a listener that were
@@ -80,7 +80,7 @@ uv tool install --force 'collab-a2a<3'
 git checkout v2.5.1 && ./install.sh          # in a checkout
 ```
 
-**Go back to 2.5.1 or later, not to 2.5.0.** 2.5.0 and older take the newest release at the next `collab join`,
+**That is 2.5.1, the last release of 2.x. Not 2.5.0:** it and the older ones take the newest release at the next `collab join`,
 which is the command that joins the session you went back for.
 
 Stop what runs first (`collab daemon stop`, and `collab kill` on a host), and start it again afterwards.
@@ -115,9 +115,9 @@ stand-in made those – and a second computer: both machines were folders on one
 |---|---|
 | 2.5.0 or older, from PyPI | takes the newest release without asking, at `collab update` **and at the start of `collab host` and `collab join`** |
 | 2.5.0 or older, a checkout | asks, or tells you to run `git pull`; either takes whatever the branch is at |
-| 2.5.1 and later 2.x | stays in 2.x, and goes to 3.x only on your yes at a terminal or with both words, `--major --yes` |
+| 2.5.1 | stays where it is, and goes to 3.x only on your yes at a terminal or with both words, `--major --yes` |
 
-To stay on 2.x, be on 2.5.1 or later, or set `COLLAB_NO_UPDATE_CHECK=1`.
+To stay on 2.x, be on 2.5.1. It gets no further releases: what is mended from now on is mended in 3.x.
 
 ## A standby and a handoff
 

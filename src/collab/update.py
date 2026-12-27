@@ -325,7 +325,7 @@ def _within_major() -> str:
     return f"{PACKAGE}<{major(__version__) + 1}"
 
 
-#: The 2.x that somebody goes back to, for a checkout, which goes to a tag. THE FIRST THAT
+#: The 2.x that somebody goes back to, for a checkout, which goes to a tag. The last there is, and THE FIRST THAT
 #: STAYS WHERE IT IS PUT: 2.5.0 and older take the newest release at the next `collab
 #: join` – 3.x, again, by the very command that was to join the 2.x session.
 LAST_BEFORE = "2.5.1"
