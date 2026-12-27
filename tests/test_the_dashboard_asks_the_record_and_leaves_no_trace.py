@@ -33,7 +33,8 @@ def _viewer(profile, base, token="ann-token"):
     model.profile = SimpleNamespace(**{**vars(profile), "url": base, "token": token, "session_id": "s_test", "name": "ann"})
     viewer = T.Tui(model, view="dashboard")
     viewer.dash.local_machine = HERE
-    viewer.dash.station_at = viewer.dash.intakes_at = viewer.dash.goals_at = time.monotonic() + 3600
+    # What the dashboard asks by itself, each at its own pace, is not what is counted here.
+    viewer.dash.station_at = viewer.dash.intakes_at = viewer.dash.goals_at = viewer.dash.standing_at = time.monotonic() + 3600
     return viewer
 
 
