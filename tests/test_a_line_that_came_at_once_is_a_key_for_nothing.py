@@ -35,7 +35,7 @@ from test_the_dashboard_answers_the_five_questions import HERE, TS, FakeModel, _
 
 NOW = 1_800_000_000.0
 #: What only shows or moves. With `D.ACTS`, every key the dashboard has.
-SHOWS = {ord(c) for c in "12345zbjkp"} | {9, curses.KEY_BTAB, 27, curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE}
+SHOWS = {ord(c) for c in "12345zbjk"} | {9, curses.KEY_BTAB, 27, curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE}
 #: What the person is told, by whichever key.
 SAID = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
 
@@ -203,7 +203,7 @@ def test_the_terminals_own_words_behind_a_key_are_looked_past(monkeypatch, behin
 #: The dashboard on the demo's session. What would act is written down instead, and each key as the viewer had it.
 WORLD = """
 import json, os, sys, time
-from collab import demo, intake_cli
+from collab import demo, goal_cli, intake_cli
 from collab.client import ask_record, composer, dashboard as D, tui
 def note(what, **k):
     with open("log", "a") as log:
@@ -216,6 +216,8 @@ D.start_for_goal = lambda profile, waits: note("started") or "started"
 D.go_to_agent = lambda tui: note("window") or "went"
 ask_record.ask = lambda tui, text: note("asked", text=text) or "asked"
 intake_cli.answered = lambda p, i, q, text: (note("answered", text=text), ("answered " + q, ""))[1]
+goal_cli.pause = lambda profile, action, reason, *say: note("pause", text=action + " " + reason) or say[0]("done") or 0
+D.commands = lambda dash: type("C", (), {"run": lambda self, text: note("layout", text=text) or "ran"})()
 made = D.State.__init__
 def state(self):
     made(self)
@@ -226,6 +228,7 @@ D.State.__init__ = state
 D.State.held_goals = property(lambda s: {"to_start": [{"goal_id": "g_1", "name": "x", "revision": 1, "participant": "p_c"}]}, lambda s, v: None)
 m = demo.model()
 m.profile.participant_id = "p_me"
+m.snapshot = {**m.snapshot, "paused": None}
 def refresh():
     if os.path.exists("slow"):
         os.rename("slow", "slow-now"); time.sleep(.6)
@@ -355,7 +358,8 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
         return one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID, late
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
-                 ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], slowly("quit it"), slowly("stop it"),
+                 ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], ["p", .005, "lease stop"],
+                 ["p", .025, "lease stop\ry"], ["u", .005, "ndo it"], slowly("please y"), slowly("undo"), slowly("quit it"), slowly("stop it"),
                  slowly("the faq"), ["q\x1b[Iuit what you do"], ["s\x1b[0mtop please"], ["m\x1b[31my words"], ["\x1b[31mmy words for the other window"], ["\x1bmy hello\rgo on\r"]):
         for _ in range(5):
             nothing, late = typed(line)
@@ -373,7 +377,7 @@ def test_a_paste_right_into_what_a_person_opened_is_whole_whatever_its_first_let
     its «p» was looked behind as if nothing were open. «hide health» was taken, and so no test noticed."""
     one = screen(frame)
     for key, paste in ((":", "preview team-map"), (":", "hide health"), ("?", "please say who"), ("!", "slow it felt"),
-                       ("a", "quite so, merge it"), ("a", "all of it: stop, ask? no!")):
+                       ("p", "release freeze"), ("a", "quite so, merge it"), ("a", "all of it: stop, ask? no!")):
         one.type(key, .5, paste, .4)
         assert one.last()["text"] == paste, (key, paste, one.last())
         one.type("\x1b", .3)
@@ -396,6 +400,17 @@ def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
     one.held_up()
     one.type("preview team-map", 1.0)
     assert one.last()["text"] == "preview team-map", "it waited behind a slow screen, long after the key"
+
+
+def test_a_pause_is_asked_shown_back_and_given_on_a_real_terminal(screen):
+    """The whole way of key `p`, by hand: the reason, Enter, a second Enter that is no yes, and `y`. And `u` undoes."""
+    one = screen()
+    one.type("p", .3, *slowly("release freeze", .06), "\r", .3, "\r", .3)
+    assert one.did() == [] and one.last()["text"] == "release freeze"
+    one.type("y", .4)
+    assert one.did() == [("pause", "pause release freeze")]
+    one.type("u", .3)
+    assert one.did()[1:] == [("layout", "undo")]
 
 
 def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):

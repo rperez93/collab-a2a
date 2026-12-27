@@ -87,10 +87,10 @@ where it took 470. All of it is per change, and never per second.
 | `q` | quit |
 
 **A line that arrives all at once is a key for nothing.** Typed by a program, or pasted
-into the wrong window, it opens no composer, no line and no answer, starts
+into the wrong window, it opens no composer, no line and no answer, starts and pauses
 nothing and does not end the viewer by a letter it happens to have; you are told once at
 the foot, and an Enter behind it leaves that standing. To know such a line by its first letter, the keys that open something or
-act – `m a : ! ? s c r q` – wait 20 ms for another behind them, so each of them answers that much later. What you
+act – `m a : ! ? s c r p u q` – wait 20 ms for another behind them, so each of them answers that much later. What you
 paste into a composer or a line that you opened yourself is taken as text, from 0.2 s after the key that opened it. Keys that
 only show or move something – the arrows, a held one too – are never asked. What it cannot know: a program that types as
 slowly as a hand, a line that is held up for longer than 0.2 s after its first letter, which reads as a paste of yours; and two keys of your own that wait together

@@ -1076,13 +1076,14 @@ def feedback(tui, text: str) -> str:
 #: | `m` composer · `a` answer         | arrows, `j` `k`, page keys             |
 #: | `:` layout · `!` feedback · `?` ask | Tab, `1`–`5`, `z`, `b`               |
 #: | `s` starts an agent · `c` goes to its window | Esc, the wheel              |
-#: | `r` runs a script · `q` ends the viewer | `p` names a command              |
+#: | `r` runs a script · `p` pause · `u` undo |                                 |
+#: | `q` ends the viewer               |                                        |
 #:
 #: EACH WAITS `answering.APART_S`, 20 ms, for another behind it before it does what it does (`doubtful`, `tui.more_behind`): «q»
 #: and, 5 ms later, «uit what you do» ended the viewer, and a program that types a key every 12 ms started an agent by the «s» of
 #: «stop it». None of that can be taken back, and what `m` or `:` opens stood open behind a slow frame.
 #: A HELD ARROW repeats every 30 ms, and when the screen is slow several wait at once: so what only moves is never asked.
-ACTS = frozenset(map(ord, "ma:!?scrqQ"))
+ACTS = frozenset(map(ord, "ma:!?scrpuqQ"))
 
 
 def writing(tui) -> bool:
