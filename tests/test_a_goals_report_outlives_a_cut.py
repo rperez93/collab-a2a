@@ -601,6 +601,26 @@ def test_a_turn_that_verifies_is_given_how_old_the_report_is():
     assert turn._said(SimpleNamespace(**fields))["report_waited_s"] == 660
 
 
+_OURS = {"state": "active", "revision": 1, "holder": "me", "assignment": {"state": "active"}, "report": None, "sent_back": None}
+_SAID = {"by": "me", "evidence": [{"id": SHA}]}
+
+
+@pytest.mark.parametrize("kind, goal, becomes", [
+    ("goal.complete", {}, ""), ("goal.progress", {}, ""),
+    ("goal.complete", {"state": "reported", "report": _SAID}, "there"), ("goal.complete", {"state": "verified", "report": _SAID}, "there"),
+    ("goal.complete", {"state": "reported", "report": {**_SAID, "evidence": [{"id": "other"}]}}, ""),
+    ("goal.complete", {"state": "verified", "report": {**_SAID, "by": "ann"}}, "verified"),
+    ("goal.complete", {"state": "cancelled", "revision": 2}, "cancelled"), ("goal.complete", {"revision": 2}, "changed"),
+    ("goal.complete", {"revision": 2, "state": "reported", "report": _SAID}, "changed"),
+    ("goal.complete", {"holder": "ann", "revision": 2}, "not_yours"), ("goal.complete", {"assignment": {"state": "released"}}, "not_yours"),
+    ("goal.complete", {"sent_back": {"times": 1}}, ""), ("goal.complete", {"sent_back": {"times": 2}}, "sent_back"),
+    ("goal.progress", {"state": "reported"}, "later")])
+def test_what_the_look_says(kind, goal, becomes):
+    """BY ITSELF, without the hub that would refuse most of these too: the look is what saves a report that nobody should have to refuse."""
+    row = {"kind": kind, "body": {"goal_id": "g_1", "revision": 1, "evidence": [{"id": SHA}]}, "rejected": 1}
+    assert kept_reports.judged(row, {**_OURS, **goal}, "me") == becomes
+
+
 def test_as_many_are_kept_as_there_is_room_for_and_the_next_is_told_so(tmp_path):
     """NOT THE OLDEST DROPPED: its agent was told that it is kept. The longest reports there can be, all of them, and what they cost."""
     profile = SimpleNamespace(dir=tmp_path, participant_id="p_cal")
