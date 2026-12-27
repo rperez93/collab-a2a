@@ -149,6 +149,15 @@ def test_every_reader_of_a_time_reads_one_that_ends_in_z(name, fraction, monkeyp
     assert got == pytest.approx(at, abs=1e-5)
 
 
+def test_no_time_is_read_in_a_place_of_its_own():
+    """`datetime.fromisoformat` refuses the hub's «Z» on 3.10, and each who asked it took that for «no time». Written where the
+    tests run on a later one, the next such place is found by nobody: the words that a returning host gave back were all dropped."""
+    others = [f"{path.relative_to(ROOT)}:{node.lineno}" for path in sorted((ROOT / "src").rglob("*.py")) if path.name != "instant.py"
+              for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Attribute) and node.attr == "fromisoformat" and ast.unparse(node.value).endswith("datetime")]
+    assert not others
+
+
 def test_a_program_in_a_string_can_be_read_by_the_oldest_python_too():
     """Ours start small programs that stand in a string, and so do the tests: the file around one is read without it.
     The stand-in agent of `test_a_line_typed_into_an_agent_is_submitted` was a SyntaxError on 3.10 and 3.11, never drew

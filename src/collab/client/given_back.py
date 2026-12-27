@@ -27,10 +27,10 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+from .. import instant
 from ..held import SAID_FROM, length, refusal
 from ..protocol import DEFAULT_ROOM, MAX_MESSAGE, scrub, scrub_block
 
@@ -76,7 +76,7 @@ def _time(at: Any) -> bool:
     if not isinstance(at, str) or len(at) > 40:
         return False
     with contextlib.suppress(ValueError, OverflowError):
-        when = datetime.fromisoformat(at)
+        when = instant.read(at)
         return when.tzinfo is not None and abs(time.time() - when.timestamp()) < 366 * 86_400
     return False
 
@@ -224,7 +224,7 @@ def looked_at(profile: Any, found: Iterable[dict[str, Any]]) -> None:
 
 
 def clock(at: str) -> str:
-    return datetime.fromisoformat(at).astimezone().strftime("%Y-%m-%d %H:%M")
+    return instant.read(at).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 #: 2.5.0'S OWN SENTENCE, in the line and at the head of the list. An agent that has the line alone had been asked to say again what was there.
