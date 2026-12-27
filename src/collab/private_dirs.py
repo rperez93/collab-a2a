@@ -6,15 +6,21 @@ put a folder of their own in the place of a session's. And `client/workspace` ri
 found no session there, said nothing, and a bare `collab` in a second terminal offered to start a second team. With the umask 022, which every
 machine it was written and tested on has, none of it shows.
 
-WHAT IS OURS begins at a folder that nobody but collab makes: the state root, `~/.config/collab`, a `.collab…`, or the `sessions` of a home that
-somebody named. From there down each level is made 0700, and one that is there is put right. ABOVE IT NOTHING IS TOUCHED: `~/.local` and
-`~/.config` belong to everybody's programs, and a `COLLAB_CONFIG` or a `COLLAB_STATE_DIR` may lie in a folder that holds other things too.
-A folder that is another user's is neither changed nor trusted, and a link is not followed to change what it leads to.
+THE RULE, and there is no other: THE MODE OF A FOLDER IS CHANGED ONLY WHERE THIS VERY CALL MADE IT, or where it is collab's own by its place:
+
+  ~/.local/state/collab and ~/.config/collab            by their own names; not a folder that COLLAB_STATE_DIR or COLLAB_CONFIG names
+  STATE/repositories/<64 hex digits>                    and below it agents, agents/KEY, agents/KEY/.collab…, its sessions and sessions/s_<8 hex digits>
+
+`tighten` asks that itself, so that no caller can forget it. Everything else that was there keeps its mode, whatever lies above or below it: with
+COLLAB_CONFIG=~/collab.json all of a home lies «below the config folder», and a `collab host` once closed ~/projects to those it was shared
+with (found by an independent read, 2026-12-27, before any release had it). A folder that is another user's is neither changed nor trusted, and a link is not
+followed. NOT HERE, and older: the home of a session, `COLLAB_HOME` too, is closed by `config.ensure_home`, and `peers` by `peers.py`.
 """
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -22,32 +28,39 @@ from pathlib import Path
 _DONE: set[str] = set()
 
 
-def _root_of(path: Path) -> tuple[Path | None, bool]:
-    """(the topmost folder of ours that `path` is or lies in, may it be changed itself), or (None, False)."""
-    from .config import COLLAB_DIRNAME, global_config_path, state_root
-    for root, named in ((state_root(), "COLLAB_STATE_DIR"), (global_config_path().parent, "COLLAB_CONFIG"), (_peers(), "COLLAB_PEERS_DIR")):
-        if path == root or root in path.parents:
-            return root, not os.environ.get(named)
-    chain = (*reversed(path.parents), path)
-    for one, below in zip(chain, (*chain[1:], None)):
-        if one.name == COLLAB_DIRNAME or one.name.startswith(COLLAB_DIRNAME + "-"):
-            return one, True
-        # `s_…` BELOW IT, or a person's own `~/sessions/spring` would be closed to those they share it with.
-        if one.name == "sessions" and below is not None and below.name.startswith("s_"):
-            return one, True
-    return None, False
+_REPOSITORY, _SESSION = re.compile(r"[0-9a-f]{64}"), re.compile(r"s_[0-9a-f]{8}")
 
 
-def _peers() -> Path:
-    from .peers import peers_dir
-    return peers_dir()
+def _is_home(name: str) -> bool:
+    from .config import COLLAB_DIRNAME
+    return name == COLLAB_DIRNAME or name.startswith(COLLAB_DIRNAME + "-")
+
+
+def _in_state(path: Path) -> tuple[str, ...]:
+    """What follows `STATE/repositories` in it, where a repository's folder does; else ()."""
+    from .config import state_root
+    root = state_root() / "repositories"
+    rest = path.relative_to(root).parts if root in path.parents else ()
+    return rest if rest and _REPOSITORY.fullmatch(rest[0]) else ()
+
+
+def is_ours(path: Path) -> bool:
+    """Is a folder in this place collab's own, whoever made it? The rule's list, and nothing by a guess."""
+    from .config import global_config_path, state_root
+    if path == state_root():
+        return not os.environ.get("COLLAB_STATE_DIR")
+    if path == global_config_path().parent:
+        return not os.environ.get("COLLAB_CONFIG")
+    rest = _in_state(path)
+    return bool(rest) and len(rest) <= 6 and all((
+        rest[1:2] in ((), ("agents",)), len(rest) < 4 or _is_home(rest[3]), rest[4:5] in ((), ("sessions",)), len(rest) < 6 or bool(_SESSION.fullmatch(rest[5]))))
 
 
 def tighten(path: Path | str) -> bool:
-    """A folder that is there: 0700, if it is ours and no link. False where it is not, and then nothing was changed."""
+    """A folder that was there: 0700, if it is ours by its place and by its owner, and no link. False where it is not, and then nothing was changed."""
     try:
         info = os.lstat(path)
-        if not stat.S_ISDIR(info.st_mode) or hasattr(os, "getuid") and info.st_uid != os.getuid():
+        if not stat.S_ISDIR(info.st_mode) or hasattr(os, "getuid") and info.st_uid != os.getuid() or not is_ours(Path(os.path.abspath(path))):
             return False
         if info.st_mode & 0o077:
             os.chmod(path, 0o700)
@@ -56,32 +69,59 @@ def tighten(path: Path | str) -> bool:
         return False
 
 
+#: What collab makes directly under a folder that COLLAB_CONFIG or COLLAB_STATE_DIR names, which may hold anything else of its person's.
+_NAMES = frozenset({"repositories", "kinds", "learnings", "pane-locks", "panels", "peers", "scenes", "stations", "themes"})
+
+
+def _first(path: Path) -> Path | None:
+    """From which folder on the MISSING ones are for collab alone; what is missing above it is made as the umask has it. None: no place of ours."""
+    from .config import global_config_path, state_root
+    from .peers import peers_dir
+    chain = (path, *path.parents)
+    home = next((one for one in chain if _is_home(one.name)), None)
+    if home is not None and not _in_state(path):
+        return home
+    for root in (state_root(), global_config_path().parent, peers_dir()):
+        if root in chain:
+            if is_ours(root) or not root.exists():
+                return root
+            rest = path.relative_to(root).parts
+            if rest and rest[0] in _NAMES:
+                return root / rest[0]
+    return next((above for one, above in zip(chain, chain[1:]) if above.name == "sessions" and _SESSION.fullmatch(one.name)), None)
+
+
 def levels(path: Path) -> list[Path]:
-    """Every folder of ours from the first down to `path`, which is the last; empty where `path` is not ours."""
+    """Every folder from the first for collab alone down to `path`, which is the last; empty where the place is none of ours."""
     path = Path(os.path.abspath(path))
-    root, itself = _root_of(path)
-    if root is None:
-        return []
-    chain = [one for one in (path, *path.parents) if one == root or root in one.parents][::-1]
-    return chain if itself else chain[1:]
+    first = _first(path)
+    return [one for one in (path, *path.parents) if first is not None and (one == first or first in one.parents)][::-1]
+
+
+def folder_a_person_named(path: Path | str) -> None:
+    """Make a folder whose place a person may have chosen, to share it as well: the learnings of a team, a file for `--out`. In a place of ours it is
+    ours; elsewhere it is made as the umask and a setgid folder above it have it."""
+    if levels(Path(path)):
+        private_folder(path)
+    else:
+        Path(path).mkdir(parents=True, exist_ok=True)
 
 
 def private_folder(path: Path | str) -> Path:
-    """Make `path` and whatever is missing above it, ours 0700 each and the rest as `mkdir` would; and put right those of ours that are
-    there. Raises what `mkdir` raises. Where the place is none we know as ours, a folder that is NEW is 0700 all the same (many callers asked for that
-    themselves before), what is missing above it is as the umask has it, and one that is there stays as it is."""
+    """Make `path` and what is missing above it: 0700 from the first for collab alone, and above that as `mkdir` would. Of those that are there the ones of
+    THE RULE are put right, and no other is touched. Elsewhere a new `path` is 0700 too: a copy of a session in a folder that somebody named had that before. Raises what `mkdir` raises."""
     path = Path(path)
     if str(path) in _DONE and path.is_dir():
         return path
-    for one in (ours := levels(path)):
-        if not one.is_dir():
-            one.parent.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(one, 0o700)
-        tighten(one)
+    for one in levels(path):
+        if one.is_dir():
+            tighten(one)
+            continue
+        one.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(one, 0o700)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if ours:
-        _DONE.add(str(path))
+    _DONE.add(str(path))
     return path
 
 
@@ -115,4 +155,4 @@ def copied_for_another(path: Path | str) -> None:
                 os.chmod(one, stat.S_IMODE(os.stat(one).st_mode) & ~0o022)
 
 
-__all__ = ["copied_for_another", "folder_for_another", "levels", "private_folder", "tighten", "write_as_owner"]
+__all__ = ["copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "private_folder", "tighten", "write_as_owner"]

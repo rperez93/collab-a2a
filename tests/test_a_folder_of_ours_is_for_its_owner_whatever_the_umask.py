@@ -154,23 +154,100 @@ def test_a_link_is_not_followed_to_change_what_it_leads_to(state, tmp_path):
     assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755 and stat.S_IMODE((elsewhere / "sessions").stat().st_mode) == 0o700
 
 
-def test_nothing_above_ours_is_changed_nor_a_folder_that_a_person_named(tmp_path, monkeypatch):
-    """`~/.config` is everybody's, and `COLLAB_CONFIG=~/dotfiles/collab.json` lies among other things."""
-    dotfiles = tmp_path / "dotfiles"
-    dotfiles.mkdir()
-    dotfiles.chmod(0o755)
-    monkeypatch.setenv("COLLAB_CONFIG", str(dotfiles / "collab.json"))
-    private_dirs.private_folder(dotfiles)
-    private_dirs.private_folder(dotfiles / "peers")
-    assert stat.S_IMODE(dotfiles.stat().st_mode) == 0o755 and stat.S_IMODE((dotfiles / "peers").stat().st_mode) == 0o700
-    theirs = tmp_path / "sessions" / "spring"
-    theirs.mkdir(parents=True)
-    theirs.chmod(0o775)
-    private_dirs.private_folder(theirs)
-    assert stat.S_IMODE(theirs.stat().st_mode) == 0o775
-    plain = private_dirs.private_folder(tmp_path / "downloads" / "today")
-    assert plain.is_dir() and private_dirs.levels(plain) == []
-    assert stat.S_IMODE(plain.stat().st_mode) == 0o700, "new, and made for something of ours: a copy of a session in a folder that somebody named"
+def _folders(top):
+    return {str(p.relative_to(top)): stat.S_IMODE(p.stat().st_mode) for p in (top, *top.rglob("*")) if p.is_dir() and not p.is_symlink()}
+
+
+def _shop(top, where):
+    """A person's folders as they had them, of names that collab uses too, and a repository in one."""
+    for one in (".config/other", ".local/state/other", "peers-of-mine", "sessions/spring", "sessions/s_0123abcd/notes", "themes/blue", "learnings/french", "stations/old", "kinds/of/tea",
+                "repositories/mine", "agents/x", where):
+        (top / one).mkdir(parents=True, exist_ok=True)
+    for one in sorted(top.rglob("*")):
+        one.chmod(0o755 if len(str(one)) % 2 else 0o775)
+    top.chmod(0o755)
+    subprocess.run(["git", "init", "-q", str(top / where)], check=True)
+    return top / where
+
+
+#: (where the repository is, the variables, folders that are collab's because their person said so)
+LAYOUTS = {
+    "a config FILE in the home, a home in the repository": ("projects/shop", {"COLLAB_CONFIG": "collab.json", "COLLAB_HOME": "projects/shop/.collab"}, []),
+    "a config file in a folder of its own, a home outside": ("projects/shop", {"COLLAB_CONFIG": "dotfiles/collab/c.json", "COLLAB_HOME": "states/mine"}, []),
+    "the state in the home, which is the container's one folder": ("shop", {"COLLAB_STATE_DIR": ".", "COLLAB_HOME": "shop/.collab"}, []),
+    "the state in the home, and no home named": ("shop", {"COLLAB_STATE_DIR": "."}, []),
+    "a repository under a folder called .collab-demo": (".collab-demo/team/shop", {"COLLAB_HOME": ".collab-demo/team/shop/.collab"}, []),
+    "a .collab that is a link to another place": ("projects/shop", {"COLLAB_HOME": "projects/shop/.collab"}, ["elsewhere/deep/state"]),
+    "nothing named at all": ("projects/shop", {}, []),
+}
+
+
+@pytest.mark.parametrize("umask", [0o002, 0o022])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_no_folder_that_a_person_made_has_another_mode_afterwards(person, umask, layout):
+    """An independent read found `~/projects` closed to those it was shared with, by one `collab host` with COLLAB_CONFIG=~/collab.json: all of a home lies
+    «below» such a folder. Whatever was there before keeps its mode, a name that collab uses too or not; what the two commands made is closed."""
+    where, named, theirs = LAYOUTS[layout]
+    top = person.home
+    person.folder = _shop(top, where)
+    if theirs:
+        (top / theirs[0]).mkdir(parents=True, mode=0o755)
+        (person.folder / ".collab").symlink_to(top / theirs[0])
+    person.env |= {k: str(top / v) for k, v in named.items()}
+    before = _folders(top)
+    done = person(umask, "host", "--name", "ann", "--keep")
+    assert done.returncode == 0, done.stdout + done.stderr
+    person(umask, "status")
+    person(umask, "learn", "add", "one fact")
+    after = _folders(top)
+    changed = {p: (oct(m), oct(after[p])) for p, m in before.items() if after.get(p) != m and p not in theirs}
+    assert changed == {}
+    made = {p: oct(m) for p, m in after.items() if p not in before and ("sessions" in p or "repositories" in p or "kinds" in p) and m != 0o700}
+    assert len(after) > len(before) + 3 and made == {}
+
+
+def test_the_folder_called_config_may_be_one_that_a_person_has(person):
+    """COLLAB_CONFIG that names a FOLDER is a mistake; it changes nothing there."""
+    person.folder = _shop(person.home, "projects/shop")
+    person.env["COLLAB_CONFIG"] = str(person.home / "projects")
+    before = _folders(person.home)
+    person(0o002, "host", "--name", "ann", "--keep")
+    person(0o002, "status")
+    after = _folders(person.home)
+    assert {p: m for p, m in before.items() if after[p] != m} == {}
+
+
+def test_a_store_of_learnings_that_a_team_shares_stays_shared(person):
+    """The team's folder is setgid and 2775; what collab makes in it is for the team too."""
+    team = person.home / "team" / "learnings"
+    team.mkdir(parents=True)
+    team.chmod(0o2775)
+    assert person(0o002, "config", "learnings_dir", str(team)).returncode == 0
+    assert person(0o002, "host", "--name", "ann", "--keep").returncode == 0
+    person.env["COLLAB_HOME"] = str(next(person.home.glob(".local/state/collab/repositories/*/agents/*/.collab")))
+    done = person(0o002, "learn", "add", "one fact")
+    assert done.returncode == 0, done.stdout + done.stderr
+    until = time.monotonic() + 40                          # the listener writes it down
+    while not list(team.rglob("*.md")) and time.monotonic() < until:
+        time.sleep(0.2)
+    made = {p: stat.S_IMODE(p.stat().st_mode) for p in team.rglob("*") if p.is_dir()}
+    assert made and all(m & 0o070 == 0o070 for m in made.values()) and stat.S_IMODE(team.stat().st_mode) == 0o2775
+
+
+def test_the_rule_is_a_list_and_asked_by_the_one_that_changes(tmp_path, monkeypatch):
+    """No caller has to remember it: `tighten` refuses whatever is not on it."""
+    monkeypatch.setenv("COLLAB_STATE_DIR", str(tmp_path))
+    repo = tmp_path / "repositories" / ("a" * 64)
+    ours = [repo, repo / "agents", repo / "agents" / "k", repo / "agents" / "k" / ".collab", repo / "agents" / "k" / ".collab" / "sessions",
+            repo / "agents" / "k" / ".collab" / "sessions" / "s_0123abcd"]
+    not_ours = [tmp_path, tmp_path / "repositories", tmp_path / "repositories" / "mine", repo / "src", repo / "agents" / "k" / "notes", repo / "agents" / "k" / ".collab" / "mine",
+                repo / "agents" / "k" / ".collab" / "sessions" / "spring", ours[-1] / "files", tmp_path / ".collab", tmp_path / "sessions" / "s_0123abcd", tmp_path / "peers"]
+    for one in (*ours, *not_ours):
+        one.mkdir(parents=True, exist_ok=True)
+    for one in (*ours, *not_ours):
+        one.chmod(0o775)
+    assert [private_dirs.tighten(one) for one in ours] == [True] * len(ours) and {stat.S_IMODE(p.stat().st_mode) for p in ours} == {0o700}
+    assert [private_dirs.tighten(one) for one in not_ours] == [False] * len(not_ours) and {stat.S_IMODE(p.stat().st_mode) for p in not_ours} == {0o775}
 
 
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):
@@ -193,7 +270,7 @@ def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itsel
 
 def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
-    others = {"private_dirs.py": 5,
+    others = {"private_dirs.py": 6,
               "worker_runtime.py": 3, "client/hub_client.py": 1,                       # a scratch folder; where a person wants a download
               "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1}     # one level, with its own check
     found = {}

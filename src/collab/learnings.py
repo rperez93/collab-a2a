@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from .protocol import KIND_CHAT, scrub, scrub_block
-from .private_dirs import private_folder
+from .private_dirs import folder_a_person_named
 
 #: The marker on a chat that carries a whole learning, and the one that asks
 #: for other people's. Both ride the body: chat is the only kind a client may
@@ -449,7 +449,7 @@ def slugs(bundle: Path) -> set[str]:
 
 
 def _write_atomically(path: Path, text: str) -> None:
-    private_folder(path.parent)
+    folder_a_person_named(path.parent)
     tmp = path.with_suffix(f".writing.{os.getpid()}.{int(time.time() * 1000)}")
     try:
         tmp.write_text(text, encoding="utf-8")
@@ -739,7 +739,7 @@ def _connect(bundle: Path):
     import sqlite3
 
     path = index_path(bundle)
-    private_folder(path.parent)
+    folder_a_person_named(path.parent)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
@@ -1018,7 +1018,7 @@ def spool(session_dir: Path | str, op: str, **fields: Any) -> Path | None:
     where = spool_dir(session_dir)
     stamp = f"{int(time.time() * 1000)}-{os.getpid()}-{op}"
     try:
-        private_folder(where)
+        folder_a_person_named(where)
         path = where / f"{stamp}.json"
         tmp = where / f".{stamp}.writing"
         tmp.write_text(json.dumps({"op": op, "at": time.time(), **fields}),

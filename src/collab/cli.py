@@ -81,7 +81,7 @@ from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        scrub_block, short_state)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
-from .private_dirs import private_folder
+from .private_dirs import folder_a_person_named, private_folder
 # NOT AT THE TOP. `server.session` reaches starlette and `server.tunnel`
 # reaches the tunnel client, and between them they were 57 of the 125 ms it
 # took to import this module — paid by `collab status`, by `collab who`, and
@@ -8765,7 +8765,7 @@ def cmd_issue(args: argparse.Namespace) -> int:
         path = (DaemonPaths(profile.dir).root / diag.DIRNAME
                 / f"issue-{time.strftime('%Y-%m-%d')}.md")
     try:
-        private_folder(path.parent)
+        folder_a_person_named(path.parent)
         path.write_text(body, encoding="utf-8")
     except OSError as exc:
         fail(f"could not write {path}: {exc}")

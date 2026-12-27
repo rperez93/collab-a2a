@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import COLLAB_DIRNAME, SessionProfile, repo_root, state_root
-from ..private_dirs import levels, private_folder, tighten
+from ..private_dirs import private_folder, tighten
 
 INDEX_NAME = "index.json"
 
@@ -306,7 +306,7 @@ def find(directory: Path | str | None = None) -> list[dict[str, Any]]:
     repo = repository_dir(directory)
     # OURS FROM BEFORE, made while the umask let the group write, are put right first (`private_dirs`): the listener that would do it may not
     # be started again for days. What is below is asked for its owner all the same, so what somebody else had put there stays out.
-    for path in (levels(repo / "agents") if repo.is_dir() else ()):
+    for path in (state_root(), repo, repo / "agents"):
         tighten(path)
     if not repo.is_dir() or not _private_tree(repo):
         return []
