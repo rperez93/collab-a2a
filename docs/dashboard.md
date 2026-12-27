@@ -92,8 +92,8 @@ words, so you can ask your agent to do it.
 
 The layout is yours and not an agent's: all your agents on this machine share it, and nobody
 else's changes. A small window adapts what it draws and saves nothing. If another terminal
-saved a layout meanwhile, the screen shows it at once, and your next change is made on top of it. Only behind a layout «for this session»
-is yours refused: `:reload` takes theirs, `:merge` applies yours on top.
+saved a layout meanwhile, the screen shows it at once, and your next change is made on top of it. Where it is not on
+your screen yet, and behind a layout «for this session», yours is refused: `:reload` takes theirs, `:merge` applies yours on top.
 
 ## Keys
 
@@ -211,7 +211,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 
 | On the screen | It means | Do |
 |---|---|---|
-| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest nothing: it comes back by itself. **If you host**, your hub has ended: `collab` and Enter, or `collab resume ID` with the id in the title. It comes back on the port it had, and its members find it by themselves. «port … is taken» means that somebody else has that port now: give the members the new link |
+| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest nothing: it comes back by itself. **If you host**, your hub has ended: `collab` and Enter, or `collab resume ID` with the id in the title. It comes back on the address and port it had, and its members find it by themselves. «port … is taken» means that somebody else has that port now: free it, end the session with `collab kill` and bring it back, and they find it again |
 | title `offline` | your listener is stopped; nothing arrives, and the panels are old | `collab daemon start` |
 | the clock in the title stands still | tmux has nobody attached, or a slow terminal; at rest it paints once a minute | attach, or press a key |
 | «not sent: Ctrl-K keeps it here until the host is back» | your message went to nobody, and is still in the line | Ctrl-K, or Esc and send it later. HEALTH then shows it, with the command that takes it back |
@@ -221,7 +221,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 | an agent «has not said what it is doing» for long, or `c` says that its pane «no longer exists» | its window may be closed or its program ended. TEAM can go on showing it as idle for a while | `q`, then `collab`: the plan says «launch» beside those that are not there, and Enter starts them |
 | `○ … offline` in TEAM | that member's listener is not connected | they see why with `collab check` |
 | `my:NAME · old, from 16:41 · …` | a script panel of yours fails; under it is what it last printed | `collab panel run NAME` prints the reason |
-| «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere while yours is one «for this session» | `:merge` keeps both, `:reload` takes theirs |
+| «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere, and your screen did not show that yet | `:merge` keeps both, `:reload` takes theirs |
 | «+3 more · key 5» in HEALTH | not all of it fits | `5`, then `z` |
 
 `collab check` says the same for the whole session, with a command under each thing it finds.
