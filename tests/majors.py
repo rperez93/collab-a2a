@@ -25,6 +25,9 @@ from collab import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASED = ("v2.0.0", "v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0", "v2.4.1", "v2.4.2", "v2.4.3", "v2.4.4", "v2.5.0")
+if sys.version_info < (3, 12):
+    # Their `cli.py` holds an f-string over two lines: from v1.26.0 to v2.1.2 no command of theirs ran on 3.10 or 3.11.
+    RELEASED = RELEASED[2:]
 THREE = "3.0.0"
 
 

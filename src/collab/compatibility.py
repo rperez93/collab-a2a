@@ -508,6 +508,12 @@ def _refusal(theirs: int, role: str) -> str:
 
 def incompatibility(peer: Any, *, role: str) -> str:
     """Why this peer and we cannot be in one session, or ""."""
+    if role == 'host':
+        # BEFORE THE PEER IS LOOKED AT: a 2.x command that updated itself on its way is told to be typed again,
+        # whichever host it is at. HERE and not in `HubClient`, which is the old one in that process.
+        from .half_updated import said
+        if sentence := said():
+            return sentence
     if theirs := other_major(peer):
         return _refusal(theirs, role)
     major = peer.get('protocol_major') if isinstance(peer, dict) else None

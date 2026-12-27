@@ -24,6 +24,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import half_updated
+
+# FIRST OF ALL, AND HERE: the first of our files that a 2.x command loads after it has updated itself.
+half_updated.stop_the_command()
 from .private_dirs import private_folder
 
 IDENTITY_FILE = "identity.json"
