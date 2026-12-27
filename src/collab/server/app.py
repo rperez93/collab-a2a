@@ -597,14 +597,16 @@ def create_app(
         @app.on_event("startup")
         async def _start_local_tls() -> None:
             from urllib.parse import urlsplit
-            from .local_tls import LocalTLS, read_certificate, server_context
-            from .session import a_port, update_fields
+            from ..routes import pin_of
+            from .local_tls import WITHOUT, LocalTLS, read_certificate, server_context
+            from .session import a_port, entrance_renewed, update_fields
             cfg = local_tls_config
             # WHERE IT WAS, too: a member that holds this certificate looks for it at the port it had.
             # One from before `secure_port_was`, or whose hub was killed, has it in `secure_port` alone.
             wanted = a_port(cfg.secure_port_was) or a_port(cfg.secure_port)
             cfg.secure_port = 0
             update_fields(cfg.dir, secure_port=0)
+            had_one = pin_of(read_certificate(cfg.dir))
             context = await asyncio.to_thread(server_context, cfg.dir,
                                                urlsplit(cfg.local_url).hostname)
             if context is None:
@@ -622,7 +624,7 @@ def create_app(
                     if port:
                         await asyncio.sleep(0.2)
             if forwarder is None:
-                logger.warning("local TLS listener unavailable; using the public route")
+                logger.warning("local TLS listener unavailable; %s", WITHOUT)
                 return
             if wanted and forwarder.port != wanted:
                 logger.warning("port %s, by which members reach the protected entrance, is taken by another program: it is on %s now. A firewall that was opened for "
@@ -632,9 +634,17 @@ def create_app(
             if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port, secure_port_was=cfg.secure_port):
                 await forwarder.close()
                 cfg.secure_port = 0
-                logger.warning("local TLS discovery could not be saved; using the public route")
+                logger.warning("local TLS discovery could not be saved; %s", WITHOUT)
                 return
+            # A NEW CERTIFICATE IS SAID, loudly. With `local-tls.crt` gone, or out of date, another was made in silence, and every member that held it was out for good. BY WHAT THE SESSION
+            # KEEPS OF THE LAST ONE; a build that kept nothing had an entrance if it had a port, and then a certificate that was made just now is another one too.
+            now = pin_of(certificate)
             secure.update(url=cfg.secure_local_url, certificate=certificate, port=cfg.secure_port)
+            if wanted and (cfg.entrance_pin or had_one) != now and on_the_network():
+                cfg.entrance_renewed = time.time()
+                logger.warning("%s", entrance_renewed(cfg))
+            cfg.entrance_pin = now
+            update_fields(cfg.dir, entrance_pin=now, entrance_renewed=cfg.entrance_renewed)
             app.state.local_tls = forwarder
 
         @app.on_event("shutdown")
@@ -797,7 +807,8 @@ def create_app(
         """Exchange an invite for a token. Who is here is asked for next, with it."""
         client = request.client.host if request.client else "unknown"
         if not join_limiter.allow(client):
-            raise HTTPException(status_code=429, detail="too many join attempts, slow down")
+            wait = join_limiter.retry_after(client)
+            raise HTTPException(status_code=429, detail=f"too many join attempts, slow down: this one is answered again in {wait} s", headers={"Retry-After": str(wait)})
 
         body = await _join_body(request)
         from ..compatibility import incompatibility
@@ -2734,6 +2745,7 @@ def create_app(
 
     def _proof(asked: dict[str, str], term: int) -> dict[str, Any]:
         from .. import succession
+        from ..routes import pin_of
         members, links = store.who_knows()
         whose = next(((pid, h) for pid, h in members if succession.who(h) == asked.get("who")), None)
         if whose:
@@ -2744,7 +2756,7 @@ def create_app(
                                  key=succession.host_key(Path(store.path).parent),
                                  token_hash=whose[1] if whose else "", links=links,
                                  # OUR OWN WORD for where we are: a relay writes the request's.
-                                 at=live_url())
+                                 at=live_url(), entrance=(secure["port"], pin_of(secure["certificate"])) if on_the_network() else None)
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()

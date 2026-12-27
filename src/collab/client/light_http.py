@@ -391,7 +391,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
                     timeout=timeout, deadline=until - time.monotonic())
     except LightError as exc:
         from . import unreached
-        raise LightError(unreached.said(str(profile.url), exc.ended_by)
+        raise LightError(unreached.said(str(profile.url), exc.ended_by, getattr(profile, "dir", None))
                          or f"cannot establish host compatibility; no bearer was sent ({exc})") from None
     if reason := incompatibility(peer, role="host"):
         raise LightError(reason + "; no bearer was sent")
@@ -433,6 +433,9 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         url += "?" + urllib.parse.urlencode(params)
     if not url.startswith(("http://", "https://")):
         raise LightError("not an http(s) address")
+    from ..routes import STILL_CHOOSING, still_choosing
+    if token and still_choosing(getattr(profile, "dir", None), base):
+        raise LightError(STILL_CHOOSING)
     until = time.monotonic() + deadline
     context = None
     if url.startswith("https://"):

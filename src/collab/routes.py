@@ -104,6 +104,7 @@ def holds_a_pin(directory):
 
 
 def certificate_kept(directory):
+    """The one that is held for the membership in that folder, "" for none."""
     from pathlib import Path
     return load(_Folder(Path(directory))).get("local_certificate", "")
 
@@ -118,7 +119,7 @@ def pinned(state):
     nobody's here: such a host is reached by a tunnel, or by somebody's own forwarded port, and that member goes on as it did."""
     from .peers import is_loopback
     secure = state.get("secure_local_url")
-    return bool(state.get("local_certificate") and (state.get("entrance_url") or state.get("entrance_open") or secure and not is_loopback(secure)))
+    return bool((state.get("local_certificate") or state.get("entrance_pin")) and (state.get("entrance_url") or state.get("entrance_open") or secure and not is_loopback(secure)))
 
 
 def entrances(state, *addresses):
@@ -156,10 +157,14 @@ def url(value):
         return ""
 
 
+def _one_certificate(pem):
+    return isinstance(pem, str) and len(pem) <= 8192 and re.fullmatch(
+        r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END CERTIFICATE-----\s*", pem) is not None
+
+
 def tls_context(pem):
     """Trust one supplied certificate, without importing the system CA roots."""
-    if not isinstance(pem, str) or len(pem) > 8192 or not re.fullmatch(
-            r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END CERTIFICATE-----\s*", pem):
+    if not _one_certificate(pem):
         raise ValueError("the local route needs exactly one certificate")
     # A CA bundle would silently widen authority to unrelated servers. The
     # full-match above accepts one PEM object, and this context starts empty.
@@ -215,6 +220,26 @@ def hints(raw):
 
 
 def load(profile):
+    """What is kept of the ways to this session's hub, `routes.json`, PUT RIGHT BY WHAT IS KEPT A SECOND TIME of the host's protected entrance (`host_term.entrance`). That file
+    deleted, cut off or without its certificate read as «never had an entrance», and the member's token and words went to the plain address. `entrance_pin`
+    then stands for the certificate, which is fetched by it (`_entrance`, `options`)."""
+    state, directory = _loaded(profile), getattr(profile, "dir", None)
+    from .client import host_term
+    if directory is None or not (kept := host_term.entrance(directory)):
+        return state
+    pem = state.get("local_certificate", "")
+    if _one_certificate(pem) and pinned(state):
+        return state
+    if _one_certificate(pem) and pin_of(pem) == kept["pin"]:
+        return {**state, "entrance_open": True, "entrance_port": kept["port"]}       # held, and not known of what: a member from before, whose host has said it by now
+    original = state.get("original_user_url") or url(kept["joined_by"]) or url(getattr(profile, "url", ""))
+    secure = [one for one in (state.get("entrance_url"), url(kept["at"])) if one and one.startswith("https://")]
+    return {**dict.fromkeys(("public_url", "local_url", "secure_local_url", "entrance_url"), ""), "session_id": getattr(profile, "session_id", ""), **state,
+            "original_user_url": original, "local_certificate": "", "entrance_url": secure[0] if secure else "",
+            "entrance_open": True, "entrance_port": kept["port"], "entrance_pin": kept["pin"]}
+
+
+def _loaded(profile):
     # Partial profiles used by local callers have no private route namespace.
     # Do not invent one from cwd or another agent's selected global state.
     directory = getattr(profile, "dir", None)
@@ -297,6 +322,7 @@ def remember(profile, metadata, *, original_url=None, expected=None, entrance=No
     saved["entrance_url"] = prior.get("entrance_url", "") if saved["local_certificate"] else ""
     if entrance is not None:
         saved["entrance_url"], saved["local_certificate"] = url(entrance[0]), entrance[1]
+    _keep_twice(profile, saved)
     if saved == prior:
         return False
     private_folder(profile.dir)
@@ -311,17 +337,63 @@ def remember(profile, metadata, *, original_url=None, expected=None, entrance=No
     return True
 
 
+def _keep_twice(profile, saved):
+    """The entrance on the network beside the host's key too (`load`)."""
+    if pinned(saved) and (pin := pin_of(saved["local_certificate"])):
+        from .client import host_term
+        port = saved["entrance_port"] or next(((urlsplit(one).port or 443) for one in (saved["entrance_url"], saved["secure_local_url"]) if one), 0)
+        host_term.keep_entrance(profile.dir, port, pin, at=saved["entrance_url"], joined_by=saved["original_user_url"])
+
+
 def options(profile):
     """CLI and daemon must authenticate the same selected TLS route."""
     state = load(profile)
-    if url(profile.url) and url(profile.url) in (state.get("secure_local_url"), state.get("entrance_url")):
-        return {"verify": tls_context(state.get("local_certificate"))}
+    if url(profile.url) and (url(profile.url) in (state.get("secure_local_url"), state.get("entrance_url")) or pinned(state) and url(profile.url) in entrances(state)):
+        return {"verify": _trust(state, url(profile.url))}
     return {}
 
 
+def _trust(state, address):
+    """The context for the entrance at `address`. NOT AN ERROR WHERE NOTHING IS KEPT TO TRUST: one that trusts nobody, so that the connection fails, nothing is sent, and a person
+    reads why; a command ended in a traceback."""
+    try:
+        return tls_context(state.get("local_certificate") or fetch_pinned(address, state.get("entrance_pin"), timeout=LOCAL_DEADLINE * 2))
+    except (ValueError, ssl.SSLError):
+        nobody = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        nobody.check_hostname = False
+        return nobody
+
+
+#: The folders of memberships whose listener has begun and not yet chosen by which address it goes. NOTHING CARRIES A TOKEN TO A PLAIN ADDRESS OF THE NETWORK FOR ONE OF THEM: what a listener does
+#: beside its feed went to the saved address while the choice was being made, two tokens and three in two starts of four after an update.
+CHOOSING = set()
+STILL_CHOOSING = "the listener has just begun and is still finding out by which address this session's host is reached; nothing was sent"
+
+
+def still_choosing(directory, address):
+    from .compatibility import in_the_open
+    return bool(directory) and str(directory) in CHOOSING and in_the_open(address)
+
+
+def go_in(directory):
+    """(address, what to trust there) of the pinned entrance of the membership in `directory`, for a request about to go to its plain address; None where it does not answer.
+    KEPT IN THE PROFILE, so that the next command goes there at once and whatever reads for the dashboard too: those only ever read where it says."""
+    from .config import SessionProfile
+    from .compatibility import in_the_open
+    profile = SessionProfile.load_from(directory) or _Folder(directory)
+    if not (found := _synchronous(lambda: _entrance(profile, load(profile), ENTRANCE_AGAIN / 2))):
+        return None
+    if in_the_open(profile.url):
+        profile.url = found
+        with contextlib.suppress(OSError, ValueError):
+            profile.save(make_current=False)
+    return found, _trust(load(profile), found)
+
+
 def generation(profile):
+    """WITH WHETHER THE ENTRANCE IS KNOWN: a member that learnt of it while its feed was open at the plain address kept that feed, and the others' words came in the clear."""
     state = load(profile)
-    return (profile.url, profile.token, state.get("secure_local_url"), state.get("local_certificate"))
+    return (profile.url, profile.token, state.get("secure_local_url"), state.get("local_certificate"), pinned(state))
 
 
 def private_records(session_id=""):
@@ -443,7 +515,7 @@ def by_the_entrance(folders, original):
         profile = _Folder(folder)
         state = load(profile)
         if pinned(state) and (found := _synchronous(lambda: _entrance(profile, state, ENTRANCE_AGAIN, original))):
-            return found, state["local_certificate"]
+            return found, load(profile)["local_certificate"]
     return None
 
 
@@ -484,7 +556,7 @@ def for_a_newcomer(profile):
 def newcomers_pin(profile, address):
     """The pin for that address, "" where a public certificate vouches for it."""
     state = load(profile)
-    return pin_of(state["local_certificate"]) if pinned(state) and url(address) in entrances(state, address) else ""
+    return pin_of(state["local_certificate"]) or state.get("entrance_pin", "") if pinned(state) and url(address) in entrances(state, address) else ""
 
 
 def for_resume(profile):
@@ -680,6 +752,8 @@ async def select(profile):
         # receive its bearer merely because there is no newer route sidecar.
         candidate = url(profile.url)
         if candidate and await healthy(candidate, profile.session_id, timeout=PUBLIC_DEADLINE):
+            if await _signs_an_entrance(profile, candidate):
+                return await _entrance(profile, load(profile), ENTRANCE_AGAIN)
             return profile.url
         return ""
     fixed = pinned(state)
@@ -709,17 +783,33 @@ async def select(profile):
             break
         # Share the finite public budget so a silent new address cannot use
         # it all before the original explicit URL gets a chance to recover.
-        timeout, says = remaining / (len(viable) - index), []
-        if await healthy(candidate, profile.session_id, timeout=timeout, says=says):
-            if state.get("local_certificate") and candidate.startswith("http://") and not is_loopback(candidate) and (says or [{}])[0].get("entrance"):
-                # A MEMBER FROM BEFORE, whose hub said of its entrance only that it was at 127.0.0.1: it holds the certificate and did not know of what. Now it does,
-                # before its token goes to the plain address once more.
-                remember(profile, {**state, "entrance_open": True, "entrance_port": says[0]["entrance"]})
+        timeout = remaining / (len(viable) - index)
+        if await healthy(candidate, profile.session_id, timeout=timeout):
+            if await _signs_an_entrance(profile, candidate):
                 return await _entrance(profile, load(profile), ENTRANCE_AGAIN)
             return candidate
     if fixed and (found := await _entrance(profile, state, ENTRANCE_AGAIN)):
         return found
     return await _successor(profile, state, tried=seen)
+
+
+async def _signs_an_entrance(profile, address):
+    """Does the host at this plain address of the network SIGN that it has a protected entrance? It is written down then (`HostProof`), before our token goes to the plain address
+    once more. A MEMBER FROM BEFORE did not know of what the certificate was that it held, or held none. BY THE SIGNATURE AND NOT BY `/health`: whoever answered there once
+    and named any port had the member hold a plain address for one it must not go to, and it was out for good when the true host was back."""
+    import asyncio
+    import httpx
+
+    from .client import host_term
+    from .compatibility import check_host, in_the_open
+    directory = getattr(profile, "dir", None)
+    if directory is None or not in_the_open(address):
+        return False
+    with contextlib.suppress(httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
+        async with httpx.AsyncClient(timeout=LOCAL_DEADLINE * 4, verify=shared_trust(), limits=httpx.Limits(max_connections=2, max_keepalive_connections=1)) as client:
+            _count(client, MAX_ROUTE_BYTES * 4 + HEAD_BYTES)
+            await asyncio.wait_for(check_host(client, address, profile.session_id, host_term.known(directory), token=profile.token or ""), LOCAL_DEADLINE * 4)
+    return holds_a_pin(directory)
 
 
 async def _entrance(profile, state, seconds, *addresses):
@@ -731,28 +821,35 @@ async def _entrance(profile, state, seconds, *addresses):
     import asyncio
 
     from .peers import is_loopback
+    pem, pin, context = state.get("local_certificate"), state.get("entrance_pin"), None
     try:
-        context = tls_context(state.get("local_certificate"))
+        context = tls_context(pem) if pem or not pin else None
     except (ValueError, ssl.SSLError):
         return ""
     plain = [one for one in dict.fromkeys((*addresses, state.get("original_user_url"))) if one and one.startswith("http://") and not is_loopback(one)]
-    until, wanted, there = asyncio.get_running_loop().time() + seconds, [], not plain
+    until, wanted, there, seen = asyncio.get_running_loop().time() + seconds, [], not plain, False
     for address in plain:
         says = []
         if await healthy(address, profile.session_id, timeout=seconds / 4, says=says):
-            there, port = True, says[0].get("entrance")
+            there, seen, port = True, True, says[0].get("entrance")
             if type(port) is int and 0 < port < 65536:
                 wanted.append(_host_port(address, port))
     wanted = list(dict.fromkeys((*wanted, *entrances(state, *addresses))))
     while there and wanted and (left := until - asyncio.get_running_loop().time()) > 0:
         for one in wanted:
-            if await healthy(one, profile.session_id, verify=context, timeout=max(0.1, min(left, seconds / 2))):
-                if one != state.get("entrance_url"):
-                    remember(profile, {**state, "session_id": profile.session_id}, entrance=(one, state["local_certificate"]))
+            # ALL THAT IS LEFT, where there is one to ask and not another to keep it for: an entrance that took 2 s to answer let the commands in and never the listener.
+            most = max(0.1, min(left, seconds / 2) if len(wanted) > 1 else left)
+            if pin and not pem:
+                with contextlib.suppress(ValueError, ssl.SSLError):
+                    pem = await asyncio.to_thread(fetch_pinned, one, pin, timeout=most)
+                    context = tls_context(pem)
+            if context is not None and await healthy(one, profile.session_id, verify=context, timeout=most):
+                if one != state.get("entrance_url") or not state.get("local_certificate"):
+                    remember(profile, {**state, "session_id": profile.session_id}, original_url=state.get("original_user_url"), entrance=(one, pem))
                 return one
         await asyncio.sleep(0.25)
-    if there:
-        _heard("entrance")
+    # «THE HOST'S MACHINE IS THERE» is known where its plain port answered. A member of the pinned link has no plain address to ask, and was told so of a machine that was off.
+    _heard("entrance" if seen else "")
     return ""
 
 

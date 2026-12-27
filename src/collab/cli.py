@@ -1227,6 +1227,10 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                 break
             time.sleep(0.4)
 
+    if reachable:
+        from .server.session import entrance_renewed
+        if renewed := entrance_renewed(cfg):
+            warn(renewed)
     if not reachable:
         fail(("the hub exited before it came up" if exited else "the hub did not come up")
              + " — see " + str(log))
@@ -7183,6 +7187,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     # HOW THE PUBLIC ADDRESS IS (M5.5), on the host only: the hub's own check,
     # from the roster the listener last wrote, with its age said.
     with contextlib.suppress(Exception):
+        from .compatibility import in_the_open
+        if in_the_open(str(profile.url)):
+            from .routes import holds_a_pin
+            payload["in_the_clear"] = not holds_a_pin(profile.dir)
+        from .server.session import HubConfig, entrance_renewed
+        if profile.is_host and (cfg := HubConfig.load(profile.session_id, profile.home)) is not None:
+            if renewed := entrance_renewed(cfg):
+                payload["entrance_renewed"] = renewed
+    with contextlib.suppress(Exception):
         from .client import public_route
         if route := public_route.status_line(json.loads((profile.dir / "snapshot.json").read_text()), status=status):
             payload["public_route"] = route
@@ -7315,6 +7328,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     if off := payload.get("launch_off_offer"):
         from .client.remote_launch import OFF_OFFER
         print(f"  {'remote launches':<16} {c(f'{off}, but {OFF_OFFER}: type `collab remote-launch {off}` inside tmux', '33')}")
+    if renewed := payload.get("entrance_renewed"):
+        print(f"  {'entrance':<16} {c(renewed, '33')}")
+    if payload.get("in_the_clear"):
+        print(f"  {'network':<16} {c('what this participant says and hears crosses your network unencrypted, its token too', '33')}: the host has told it of no protected entrance. "
+              "`collab url --pinned` on the host's machine prints a link that uses one")
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):

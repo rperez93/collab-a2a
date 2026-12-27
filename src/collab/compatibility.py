@@ -133,6 +133,12 @@ KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file 
               'the host is at that address now, since whoever answers next is then taken for it')
 
 
+#: No key is kept, and one is asked for (`Term.demanded`). NOT «put the file right»: whoever had deleted it, as `KEY_KEPT` says one may, was told of a file that is not there.
+NO_KEY = 'none is kept'
+KEY_NOT_KEPT = ('the link names another certificate than the one this machine holds for this session, and no key of its host is kept here (host-term.json) by which it could prove '
+                'to be the same one. The saved token was not sent. Join by that link under another name; or, once the host\'s person has run `collab kick` for yours, under yours')
+
+
 #: Said where that address is reached through a proxy (`by_a_proxy`).
 BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
 
@@ -267,7 +273,7 @@ class HostProof:
         if getattr(known, 'demanded', False):
             # At a certificate that a link vouches for and not the one that is kept: by the key, or not at all.
             self.must_show, self.pinned = True, False
-            self.unread = self.unread or ('' if self.known else 'it names none')
+            self.unread = self.unread or ('' if self.known else NO_KEY)
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
@@ -315,6 +321,8 @@ class HostProof:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
         if self.pinned and self.must_show:
             return ENTRANCE_ONLY
+        if self.unread == NO_KEY and self.must_show:
+            return KEY_NOT_KEPT
         if self.unread and self.must_show:
             return KEY_UNREAD.format(file=self.file, why=self.unread)
         if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
@@ -345,7 +353,25 @@ class HostProof:
             return 'claimed'
         if self.must_show and not self.question.shown(self.said, self.session, self.term, self.known):
             return 'claimed'
+        if self._names_its_entrance():
+            return 'unproven'
         return ''
+
+    def _names_its_entrance(self) -> bool:
+        """Does this host sign, at a plain address of the network, that it has a protected entrance there? THEN NOTHING GOES TO THE PLAIN ONE, and it is written down, so that no
+        later request does either: `ENTRANCE_ONLY` from here on, and `routes` finds the way in. An updated member's listener sent its token to the plain address
+        by itself, up to five times, since that was where it asked by which certificate to come.
+
+        HERE, where every reader of the answer is judged, commands, the listener and what it does beside its feed. Not for one with nowhere to keep it: a newcomer by a plain link."""
+        from pathlib import Path
+        if self.pinned or not self.file or self.term is None or not in_the_open(self.base):
+            return self.pinned and self.must_show
+        if (found := self.question.entrance(self.said, self.session, self.term, self.known)) is None:
+            return False
+        from .client import host_term
+        host_term.keep_entrance(Path(self.file).parent, found['port'], found['pin'], joined_by=self.base)
+        self.pinned = self.must_show = True
+        return True
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,

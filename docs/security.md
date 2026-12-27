@@ -674,7 +674,8 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **Which is why a member goes there once at the most.** With the answer to its join it gets the certificate of the host's protected
   [entrance](local-routes.md), and from then on nothing of it goes to a plain address of that network again: not the listener, not a command, and not a
   second join by the same link. To whoever sits in between, a machine that passes everything on to the host included, the entrance is unreadable, and
-  another machine at the host's address has not its certificate. Where the entrance cannot be reached the member says so and waits; it never goes back to the plain port.
+  another machine at the host's address has not its certificate. A member from before 3.0 is told of the entrance by the host's signed word, before its token goes out
+  ([how, and what a machine in between can still do](local-routes.md)). Where the entrance cannot be reached the member says so and waits; it never goes back to the plain port. A member whose firewall lets only the plain port through, and which connected so before, is therefore out until the entrance's port is opened.
 - **What is left is that one join by a plain link.** The certificate itself comes in its answer, in the clear: whoever read along
   has the invite and the first token, and whoever stood in between chose the certificate. `collab url --pinned` prints a link that names it,
   and by that link there is no such moment. Or host through a tunnel or the shared proxy.

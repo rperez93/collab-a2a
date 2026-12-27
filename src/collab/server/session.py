@@ -173,6 +173,9 @@ class HubConfig:
     secure_port: int = 0
     #: The last one it listened on, written as it is bound and kept while no hub runs: the next hub asks for the same, since members hold that address.
     secure_port_was: int = 0
+    #: The pin of the certificate that entrance had last (`routes.pin_of`), and when another took its place, 0 for never: who holds the first is out, and nobody had told the host.
+    entrance_pin: str = ""
+    entrance_renewed: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.home:
@@ -1064,6 +1067,20 @@ def _daemon_pid(cfg: HubConfig) -> Stamp:
         return parse_stamp((cfg.dir / "daemon.pid").read_text())
     except OSError:
         return Stamp()
+
+
+#: Where the protected entrance has another certificate than the one its members hold. Said in the hub's log, by `collab resume` and in `collab status` on the host's machine.
+ENTRANCE_RENEWED = ("the certificate of this session's protected entrance was made anew ({when}), because the one before was gone or could not be used any more. Every member on your "
+                    "network that held it is shut out, and refuses this host until it joins again. Bring each of them, by another way than this session, the link that "
+                    "`collab url --pinned` prints now, or `collab url --pinned ADDRESS` with the address they knew this machine by: they come back under their own names. If you have a copy of local-tls.crt and local-tls.key, stop the session and put both back instead")
+
+
+def entrance_renewed(cfg: HubConfig) -> str:
+    """That sentence, for two weeks after it happened; "" else."""
+    at = cfg.entrance_renewed
+    if type(at) not in (int, float) or not 0 < at <= time.time() + 60 or time.time() - at > 14 * 86400:
+        return ""
+    return ENTRANCE_RENEWED.format(when=time.strftime("%Y-%m-%d %H:%M", time.localtime(at)))
 
 
 def pinned_line(cfg: HubConfig, where: str = "") -> tuple[str, str]:

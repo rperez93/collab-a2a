@@ -151,17 +151,23 @@ def _first(token_hash: str, asked: dict[str, Any]) -> str:
     return hmac.new(token_hash.encode(), _message("first contact", asked), hashlib.sha256).hexdigest()
 
 
+def entrance_named(found: Any) -> bool:
+    """Has it the port and the pin of an entrance (`routes.pin_of`)?"""
+    return (isinstance(found, dict) and type(found.get("port")) is int and 0 < found["port"] < 65536
+            and type(found.get("pin")) is str and re.fullmatch(r"[A-Za-z0-9_-]{43}", found["pin"]) is not None)
+
+
 def nameable(url: Any) -> bool:
     """Whether an address may be signed, or believed, as a host's: over plain http
     whoever is on the way could answer for it."""
     return type(url) is str and url.startswith("https://") and len(url) <= 2048
 
 
-def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
-           token_hash: str = "", links: Iterable[dict[str, Any]] = (), at: str = "") -> dict[str, Any]:
+def answer(asked: Any, *, session: str, term: int, key: tuple[str, str], token_hash: str = "",
+           links: Iterable[dict[str, Any]] = (), at: str = "", entrance: tuple[int, str] | None = None) -> dict[str, Any]:
     """What `/identity` adds for a member that sent a `nonce`; {} for anybody else.
     `token_hash` is that of the member whose `who` was sent, "" for nobody's; `at`
-    the address this host is published at."""
+    the address this host is published at; `entrance` the port of its protected entrance on the network and the pin of the certificate there."""
     nonce, whose = asked.get("nonce"), asked.get("who")
     if type(nonce) is not str or not _NONCE.fullmatch(nonce):
         return {}
@@ -171,6 +177,10 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
         # BESIDE the signature above, which older members check as it is.
         out["at"] = [at]
         out["at_signature"] = sign(key[0], "identity at", {**said, "at": [at]})
+    if entrance is not None:
+        # SIGNED, and not only said, as `/health` says the port: a member acts on this one for good. Beside the others, as `at` is.
+        out["entrance"] = {"port": entrance[0], "pin": entrance[1]}
+        out["entrance_signature"] = sign(key[0], "identity entrance", {**said, "entrance": out["entrance"]})
     if type(whose) is str and len(whose) == 64:
         # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise: this
         # answer does not say which digests are members. How OFTEN one is answered can
@@ -199,6 +209,15 @@ class Question:
         """Where the session's host says it is published, PROVED to somebody who keeps
         `known`; [] for no proof – an older hub's, which names no address, included."""
         return _believed_at(self, said, session, term, known)
+
+    def entrance(self, said: dict[str, Any], session: str, term: int, known: int) -> dict[str, Any] | None:
+        """`{"port", "pin"}` of the host's protected entrance on the network, SIGNED for this question by the key that `known` came with or one it handed on, or, with
+        no key kept, by the host that shows it knows our token; else None. A machine in between can leave it out, and cannot change it."""
+        found = said.get("entrance")
+        if type(found) is not dict or set(found) != {"port", "pin"} or not entrance_named(found) or self.believed(said, session, term, known) is None:
+            return None
+        return found if signed_by(said["key"], "identity entrance", {**self._said(session, term, said["key"]), "entrance": found},
+                                  said.get("entrance_signature")) else None
 
     def believed(self, said: dict[str, Any], session: str, term: int, known: int) -> Term | None:
         """The term and key this answer PROVES to somebody who keeps `known`, or None."""

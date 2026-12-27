@@ -4736,6 +4736,7 @@ class Daemon:
             while not self._stop.is_set():
                 try:
                     self._follow_role()
+                    self._leave_the_plain_address()
                     self._announce_locally()
                     self._refresh_lock()
                     # BEFORE THE WAKE AND EVERYTHING UNDER IT. A daemon whose agent
@@ -4948,6 +4949,21 @@ class Daemon:
         except (httpx.HTTPError, ValueError) as exc:
             self._snapshot_error = type(exc).__name__
 
+    async def _until_chosen(self) -> None:
+        """Wait for the listener's first choice of an address (`routes.CHOOSING`): tried before it, this round was refused, and the next is up to a minute away."""
+        from .. import routes
+        while routes.still_choosing(getattr(self.profile, "dir", None), str(getattr(self.profile, "url", ""))):
+            await asyncio.sleep(0.1)
+
+    def _leave_the_plain_address(self) -> None:
+        """Another process of this machine may have learnt of the host's entrance, a command say, while our feed is open at the plain address: it is opened anew, there."""
+        from .. import routes
+        from ..compatibility import in_the_open
+        changed = getattr(self, "_route_changed", None)
+        if changed is not None and not changed.is_set() and getattr(self, "_http", None) is not None and in_the_open(str(self.profile.url)) \
+                and routes.holds_a_pin(self.profile.dir):
+            changed.set()
+
     async def _publish_capabilities(self, *, force: bool = False) -> None:
         """PUT this participant's capability document (S2.1). Never raises."""
         from . import capabilities
@@ -4956,6 +4972,7 @@ class Daemon:
             self._takes_no_capabilities = False         # another connection, and perhaps another hub's build
         if self._takes_no_capabilities:
             return
+        await self._until_chosen()
         try:
             await asyncio.to_thread(capabilities.publish, self.profile, force=force)
         except (HubError, OSError, ValueError) as exc:
@@ -5319,6 +5336,7 @@ class Daemon:
             from . import auto_start
             return command, json.dumps(thread_binding.public(thread_binding.load(self.profile))), auto_start.away(self.profile)
 
+        await self._until_chosen()
         try:
             now = await asyncio.to_thread(state)
             if now == self._binding_seen or self._takes_no_capabilities:
@@ -5611,6 +5629,8 @@ class Daemon:
         diagnostics.begin(self.paths.root, "daemon")
         diagnostics.sweep(force=True)
         diagnostics.log("start", version=__version__, host=bool(self.profile.is_host))
+        from .. import routes
+        routes.CHOOSING.add(str(self.profile.dir))      # until `_connect_forever` has an address
         await self.bridge.start()
         self.profile.bridge_port = self.bridge.port
         # This one DOES claim the pointer: a daemon starting up for a session is
@@ -5662,6 +5682,7 @@ class Daemon:
             await asyncio.wait({feed, stopping},
                                return_when=asyncio.FIRST_COMPLETED)
         finally:
+            routes.CHOOSING.discard(str(self.profile.dir))
             self._stop.set()
             stopping.cancel()
             feed.cancel()
@@ -5764,6 +5785,7 @@ class Daemon:
                 if selected != self.profile.url:
                     self.profile.url = selected
                     self._save_profile()
+                routes.CHOOSING.discard(str(getattr(self.profile, "dir", "")))
                 # Each reconnect builds a new pool. A certificate change must
                 # never reuse connections authenticated with the previous pin.
                 async with httpx.AsyncClient(

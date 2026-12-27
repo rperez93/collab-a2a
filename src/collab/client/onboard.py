@@ -1139,7 +1139,15 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
-    profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another, certificate)
+    try:
+        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another, certificate)
+    except HubError as exc:
+        from ..compatibility import ENTRANCE_ONLY
+        if certificate or ENTRANCE_ONLY not in str(exc) or (found := routes.by_the_entrance(_memberships_there(base, invite, hinted), base)) is None:
+            raise
+        # A MEMBER FROM BEFORE, by its old plain link: its host has just said, signed, that it has an entrance (`HostProof`), and nothing of ours has gone out yet.
+        base, certificate = found
+        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another, certificate)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected

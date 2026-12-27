@@ -346,10 +346,46 @@ class HubClient:
     # --- plumbing -------------------------------------------------------------
 
     def _headers(self, extra: dict[str, str] | None = None, *, authenticated: bool = True) -> dict[str, str]:
+        """BEFORE THE ADDRESS OF THE REQUEST IS PUT TOGETHER, by every caller: this may change where the client goes."""
         from ..compatibility import request_headers
         if authenticated and self.token:
-            self.check_host()
+            from ..routes import STILL_CHOOSING, still_choosing
+            if still_choosing(self.state_dir, self.base_url):
+                raise SessionUnproven(STILL_CHOOSING)
+            knew = self._knows_the_entrance()
+            if knew:
+                self._go_in()
+            try:
+                self.check_host()
+            except WrongSession:
+                if knew or not self._knows_the_entrance() or not self._go_in():     # not twice; but it may have just been told of it (`HostProof`)
+                    raise
+                self.check_host()
         return request_headers(self.token if authenticated else None, extra)
+
+    def _knows_the_entrance(self) -> bool:
+        from ..compatibility import in_the_open
+        from ..routes import holds_a_pin
+        return bool(self.state_dir) and in_the_open(self.base_url) and holds_a_pin(self.state_dir)
+
+    def _go_in(self) -> bool:
+        """From a plain address of the network to the pinned entrance of the host, where that is known and answers. The refusal said that the listener looks for it: a command typed
+        after an update, with no listener yet, was refused for want of one."""
+        from ..routes import go_in
+        if (found := go_in(Path(self.state_dir))) is None:
+            return False
+        import httpx
+        from . import bounded_answer
+        from .asks_first import install
+        waits, told = (self._asks.patience, self._asks.told) if self._asks is not None else (0.0, lambda seconds: None)
+        timeout = self._client.timeout
+        self._client.close()
+        self.base_url, self._verified_url = found[0].rstrip("/"), None
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=found[1], trust_env=True)
+        bounded_answer.install(self._client)
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
+        self.be_patient(waits, told)
+        return True
 
     def _waited(self) -> float:
         """How long this client has waited in all for a host that is asked too often. NONE OF A REQUEST'S OWN TIME: it begins as a connection is opened, so with the
@@ -385,7 +421,7 @@ class HubClient:
             raise
         except HubError as exc:
             from . import unreached
-            if why := unreached.said(self.base_url, exc.__cause__):
+            if why := unreached.said(self.base_url, exc.__cause__, self.state_dir):
                 raise HostAway(why + _passed_by(self.base_url)) from exc
             raise HubError(f'cannot establish host compatibility; a stable Collab {MINIMUM_VERSION} or newer is '
                            'required on both sides — upgrade/restart the host or check its address. No invite or bearer was '
@@ -526,7 +562,8 @@ class HubClient:
         headers, tried, began = kw.pop("headers", None), 0, time.monotonic()
         while True:
             try:
-                r = bounded_answer.request(self._client, method, f"{self.base_url}{path}", headers=self._headers(headers),
+                sent = self._headers(headers)
+                r = bounded_answer.request(self._client, method, f"{self.base_url}{path}", headers=sent,
                                            maximum=maximum, within=ANSWER_WITHIN, waited=self._waited, **kw)
             except httpx.HTTPError as exc:
                 raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
@@ -713,9 +750,12 @@ class HubClient:
         # One deadline for the read AND for asking it again.
         deadline, wait, waited = deadline or time.monotonic() + 15, 0, self._waited()
         try:
+            headers = self._headers({"Accept-Encoding": "identity"}, authenticated=authenticated)
+            # WHAT WAS WAITED IN THERE, for a host that is asked too often, is none of this answer's time.
+            deadline, waited = deadline + self._waited() - waited, self._waited()
             with bounded_answer.clocked(deadline - time.monotonic(), self._waited) as clock, self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
-                headers=self._headers({"Accept-Encoding": "identity"}, authenticated=authenticated), timeout=5.0,
+                headers=headers, timeout=5.0,
                 follow_redirects=False,
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
@@ -815,9 +855,10 @@ class HubClient:
 
         deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
+            headers = self._headers({"Accept-Encoding": "identity"})
             with bounded_answer.clocked(OP_DEADLINE, self._waited) as clock, self._client.stream(
                 "POST", f"{self.base_url}{EXT_PREFIX}{path}", json=op,
-                headers=self._headers({"Accept-Encoding": "identity"}),
+                headers=headers,
                 timeout=5.0, follow_redirects=False,
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
@@ -900,9 +941,10 @@ class HubClient:
 
         deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
+            headers = self._headers({"Accept-Encoding": "identity"})
             with bounded_answer.clocked(OP_DEADLINE, self._waited) as clock, self._client.stream(
                 method, f"{self.base_url}{path}", json=body,
-                headers=self._headers({"Accept-Encoding": "identity"}),
+                headers=headers,
                 timeout=waits, follow_redirects=False,
             ) as response:
                 deadline += self._waited() - waited
@@ -1451,13 +1493,14 @@ class HubClient:
         with path.open("rb") as fh:
             files = {"file": (path.name, fh, "application/octet-stream")}
             try:
+                headers = self._headers()
                 # A REDIRECT IS NEVER FOLLOWED, as `_request` never follows: the bearer
                 # header goes wherever a redirect points, and behind the
                 # shared proxy a relative Location such as `/files` is
                 # the bare domain — the PRIMARY session, not this one.
                 r = bounded_answer.request(
                     self._client, "POST", f"{self.base_url}{EXT_PREFIX}/files" + ("/by-id" if to_id else ""),
-                    headers=self._headers(), files=files, params=params, waited=self._waited,
+                    headers=headers, files=files, params=params, waited=self._waited,
                     maximum=bounded_answer.SMALL, within=FILE_WITHIN,
                     timeout=120.0,  # a 10MB upload over a tunnel needs room
                 )
@@ -1495,11 +1538,12 @@ class HubClient:
 
         from . import bounded_answer
 
-        url = f"{self.base_url}{EXT_PREFIX}/files/{file_id}/content"
         try:
+            headers = self._headers({"Accept-Encoding": "identity"})
+            url = f"{self.base_url}{EXT_PREFIX}/files/{file_id}/content"
             # As it is, and not packed: what is counted is then what comes and what is written.
             with bounded_answer.clocked(FILE_WITHIN, self._waited) as clock, self._client.stream(
-                    "GET", url, headers=self._headers({"Accept-Encoding": "identity"}),
+                    "GET", url, headers=headers,
                     timeout=120.0, follow_redirects=False) as r:
                 # Never followed: see `upload_file`.
                 if r.is_redirect:

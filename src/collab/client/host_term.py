@@ -26,10 +26,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..succession import Term, key_bytes
+from ..succession import Term, entrance_named, key_bytes
 
 FILE = "host-term.json"
 DAMAGED = "it is damaged"
+#: The protected entrance of the session's host on the network, `{"port", "pin", "at", "joined_by"}`: THE SECOND PLACE THAT KNOWS OF IT. `routes.json` alone did, and with
+#: that file deleted, cut off or without its certificate the member was one that had never had an entrance: its token and its words went to the plain address again.
+ENTRANCE = "entrance"
 
 
 def _looked(directory: Path | str | None) -> tuple[dict[str, Any] | None, str]:
@@ -45,6 +48,8 @@ def _looked(directory: Path | str | None) -> tuple[dict[str, Any] | None, str]:
         return None, exc.strerror or type(exc).__name__
     except (ValueError, RecursionError):
         return None, DAMAGED
+    if isinstance(found, dict) and "term" not in found and "key" not in found and entrance_named(found.get(ENTRANCE)):
+        return None, ""                             # the entrance was heard of before any term was proved
     return (found, "") if isinstance(found, dict) else (None, DAMAGED)
 
 
@@ -70,6 +75,54 @@ def known(directory: Path | str | None) -> Term:
         from ..routes import holds_a_pin
         found.pinned = holds_a_pin(directory)
     return found
+
+
+def _whole(directory: Path | str) -> dict[str, Any]:
+    try:
+        with (Path(directory) / FILE).open("rb") as fh:
+            found = json.loads(fh.read(4096))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def entrance(directory: Path | str | None) -> dict[str, Any]:
+    """What is kept of the host's protected entrance on the network; {} for none."""
+    found = _whole(directory).get(ENTRANCE) if directory else None
+    if not entrance_named(found):
+        return {}
+    return {"port": found["port"], "pin": found["pin"], **{name: found[name] if isinstance(found.get(name), str) else "" for name in ("at", "joined_by")}}
+
+
+def keep_entrance(directory: Path | str | None, port: int, pin: str, *, at: str = "", joined_by: str = "") -> None:
+    """Keep it, beside the term where there is one. `at`: where it was reached; `joined_by`: the address our person joined with. Never raises."""
+    wanted = {"port": port, "pin": pin, "at": str(at or "")[:500], "joined_by": str(joined_by or "")[:500]}
+    was = entrance(directory)
+    wanted = {name: value or (was.get(name, "") if was.get("pin") == pin else "") for name, value in wanted.items()}
+    if not directory or not entrance_named(wanted) or was == wanted or not Path(directory).is_dir():
+        return
+
+    def add() -> dict[str, Any] | None:
+        _, why = _looked(directory)
+        return None if why else {**_whole(directory), ENTRANCE: wanted}         # one that cannot be used is a person's to put right
+    _written(Path(directory) / FILE, add)
+
+
+def _written(path: Path, made: Any) -> None:
+    """`made()` at `path`, under the lock that every writer of it takes; None writes nothing."""
+    tmp = path.with_name(f"{FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    with contextlib.suppress(OSError), (path.with_name(FILE + ".lock")).open("a") as lock:
+        with contextlib.suppress(ImportError, OSError):   # a share that cannot lock still remembers
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if (doc := made()) is None:
+            return
+        try:
+            tmp.write_text(json.dumps(doc))
+            os.replace(tmp, path)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
 
 
 def proved_at(directory: Path | str | None) -> str:
@@ -114,17 +167,11 @@ def remember(directory: Path | str | None, term: int | None, url: str = "") -> N
     profile's own save makes it."""
     if not directory or not term or not getattr(term, "key", "") or term <= known(directory):
         return
-    path = Path(directory) / FILE
-    tmp = path.with_name(f"{FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    with contextlib.suppress(OSError), (path.with_name(FILE + ".lock")).open("a") as lock:
-        with contextlib.suppress(ImportError, OSError):   # a share that cannot lock still remembers
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
+
+    def raised() -> dict[str, Any] | None:
         if term <= (now := known(directory)) or now.unread and now.unread != DAMAGED:
-            return                                      # one that cannot be read NOW may hold a higher term: it is not written over
-        try:
-            tmp.write_text(json.dumps({"term": int(term), "key": term.key, "at": int(time.time()), "url": str(url or "")[:500]}))
-            os.replace(tmp, path)
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
+            return None                                 # one that cannot be read NOW may hold a higher term: it is not written over
+        kept = _whole(directory).get(ENTRANCE)
+        return {"term": int(term), "key": term.key, "at": int(time.time()), "url": str(url or "")[:500],
+                **({ENTRANCE: kept} if entrance_named(kept) else {})}
+    _written(Path(directory) / FILE, raised)

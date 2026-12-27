@@ -1,0 +1,434 @@
+"""A member believes what is said of its host's protected entrance from the host alone, keeps it in two places, and is told the truth where it cannot get in.
+
+An independent read of «nothing in the clear once the entrance is known» found the rule itself held, and seven ways round it. One unproved answer to a public question had a
+member take a plain address for one it must never go to, for good. An updated member's listener sent its token to the plain address up to five times by itself. With `routes.json`
+deleted, cut off or without its certificate a member was one that had never had an entrance. The word of the host is SIGNED now, with the key that the member keeps. Between
+machines with somebody listening on the wire: the reader's probes. Here each part is held by itself, and what is said to be of the network is loopback."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qsl
+
+import pytest
+
+from collab import compatibility, routes, succession
+from collab.client import away, host_term, light_http, unreached
+from collab.client import hub_client as H
+from collab.config import SessionProfile, session_dir
+from test_a_host_that_changed_is_sent_nothing_by_the_products_own_clients import INVITE, REFUSED, Door, _carried, _typed, door  # noqa: F401  (fixture)
+from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, SECURE, _answers
+from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
+    ANOTHER, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, at, member)
+from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
+from test_nothing_goes_in_the_clear_once_the_pinned_entrance_is_known import (  # noqa: F401  (fixtures)
+    OPEN_EVERYWHERE, _chosen, _holds, certificates, entrance, holder)
+
+HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
+
+
+class Signs(Door):
+    """A host that says where its entrance is; `signs` how, None for not at all."""
+    named, signs = None, "itself"
+
+    def identity_for(self, query):
+        status, body = super().identity_for(query)
+        if self.named is None or status != 200:
+            return status, body
+        asked = dict(parse_qsl(query))
+        real = succession.answer(asked, session=MINE, term=1, key=KEY, token_hash=HASH, entrance=self.named)
+        if self.signs == "itself":
+            return 200, {**body, **real}
+        said = {name: real[name] for name in ("entrance", "entrance_signature") if name in real}
+        if self.signs == "nobody":
+            said.pop("entrance_signature", None)
+        elif self.signs == "another key":
+            said = {name: value for name, value in succession.answer(asked, session=MINE, term=1, key=ANOTHER, entrance=self.named).items() if name in said}
+        elif self.signs == "another number":
+            said = {name: value for name, value in succession.answer({**asked, "nonce": "0" * 32}, session=MINE, term=1, key=KEY, entrance=self.named).items() if name in said}
+        elif self.signs == "and was changed":
+            said["entrance"] = {**said["entrance"], "port": 1}
+        return 200, {**body, **said}
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """What is loopback here is another machine's, and a shut entrance is waited for briefly."""
+    monkeypatch.setattr("collab.peers.is_loopback", lambda address: False)
+    monkeypatch.setattr(routes, "ENTRANCE_AGAIN", 1.6)
+    for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def both(network, entrance, certificates):  # noqa: F811
+    """(the host at its plain address, the same host as it is behind its entrance, that entrance's address)."""
+    plain, behind = Signs("host"), Signs("host")
+    where = entrance(behind.url, certificates[0][0])
+    plain.named = behind.named = (int(where.rpartition(":")[2]), routes.pin_of(certificates[0][1]))
+    yield plain, behind, where
+    plain.close()
+    behind.close()
+
+
+def _on_disk(profile):
+    return SessionProfile.load_from(profile.dir)
+
+
+# -- the signed word (M2) --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("key", [KEY[1], ""], ids=["keeps the key", "a first contact"])
+@pytest.mark.parametrize("holds", [False, True], ids=["no certificate", "a certificate, and not known of what"])
+def test_a_member_from_before_goes_in_by_the_entrance_with_its_first_command(both, member, certificates, key, holds):  # noqa: F811
+    """After an update the first command, or the listener by itself, sent the token to the plain address, since that is where it learnt by which certificate to come."""
+    plain, behind, where = both
+    profile = member(plain.url, key)
+    profile.save(make_current=False)
+    if holds:
+        routes.remember(profile, {"session_id": MINE, "secure_local_url": "https://127.0.0.1:9", "local_certificate": certificates[0][1]}, original_url=plain.url)
+        file = profile.dir / "routes.json"
+        file.write_text(json.dumps({**json.loads(file.read_text()), "secure_local_url": ""}))
+        (profile.dir / host_term.FILE).unlink()
+        if key:
+            host_term.remember(profile.dir, succession.Term(1, key), plain.url)
+        assert not routes.pinned(routes.load(profile))
+    _by_a_command(profile)
+    assert plain.raw and _carried(plain) == [] and _carried(behind) == ["token"]
+    assert _on_disk(profile).url == where and host_term.entrance(profile.dir)["pin"] == plain.named[1]
+    plain.raw.clear()
+    _by_the_status_line(_on_disk(profile))
+    assert plain.raw == [], "and what reads for the dashboard goes there from then on"
+
+
+@pytest.mark.parametrize("way", [_by_the_status_line, _by_the_listener])
+@pytest.mark.parametrize("key", [KEY[1], ""], ids=["keeps the key", "a first contact"])
+def test_whoever_does_not_go_in_itself_sends_nothing_either(both, member, way, key):  # noqa: F811
+    plain, _, _ = both
+    profile = member(plain.url, key)
+    with pytest.raises((*REFUSED, light_http.LightError)) as end:
+        way(profile)
+    assert plain.raw and _carried(plain) == [] and away.answered(end.value) == "entrance"
+    assert host_term.known(profile.dir).pinned, "known from then on"
+
+
+async def test_the_listener_chooses_the_entrance_the_first_time(both, member):  # noqa: F811
+    plain, behind, where = both
+    profile = member(plain.url)
+    assert (await _chosen(profile))[0] == where and _carried(plain) == []
+
+
+@pytest.mark.parametrize("signs", ["nobody", "another key", "another number", "and was changed"])
+@pytest.mark.parametrize("key", [KEY[1], ""], ids=["keeps the key", "a first contact"])
+def test_a_word_that_the_host_did_not_sign_changes_nothing(both, member, signs, key):  # noqa: F811
+    """Whoever stands in between can leave it out. What they put in its place is no word of the host's, and is not acted on."""
+    plain, _, _ = both
+    plain.signs = signs
+    profile = member(plain.url, key)
+    _by_a_command(profile)
+    assert host_term.entrance(profile.dir) == {} and not routes.pinned(routes.load(profile))
+
+
+async def test_one_unproved_answer_to_the_public_question_is_not_written_down(holder, monkeypatch):  # noqa: F811
+    """M1. A hub on its own machine alone, led to by somebody's own port: its member holds the certificate and rightly stays at the plain address. Whoever answered there ONCE and named a
+    port had it written down that the entrance is on the network, and the member was out for good when the true host was back."""
+    monkeypatch.setattr(compatibility, "in_the_open", lambda address: address.startswith("http://"))
+    profile = holder(secure=OPEN_EVERYWHERE)
+    _answers(monkeypatch, (PLAIN, [{"entrance": 1}, True]))
+    for _ in range(2):
+        assert (await _chosen(profile))[0] == PLAIN
+        assert not routes.pinned(routes.load(profile)) and host_term.entrance(profile.dir) == {}
+
+
+def test_a_returning_member_joins_by_the_entrance_though_its_link_is_the_plain_one(door, network, entrance, certificates):  # noqa: F811
+    """Left by an older version, it knew of no entrance: the invite, the words and the saved token went with the join."""
+    host = door("host")
+    behind = Signs("host")
+    where = entrance(behind.url, certificates[0][0])
+    named = int(where.rpartition(":")[2]), routes.pin_of(certificates[0][1])
+    honest = type(host).identity_for
+    host.__class__ = type("Named", (Signs,), {"named": named, "identity_for": Signs.identity_for})
+    assert honest is not None
+    try:
+        assert _typed(host, "me") == 0
+        assert _carried(host) == [] and _carried(behind) == ["invite", "token", "words"]
+    finally:
+        behind.close()
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_a_pinned_member_without_its_hosts_key_does_not_join_by_the_old_plain_link(door, network, certificates, name):  # noqa: F811
+    """M7. No test held that the certificate counts among what is kept of a host: with that out, the entrance shut and `host-term.json` gone, the invite and a new token crossed in the clear."""
+    host = door("host")
+    folder = session_dir(MINE)
+    _holds(SessionProfile.load_from(folder), certificates[0][1], original=host.url, secure="https://127.0.0.1:9", entrance_open=True, entrance_port=9)
+    (folder / host_term.FILE).unlink()
+    assert _typed(host, name) == 1 and _carried(host) == []
+
+
+# -- kept twice (M3) -------------------------------------------------------------------------------------
+
+def _cut_off(file):
+    file.write_text(file.read_text()[:200])
+
+
+def _emptied(file):
+    file.write_text(json.dumps({**json.loads(file.read_text()), "local_certificate": ""}))
+
+
+def _no_certificate(file):
+    file.write_text(json.dumps({**json.loads(file.read_text()), "local_certificate": "x"}))
+
+
+def _of_another_session(file):
+    file.write_text(json.dumps({**json.loads(file.read_text()), "session_id": "s_0badc0de"}))
+
+
+@pytest.mark.parametrize("saved", ["plain", "entrance"])
+@pytest.mark.parametrize("damage", [Path.unlink, _cut_off, _emptied, _no_certificate, _of_another_session])
+def test_a_damaged_routes_file_opens_nothing_and_is_put_right_from_the_entrance(both, member, certificates, damage, saved):  # noqa: F811
+    """`load` answered {} for «not there», «cannot be read» and «damaged» alike, and that read as «never had one»: 2 tokens and the words by two commands, 5 by one start of the listener."""
+    plain, behind, where = both
+    profile = member(plain.url)
+    _holds(profile, certificates[0][1], original=plain.url, secure=where, entrance_open=True, entrance_port=plain.named[0])
+    profile.url = plain.url if saved == "plain" else where
+    profile.save(make_current=False)
+    damage(profile.dir / "routes.json")
+    assert host_term.known(profile.dir).pinned
+    with H.HubClient(profile.url, profile.token, session=MINE, state_dir=profile.dir, **routes.options(profile)) as hub:
+        hub.participants()
+    assert _carried(plain) == [] and _carried(behind) == ["token"]
+    assert asyncio.run(_chosen(profile))[0] == where
+    assert routes.load(profile)["local_certificate"] == certificates[0][1] and "entrance_pin" not in json.loads((profile.dir / "routes.json").read_text())
+
+
+def test_with_the_entrance_shut_too_it_is_a_sentence_and_no_traceback(both, member, certificates):  # noqa: F811
+    """An emptied certificate with the entrance's address saved ended every command in a traceback."""
+    plain, _, _ = both
+    profile = member(plain.url)
+    _holds(profile, certificates[0][1], original=plain.url, secure="https://127.0.0.1:9", entrance_open=True, entrance_port=9)
+    _emptied(profile.dir / "routes.json")
+    profile.url = "https://127.0.0.1:9"
+    with H.HubClient(profile.url, profile.token, session=MINE, state_dir=profile.dir, **routes.options(profile)) as hub, pytest.raises(H.HubError, match="cannot reach this session's host"):
+        hub.participants()
+    assert plain.raw == []
+
+
+def test_what_is_kept_of_the_entrance_stands_beside_the_term_and_a_damaged_file_is_left(tmp_path):
+    pin = "A" * 43
+    host_term.keep_entrance(tmp_path, 7701, pin, at="https://192.168.1.5:7701", joined_by="http://192.168.1.5:7700")
+    assert host_term.known(tmp_path) == 0 and host_term.known(tmp_path).unread == "", "no term yet is no damage"
+    host_term.remember(tmp_path, succession.Term(1, KEY[1]), "http://192.168.1.5:7700")
+    host_term.remember(tmp_path, succession.Term(2, ANOTHER[1]), "http://192.168.1.5:7700")
+    assert host_term.entrance(tmp_path)["pin"] == pin and (int(host_term.known(tmp_path)), host_term.known(tmp_path).key) == (2, ANOTHER[1])
+    host_term.keep_entrance(tmp_path, 7702, pin)
+    assert host_term.entrance(tmp_path) == {"port": 7702, "pin": pin, "at": "https://192.168.1.5:7701", "joined_by": "http://192.168.1.5:7700"}
+    assert host_term.known(tmp_path).key == ANOTHER[1]
+    (tmp_path / host_term.FILE).write_text("{")
+    host_term.keep_entrance(tmp_path, 7703, pin)
+    assert (tmp_path / host_term.FILE).read_text() == "{", "it may hold a key that a person can still save"
+
+
+# -- the listener ----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("way", [_by_a_command, _by_the_status_line])
+def test_nothing_goes_out_beside_the_listener_until_it_has_chosen(at, member, monkeypatch, way):  # noqa: F811
+    """Its review loop, its housekeeping and the document of what it can do went to the saved plain address while the choice was being made: 2 and 3 tokens in two starts of four."""
+    host = at("host")
+    profile = member(host.url)
+    monkeypatch.setattr(routes, "CHOOSING", {str(profile.dir)})
+    with pytest.raises((*REFUSED, light_http.LightError), match="still finding out"):
+        way(profile)
+    assert _carried(host) == []
+    routes.CHOOSING.clear()
+    way(profile)
+    assert _carried(host) == ["token"]
+
+
+def test_a_listener_is_choosing_from_its_first_moment_until_it_has_an_address(live_server, tmp_path, monkeypatch):
+    from whole_daemon import World, until
+    world, seen = World(live_server, tmp_path / "cal"), []
+    where, select = str(world.profile.dir), routes.select
+
+    async def watched(profile):
+        seen.append(where in routes.CHOOSING)
+        return await select(profile)
+    monkeypatch.setattr(routes, "select", watched)
+    world.run(lambda daemon: until(lambda: daemon.state == "live" and where not in routes.CHOOSING, "live, and nothing held", 20))
+    assert seen[0] is True and where not in routes.CHOOSING
+
+
+async def test_what_the_listener_publishes_waits_for_the_choice_and_is_not_refused(member, monkeypatch):  # noqa: F811
+    """Refused, it was tried again a minute later."""
+    from collab.client import capabilities
+    from collab.client import daemon as d
+    profile = member("http://192.168.1.50:7700")
+    monkeypatch.setattr(routes, "CHOOSING", {str(profile.dir)})
+    published = []
+    monkeypatch.setattr(capabilities, "publish", lambda who, force=False: published.append(bool(routes.CHOOSING)))
+    listener = d.Daemon(profile)
+    task = asyncio.create_task(listener._publish_capabilities())
+    await asyncio.sleep(0.25)
+    assert published == []
+    routes.CHOOSING.clear()
+    await asyncio.wait_for(task, 5)
+    assert published == [False]
+
+
+def test_a_feed_at_the_plain_address_is_left_once_the_entrance_is_known(member, certificates):  # noqa: F811
+    """M6. Neither the port nor «it is open» was part of what is compared, so the feed stayed: the others' words came in the clear, and every command was refused."""
+    from collab.client import daemon as d
+    profile = member("http://192.168.1.50:7700")
+    answer = {"session_id": MINE, "secure_local_url": OPEN_EVERYWHERE, "local_certificate": certificates[0][1]}
+    routes.remember(profile, answer, original_url=profile.url)
+    before = routes.generation(profile)
+    listener = d.Daemon(profile)
+    listener._http, listener._route_changed = object(), SimpleNamespace(is_set=lambda: False, set=lambda: left.append(1))
+    left = []
+    listener._leave_the_plain_address()
+    assert left == []
+    routes.remember(profile, {**answer, "entrance_open": True, "entrance_port": 7701}, original_url=profile.url)
+    assert routes.generation(profile)[2:] != before[2:]
+    listener._leave_the_plain_address()                 # another process's word, which no answer to this one brings
+    assert left == [1]
+
+
+# -- what a person reads ---------------------------------------------------------------------------------
+
+def test_at_another_certificate_nobody_is_sent_to_a_fresh_plain_link(both, member, certificates, entrance):  # noqa: F811
+    """M4. «Ask its person for a fresh link and join again» came first, and whoever stands in between can show another certificate at will."""
+    plain, behind, _ = both
+    where = entrance(behind.url, certificates[1][0])
+    profile = member(plain.url)
+    _holds(profile, certificates[0][1], original=where, secure=where)
+    profile.url = where
+    for way in (_reads_a_command, _by_the_status_line):
+        with pytest.raises((*REFUSED, light_http.LightError)) as end:
+            way(profile)
+        said = str(end.value)
+        assert "another certificate" in said and "collab url --pinned" in said and "by another way than this network" in said
+        assert "fresh link" not in said and "Do not join again by a plain http:// link" in said
+    assert behind.raw == []
+    import ssl
+    assert "fresh link" in unreached.said("https://hub.example", ssl.SSLCertVerificationError("x"), profile.dir), "a public address has no such certificate"
+
+
+def _reads_a_command(profile):
+    with H.HubClient(profile.url, profile.token, session=MINE, state_dir=profile.dir, **routes.options(profile)) as hub:
+        hub.participants()
+
+
+def test_a_saved_name_whose_hosts_key_is_gone_is_told_what_works(door, monkeypatch, entrance, certificates):  # noqa: F811
+    """It was sent to put right a file that it had deleted because it was told to."""
+    host = door("host")
+    where = entrance(host.url, certificates[1][0])
+    _holds(SessionProfile.load_from(session_dir(MINE)), certificates[0][1], original=where, secure=where)
+    (session_dir(MINE) / host_term.FILE).unlink()
+    with contextlib.suppress(OSError):
+        (session_dir(MINE) / "routes.json").chmod(0o600)
+    from collab.client import onboard
+    with pytest.raises(H.HubError) as end:
+        onboard.join_session(f"{where}#{INVITE}.{routes.pin_of(certificates[1][1])}", name="me", start_daemon=False)
+    assert "under another name" in str(end.value) and "collab kick" in str(end.value) and "Put the file right" not in str(end.value)
+    assert _carried(host) == []
+
+
+async def test_a_member_of_the_pinned_link_is_not_told_that_the_hosts_machine_is_there(holder, monkeypatch):  # noqa: F811
+    """It has no plain address that could have said so, and the machine was off."""
+    monkeypatch.setattr(routes, "ENTRANCE_AGAIN", 0.5)
+    _answers(monkeypatch, (SECURE, [False]))
+    assert await _chosen(holder(original=SECURE)) == ("", "")
+
+
+async def test_an_entrance_that_takes_its_time_lets_the_listener_in(holder, monkeypatch):  # noqa: F811
+    """2 s of delay let the commands through and never the listener: it gave each try half of its four."""
+    asked = _answers(monkeypatch, (SECURE, [False, True]), (PLAIN, [True]))
+    await _chosen(holder())
+    assert asked[-1][0] == SECURE and asked[-1][2] > routes.ENTRANCE_AGAIN * 0.7
+
+
+def test_the_status_says_that_the_network_reads_along(member, monkeypatch, capsys):  # noqa: F811
+    """A member whose host's word was stripped at the first join stayed in the clear, and nothing said so."""
+    from collab import cli
+    profile = member("http://192.168.1.50:7700")
+    profile.save()
+    monkeypatch.setenv("COLLAB_HOME", str(profile.home))
+    assert cli.main(["status"]) == 0 and "crosses your network unencrypted" in capsys.readouterr().out
+    host_term.keep_entrance(profile.dir, 7701, "A" * 43)
+    assert cli.main(["status"]) == 0 and "crosses your network unencrypted" not in capsys.readouterr().out
+
+
+# -- the host --------------------------------------------------------------------------------------------
+
+def _signed_word(port):
+    """What a real hub signs of its entrance to one who keeps its key."""
+    import httpx
+
+    from collab import protocol
+    question = succession.Question()
+    said = httpx.get(f"http://127.0.0.1:{port}{protocol.EXT_PREFIX}/identity{question.query}", timeout=5).json()
+    return question.entrance(said, said["session_id"], said["term"], succession.Term(said["term"], said["key"]))
+
+
+def test_a_hub_on_the_network_signs_its_entrance_and_says_it_when_the_certificate_is_another_one(tmp_path):
+    """M5. With `local-tls.crt` gone the next start made another in silence, and every member was shut out."""
+    from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
+    ann = Person(tmp_path, "ann")
+
+    def up():
+        end = time.monotonic() + 40
+        while not (found := ann.record("hub.json"))["secure_port"] and time.monotonic() < end:
+            time.sleep(0.05)
+        return found
+
+    def again():
+        ann("kill")
+        end = time.monotonic() + 20
+        while ann.record("hub.json")["secure_port"] and time.monotonic() < end:
+            time.sleep(0.05)
+
+    def resumed():
+        done = ann("resume", first["session_id"], "--no-daemon")
+        assert done.returncode == 0
+        return " ".join((done.stdout + done.stderr).split())
+    try:
+        assert ann("host", "--no-tunnel", "--no-daemon", "--no-update-check", "--keep", "--name", "ann", "--bind", "0.0.0.0").returncode == 0
+        first = up()
+        if not first["secure_port"]:
+            pytest.skip("openssl is not installed")
+        file = Path(next(ann.home.rglob("local-tls.crt")))
+        assert _signed_word(first["port"]) == {"port": first["secure_port"], "pin": routes.pin_of(file.read_text())}
+        again()
+        assert "made anew" not in resumed(), "the same one, and nothing to say"
+        assert up()["entrance_renewed"] == 0
+        again()
+        file.unlink()
+        said = resumed()
+        assert "certificate of this session's protected entrance was made anew" in said and "`collab url --pinned` prints now" in said and "is shut out" in said
+        assert _signed_word(up()["port"])["pin"] == routes.pin_of(file.read_text())
+        assert "was made anew" in " ".join(ann("status").stdout.split())
+        assert "protected entrance was made anew" in "".join(path.read_text() for path in ann.home.rglob("hub.log"))
+    finally:
+        ann("kill")
+
+
+def test_a_hub_that_hears_its_own_machine_alone_signs_none(tmp_path):
+    from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
+    ann = Person(tmp_path, "ann")
+    try:
+        assert ann("host", "--no-tunnel", "--no-daemon", "--no-update-check", "--keep", "--name", "ann").returncode == 0
+        assert _signed_word(ann.record("hub.json")["port"]) is None
+    finally:
+        ann("kill")
+
+
+def test_a_join_that_is_refused_for_the_number_says_for_how_long(client):
+    """Everybody who comes by the entrance has one address there, and shares its ten a minute."""
+    for _ in range(12):
+        last = client.post("/ext/collab/v1/join", json={})
+    assert last.status_code == 429 and 0 < int(last.headers["retry-after"]) <= 60 and f"again in {last.headers['retry-after']} s" in last.json()["detail"]

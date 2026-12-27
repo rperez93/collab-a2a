@@ -99,7 +99,7 @@ def test_missing_or_failing_openssl_keeps_the_public_fallback(tmp_path, monkeypa
     """Optional TLS setup must not make a previously usable hub impossible to host."""
     monkeypatch.setattr(tls.shutil, "which", lambda _: None)
     assert tls.server_context(tmp_path, "127.0.0.1") is None
-    assert "using the public route" in caplog.text
+    assert "stay out until it is up again" in caplog.text
     monkeypatch.setattr(tls.shutil, "which", lambda _: "/nonexistent/openssl")
     assert tls.server_context(tmp_path, "127.0.0.1") is None
     assert not list(tmp_path.glob("tls-*.pem"))

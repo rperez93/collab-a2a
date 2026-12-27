@@ -44,6 +44,8 @@ HANDSHAKE_SECONDS = 3.0
 #: Set against the last 64 KiB at 8 KiB/s, which take 8.0 s: with 2 s here 38 KiB of them came. NO LONGER, for whoever never answers has a place in the cap meanwhile, where
 #: it had one for 2 s and a descriptor beside the cap for 30: with 256 of them at once others are turned away for these 15.
 FAREWELL_SECONDS = 15.0
+#: What it means. «Using the public route» was untrue for a member on the network that holds the certificate: it goes nowhere else, and is out.
+WITHOUT = "members on your network that hold its certificate stay out until it is up again; everybody else comes by the other addresses"
 MAX_CERT_BYTES = 8192
 
 
@@ -146,7 +148,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
     try:
         existing_cert, existing_key = _read_record(cert), _read_record(key)
     except OSError:
-        logger.warning("local TLS unavailable: unsafe certificate/key file; using the public route")
+        logger.warning("local TLS unavailable: unsafe certificate/key file; %s", WITHOUT)
         return None
     if existing_cert is not None and existing_key is not None:
         try:
@@ -155,7 +157,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
             logger.warning("local TLS certificate is unusable; creating a replacement")
     executable = shutil.which("openssl")
     if not executable:
-        logger.warning("local TLS unavailable: openssl is missing; using the public route")
+        logger.warning("local TLS unavailable: openssl is missing; %s", WITHOUT)
         return None
     private_folder(directory)
     paths: list[Path] = []
@@ -195,7 +197,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
         paths[0].replace(cert)
         return context
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        logger.warning("local TLS unavailable: certificate generation failed; using the public route")
+        logger.warning("local TLS unavailable: certificate generation failed; %s", WITHOUT)
         return None
     finally:
         if proc is not None and proc.poll() is None:

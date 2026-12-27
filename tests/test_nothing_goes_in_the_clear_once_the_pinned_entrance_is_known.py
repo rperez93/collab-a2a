@@ -159,9 +159,15 @@ async def test_at_an_address_of_no_private_range_too(tmp_path, monkeypatch, cert
     assert "https://198.51.100.1:7701" not in routes.entrances(routes.load(profile)), "beside an address of our own person's, and nowhere the host says"
 
 
-async def test_a_member_from_before_learns_what_its_certificate_is_for_before_its_token_goes_out(holder, monkeypatch):
-    """2.5.0 on all addresses said «https://127.0.0.1» and no more. At the first start after an update the token went to the plain address four times."""
+async def test_a_member_from_before_learns_what_its_certificate_is_for_before_its_token_goes_out(holder, monkeypatch, certificates):
+    """2.5.0 on all addresses said «https://127.0.0.1» and no more. At the first start after an update the token went to the plain address four times. HELD UNTIL NOW that the port in
+    `/health` is enough, which nobody signs; what is signed is held in `test_the_host_signs_where_its_entrance_is.py`."""
     profile = holder(secure=OPEN_EVERYWHERE)
+
+    async def signs(who, address):
+        host_term.keep_entrance(who.dir, 7801, routes.pin_of(certificates[0][1]))
+        return True
+    monkeypatch.setattr(routes, "_signs_an_entrance", signs)
     asked = _answers(monkeypatch, (PLAIN, [{"entrance": 7801}]), ("https://192.168.1.50:7801", [True]))
     assert (await _chosen(profile))[0] == "https://192.168.1.50:7801" and routes.pinned(routes.load(profile))
     assert all(address != PLAIN or verify is True for address, verify, _ in asked)
