@@ -604,6 +604,16 @@ def test_the_mark_of_the_first_run_opens_no_settings_folder(tmp_path, monkeypatc
     assert (where / first_run.MARK).exists() and where.stat().st_mode & 0o777 == 0o700, oct(where.stat().st_mode)
 
 
+def test_the_mark_of_a_first_run_closes_no_folder_that_a_person_named(person):
+    """With COLLAB_CONFIG in it the folder may hold anything of theirs, and be shared."""
+    shared = person.home / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    person.env["COLLAB_CONFIG"] = str(shared / "collab.json")
+    person(0o002, "resume")
+    assert (shared / "first-run.json").exists() and stat.S_IMODE(shared.stat().st_mode) == 0o775
+
+
 def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
     others = {"private_dirs.py": 6,
