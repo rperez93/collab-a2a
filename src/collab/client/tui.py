@@ -11,6 +11,7 @@ the network and keeps working through a reconnect.
 
 from __future__ import annotations
 
+import contextlib
 import curses
 import random
 import subprocess
@@ -3928,14 +3929,13 @@ class KeyWait:
 class FocusReports:
     """«Tell me when you have the focus» (DECSET 1004), asked of a tmux that says it would (`looked_at`), and taken back.
 
-    TAKEN BACK WHEREVER THE SCREEN IS GIVEN UP, at the end and for a Ctrl-Z: left on, each change of window types `^[[I` into the
-    shell that has the terminal next. ncurses has its own answer to Ctrl-Z, which cannot be called from here, so while the reports are on
-    ours does the same."""
+    TAKEN BACK WHEREVER THE SCREEN IS GIVEN UP, at the end and for a Ctrl-Z (`StopKey`): left on, each change of window types `^[[I`
+    into the shell that has the terminal next."""
 
     ON, OFF = b"\x1b[?1004h", b"\x1b[?1004l"
 
     def __init__(self, win) -> None:
-        self.win, self.on, self._before = win, False, None
+        self.win, self.on = win, False
 
     def _say(self, what: bytes) -> None:
         try:
@@ -3944,26 +3944,19 @@ class FocusReports:
             pass
 
     def ask(self) -> None:
-        import signal
         self.on = True
         self._say(self.ON)
-        try:
-            self._before = signal.signal(signal.SIGTSTP, self._stopped)
-        except ValueError:                                  # not the main thread, which then gets no Ctrl-Z of ours either
-            pass
 
-    def _stopped(self, number, _frame) -> None:
-        import signal
-        self._say(self.OFF)
-        curses.def_prog_mode()
-        curses.endwin()
-        signal.signal(number, signal.SIG_DFL)
-        os.kill(os.getpid(), number)                        # stopped here, until `fg`
-        signal.signal(number, self._stopped)
-        curses.reset_prog_mode()
-        self.win.redrawwin()
-        self.win.refresh()
-        self._say(self.ON)
+    @contextlib.contextmanager
+    def held_back(self):
+        """While the shell has the terminal."""
+        if self.on:
+            self._say(self.OFF)
+        try:
+            yield
+        finally:
+            if self.on:
+                self._say(self.ON)
 
     def end(self) -> None:
         if self.on:
@@ -3993,16 +3986,87 @@ class FocusReports:
         return taken[1] == 73
 
 
+class StopKey:
+    """Ctrl-Z as a key, by which the program stops itself between two paintings.
+
+    AS A SIGNAL IT WAS LOST NOW AND THEN. The terminal turns the key into SIGTSTP, and ncurses has that signal ignored for as long as it
+    writes the screen: one that comes then is gone, and nobody is told (in a small program that paints without pause 9 of 700; holding the
+    signal back meanwhile did not help, 3 of 600). So the terminal is told to leave the key alone, it is read like any other, and the
+    signal is sent from here – to the WHOLE GROUP, as the terminal does: a program that started us and waits would keep the shell waiting.
+
+    WHAT IT COSTS: a dashboard that hangs in a painting is not stopped by the key any more. Ctrl-C is a signal as before.
+
+    THE PERSON'S OWN CHARACTER, whichever `stty susp` names; where that is none, or the signal was ignored when we were started, nothing is
+    changed and no key stops anything."""
+
+    def __init__(self, win, focus: FocusReports | None = None, fd: int = 0) -> None:
+        import signal
+        import termios
+        self.win, self.focus, self.key, self._before = win, focus or FocusReports(win), -1, None
+        try:
+            if signal.getsignal(signal.SIGTSTP) is signal.SIG_IGN:
+                return
+            modes, none = termios.tcgetattr(fd), bytes([os.fpathconf(fd, "PC_VDISABLE") & 255])
+            key, modes[6][termios.VSUSP] = modes[6][termios.VSUSP], none
+            # FOR A STOP THAT SOMEBODY ELSE ASKS FOR (`kill -TSTP`): once ours has been in its place, that of ncurses cannot be put back.
+            before = signal.signal(signal.SIGTSTP, self._told)
+        except (OSError, ValueError, termios.error):        # no terminal, or not the main thread: as it was
+            return
+        self._before = before
+        if key == none:
+            return
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, modes)
+            curses.def_prog_mode()                          # ncurses puts back what it knows, after a stop and after an editor
+        except (curses.error, termios.error):               # ncurses has no screen here, and nobody would put the terminal back
+            modes[6][termios.VSUSP] = key
+            with contextlib.suppress(termios.error):
+                termios.tcsetattr(fd, termios.TCSANOW, modes)
+            return
+        self.key = key[0]
+
+    def pressed(self, key: int | str) -> bool:
+        """Is this that key? Then the program has stopped, and somebody has brought it back."""
+        if self.key < 0 or key not in (self.key, chr(self.key)):
+            return False
+        self._stop(0)
+        return True
+
+    def _told(self, _number, _frame) -> None:
+        self._stop(os.getpid())
+
+    def _stop(self, whom: int) -> None:
+        """What ncurses does itself at that signal, which cannot be called from here."""
+        import signal
+        with self.focus.held_back():
+            curses.def_prog_mode()
+            curses.endwin()
+            signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+            os.kill(whom, signal.SIGTSTP)                   # stopped here, until `fg`
+            signal.signal(signal.SIGTSTP, self._told)
+            curses.reset_prog_mode()
+            self.win.redrawwin()
+            self.win.refresh()
+
+    def end(self) -> None:
+        """With the screen: a stop after it would paint on the shell's."""
+        import signal
+        if self._before is not None:
+            signal.signal(signal.SIGTSTP, self._before)
+            self._before = None
+
+
 #: The longest that a terminal sends for one key begins with Esc and has some ten more. Behind an Esc that nothing could
 #: read, more than this is somebody's words, and so is anything with an Enter in it.
 A_KEYS_TAIL = 16
 
 
-def more_behind(win, focus: FocusReports, wait: float = 0.0) -> bool:
+def more_behind(win, focus: FocusReports, wait: float = 0.0, stop: int = -1) -> bool:
     """Is another key behind the one just read, or does one come within `wait` seconds? What was read to see it is given back, in
     its order.
 
-    THE TERMINAL'S OWN WORDS ARE NO KEYS, AND ARE LOOKED PAST: a new size, a report of the focus, the wheel and a click. One of
+    THE TERMINAL'S OWN WORDS ARE NO KEYS, AND ARE LOOKED PAST: a new size, a report of the focus, the wheel and a click; and so is
+    the key that stops the program (`stop`), which was a signal and no key until it was lost now and then. One of
     them behind a person's own «q» on a slow screen made a line of it, and the key was dropped. And a line may stand behind them:
     «q», a report, «uit what you do» ended the viewer, when an Esc alone was taken for the end of it. So an Esc by itself is the
     person's, and one with anything behind it, as in text with colours, is more."""
@@ -4017,7 +4081,7 @@ def more_behind(win, focus: FocusReports, wait: float = 0.0) -> bool:
         return key
     try:
         while (key := following()) != -1:
-            if key in (curses.KEY_RESIZE, curses.KEY_MOUSE):
+            if key in (curses.KEY_RESIZE, curses.KEY_MOUSE, stop):
                 continue
             if (told := focus.read(key)) is not None:
                 seen += [91, 73 if told else 79] if key == 27 else []
@@ -4143,7 +4207,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             looked = Looked()
         drawn = 0
         focus = FocusReports(win)
-        reports.append(focus)
+        stop = StopKey(win, focus)
+        given_back.extend((focus, stop))
         while True:
             # A TURN THAT NOBODY WOULD SEE READS AND PAINTS NOTHING, and still
             # waits for a key the same quarter of a second, so that somebody
@@ -4199,11 +4264,17 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                         key = win.getch()
                         continue
                     somebody = True
+                    if stop.pressed(key):
+                        key = win.getch()
+                        continue
                     if key == 27:
                         # The tail of an escape sequence is not a command: an
                         # arrow key would otherwise scroll unbidden.
                         tail = []
                         while (more := win.getch()) != -1:
+                            if more == stop.key:            # in no sequence of a terminal's: it stops the program at the next turn
+                                curses.ungetch(more)
+                                break
                             tail.append(more)
                         # A BARE Esc, with nothing behind it, is the person
                         # closing the composer. Only then: the first byte of
@@ -4224,7 +4295,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     if tui.dash is not None and not tui.together and doubtful(tui, key, waited):
                         # MORE BEHIND A KEY THAT ACTS: the first letter of a line, and «q» cannot be taken back. Whatever only
                         # moves is not looked behind, nor is what goes into an open line.
-                        tui.together = more_behind(win, focus, APART_S)
+                        tui.together = more_behind(win, focus, APART_S, stop.key)
                     if not tui.handle(key):
                         return 0
                     key, tui.together = win.getch(), True       # it was waiting already: typed for somebody, or pasted
@@ -4235,13 +4306,13 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     looked.touched()
                 win.timeout(int(POLL_SECONDS * 1000))
 
-    reports: list[FocusReports] = []
+    given_back: list[FocusReports | StopKey] = []
     _THEME_POLLING[0] = True
     try:
         ended = on_screen(loop)
         return say_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
-        for one in reports:
+        for one in given_back:
             one.end()
         _THEME_POLLING[0] = False
         give_back(named)

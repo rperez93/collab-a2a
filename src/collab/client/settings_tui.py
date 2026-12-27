@@ -488,6 +488,8 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
         except (AttributeError, curses.error):
             pass
         keys = tui.KeyWait(0.25)
+        stop = tui.StopKey(win)
+        given_back.append(stop)
         while True:
             editor.draw(win)
             keys.ask()
@@ -498,6 +500,8 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
                     return tui.GONE
                 continue
             keys.came()
+            if stop.pressed(key):
+                continue
             if not editor.handle(key):
                 return
             if editor.mode == "external":
@@ -516,12 +520,14 @@ def run(*, on_change: Callable[[str], Any] | None = None) -> int:
 
     from . import tui
     tui._THEME_POLLING[0] = True
-    ended = 0
+    ended, given_back = 0, []
     try:
         ended = tui.on_screen(loop)
     except KeyboardInterrupt:
         pass
     finally:
+        for one in given_back:
+            one.end()
         tui._THEME_POLLING[0] = False
     if ended == tui.GONE:
         # WHAT WAS SAVED IS STILL TOLD TO THE SESSION: a new name or colour stands in the settings, and the room would go on showing the old one.

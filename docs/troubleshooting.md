@@ -870,6 +870,27 @@ resizes a window. It measures the one it is given and, when the focus layout
 does not fit, zooms the agent instead. If you script tmux around Collab, avoid
 that sequence on a detached server, or attach a client first.
 
+## Ctrl-Z in the dashboard did nothing
+
+**Before 3.0** a press was lost once in a while: the dashboard went on as if nothing
+had been typed, and no message said so. Press it again, or update.
+
+Ctrl-Z reached the program as a signal, SIGTSTP, and not as a key. While ncurses –
+the library that paints the dashboard – writes the screen, it has that signal
+ignored, and one that arrives then is gone. In a dashboard in tmux, with the pane
+resized just before most presses, 3 of some 460 presses were lost with
+2.5.1's code.
+
+**From 3.0** the dashboard, `collab watch`, the settings editor and the demo read
+Ctrl-Z as a key and stop between two paintings; `fg` brings them back. In a
+dashboard made to paint without pause none of 200 presses was lost, where nearly
+all were as a signal. Where Ctrl-Z still does nothing:
+
+- `stty susp` names another key, or none: the screens go by what it names.
+- There is no shell above it to stop for: a tmux pane whose only program is the
+  dashboard has nowhere to go back to.
+- The program hangs in the middle of a painting. Ctrl-C is a signal as before.
+
 ## For contributors: tests import the wrong code
 
 collab is installed as an editable package, so a bare `pytest` imports whichever

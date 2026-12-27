@@ -411,7 +411,7 @@ def test_collab_watch_never_rests(monkeypatch):
 def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch):
     """Without it a window that comes back is found five seconds late, for as long as the dashboard runs on."""
     import curses
-    from collab.client.tui import FocusReports
+    from collab.client.tui import FocusReports, StopKey
     said = []
     monkeypatch.setattr(FocusReports, "_say", lambda _s, what: said.append(what))
     for name in ("def_prog_mode", "endwin", "reset_prog_mode"):
@@ -419,10 +419,12 @@ def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch
     monkeypatch.setattr(os, "kill", lambda pid, number: said.append((pid == os.getpid(), number, signal.getsignal(signal.SIGTSTP))))
     before = signal.getsignal(signal.SIGTSTP)
     try:
-        reports = FocusReports(SimpleNamespace(redrawwin=lambda: None, refresh=lambda: None))
+        win = SimpleNamespace(redrawwin=lambda: None, refresh=lambda: None)
+        reports = FocusReports(win)
         reports.ask()
-        reports._stopped(signal.SIGTSTP, None)
-        assert signal.getsignal(signal.SIGTSTP) == reports._stopped
+        stop = StopKey(win, reports, fd=-1)
+        stop._told(signal.SIGTSTP, None)
+        assert signal.getsignal(signal.SIGTSTP) == stop._told
     finally:
         signal.signal(signal.SIGTSTP, before)
     assert said == [b"\x1b[?1004h", b"\x1b[?1004l", "def_prog_mode", "endwin", (True, signal.SIGTSTP, signal.SIG_DFL), "reset_prog_mode",
