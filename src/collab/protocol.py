@@ -151,6 +151,9 @@ def task_line(body: dict[str, Any]) -> str:
         num = f"#{body['number']}" if body.get("number") else str(
             body.get("url", ""))
         return f"{verb} {num} on {ident}"
+    if action == "ownership":
+        # NO STATE IS SENT WITH IT, to the one it concerns alone, and the line ended in «[]». To whom it was offered is in the message and not in this.
+        return f"{ident} {({'handoff': 'was offered on', 'release': 'was let go'}).get(str(body.get('change')), 'was taken over')}"
     if action == "proposal":
         return f"an edit of {ident} is kept aside as {body.get('proposal', '')}"
     if action == "proposal-ended":
@@ -1072,6 +1075,8 @@ class Envelope:
                     from collab.pr_review import status
                     suffix = " — " + status(b["evidence"])
                 return f"[task {b.get('id', '?')}] {who_said} {verb} {num}{suffix}"
+            if action == "ownership":
+                return f"[task {b.get('id', '?')}] {who_said}: {self.text}"
             if action in ("proposal", "proposal-ended"):
                 return f"[task {b.get('id', '?')}] from {who_said}: {self.text}"
             state = short_state(b.get("state", ""))

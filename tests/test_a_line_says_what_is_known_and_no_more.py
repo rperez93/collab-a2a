@@ -81,3 +81,15 @@ def test_no_line_says_ago_twice_or_of_what_has_lasted():
     source = Path(cli.__file__).read_text(encoding="utf-8")
     assert cli._span(300) == "5m" and cli._ago_seconds(300) == "5m ago"
     assert "_ago_seconds(time.time() - delivered)} ago" not in source and "declined for {_ago_seconds" not in source and "up {_ago_seconds" not in source
+
+
+# -- a task that changes hands -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("change, text, line", [("handoff", "T_1 was offered to you", "T_1 was offered on"), ("release", "T_1 is no longer yours", "T_1 was let go"),
+                                                ("accept", "T_1 is no longer yours", "T_1 was taken over")])
+def test_a_task_that_changes_hands_is_told_without_empty_brackets(change, text, line):
+    """«bob ownership: T_1 was offered to you []»: a state stood in the brackets, and this message has none."""
+    from collab.protocol import KIND_TASK, Envelope, task_line
+    body = {"action": "ownership", "id": "T_1", "change": change, "previous_owner_id": "p_1", "handoff_to_id": "", "by_host": False}
+    assert Envelope(kind=KIND_TASK, sender="bob", sender_id="p_bob", text=text, body=body).render_line() == f"[task T_1] bob: {text}"
+    assert task_line(body) == line, "and in no word of the protocol's"
