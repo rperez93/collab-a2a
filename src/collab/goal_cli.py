@@ -175,7 +175,7 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     """`collab pause "reason"` and `collab unpause ["reason"]`: the session-wide
     pause (S2.11). The reason is REQUIRED to pause — everybody's dashboard
-    shows «paused by X: reason», and a pause nobody can explain is the one
+    shows «paused by X: “reason”», and a pause nobody can explain is the one
     that gets lifted by whoever it annoys.
 
     `unpause`, NOT `resume`: `collab resume` already reopens a kept session,
@@ -378,12 +378,14 @@ def _snapshot(hub) -> dict[str, Any]:
 
 
 def _pause_line(snapshot: dict[str, Any], names: dict[str, str]) -> str:
-    """«paused by ann: outage», or "" while the session runs."""
+    """«paused by ann: “outage”», or "" while the session runs."""
     paused = snapshot.get("paused")
     if not isinstance(paused, dict):
         return ""
     who = names.get(paused.get("by") or "", paused.get("by") or "somebody")
-    return f"the session is paused by {who}" + (f": {paused['reason']}" if paused.get("reason") else "")
+    from .client.panels.told import _quote
+    reason = _quote(paused.get("reason"), 300)              # an agent reads this line: whose words they are has to be seen
+    return f"the session is paused by {who}" + (f": {reason}" if reason else "")
 
 
 def _decide_delivery(args: Any, profile: Any, action: str, as_json: bool, ok, fail) -> int:

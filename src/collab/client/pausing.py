@@ -1,9 +1,14 @@
 """Key `p` on the dashboard: pause new work for everybody, or let it start again.
 
-ASKED BACK ONCE, since it is everybody's work: a pause wants its reason, which stands beside this person's name on every
-dashboard, and the line it is typed on is that question; letting work start again is asked in as many words. Which of the
-two is fixed AS THE LINE OPENS, from what the hub last said: somebody else's pause that arrives meanwhile does not turn an
-Enter for the one into the other.
+ASKED BACK, since it is everybody's work: a pause wants its reason, which stands beside this person's name on every
+dashboard; it is shown back in quotes, and `y` pauses. Letting work start again is asked in as many words. Which of the two
+is fixed AS THE LINE OPENS, from what the hub last said: somebody else's pause that arrives meanwhile does not turn a yes to
+the one into the other.
+
+A LETTER SAYS YES, AND ENTER NEVER DOES. A message ends with Enter, and this one's own first `p` opens the line: «please
+stop», typed into the wrong pane with its Enter a fifth of a second later, paused everybody for the reason «lease stop». So
+the yes is a key that ends no message, and it counts only as the FIRST one after the question: with another before it, it is
+a letter of something that is being written.
 
 SENT AS `collab pause` AND `collab unpause` SEND IT (`goal_cli.pause`), with the same refusals, by whom a session lets do it.
 From the keyboard and by itself, as key `a` is (`answering`).
@@ -23,6 +28,7 @@ MAX_REASON = 300
 #: For how long the hub's answer to this very key goes before what the roster file says. The listener writes that file some
 #: seconds later: pressed again meanwhile, `p` asked for the reason of a second pause.
 ANSWER_S = 15.0
+YES = (ord("y"), ord("Y"))
 
 
 def paused(tui: Any) -> bool | None:
@@ -42,6 +48,7 @@ def begin(tui: Any) -> None:
     else:
         dash.pausing, dash.prompt, dash.prompt_kind = "resume" if now else "pause", "", "p"
         dash.decoder = codecs.getincrementaldecoder("utf-8")("ignore")
+        answering.opened(tui, lambda: close(dash))          # by a letter of a line that comes all at once: closed again
 
 
 def close(dash: Any) -> None:
@@ -54,7 +61,13 @@ def foot(dash: Any, width: int) -> str:
     if dash.notice:
         return dash.notice
     if dash.pausing == "resume":
-        return "let new goals, launches and wakes start again? Enter: yes · Esc: no"
+        return "that was no answer · Enter or Esc: nothing changes" if dash.prompt else "let new goals, launches and wakes start again? y: yes · Esc: no"
+    if dash.pausing == "sure":
+        from .panels.told import _quote
+        asked, most = "pause for everybody: {}? y: yes · Esc: no", MAX_REASON + 1
+        while columns(line := asked.format(_quote(dash.prompt, most))) > width - 2 and most > 1:
+            most -= 1                                       # its beginning, with «…» where it is cut
+        return line
     before, after = "pause new goals, launches and wakes for everybody – why? ", "▏ · Enter · Esc"
     if width < 100:                                         # room for the reason; what it stops is in the answer
         before = "pause for everybody – why? "
@@ -66,18 +79,27 @@ def foot(dash: Any, width: int) -> str:
 
 def handle(tui: Any, key: int, by_itself: bool) -> None:
     dash = tui.dash
-    dash.notice = ""
+    covered, dash.notice = bool(dash.notice), ""            # a notice has the foot, so the question was not to be read
     if key == 27:
         close(dash)
         dash.notice = "nothing was changed"
     elif key in answering.ENTER:
-        if not by_itself:
+        if dash.pausing == "sure" or dash.pausing == "resume" and not dash.prompt:
+            pass                                            # the question stays: Enter is no answer to it
+        elif not by_itself:
             dash.prompt = (dash.prompt or "") + " "         # a line of a paste ends here, and not the reason
-        elif dash.pausing == "resume" or (dash.prompt or "").strip():
-            send(tui, dash.pausing, " ".join((dash.prompt or "").split()))
+        elif dash.pausing == "resume":
+            close(dash)                                     # the end of a line that was no answer
+            dash.notice = "nothing was changed"
+        elif (dash.prompt or "").strip():
+            dash.pausing = "sure"
         else:
             dash.notice = "say why: everybody's dashboard shows the reason beside your name · Esc: do not pause"
-    elif dash.pausing == "pause":
+    elif key in YES and by_itself and not covered and (dash.pausing == "sure" or dash.pausing == "resume" and not dash.prompt):
+        send(tui, "pause" if dash.pausing == "sure" else "resume", " ".join((dash.prompt or "").split()))
+    else:
+        if dash.pausing == "sure":
+            dash.pausing = "pause"                          # any other key goes on writing the reason
         answering.typed(dash, key, MAX_REASON)
 
 

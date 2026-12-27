@@ -27,7 +27,7 @@ that does not report one draws nothing for it, never «none»:
   off at 120 columns: a command nobody could type.
 
 * A SESSION-WIDE PAUSE (S2.11, the snapshot's `paused`), shown to EVERYBODY:
-  «paused by X: reason» – no new work starts (goals, launches, wakes) until
+  «paused by X: “reason”» – no new work starts (goals, launches, wakes) until
   it is resumed; reports, cancellations and verification still flow. A
   pause from an approved policy edit has no reason and says «paused by X».
   `paused` absent or null – a running session, or an older hub – draws nothing.
@@ -231,7 +231,7 @@ def past_the_policy(ctx: Context) -> list[str]:
 
 
 def paused(ctx: Context) -> str:
-    """«paused by X: reason · since 10:34», or "" while the session runs (or the hub says nothing)."""
+    """«paused by X: “reason” · since 10:34», or "" while the session runs (or the hub says nothing)."""
     found = ctx.snapshot.get("paused")
     if not isinstance(found, dict):
         return ""

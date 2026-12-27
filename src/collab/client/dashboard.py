@@ -117,7 +117,7 @@ class State:
         self.intake_new = False
         #: Bytes of a letter that has not come whole.
         self.decoder: Any = None
-        #: What the open `p` line asks for, `pause` or `resume` (`pausing`).
+        #: What the open `p` line asks for (`pausing`): why to `pause`, whether one is `sure` of it, or whether to `resume`.
         self.pausing = "pause"
         #: When the hub last answered this key, and whether work was paused by it (`pausing.paused`).
         self.pause_told = (float("-inf"), False)

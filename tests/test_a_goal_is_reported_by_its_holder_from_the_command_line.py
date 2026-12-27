@@ -142,7 +142,7 @@ def test_a_report_while_paused_counts_and_says_who_paused(shared, capsys):
     shared.op("cal", "assignments.pause", {"reason": "prod incident"})
     assert shared.run("bob", "progress", g, "blocked") == 0
     said = _said(capsys)
-    assert "paused by cal: prod incident" in said and "still count" in said
+    assert "paused by cal: “prod incident”" in said and "still count" in said
 
 
 def test_new_work_refused_while_paused_says_who_paused_and_how_to_lift_it(shared, capsys):
@@ -153,7 +153,7 @@ def test_new_work_refused_while_paused_says_who_paused_and_how_to_lift_it(shared
     shared.op("cal", "assignments.pause", {"reason": "prod incident"})
     assert shared.run("bob", "set", "--intake", ref["id"], "--to", "ann") == 1
     said = _said(capsys)
-    assert "paused" in said and "paused by cal: prod incident" in said and "collab unpause" in said
+    assert "paused" in said and "paused by cal: “prod incident”" in said and "collab unpause" in said
 
 
 def test_every_report_is_refused_in_a_session_with_no_mode(world, capsys):
