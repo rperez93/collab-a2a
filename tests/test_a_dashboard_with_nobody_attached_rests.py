@@ -322,7 +322,8 @@ class Loop:
             def __init__(self): self.keys, self.wait, self.now = [list(k) for k in keys], 250, []
             def timeout(self, ms): self.wait = ms
             def getch(self):
-                if self.wait and not self.now:
+                # A TURN'S OWN WAIT, and not the 20 ms for another key behind one that acts (`tui.more_behind`): none comes.
+                if self.wait >= 250 and not self.now:
                     self.now = self.keys.pop(0) if self.keys else [ord("q")]
                 return self.now.pop(0) if self.now else -1
             def __getattr__(self, _name): return lambda *_: None
@@ -338,7 +339,8 @@ class Loop:
         class Screen:
             def __init__(self, *_a, **_k):
                 self.chat, self.composer = SimpleNamespace(follow=True), None
-                self.dash = SimpleNamespace(scripts=loop.scripts, recap=None, has_open=lambda: open_there) if view == "dashboard" else None
+                self.dash = SimpleNamespace(scripts=loop.scripts, recap=None, has_open=lambda: open_there,
+                                            dropping=False, prompt="" if open_there else None, undo_open=None, key_at=0.0) if view == "dashboard" else None
             def draw(self, _win): loop.worked += 1
             def handle(self, key):
                 loop.handled.append(key)
