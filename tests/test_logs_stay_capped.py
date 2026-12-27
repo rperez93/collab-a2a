@@ -219,6 +219,19 @@ def test_a_copy_that_fails_in_its_last_round_names_no_rotation(tmp_path, monkeyp
     assert logcap.trim(path, 4 * 1024) is False and len(calls) == 2
     assert logcap._read_rotation(path) == before and before[0] == 1 and path.read_bytes().endswith(b"z\n")
 
+    # IN ITS FIRST ROUND, before the record was written anew: the one there is a good one, and stays.
+    calls.append(0)
+    assert logcap.trim(path, 4 * 1024) is False
+    assert logcap._read_rotation(path) == before, "the record of the rotation that was is still there"
+
+    # AND WITH NONE BEFORE, none is left: the first rotation of this log never was.
+    other = tmp_path / "other.log"
+    other.write_bytes(b"y\n" * 5000)
+    calls.clear()
+    path = other
+    assert logcap.trim(other, 4 * 1024) is False and len(calls) == 2
+    assert logcap._read_rotation(other) == (None, None)
+
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
