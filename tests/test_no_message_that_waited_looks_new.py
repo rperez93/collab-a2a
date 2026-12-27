@@ -394,8 +394,61 @@ def test_a_reply_past_its_hour_is_not_sent_and_its_agent_knows_that_nobody_heard
     assert lying.deliver() == [] and lying.store.outbox() == []
     told = lying.store.pending()[-1]["question"]
     assert " end." in told and ("where nobody has heard it" in told) is not unsure
-    facts = [row["text"] for row in lying.store.snapshot()["context"]]
+    facts = [row["text"] for row in lying.store.snapshot().get("retained_context", [])]
     assert any("NOT delivered, and heard by nobody" in fact and "#general" in fact for fact in facts) is not unsure
+
+
+@pytest.mark.parametrize("told_before", [True, False], ids=["a turn had read that it was queued", "none had"])
+def test_a_reply_that_nobody_heard_costs_no_turn_and_the_next_one_knows(tmp_path, monkeypatch, told_before):
+    """A turn is paid for, and each kind that collab begins by itself is its owner's to allow. COUNTED WHERE EVERY MODEL CALL GOES
+    THROUGH, with a stand-in there. The next turn that comes for a reason of its own is given the fact once, and nothing any more of
+    «already queued, do not repeat»: whoever asked again was told that the answer was on its way."""
+    from collab.client import worker_service
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    monkeypatch.setattr(worker_service, "COALESCE_SECONDS", 0)
+    monkeypatch.setattr(worker_service, "daemon_answers", lambda: "off")
+    turns = []
+
+    async def stand_in(*args, **by_name):
+        turns.append(json.dumps([args, by_name], default=str, ensure_ascii=False))
+        return {"summary": "", "replies": [], "escalations": []}
+    monkeypatch.setattr("collab.worker_runtime.run_turn", stand_in)
+
+    async def away(request):
+        raise httpx.ConnectError("nobody there")
+    store, inbox = worker.Store(tmp_path), Inbox(tmp_path)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+
+    async def looks(service, times=4):
+        for _ in range(times):
+            service.next_at = 0                 # the gap between two turns is not what is asked here
+            await service.tick()
+            if service.task is not None:
+                await service.task
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(away)) as http:
+            service = Conversation(SimpleNamespace(
+                profile=SimpleNamespace(dir=tmp_path, name="bob", participant_id="p_bob", url="http://hub", token="t", session_id=""),
+                inbox=inbox, _http=http, snapshot={"participants": [{"name": "ann", "id": "p_ann"}]}))
+            store.answer(_decision(store), "go ahead", verbatim=True, notify_room="general")
+            if told_before:
+                await looks(service)
+                assert len(turns) == 1 and "already queued, do not repeat" in turns[0], "its own fact began one, as in 2.5"
+            before = len(turns)
+            _aged(store, 3601)
+            await looks(service)
+            assert store.outbox() == [] and "nobody has heard it" in store.pending()[-1]["question"]
+            assert len(turns) == before, "a model was called for it"
+            inbox.record(Envelope(seq=5, kind="chat", sender="ann", sender_id="p_ann", text="may I?"))
+            await looks(service)
+            assert len(turns) == before + 1
+            assert turns[-1].count("NOT delivered, and heard by nobody") == 1 and "already queued, do not repeat" not in turns[-1]
+            await service.stop()
+    try:
+        asyncio.run(go())
+    finally:
+        inbox.close()
 
 
 def test_a_reply_within_its_hour_goes_and_is_marked(lying):

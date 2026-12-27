@@ -950,7 +950,7 @@ class Store:
         without end. The worker's own answers have no such hour: a late answer to a question that still stands is better than
         none, and it says how late it is. TEN TO A NOTICE, since each is a turn of the agent's, AND EVERY WORD of each: the record
         goes, and what is not in the notice its author has nowhere."""
-        sure, unsure, unheard = [], [], []
+        sure, unsure, unheard = [], [], {}
         with self._db() as db:
             state = self._state(db)
             for record_id in record_ids:
@@ -963,10 +963,12 @@ class Store:
                 target = "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general")
                 if data.get("reply") and not data.get("unsure"):
                     # THE DECISION WAS CLOSED when this was typed, so nothing else says that whoever asked is still waiting.
-                    sure.append(f"your reply to {target}, where nobody has heard it: {data['text']!r}")
-                    unheard.append(target)
+                    sure.append(f"your reply to {target}, where nobody has heard it (your worker knows from its next turn on): {data['text']!r}")
+                    unheard[record_id] = target
                 else:
                     (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text']!r}")
+            if unheard:
+                self._nobody_heard(db, state, unheard)
             self._save(db, state)
             for ended, what in ((sure, "NOT delivered. Read what was said meanwhile, and say again only what is still true"),
                                 (unsure, "sent, and no answer came back: the session may or may not have it. Look at the "
@@ -974,11 +976,22 @@ class Store:
                 for i in range(0, len(ended), 10):
                     self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
                         f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[i:i + 10]))})
-            if unheard:
-                # The worker was told that these were «already queued, do not repeat», and would have said so to whoever asks again.
-                self._add(db, "context", {"text": _text(
-                    f"NOT delivered, and heard by nobody: the main agent's answer(s) to {', '.join(dict.fromkeys(unheard))[:1000]} that "
-                    "were queued. The main agent knows; escalate if they ask again", "context")})
+
+    @classmethod
+    def _nobody_heard(cls, db, state: dict[str, Any], unheard: dict[str, str]) -> None:
+        """What the worker was told of these replies, «already queued, do not repeat», is not so any more: it goes, and what is so is
+        put in its place, or whoever asks again would be told that the answer is on its way.
+
+        INTO WHAT EVERY TURN IS GIVEN (`retained_context`) AND NOT AS A NEW `context` RECORD: a record starts a turn of its own,
+        and a turn is paid for. Nobody waits for this one; the agent is told at once, by the notice."""
+        for row in cls._records(db, "context"):
+            if row.get("of") in unheard:
+                db.execute("DELETE FROM records WHERE id=?", (row["id"],))
+        kept = [row for row in state.get("retained_context", []) if row.get("of") not in unheard]
+        kept.append({"id": "c_" + uuid.uuid4().hex, "created_at": time.time(), "text": (
+            f"NOT delivered, and heard by nobody: the main agent's answer(s) to {', '.join(dict.fromkeys(unheard.values()))[:1000]} "
+            "that were queued. The main agent knows; escalate if they ask again")})
+        state["retained_context"] = kept[-8:]                   # as `commit_turn` bounds them
 
     def enabled(self) -> bool:
         """Whether the worker is this participant's voice right now.
@@ -1064,8 +1077,8 @@ class Store:
                 # hourly cap it waited up to an hour. The worker learns it as context.
                 db.execute("DELETE FROM records WHERE id=?", (escalation_id,))
                 # TYPED WORDS LIKE ANY OTHER: a «go ahead» that went out five hours late did harm, whatever stood in front of it.
-                self._add(db, "outbox", {"text": text, **target, "typed": True, "reply": True})
-                self._add(db, "context", {"text": _text(
+                reply = self._add(db, "outbox", {"text": text, **target, "typed": True, "reply": True})
+                self._add(db, "context", {"of": reply, "text": _text(
                     f"Answered for the main agent to {prompt.get('notify_to') or prompt.get('notify_room')}"
                     f" (already queued, do not repeat): {text[:2000]}", "context")})
                 return

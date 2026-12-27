@@ -49,7 +49,10 @@ person or an agent **typed** waits one hour at the most: a message
 own words (`collab worker reply`, `--verbatim` or `--awaiting-human`). Then it is dropped and
 its author is told, as a pending decision (`collab worker pending`), also while the
 host is still away; the notice has the words whole, and of a reply it says that
-nobody has heard it. **Comments and files have the mark and no hour**: evidence
+nobody has heard it. The agent is told at once. The worker reads the same at its next
+turn, whenever that comes: no model is called for it. Until then the worker does
+not know, and a turn that was under way when the hour ended may still tell
+whoever asks that the reply is on its way. **Comments and files have the mark and no hour**: evidence
 missing from a task is worse than evidence that says it is late. A message, a comment or a file for a member who has left the
 session ends at once, and is told the same way. The worker's own answers have no such hour – a late answer to
 a question that still stands is better than none – and carry the same mark, as
