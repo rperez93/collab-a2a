@@ -703,7 +703,11 @@ keep that from becoming «a teammate can run a command on my computer»:
   or a part of a file, is waited for as long as its peer takes any of it, and
   no longer than 20 seconds when it takes nothing, or less than 1 KB a second.
   A peer whose system has taken 256 KiB of the answer has 60: with that much room
-  of its own it tells the hub only now and then that a slow reader reads. One
+  of its own it tells the hub only now and then that a slow reader reads. The
+  cost: one that reads nothing and has a receive buffer of 1 MiB stays for 62
+  seconds and not 22, and the system under the hub holds up to 4 MB for each such
+  connection for as long (measured on Linux; the hub's own memory did not grow
+  with it). One
   participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
