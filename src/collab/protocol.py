@@ -462,6 +462,31 @@ HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
 #: identifying fact `peers.machine_id` exists not to send (T_5b4dac18307e).
 MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
 
+#: Every colour a roster can paint: a hex triplet as `config.hex_to_rgb` reads it,
+#: or a palette index of 0 to 255, which old config files still hold as a number.
+_COLOR = re.compile(r"#?[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[0-9]{1,3}")
+
+
+def shown_machine_id(value: Any) -> str:
+    """`value` if it is a machine id as `peers.machine_id` makes one, else ""."""
+    return value if isinstance(value, str) and MACHINE_ID.match(value) else ""
+
+
+def shown_color(value: Any) -> str:
+    """`value` if a viewer can paint it, else "".
+
+    Held to this on the way in AND on the way out: it was stored as it came, and
+    one member's «colour» of 3,000,000 characters made everybody's roster 3 MB. A
+    name such as «teal» goes too; no viewer ever read one (`config.parse_color`)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    if isinstance(value, int):
+        return str(value) if 0 <= value <= 255 else ""
+    text = value.strip()
+    if not _COLOR.fullmatch(text) or (len(text) < 4 and int(text) > 255):
+        return ""
+    return text
+
 #: The operation contract this build speaks, advertised in the join hello. It
 #: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
 #: that this module, which everything imports, does not pull the schema in.

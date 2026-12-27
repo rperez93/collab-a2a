@@ -53,7 +53,7 @@ def _headers(token: str) -> dict[str, str]:
 
 
 def _join(client, session, name: str, *, orchestration: bool = True,
-          machine: str = "m_here") -> dict:
+          machine: str = "m_00000000000000aa") -> dict:
     hello = {"focus": "x"}
     if orchestration:
         hello["orchestration"] = ORCHESTRATION_VERSION
@@ -194,7 +194,7 @@ def test_an_operation_for_another_session_is_refused(client, pair):
 def test_a_wake_aimed_at_another_machine_is_refused(client, session, pair):
     """M1 is local only."""
     a, _ = pair
-    far = _join(client, session, "dave", machine="m_elsewhere")
+    far = _join(client, session, "dave", machine="m_00000000000000cc")
     r = _post(client, a["token"], _wake(far["id"]))
     assert r.status_code == 403 and _code(r) == "remote_not_enabled"
     assert session["store"].count_kind(KIND_OP) == 0
@@ -211,13 +211,13 @@ def test_a_target_that_reported_no_machine_is_refused_as_remote(client, session,
 def test_a_launch_naming_a_machine_that_is_not_the_requesters_is_refused(client, pair):
     a, _ = pair
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
-          "target": {"machine": "m_elsewhere"},
+          "target": {"machine": "m_00000000000000cc"},
           "body": {"agent_kind": "codex", "brief": "review"}}
     r = _post(client, a["token"], op)
     # S2.6: a remote launch is routed to that machine's station — and with no
     # participant there opened to remote launches, there is nobody to route to.
     assert r.status_code == 409 and _code(r) == "no_executor"
-    local = {**op, "op_id": schema.new_op_id(), "target": {"machine": "m_here"}}
+    local = {**op, "op_id": schema.new_op_id(), "target": {"machine": "m_00000000000000aa"}}
     assert _post(client, a["token"], local).status_code == 200
 
 
@@ -225,7 +225,7 @@ def test_a_status_is_accepted_only_from_the_machine_that_owns_the_request(
         client, session, pair):
     a, b = pair
     request = _post(client, a["token"], _wake(b["id"])).json()["operation"]
-    far = _join(client, session, "dave", machine="m_elsewhere")
+    far = _join(client, session, "dave", machine="m_00000000000000cc")
     refused = _post(client, far["token"], _status(request["op_id"]))
     assert refused.status_code == 403 and _code(refused) == "not_owner"
     accepted = _post(client, b["token"], _status(request["op_id"]))
@@ -243,12 +243,12 @@ def test_a_third_participant_on_the_same_machine_cannot_report_for_somebody_else
     content — was then refused as a reused id: the forged outcome stood.
     """
     a, b = pair
-    bystander = _join(client, session, "mallory", machine="m_here")     # claims the same machine
+    bystander = _join(client, session, "mallory", machine="m_00000000000000aa")     # claims the same machine
     wake = _post(client, a["token"], _wake(b["id"])).json()["operation"]
     forged = _post(client, bystander["token"], _status(wake["op_id"]))
     assert forged.status_code == 403 and _code(forged) == "not_owner"
     launch = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
-              "target": {"machine": "m_here"}, "body": {"agent_kind": "codex", "brief": "review"}}
+              "target": {"machine": "m_00000000000000aa"}, "body": {"agent_kind": "codex", "brief": "review"}}
     assert _post(client, a["token"], launch).status_code == 200
     report = {"op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_test",
               "body": {"of": launch["op_id"], "state": "joined"}}
@@ -425,7 +425,7 @@ def test_live_delivery_skips_a_peer_that_does_not_read_operations(tmp_path):
                        body={"op": schema.validate(op), "issuer": newer.id})
         await hub.publish_operation(env, op=schema.validate(op), issuer_id=newer.id,
                                     digest=schema.digest(op), expires_at=time.time() + 60,
-                                    check=lambda db: "m_here")
+                                    check=lambda db: "m_00000000000000aa")
         return sub_new.queue.qsize(), sub_old.queue.qsize()
 
     try:
@@ -456,7 +456,7 @@ def test_submit_op_returns_the_outcome_and_raises_a_refusal_with_its_code(live_s
             http.post("/ext/collab/v1/stats", headers=_headers(t["token"]),
                       json={"machine_id": machine})
             return t
-        a, b = join("bob", "m_here"), join("carol", "m_here")
+        a, b = join("bob", "m_00000000000000aa"), join("carol", "m_00000000000000aa")
     with HubClient(session["base"], a["token"]) as hub:
         op = _wake(b["id"])
         first = hub.submit_op(op)

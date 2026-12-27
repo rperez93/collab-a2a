@@ -21,7 +21,7 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
-                        public_stats, supports_orchestration)
+                        public_stats, shown_color, shown_machine_id, supports_orchestration)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
@@ -380,10 +380,19 @@ class Hub:
             for stale in ('machine', 'user'):
                 if meta.pop(stale, None) is not None:
                     changed = True
-            for key in ('machine_id', 'color'):
+            for key, shown in (('machine_id', shown_machine_id), ('color', shown_color)):
+                # What an earlier hub stored without looking goes at the next report,
+                # whatever that says: the row is read whole for every roster.
+                if meta.get(key) and not shown(meta[key]):
+                    del meta[key]
+                    changed = True
                 if key not in body:
                     continue
-                value = str(body[key] or '')
+                # ONE THAT IS NOT ONE IS DROPPED and the report kept, as the join
+                # does: its figures and its skills are true whatever the colour is.
+                value = shown(body[key])
+                if body[key] and not value:
+                    continue
                 if value == str(meta.get(key) or ''):
                     continue
                 if value:
@@ -612,8 +621,9 @@ class Hub:
             # Only the id: the hostname and the account an older client sends
             # beside its figures are never written here. (Removing what an
             # older hub stored is `update_identity`'s, on every /stats post.)
-            if stats.get("machine_id"):
-                meta["machine_id"] = stats["machine_id"]
+            # Held to its form here too: a message's stats come this way as well.
+            if machine := shown_machine_id(stats.get("machine_id")):
+                meta["machine_id"] = machine
 
 
     # --- batches --------------------------------------------------------------
@@ -720,13 +730,15 @@ class Hub:
                 "branch": p.meta.get("branch", ""),
                 # A label derived from the hashed id, never a hostname, and
                 # no account name at all (T_5b4dac18307e).
-                "machine": machine_label(str(p.meta.get("machine_id", ""))),
-                "machine_id": p.meta.get("machine_id", ""),
+                "machine": machine_label(shown_machine_id(p.meta.get("machine_id"))),
+                "machine_id": shown_machine_id(p.meta.get("machine_id")),
                 # THE ROSTER FLATTENS meta, so anything not named here is
                 # dropped on the way out. The colour was stored by the hub and
                 # thrown away by this loop, which meant `collab color` worked
                 # end to end except for the part where anybody saw it.
-                "color": p.meta.get("color", ""),
+                # Checked here as well: a session kept from before the check on the
+                # way in may hold one of any size.
+                "color": shown_color(p.meta.get("color")),
                 # ON THE WAY OUT TOO: figures an older hub stored — a `cwd`, a
                 # model that is a path, and `main_model` repeating it — are
                 # never cleared by merging, since a key no longer reported is
