@@ -319,8 +319,9 @@ def test_the_way_back_of_a_package_is_bounded_as_a_shell_reads_it(monkeypatch, t
     import sys
     from collab import update
     monkeypatch.setattr(update, "installed_as", lambda: update.Install(kind, None, ["x"]))
-    read = subprocess.run(["sh", "-c", 'set -- ' + update.back_to(2) + '; printf "%s\\n" "$@"'],
+    read = subprocess.run(["sh", "-c", 'set -- ' + update.back_to(2).removeprefix("cd / && ") + '; printf "%s\\n" "$@"'],
                           cwd=tmp_path, capture_output=True, text=True, timeout=10)
+    assert update.back_to(2).startswith("cd / && ") is (kind == "pip"), "`python -m` looks in a repository's folder first"
     assert read.returncode == 0 and read.stdout.splitlines() == [*(begins or [sys.executable, "-m", "pip", "install"]), "collab-a2a<3"]
 
 

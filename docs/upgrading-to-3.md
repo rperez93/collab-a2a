@@ -84,7 +84,7 @@ do, it is given as what the host said.
 For a session whose host stays on 2.x, go back to it with the command that the refusal prints. It is one of these:
 
 ```bash
-python -m pip install 'collab-a2a<3'
+cd / && python -m pip install 'collab-a2a<3'
 pipx install --force 'collab-a2a<3'
 uv tool install --force 'collab-a2a<3'
 git checkout v2.5.1 && ./install.sh          # in a checkout
@@ -93,7 +93,10 @@ git checkout v2.5.1 && ./install.sh          # in a checkout
 **That is 2.5.1, the last release of 2.x. Not 2.5.0:** it and the older ones take the newest release at the next `collab join`,
 which is the command that joins the session you went back for.
 
-Stop what runs first (`collab daemon stop`, and `collab kill` on a host), and start it again afterwards.
+The `cd /` is for whoever types this in a repository: Python looks for its own modules in the folder you are in first.
+
+Stop what runs first (`collab daemon stop`, and `collab kill` on a host), and start it again afterwards: a listener that still
+runs would start the older version in a way it does not know.
 
 ## What is kept
 
