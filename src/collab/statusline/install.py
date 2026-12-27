@@ -20,6 +20,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -614,10 +615,6 @@ def _for_tmux(words: str) -> str:
     return words.replace("#", "##").replace("%", "%%")
 
 
-#: Columns of tmux's right side. Its own default is 40, of which its clock and title take 26: «◐  collab  v3.0» was all there was
-#: room for. The whole segment, with four others here and what one is doing, is some 85.
-TMUX_RIGHT = 120
-
 #: Whose line it is, for a reader of the file and for the next install.
 WHOSE = "# the line of the session kept in "
 
@@ -626,12 +623,42 @@ def _own_state() -> str:
     """The state folder of the session that this terminal is in, or "" where that is none, or cannot be told for sure."""
     from ..config import SessionProfile, bound_home, claimed_home, collab_home, held_homes
     if named := os.environ.get("COLLAB_HOME"):
-        return named
+        return os.path.abspath(os.path.expanduser(named))     # tmux's own folder is another
     try:
         home = claimed_home() or bound_home() or (collab_home() if len(held_homes()) < 2 else None)
         return str(home) if home is not None and SessionProfile.current() is not None else ""
     except Exception:                                         # noqa: BLE001 – the line is installed all the same
         return ""
+
+
+def _cannot_carry(home: str) -> bool:
+    """Would `home` end the line, and the rest be tmux's to read (a line break, a carriage return, any control character), or is
+    it one that tmux reads as a mark of its own however it is written («#[»)?"""
+    import unicodedata
+    return "#[" in home or any(unicodedata.category(char) == "Cc" for char in home)
+
+
+def _right_side() -> int:
+    """The columns of tmux's right side: of the one we are in, else as the file sets them, else its default."""
+    from .render import RIGHT
+    if os.environ.get("TMUX"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            return int(subprocess.run(["tmux", "show", "-gv", "status-right-length"], capture_output=True, text=True, timeout=3).stdout)
+    with contextlib.suppress(OSError):
+        if found := re.findall(r"^\s*set(?:-option)?\s+-g\s+status-right-length\s+(\d+)", _conf_text(TMUX_CONF), re.M):
+            return int(found[-1])
+    return RIGHT
+
+
+def _which_form() -> str:
+    """What tmux's bar shows of the line at this terminal's width, and what gives it the whole."""
+    from .render import WIDE_BAR
+    columns, right = shutil.get_terminal_size().columns, _right_side()
+    whole = f"the whole line is there from {WIDE_BAR} columns on, once you give it room: `set -g status-right-length 120`"
+    if columns >= WIDE_BAR and right >= 100:
+        return f"at this terminal's {columns} columns tmux's bar shows the whole line"
+    return (f"at this terminal's {columns} columns tmux's bar shows its short form, as «● ann ✉ 2», in the room that its right side has "
+            f"({right} columns, some 26 of them tmux's own). {whole[0].upper()}{whole[1:]}")
 
 
 def _whose_line(block: str) -> str:
@@ -661,16 +688,23 @@ def install_tmux(executable: str | None = None, *, refresh: bool = False) -> Ins
     # WHOSE LINE, said in it. tmux runs the command for its bar, which belongs to no terminal: for somebody who had started with
     # a bare `collab`, or joined from a pane, it found no session and drew nothing, with a client attached and all else right.
     found = BLOCK_RE.search(body)
+    if refresh and found is None:
+        return InstallResult("absent", TMUX_CONF, TMUX_CONF, [], ["there is no block of collab's to bring up to date"])
     before = _whose_line(found.group(0)) if found is not None else ""
-    home = before if refresh and before else _own_state() or before
-    if "\n" in home:
-        home = ""                                             # it would end the line, and the rest be tmux's to read
-    words = render_words(exe, plain=True)
-    # AND ROOM FOR IT, by tmux itself as it reads the file, so that what any other file of the person's set counts. Never less.
+    # AN AGENT CHANGES NOTHING OF IT where a line is there: `collab update`, which installs it again, may be typed by one, and the
+    # step from 2.5 is run by the collab of before, which knows no `refresh`. A line of 2.5 names no session, and keeps none.
+    from ..config import _has_current_profile, by_an_agent
+    home = before if found is not None and (refresh or by_an_agent()) else _own_state() or before
+    not_carried = _cannot_carry(home)
+    if not_carried:
+        home = ""
+    # HOW MUCH ROOM THERE IS, asked by tmux itself each time, of each client: nothing of the person's is set, neither the length of
+    # their right side nor anything else but two options of our own name. What stands beside us is what was there first.
+    asks = " --bar '#{client_width}' '#{status-right-length}' '#{w:#{T:@collab_beside}}'"
     block = _marker_block_for_conf("\n".join([
         *([WHOSE + json.dumps(home)] if home else []),
-        "if -F '#{e|<:#{status-right-length},%d}' 'set -g status-right-length %d'" % (TMUX_RIGHT, TMUX_RIGHT),
-        f'set -ag status-right " #({_for_tmux((f"COLLAB_HOME={shlex.quote(home)} " if home else "") + words)})"']))
+        "if -F '#{@collab_here}' '' 'set -gF @collab_beside \"#{status-right}\" ; set -g @collab_here 1'",
+        f'set -ag status-right " #({_for_tmux((f"COLLAB_HOME={shlex.quote(home)} " if home else "") + render_words(exe, plain=True))}{asks})"']))
     if found is not None:
         # IN PLACE, AND EVERY COPY OF IT.
         #
@@ -721,9 +755,12 @@ def install_tmux(executable: str | None = None, *, refresh: bool = False) -> Ins
         action, TMUX_CONF, TMUX_CONF, backups,
         ["appended to status-right; run `tmux source-file ~/.tmux.conf` to apply",
          *(["a tmux that runs already shows the former line beside this one until it is started again"] if action == "updated" else []),
-         f"its right side is given {TMUX_RIGHT} columns where it has fewer (tmux's own default is 40); one that you made wider stays",
-         (f"it is the line of the session kept in {home}; for another, install it from that one's terminal" if home else
-          "this terminal is in no session, so tmux's bar may have none to show: install it again from the one where you start or join")],
+         _which_form(),
+         ("the folder of this session has a character in its name that tmux would read as its own: the line is installed without it, and "
+          "tmux's bar may have none to show" if not_carried else
+          f"it is the line of the session kept in {home}; for another, install it from that one's terminal" if home and _has_current_profile(Path(home)) else
+          f"it looks for its session in {home}, where there is none yet" if home else
+          "it names no session, so tmux's bar may have none to show: install it again from the terminal where you start or join")],
     )
 
 

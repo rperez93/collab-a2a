@@ -238,8 +238,7 @@ def _none_in_this_terminal(args: argparse.Namespace) -> str:
     one, for whoever did as it said. A SENTENCE AND NEVER A CHOICE: acting as somebody is for the person to say. AN AGENT IS NOT
     TOLD whose folder it could take: it is somebody else in the session, and joins as itself."""
     from .client.workspace import find
-    from .config import STATION_AGENTS
-    from .hosttool import detect
+    from .config import STATION_AGENTS, by_an_agent
     from .names import label
     asked = getattr(args, "session", None)
     try:
@@ -250,8 +249,10 @@ def _none_in_this_terminal(args: argparse.Namespace) -> str:
         return ""
     session = rows[0]["session_id"]
     one = len({row["session_id"] for row in rows}) == 1
-    mine = [row for row in rows if not Path(row["home"]).parent.name.startswith(STATION_AGENTS)]      # those are agents that collab started
-    if detect() or not mine:
+    # ONLY WHERE A PERSON IS KNOWN TO BE IT. An agent that hosts or joined by itself has a folder like any other: a person was told
+    # that they were the agent, and what they pasted was said in its name, through its worker.
+    mine = [row for row in rows if row.get("by") == "person" and not Path(row["home"]).parent.name.startswith(STATION_AGENTS)]
+    if by_an_agent() or not mine:
         return ("no collab session in this terminal. " + (f"One runs from this folder, {session}: join it, as yourself, with `collab join {session} --local`"
                 if one else "Several run from this folder: `collab discover` lists them, and `collab join ID --local` joins one as yourself"))
     if len(mine) == 1:
@@ -10446,6 +10447,8 @@ def cmd_statusline(args: argparse.Namespace) -> int:
             extra += ["--cwd", args.cwd]
         if args.width:
             extra += ["--width", str(args.width)]
+        if args.bar:
+            extra += ["--bar", *args.bar]
         return slr.main(extra)
     if args.action == "status":
         print(json.dumps(sli.status(args.agent, args.scope), indent=2))
@@ -11650,6 +11653,8 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
     sl.add_argument("--json", action="store_true", help="render structured output")
     sl.add_argument("--cwd", help="render the session for this directory")
     sl.add_argument("--width", type=int, help="truncate the rendered line")
+    sl.add_argument("--bar", nargs=3, metavar=("CLIENT", "RIGHT", "BESIDE"),
+                    help="with render: as tmux's bar asks for it, with the columns of the client, of its right side and of what else stands there")
     sl.add_argument("--refresh", action="store_true",
                     help="with install: leave tmux's line with the session whose it is, as `collab update` does")
     sl.set_defaults(func=cmd_statusline)

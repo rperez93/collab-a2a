@@ -265,7 +265,7 @@ def test_a_path_with_a_space_does_not_break_the_tmux_line(tmp_path, monkeypatch)
     sli.install_tmux("/home/a b/collab")
     body = conf.read_text()
 
-    line = next(one for one in body.splitlines() if "status-right" in one)
+    line = next(one for one in body.splitlines() if one.startswith("set -ag status-right"))
     assert "'/home/a b/collab'" in line, line
     # The value opens and closes with double quotes, so the single quotes above
     # are inside it rather than ending it.

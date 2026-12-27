@@ -2411,7 +2411,8 @@ options:
 usage: collab statusline [-h]
                          [--agent {auto,claude-code,antigravity,agy,tmux,generic}]
                          [--scope {global,project}] [--plain] [--json]
-                         [--cwd CWD] [--width WIDTH] [--refresh]
+                         [--cwd CWD] [--width WIDTH]
+                         [--bar CLIENT RIGHT BESIDE] [--refresh]
                          {install,uninstall,status,render}
 
 positional arguments:
@@ -2426,6 +2427,10 @@ options:
   --json                render structured output
   --cwd CWD             render the session for this directory
   --width WIDTH         truncate the rendered line
+  --bar CLIENT RIGHT BESIDE
+                        with render: as tmux's bar asks for it, with the
+                        columns of the client, of its right side and of what
+                        else stands there
   --refresh             with install: leave tmux's line with the session whose
                         it is, as `collab update` does
 ```

@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..config import COLLAB_DIRNAME, SessionProfile, repo_root, state_root
+from ..config import COLLAB_DIRNAME, SessionProfile, by_an_agent, repo_root, state_root
 from ..private_dirs import private_folder, tighten, whose
 
 INDEX_NAME = "index.json"
@@ -137,12 +137,19 @@ def record(profile: SessionProfile, *, source: str = "daemon") -> bool:
                  "role": "host" if profile.is_host else "guest", "name": profile.name,
                  "participant_id": profile.participant_id,
                  "working_path": profile.working_path or "", "source": source,
+                 # WHOSE IT IS, a person's or an agent's: a command in another window offers a person theirs, and never an
+                 # agent's (`cli._none_in_this_terminal`). Every process of a member has the marks of whoever started it.
+                 "by": "agent" if by_an_agent() else "person",
                  "recorded_at": round(time.time(), 3)}
         lock_fd = os.open(repo / "index.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             path = repo / INDEX_NAME
-            rows = [row for row in _read_index(path)
+            known = _read_index(path)
+            # AS IT WAS FIRST: a listener is started again by whoever types it, a person for their agent too.
+            entry["by"] = next((row["by"] for row in known if row.get("by") in ("agent", "person")
+                                and (row.get("session_id"), row.get("home")) == (entry["session_id"], entry["home"])), entry["by"])
+            rows = [row for row in known
                     if (row.get("session_id"), row.get("home")) != (entry["session_id"], entry["home"])]
             rows.append(entry)
             rows = sorted(rows, key=lambda r: r.get("recorded_at") or 0)[-MAX_ENTRIES:]
@@ -234,6 +241,7 @@ def _describe(session_id: str, home: Path, repo: Path, hint: dict[str, Any]) -> 
            "name": profile.name if profile else str(hint.get("name") or ""),
            "participant_id": profile.participant_id if profile else "",
            "working_path": (profile.working_path if profile else "") or str(hint.get("working_path") or ""),
+           "by": hint.get("by") if hint.get("by") in ("agent", "person") else "",        # "" from before that was written: not known
            "indexed": bool(hint)}
     row["daemon"] = _daemon_state(profile)
     row["station"] = station_state(session_id)

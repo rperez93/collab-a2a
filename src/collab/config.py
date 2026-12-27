@@ -105,6 +105,11 @@ AGENT_SESSION_KEYS = ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                       "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 
 
+def by_an_agent() -> bool:
+    """Is it an agent that runs this, by any mark there is: the tool that started it, or a kind or an id given to it?"""
+    return bool(current_kind() or os.environ.get("COLLAB_AGENT_KIND") or _stable_agent_session())
+
+
 class HomeSelectionError(RuntimeError):
     """State exists, but this caller cannot safely select an identity."""
 
