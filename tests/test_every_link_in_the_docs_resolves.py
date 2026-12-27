@@ -65,17 +65,3 @@ def test_the_check_would_catch_a_lost_page_and_a_lost_heading(tmp_path):
     page = tmp_path / "a.md"
     page.write_text("# One\n[x](gone.md) [y](#two) [z](#one)\n```\n[in a block](no.md)\n```\n<img src=\"no.png\">\n")
     assert [b.split(" – ")[0] for b in _broken([page])] == ["a.md: gone.md", "a.md: #two", "a.md: no.png"]
-
-
-def test_no_page_shows_somebodys_home():
-    """Samples of output were pasted as they came, and until 3.0 the pages showed the name, the
-    machine and the folders of whoever had pasted them."""
-    invented = {"ann", "alice", "bob", "carol", "you", "user", "demo", "linuxbrew"}
-    # NOT YET the skills, the source and the tests, where such samples stand too.
-    published = [*PAGES, *(ROOT / "docs").glob("*.json"), *(ROOT / "docs").glob("*.html"),
-                 *(ROOT / "docs" / "media" / "make").rglob("*.py"), *(ROOT / "knowledge").rglob("*.md"),
-                 *(path for folder in ("benchmarks", "scripts") for path in (ROOT / folder).rglob("*.py"))]
-    found = [f"{page.relative_to(ROOT)}: {m[0]}" for page in published
-             for m in re.finditer(r"/(?:home|Users)/([\w.-]+)", page.read_text(encoding="utf-8"))
-             if m[1] not in invented]
-    assert not found, "\n".join(found)

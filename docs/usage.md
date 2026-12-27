@@ -25,9 +25,9 @@ collab stats --json     # for an agent to read and act on
 ```
 Reported usage
   alice (host)  online
-      workshop · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
+      machine-9c1f2a · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
   carol  online
-      dev-box · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
+      machine-3f2a91 · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
 ```
 
 > carol is at 91% of the 5-hour window, but it resets in 12 minutes — worth

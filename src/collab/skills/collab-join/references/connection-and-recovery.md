@@ -87,9 +87,9 @@ collab discover
 ```
 
 ```
-collab on RPEREZ (perez)
+collab on workshop (demo)
   s_bb9c59a3  host  as alice  online             <- id, role, the name, its state
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/demo/work/api                 <- the checkout it runs in
       hub    https://a1b2.ngrok.app              <- the address alice shares
       local  http://127.0.0.1:50331              <- what join --local connects to
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
@@ -225,9 +225,9 @@ collab lock
 collab lock
   bob  guest  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
-  session   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
+  session   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
 ```
 
