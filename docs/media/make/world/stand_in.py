@@ -92,6 +92,9 @@ def settle() -> None:
 def main():
     if "--print" in sys.argv or "exec" in sys.argv[1:2]:
         return worker_turn()
+    if "app-server" in sys.argv:
+        # COLLAB ASKS CODEX'S OWN SERVER FOR ITS QUOTA. Taken for a second agent it did the story's part again: one line stood there twice.
+        return 1
     if sys.stdin.isatty():
         # An agent's prompt reads keys, not whole lines; collab types only into one that does.
         mode = termios.tcgetattr(0)
@@ -122,4 +125,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -26,13 +26,11 @@ for name in "$@"; do
         /opt/py/bin/python /opt/world/record.py "$name"
     # What a stand-in ran and collab refused is a story that is not true: stop.
     if grep -E '^[a-z0-9-]+ rc=[1-9]' "$out/raw-$name/$name.log" 2>/dev/null; then echo "$name: a command in the story failed" >&2; exit 1; fi
-    # A clip of 48 seconds was 1.76 MB as recorded, and 1.01 MB at eight frames a second in 64 colours: a terminal
-    # has no more of either to lose. It is
-    # shown at half the pixels of the stills, which stay at twice their size to be sharp.
-    [ ! -f "$out/raw-$name/$name.gif" ] || "$docker" run --rm -v "$out":/out -w /out "$image" sh -c "
-        ffmpeg -v error -y -i raw-$name/$name.gif -vf \
-        'fps=8,scale=iw/2:-1:flags=area,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' \
-        $name.gif"
+    # A clip is drawn from its cast, in the colours of the stills and at half their size; where nothing moves for longer, a second and a half stand for it.
+    [ ! -f "$out/raw-$name/$name.cast" ] || "$docker" run --rm -v "$out":/out -w /out "$image" agg -q --font-family "DejaVu Sans Mono" --font-size 14 \
+        --line-height 1.21 --fps-cap 8 --idle-time-limit 1.5 --last-frame-duration 3 \
+        --theme 1e1e2e,cdd6f4,45475a,f38ba8,a6e3a1,f9e2af,89b4fa,f5c2e7,94e2d5,bac2de,585b70,f38ba8,a6e3a1,f9e2af,89b4fa,f5c2e7,94e2d5,a6adc8 \
+        "raw-$name/$name.cast" "$name.gif"
     [ ! -f "$out/raw-$name/$name.cast" ] || cp "$out/raw-$name/$name.cast" "$out/$name.cast"
     for picture in "$out/raw-$name"/*.png; do
         # In 64 colours a picture of 340 KB has about a fifth of that, and the same letters.

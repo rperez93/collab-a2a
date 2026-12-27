@@ -1,4 +1,4 @@
-"""Record one story: `record.py STORY` writes STORY.gif and its pictures into the current folder.
+"""Record one story: `record.py STORY` writes STORY.cast and its pictures into the current folder.
 
 A story (`stories/STORY.json`) has the person's steps, each stand-in's, and three numbers of seconds: `hide`, how
 much of the start is left out of the clip; `show`, how long the clip is; for another size, `rows` and `columns`; and
@@ -49,11 +49,8 @@ def drawn(name: str) -> None:
         tape += [f'Type "clear; cat {picture}.txt; read"', "Enter", "Sleep 2s", "Show", f"Screenshot {picture}.png", "Sleep 500ms", "Hide", "Enter", 'Type "reset"', "Enter", "Sleep 1s"]
     Path("it.tape").write_text("\n".join(tape) + "\n")
     subprocess.run(["vhs", "it.tape"], capture_output=True, text=True, check=True)
-    Path("none.gif").unlink()
+    Path("none.gif").unlink(missing_ok=True)
     Path(f"{name}.cast").write_text("\n".join(json.dumps(one, ensure_ascii=False) for one in (first, *(e for e in events if e[0] <= clip))) + "\n")
-    tape = [*head(name, first["width"], first["height"]), "Hide", f'Type "clear; asciinema play {name}.cast; read"', "Enter", "Sleep 1500ms", "Show", f"Sleep {clip:.0f}s"]
-    Path("it.tape").write_text("\n".join(tape) + "\n")
-    subprocess.run(["vhs", "it.tape"], capture_output=True, text=True, check=True)
     print(f"{name}: {clip:.0f} s; pictures {marks}")
 
 
@@ -93,8 +90,7 @@ def main(name: str) -> None:
         raise SystemExit(f"the story ended {marks['ended']:.0f} s in, after the clip")
     if story.get("clip", True):
         cast(Path.home() / "whole.cast", Path(f"{name}.cast"), LEAD + story["hide"], min(story["show"], marks["ended"] - story["hide"] + 2))
-    else:
-        Path(f"{name}.gif").unlink()
+    Path(f"{name}.gif").unlink(missing_ok=True)             # the recorder's own, with holes in it: `make.sh` draws the clip from the cast
     print(f"{name}: ended {marks['ended']:.0f} s in; pictures {marks['pictures']}")
 
 

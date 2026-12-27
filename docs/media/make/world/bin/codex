@@ -2,4 +2,4 @@
 import sys
 sys.path.insert(0, "/opt/world")
 import stand_in
-stand_in.main()
+sys.exit(stand_in.main())

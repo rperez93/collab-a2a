@@ -96,7 +96,13 @@
    "picture": "goal"
   },
   {
-   "pause": 16
+   "see": "(?i)goal g_\\w+ r1 · verified|verified the goal"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "goal-verified"
   },
   {
    "key": "q"
