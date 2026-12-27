@@ -178,12 +178,23 @@ def flush(profile, client):
     for table, rows, route in (('outcomes', reports, 'report'), ('replies', replies, 'reply')):
         for row in rows:
             declined = table == 'outcomes' and row['state'] == 'declined'
-            body = ({'state': row['state'], 'key': row['key'],
-                     **({'source_seq': row['source_seq']} if declined and row['source_seq'] else {})}
+            to = f"/remote/offers/{strong._path(row['id'])}/{route}"
+            source = {'source_seq': row['source_seq']} if table == 'outcomes' and row['source_seq'] else {}
+            body = ({'state': row['state'], 'key': row['key'], **(source if declined else {})}
                     if table == 'outcomes'
                     else {'answer': row['answer'], 'key': row['key']})
             try:
-                api._call('POST', f"/remote/offers/{strong._path(row['id'])}/{route}", body)
+                try:
+                    api._call('POST', to, body)
+                except strong.ApprovalRefused as exc:
+                    # DECLINED AFTER AN APPROVAL THAT WAS CUT OFF, and the hub never took that approval: to it nothing was approved,
+                    # so `failed` is of a request it does not know, and the row was dropped. The sender read `offered` until
+                    # the request ran out, though its receiver had ended it. To the hub it is a plain decline.
+                    if not (table == 'outcomes' and row['state'] == 'failed' and row.get('offer') == 'declined'
+                            and exc.code == 'unknown_remote_approval'):
+                        raise
+                    declined = True
+                    api._call('POST', to, {'state': 'declined', 'key': row['key'], **source})
             except strong.ApprovalRefused as exc:
                 # Only the hub's own final codes drop a row; an older hub's
                 # 404 for a route it lacks keeps it for after an upgrade.

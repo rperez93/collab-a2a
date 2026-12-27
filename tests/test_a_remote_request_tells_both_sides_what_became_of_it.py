@@ -106,6 +106,29 @@ def test_an_approval_cut_off_while_it_was_spent_asks_nobody_again(remote, monkey
     inbox = remote_store.Inbox(remote.profile.dir)
     inbox.decline(remote.offer["id"])
     assert [row["state"] for row in inbox.list()] == ["declined"]
+    with HubClient(remote.world.base, "bob-token") as hub:
+        assert remote_delivery.flush(remote.profile, hub) == 1
+    # THE HUB NEVER TOOK THAT APPROVAL, and answered the report of its failure with «unknown»: the sender heard nothing.
+    assert [told["state"] for told in _told(remote.world.store)] == ["declined"]
+
+
+def test_declining_what_the_hub_had_already_taken_tells_the_sender_that_it_failed(remote, monkeypatch, capsys):
+    """The same cut a moment later: the hub took the approval and its answer was lost. The sender was told `approved`, and is told
+    now that nothing reached the agent. The receiver's machine cannot tell this from the case above, and need not."""
+    real = strong.ApprovalClient._call
+
+    def call(self, method, path, body=None):
+        answer = real(self, method, path, body)
+        if path.endswith("/consume"):
+            raise strong.Uncertain(f"{path}: ReadTimeout")
+        return answer
+    monkeypatch.setattr(strong.ApprovalClient, "_call", call)
+    assert accept(remote) == 1
+    monkeypatch.setattr(strong.ApprovalClient, "_call", real)
+    remote_store.Inbox(remote.profile.dir).decline(remote.offer["id"])
+    with HubClient(remote.world.base, "bob-token") as hub:
+        assert remote_delivery.flush(remote.profile, hub) == 1
+    assert [told["state"] for told in _told(remote.world.store)] == ["approved", "failed"]
 
 
 # --- A2: the host's own connection goal ---------------------------------------------

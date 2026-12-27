@@ -600,7 +600,7 @@ class Inbox:
         """Reports and replies the hub does not have yet, oldest first."""
         with self._db() as db:
             reports = [dict(r) for r in db.execute(
-                'SELECT o.id,o.state,o.key,f.source_seq FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
+                'SELECT o.id,o.state,o.key,f.source_seq,f.state AS offer FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
                 'WHERE o.sent=0 ORDER BY o.updated,o.id')]
             replies = [dict(r) for r in db.execute(
                 'SELECT id,key,answer FROM replies WHERE sent=0 ORDER BY updated,id')]
