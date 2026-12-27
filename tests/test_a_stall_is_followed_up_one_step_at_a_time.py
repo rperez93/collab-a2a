@@ -263,6 +263,25 @@ def test_what_the_hub_would_refuse_is_not_sent(changed, why):
     assert short(step(goal(), issue(goal(), **changed))) == ("nothing", why, "")
 
 
+@pytest.mark.parametrize("finding, there", [(goal(), "ask"), (thread(), "ask"), (goal("goal_unheld", holder=""), "handoff")])
+def test_a_handler_that_is_not_here_leaves_the_step_to_whoever_finds_it(finding, there):
+    """It raised the issue and its machine went to sleep: every other one read «another participant handles it», and nobody asked."""
+    theirs = issue(finding, reviewer=None, handler="rev")
+    for present, does in ((False, there), (True, "nothing"), (None, "nothing")):
+        assert step(finding, theirs, people={**PEOPLE, "rev": Person(present)}).do == does, present
+    # What it had asked before it went is not asked again; the next step comes in its time, from here.
+    asked, away = {**theirs, "state": "asked", "asked_at": NOW - 60}, {**PEOPLE, "rev": Person(False)}
+    if there == "ask":
+        assert step(finding, asked, people=away).why == "waiting" and step(finding, asked, people=away, now=NOW + WAIT).do in ("offer", "human")
+
+
+@pytest.mark.parametrize("condition", [debate.EXCHANGES, debate.REPEATED])
+def test_a_debate_is_put_to_somebody_by_whoever_finds_it_whoever_raised_it(condition):
+    found = thread(condition, waiting_for="")
+    for handler in ("me", "rev", "hal"):
+        assert short(step(found, issue(found, reviewer=None, handler=handler), people={**PEOPLE, "rev": Person(True)}))[:2] == ("settle", "circular")
+
+
 @pytest.mark.parametrize("changed", [
     {"handler": "rev"},                                                # its confirmed reviewer takes it over
     {"reviewer": None, "handler": "gone"},                             # its handler was removed

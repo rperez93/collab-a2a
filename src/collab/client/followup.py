@@ -264,8 +264,14 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
             return Step(NOTHING, "behind")
     # What the one it is about did with its own issue holds nobody else back.
     own = bool(handler) and handler == subject and handler != me
-    if (same and handler and handler != me and not own and reviewer != me
-            and not people.get(handler, Person()).removed):
+    # A DEBATE IS WHOSE IT IS FOUND BY NOW, whoever told the hub of it. One finder is drawn at every reading, outside the two who go back and forth most;
+    # with three going round those two change, and the finder with them. The one of a minute ago had told the hub, this one was told «not ours», and
+    # nobody put it to anybody: 21 rounds in a traced run, 31 of 1,500 drawn ones for good. TWICE IS NOTHING: the hub keeps one dispute for a thread.
+    # NOR DOES ONE WHO IS NOT HERE HOLD IT, no more than one who was removed: it told the hub, went, and the question was never asked. «Here» is the hub's
+    # `present`, its feed open or a moment ago, as for a reviewer; NOT «not heard from», which takes nothing away from anybody. Cannot tell: it holds.
+    debated, holds = steps[0] == SETTLE, people.get(handler, Person())
+    if (same and handler and handler != me and not own and reviewer != me and not debated
+            and not holds.removed and holds.present is not False):
         return Step(NOTHING, "not_ours")
 
     removed = finding.subject_kind == "goal" and (

@@ -281,7 +281,7 @@ def one(ladder, monkeypatch):  # noqa: F811
         inbox.record(Envelope(seq=seq, kind="chat", sender=who[2:], sender_id=who, room="general", thread="refunds", text="x"))
     inbox.close()
     ladder.subject = thread_subject("refunds")
-    ladder.disputes, ladder.sent, ladder.queued = [], {"state": "recorded"}, []
+    ladder.disputes, ladder.sent, ladder.queued, ladder.seq = [], {"state": "recorded"}, [], 2
 
     def submit(profile, op):
         if ladder.sent is None:
@@ -294,7 +294,7 @@ def one(ladder, monkeypatch):  # noqa: F811
         {"disputes": ladder.disputes} if path.endswith("/disputes") else ladder.answer))
 
     def look(minutes=1):
-        finding = _stall(ladder.subject, "thread", debate.EXCHANGES, 1, parties=("p_bob", "p_cal"), seq=2)
+        finding = _stall(ladder.subject, "thread", debate.EXCHANGES, 1, parties=("p_bob", "p_cal"), seq=ladder.seq)
         ladder.answer = _answer(ladder, _row(subject=ladder.subject, subject_kind="thread", condition=debate.EXCHANGES, evidence_revision=1))
         _pass(ladder, finding, looked=(ladder.subject,), later=60.0 * minutes)
         return ladder.lines()
@@ -322,6 +322,27 @@ def test_a_person_hears_once_of_one_that_the_hub_does_not_take(one, sent, says):
     (line,) = one.look()
     assert says in line and "a debate needs a person" in line
     assert one.look(30) == [line] and len(one.queued) == 1
+
+
+@pytest.mark.parametrize("decided", ["after the last word", "before it", "another one"])
+def test_a_debate_that_another_put_and_that_was_just_decided_is_no_persons(one, decided):
+    """Whoever finds it now puts it, and it may have been decided in that very minute: a person read «goes round again» of a debate that was over. Where
+    somebody wrote after the decision, that is so."""
+    from collab.client.inbox import Inbox
+    from collab.protocol import KIND_OP, Envelope
+    inbox = Inbox(one.profile.dir)
+    for seq, kind, body, outcome in ((3, "dispute.open", {"thread": "refunds"}, {"result": "opened", "dispute": "d_1"}),
+                                     (5, "dispute.open", {"thread": "the schema"}, {"result": "opened", "dispute": "d_2"}),
+                                     (4, "decision.record", {"dispute": "d_2" if decided == "another one" else "d_1"}, {"result": "decided"})):
+        inbox.record(Envelope(seq=seq, kind=KIND_OP, sender="dee", sender_id="p_dee", room="general", body={"op": {"kind": kind, "body": body}, "outcome": outcome}))
+    inbox.close()
+    one.sent, one.seq = {"state": "refused", "code": "thread_decided"}, 9 if decided == "before it" else 2
+    if decided == "before it":
+        inbox = Inbox(one.profile.dir)
+        inbox.record(Envelope(seq=9, kind="chat", sender="cal", sender_id="p_cal", room="general", thread="refunds", text="x"))
+        inbox.close()
+    one.look()
+    assert bool(one.look()) == (decided != "after the last word")
 
 
 def test_a_person_hears_of_one_whose_message_is_gone_from_here(one):

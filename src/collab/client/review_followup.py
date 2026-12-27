@@ -291,6 +291,8 @@ class FollowUps:
         op = self._put.get(_key(finding))
         known = _known(Outbox(self.profile.dir), op) if op else {"state": "unknown"}
         if known["state"] == "refused":
+            if known.get("code") == "thread_decided" and self._decided_since(finding):
+                return Step(NOTHING, "done")            # another put it to somebody, and it was decided in this very minute
             return self._person(finding, "decided_before" if known.get("code") == "thread_decided" else "not_put")
         if known["state"] == "recorded" and now - taken[SETTLE] > SETTLING:
             return Step(NOTHING, "done")                # opened, and decided between two looks
@@ -300,6 +302,29 @@ class FollowUps:
         if known["state"] in ("queued", "recorded"):
             return Step(NOTHING, "waiting")
         return self._person(finding, "not_put")
+
+    def _decided_since(self, finding: Finding) -> bool:
+        """Was that debate decided AFTER the last thing that was said in it? Then nobody goes round again. Read from this machine's own inbox, which
+        has the record of a dispute where its participant is a party to it or decides; False where it has not."""
+        from ..protocol import KIND_CHAT, KIND_OP
+        from .inbox import Inbox
+        inbox = Inbox(self.profile.dir, readonly=True)
+        try:
+            said = next((e for e in inbox.before(finding.about.seq + 1, 1, only=KIND_CHAT)), None)
+            ops = inbox.before(inbox.last_seq() + 1, THREAD_BACK, only=KIND_OP)
+        finally:
+            inbox.close()
+        ours, decided = set(), {}
+        for env in ops:
+            body = env.body if isinstance(env.body, dict) else {}
+            op, outcome = body.get("op"), body.get("outcome")
+            if not isinstance(op, dict) or not isinstance(op.get("body"), dict) or not isinstance(outcome, dict):
+                continue
+            if op.get("kind") == "dispute.open" and said is not None and op["body"].get("thread") == said.thread:
+                ours.add(outcome.get("dispute"))
+            elif op.get("kind") == "decision.record" and outcome.get("result") == "decided":
+                decided[op["body"].get("dispute")] = int(env.seq)
+        return any(decided.get(one, 0) > finding.about.seq for one in ours if one)
 
     @staticmethod
     def _person(finding: Finding, why: str) -> Step:
