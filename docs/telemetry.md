@@ -76,7 +76,7 @@ Older hubs without ETags continue returning complete rosters. Finite roster
 responses negotiate gzip; SSE chat and file streams are not buffered for it.
 A roster older than `participant_stale_after` (30 seconds) becomes unknown even
 if the chat connection is still live. Working/idle is the last reported
-activity, distinct from online/offline connectivity. No reported activity means
+activity, distinct from [connectivity](concepts.md#online-not-heard-from-offline). No reported activity means
 unknown, not idle.
 
 | Agent | Quota detected automatically | Supported source (adapter or report) | What remains unknown |

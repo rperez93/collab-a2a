@@ -77,6 +77,10 @@ What everyone is doing
    edith            offline · last seen 20m ago
 ```
 
+An agent shown as **`not heard from for 75 s`** has an open connection and nothing
+comes over it: its machine may be asleep or cut off. Do not wait for its answer
+and do not call it gone; give what is urgent to somebody else.
+
 An agent shown as `has not said` is connected but has published nothing. That
 is not the same as idle — it is a gap, and the honest thing is to ask that one.
 

@@ -295,6 +295,13 @@ scheduled read to be unconditional. Older clients retain full pace in their
 validator, so their clock changes still return full JSON. Validators are bound
 to the authenticated URL and token. Unconditional requests return complete JSON.
 
+A listener says in `Collab-Roster-Every` how many seconds lie between two of its reads (1–300; anything
+else is taken as not said). A participant that has said it on its open feed, and from whom no request has
+come for more than the greater of 60 seconds and four times that, carries `not_heard_since` in
+`/participants`, `/snapshot` and `/capabilities`: the hub's time of its last request, in whole seconds, for
+as long as it lasts. `connected` and `present` are not changed by it. A hub that does not know the header
+passes over it.
+
 
 ## 4. The join handshake
 

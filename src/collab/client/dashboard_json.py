@@ -197,7 +197,7 @@ def of_viewer(tui: Any, *, limit: int) -> bytes:
         data = json.dumps(whole).encode()
     if len(data) > limit:
         data = json.dumps({**whole, "tasks": {"available": False, "error": "too much for a panel"}, "participants": [
-            {k: p.get(k) for k in ("name", "you", "connected", "quota_summary")} for p in whole["participants"]][:200]}).encode()
+            {k: p.get(k) for k in ("name", "you", "connected", "not_heard_from", "quota_summary")} for p in whole["participants"]][:200]}).encode()
     return data if len(data) <= limit else json.dumps({"version": VERSION, "untrusted": True, "error": "too much for a panel"}).encode()
 
 

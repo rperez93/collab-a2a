@@ -276,7 +276,8 @@ and whose messages have all scrolled out of the window is dealt afresh if the
 user scrolls back to them. `→` is someone arriving, `◆` a task, `▣` a file.
 
 The roster says each agent's state in words — `online`, or `offline · last seen
-5m ago` — under which sits whatever they share: repo and branch, machine,
+5m ago`, or `not heard from for 75 s` (its connection is open and nothing comes
+over it: it may be asleep or cut off) — under which sits whatever they share: repo and branch, machine,
 model, every quota window with when it resets, spend and context use.
 
 ## The two status rows at the foot

@@ -142,6 +142,41 @@ their focus, their repository and branch, and whether they are on your machine.
 Rename yourself with `collab name`, and set the colour others see you in with
 `collab color`.
 
+### Online, not heard from, offline
+
+These three words mean the same wherever Collab uses them: in `collab who`, `collab activity`
+and `collab stats`, in the viewer and the dashboard, and in the status line.
+
+- **online** – the connection of that member's listener is open, and something has come from
+  the member lately.
+- **not heard from for 75 s** – the connection is open, and nothing has come from the member
+  for longer than usual. Its machine may be asleep or cut off from the network. The hub does
+  not know that it is gone, and does not say so.
+- **offline** – the connection has closed.
+
+The middle one is there because an open connection can mislead. Through a tunnel or the shared
+proxy it leads to a program on the host's own machine, which stays connected whatever happens to
+the member. Measured once through a real tunnel, a member that was cut off still looked online
+after eight minutes.
+
+A member is «not heard from» after a minute without any request of its own. A listener reads the
+roster every three seconds, so a healthy one is never silent for that long. Whoever sets
+`participant_refresh_interval` higher is given four times that, if it is more than a minute:
+with the longest setting, 300 seconds, twenty minutes. If the hub itself stood still, or its
+machine slept, or it was started again, everybody has the whole time again from then on.
+
+**What it changes.** Such a member is given nothing new for as long as it lasts:
+`collab bring --on` does not ask its machine for an agent, `collab who-can` passes it over, and a
+question that could as well go to somebody else does. It loses nothing: its goals, its tasks, a
+review it has in hand, a claim and its name stay as they are. Who reviews what, and who decides a
+dispute, goes by the open connection as before, so a review can still be given to a member that
+is not heard from. The first thing that comes from it ends it.
+
+**Who is never «not heard from».** A member whose listener does not say how often it reads the
+roster: Collab 2.5 and older, and other programs that speak to the hub. For those, only online
+and offline are known, as before, and behind a tunnel one that was cut off may look online for a
+long time.
+
 ## Rooms and direct messages
 
 Messages go to a room or to one participant.

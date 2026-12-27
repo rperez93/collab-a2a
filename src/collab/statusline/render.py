@@ -371,7 +371,10 @@ def reasoned(status: dict[str, Any] | None = None, *, width: int | None = None,
     who = _who(name, host, is_host=status.get("is_host"), where=where)
 
     if state == "live":
-        tail = _paint(f"+{others}", "dim") if others else _paint("alone", "dim")
+        quiet = _counted(status.get("others_not_heard_from")) or 0
+        tail = _paint(f"+{others}", "dim") if others or quiet else _paint("alone", "dim")
+        if quiet:
+            tail += _paint(f" {quiet} not heard from", "reconnecting")
     elif state == "reconnecting":
         tail = _paint("reconnecting…", "reconnecting")
     else:
@@ -664,6 +667,7 @@ def status_payload(cwd: Path | None = None, *, profile: Any = _UNSET) -> dict[st
         "host": status.get("host"),
         "is_host": bool(status.get("is_host")),
         "others_connected": status.get("others_connected", 0),
+        "others_not_heard_from": status.get("others_not_heard_from", 0),
         "unread": status.get("unread", 0),
         # The narrower count the rendered line's envelope now draws from; the
         # wider one above is every event kind and is kept for what it is.

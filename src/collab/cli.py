@@ -26,7 +26,7 @@ from typing import Any
 from . import own_python
 from . import (__version__, activity, half_updated, lockfile, owner, peers, reboot, rules,
                update, wake)
-from . import batch as batch_progress, instant
+from . import batch as batch_progress, instant, unheard
 from .client import exclusive, onboard
 # FROM daemon_files, NOT daemon: these read the daemon's files, and the module
 # that also holds the daemon imports httpx, websockets and asyncio at the top.
@@ -567,6 +567,14 @@ def _own_names(profile) -> dict[str, str]:
         return {}
 
 
+def _here(person: dict[str, Any], hub_time: float) -> str:
+    """Whether a member is here, in the three words there are for it (`docs/concepts.md`)."""
+    if not person.get("connected"):
+        return dim("offline")
+    quiet = unheard.said(person, hub_time)
+    return c(quiet, "33") if quiet else c("online", "32")
+
+
 def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | None = None) -> None:
     from .client.orchestrator_name import beside
     from .parties import said as brought
@@ -574,6 +582,7 @@ def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | Non
     people = snapshot.get("participants", [])
     names = {p["id"]: scrub(str(p.get("name") or "")) for p in people if isinstance(p.get("id"), str)}
     others = [p for p in people if p.get("name") != me]
+    hub_time = unheard.hub_now(snapshot)
     heading("Who's here")
     if not snapshot:
         print(dim("  not known: it could not be read just now"))
@@ -588,7 +597,7 @@ def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | Non
         # real name always beside it. Only on this machine; a peer never sees it.
         name = beside(scrub(str(p.get("name") or "")), scrub((own or {}).get(p.get("id"), "")))
         mark = "*" if p["name"] == me else " "
-        state = c("online", "32") if p.get("connected") else dim("offline")
+        state = _here(p, hub_time)
         role = " (host)" if p.get("is_host") else ""
         focus = f" — {scrub(p['focus'])}" if p.get("focus") else ""
         repo = (f" [{scrub(str(p['repo']))}"
@@ -3162,14 +3171,15 @@ def cmd_activity(args: argparse.Namespace) -> int:
     profile = _require_profile(args)
     try:
         with _client(profile) as client:
-            people = client.snapshot().get("participants", [])
+            snapshot = client.snapshot()
+            people, hub_time = snapshot.get("participants", []), unheard.hub_now(snapshot)
     except HubError as exc:
         fail(str(exc))
         return 1
 
     if args.json:
         print(json.dumps([
-            {"name": p.get("name"), "connected": p.get("connected"),
+            {"name": p.get("name"), "connected": p.get("connected"), "not_heard_since": unheard.since(p),
              "activity": p.get("activity") or {}}
             for p in people], indent=2))
         return 0
@@ -3181,6 +3191,9 @@ def cmd_activity(args: argparse.Namespace) -> int:
         if not person.get("connected"):
             seen = activity.elapsed({"since": person.get("last_seen")})
             said = dim(f"offline · last seen {seen or 'a while ago'}")
+        elif quiet := unheard.said(person, hub_time):
+            # BEFORE WHAT IT SAID IT WAS DOING: it is that word which nobody has heard since.
+            said = c(quiet, "33") + (dim(f" · {act.describe(state)}") if state else "")
         elif act.is_working(state):
             said = c(act.describe(state), "32")
         elif state:
@@ -4079,6 +4092,7 @@ def dashboard_rows(snapshot: dict[str, Any], skills: dict[str, Any] | None, *,
             skill_state = "unknown"  # count changed since the lists were read
         rows.append({"name": person.get("name", ""), "you": you,
                      "connected": live and bool(person.get("connected")),
+                     "not_heard_from": unheard.said(person, unheard.hub_now(snapshot)) if live and person.get("connected") else "",
                      "quota": stats.get("quota_used_pct") if not quotas else None,
                      "quotas": quotas, "quota_summary": quota_summary(stats, with_resets=True),
                      "quota_stale": stale, "reported": quota_age,
@@ -4144,8 +4158,8 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
         note += f", skill lists {int(time.time() - float(skills['fetched_at']))}s old"
     heading(f"session dashboard  {dim(f'({note})')}")
     for row in rows:
-        mark = c("●", "32") if row["connected"] else dim("○")
-        you = dim(" (you)") if row["you"] else ""
+        mark = c("◌", "33") if row["not_heard_from"] else c("●", "32") if row["connected"] else dim("○")
+        you = (dim(" (you)") if row["you"] else "") + (c(f"  {said(row['not_heard_from'])}", "33") if row["not_heard_from"] else "")
         quota = said(row["quota_summary"]) if row["quota_summary"] else dim("quota unknown")
         if row["quota_summary"] and row["quota_stale"]:
             quota += dim(f" ({said(row['reported'])})")  # reported_age already says "old"
@@ -4394,6 +4408,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
     try:
         with _client(profile) as client:
             snapshot = client.participants()
+            hub_time = unheard.hub_now(snapshot)
     except HubError as exc:
         fail(str(exc))
         return 1
@@ -4404,7 +4419,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
             "sharing": share_stats_enabled(),
             "participants": [
                 {k: p.get(k) for k in
-                 ("name", "id", "is_host", "connected", "machine", "machine_id",
+                 ("name", "id", "is_host", "connected", "not_heard_since", "machine", "machine_id",
                   "focus", "repo", "branch", "stats")}
                 for p in people
             ],
@@ -4416,7 +4431,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
         print(dim("  nobody has shared any usage yet"))
         print(dim("  agents share it automatically when their host tool exposes it"))
     for p in people:
-        state = c("online", "32") if p.get("connected") else dim("offline")
+        state = _here(p, hub_time)
         here = c(" ⌂", "36") if peers.same_machine(p) else ""
         # The name, the machine and the usage strings all came from that
         # participant over the wire; scrub the control characters before they
@@ -6986,7 +7001,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "monitor_ws": (f"ws://127.0.0.1:{status['bridge_port']}/events"
                        if status.get("bridge_port") else None),
         **{k: status.get(k) for k in
-           ("others_connected", "others_total", "unread", "aged", "last_seq")},
+           ("others_connected", "others_not_heard_from", "others_total", "unread", "aged", "last_seq")},
     }
     # WHAT IT IS DOING, NOT WHAT IT LAST WROTE DOWN. `status.json` is the
     # daemon's own account of itself and a killed daemon never gets to correct
@@ -7213,6 +7228,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if key == "unread" and payload.get("aged"):
             aged_note = f"· {payload['aged']} aged out (room chatter a notice or the worker covered)"
             value = f"{value} {dim(aged_note)}"
+        if key == "others_connected" and payload.get("others_not_heard_from"):
+            value = f"{value} {dim('· and ' + str(payload['others_not_heard_from']) + ' not heard from')}"
         if key == "others_connected" and not payload["figures_current"]:
             #  and  are counted here and stay true; this one
             # came from the hub, and we are not talking to the hub.

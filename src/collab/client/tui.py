@@ -63,7 +63,7 @@ from ..protocol import (
 # reported how many were still to collect, which is the exact disagreement
 # `protocol.file_outcome` exists to prevent.
 from ..protocol import file_outcome
-from .. import activity, parties, peers
+from .. import activity, parties, peers, unheard
 from .. import themes
 from ..config import watch_roster_settings, watch_status_settings
 from ..stats import is_stale, read_stats, reported_age
@@ -2071,12 +2071,14 @@ def roster_rows(model: Model, width: int, *,
     me = model.profile.name
     known = model.roster_is_current()
     stale_for = model.snapshot_age()
+    hub_time = unheard.hub_now(model.snapshot)
     from ..terminal_text import display_line
     # A NAME IS CLEANED HERE. A hub refuses one with control or hidden characters on joining, but a
     # row is drawn from whatever an older one, or a hostile one, sent: a line break in it broke the row.
     names = {p["id"]: display_line(str(p.get("name") or "?")) for p in model.participants() if isinstance(p.get("id"), str)}
     for person in model.participants():
         online = person.get("connected") and known
+        quiet = unheard.said(person, hub_time) if online else ""
         name = display_line(str(person.get("name") or "?"))
         doing = person.get("activity") or {}
         # FILLED MEANS AT WORK, HOLLOW MEANS FREE — in the person's own colour
@@ -2088,7 +2090,7 @@ def roster_rows(model: Model, width: int, *,
         # something in it changes, and a spinner would mean rebuilding every
         # frame — which is what a redraw used to cost before it was fixed.
         glyph = ("◌" if not known else "×" if not online else
-                 "◌" if not doing or activity.is_stale(doing) else
+                 "◌" if quiet or not doing or activity.is_stale(doing) else
                  "●" if doing.get("state") == activity.WORKING else
                  "○" if doing.get("state") == activity.IDLE else "◌")
 
@@ -2113,6 +2115,8 @@ def roster_rows(model: Model, width: int, *,
             state = f"unknown · as of {stale_for}" if stale_for else "unknown"
         elif not online and (seen := ago(person.get("last_seen"))):
             state = f"offline · last seen {seen}"
+        elif quiet:
+            state = quiet
 
         # THE PERSON'S COLOUR ON THE DOT AND THE NAME, the neutral one on the
         # state. The colour is what tells people apart at a glance, and the list
@@ -2619,8 +2623,9 @@ class Tui:
         # column from a badge reading «offline» — the same staleness, in the
         # place the eye lands first.
         if m.roster_is_current():
-            online = sum(1 for p in people if p.get("connected"))
-            summary = f"{online}/{len(people)} online"
+            quiet = sum(1 for p in people if p.get("connected") and unheard.since(p) is not None)
+            online = sum(1 for p in people if p.get("connected")) - quiet
+            summary = f"{online}/{len(people)} online" + (f", {quiet} not heard from" if quiet else "")
         else:
             summary = f"{len(people)} here, none confirmed"
         win.addnstr(1, len(badge) + 1, summary, max(width - len(badge) - 2, 0),

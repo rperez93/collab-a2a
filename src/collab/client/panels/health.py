@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 
+from ... import unheard
 from . import Context, Line, flow
 from .needs_you import whole
 from .told import _quote
@@ -330,7 +331,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
 def said(ctx: Context) -> list[Line]:
     snap = ctx.snapshot
     people = [p for p in snap.get("participants") or [] if isinstance(p, dict)]
-    online = sum(1 for p in people if p.get("connected"))
+    quiet = sum(1 for p in people if p.get("connected") and unheard.since(p) is not None)
+    online = sum(1 for p in people if p.get("connected")) - quiet
     host = snap.get("host") or "unknown"
     you_host = " (you)" if host and host == ctx.me_name else ""
     # THE TERM ONLY ONCE IT TELLS SOMETHING: 1 is the host it began with. It is the highest that was PROVED to this machine.
@@ -341,7 +343,8 @@ def said(ctx: Context) -> list[Line]:
     from ..away import lines as away_lines, seen
     if away := seen(ctx.status, state=ctx.daemon_state):
         lines += [(text, "warn" if n == 0 else "text") for n, text in enumerate(away_lines(away, ctx.now))]
-    lines.append((f"online: {online} of {len(people)}" if people else "online: no roster yet", "text"))
+    lines.append((f"online: {online} of {len(people)}" + (f" · {quiet} not heard from" if quiet else "") if people else "online: no roster yet",
+                  "warn" if quiet else "text"))
     lines.append(_tunnel(ctx))
     if (route := _route(ctx)) is not None:
         lines.append(route)

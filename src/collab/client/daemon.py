@@ -29,6 +29,7 @@ from httpx_sse import aconnect_sse
 
 from .. import (__version__, activity as act, diagnostics, ed25519_check, instant, lockfile,
                owner as ownership, peers, roster_clocks, wake)
+from .. import unheard
 from ..batch import DELTA_SHOWN_FOR
 from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_for_home,
                       share_stats_enabled, stats_source)
@@ -1979,7 +1980,9 @@ class Daemon:
             "state": self.state,
             "url": self.profile.url,
             "bridge_port": self.bridge.port,
-            "others_connected": sum(1 for p in others if p.get("connected")),
+            # A member that nothing was heard from is not counted as here, and is said beside the number.
+            "others_connected": sum(1 for p in others if p.get("connected") and unheard.since(p) is None),
+            "others_not_heard_from": sum(1 for p in others if p.get("connected") and unheard.since(p) is not None),
             "others_total": len(others),
             "unread": unread,
             # Rows Inbox.age marked read because nothing would ever read them.
@@ -4880,6 +4883,10 @@ class Daemon:
                 self._snapshot_error = ""
                 if r.status_code == 200:
                     self.snapshot = r.json()
+                elif type(self.snapshot.get("server_time")) in (int, float) and type(self.snapshot.get("fetched_at")) in (int, float):
+                    # NOTHING HAS CHANGED BUT THE TIME. Below it is written that this roster was read now; with the hub's time still
+                    # of the first reading, whoever reckons by the two (`unheard.hub_now`) had a clock that stood still.
+                    self.snapshot["server_time"] += max(0.0, time.time() - self.snapshot["fetched_at"])
                 review = getattr(self, "_review", None)
                 if review is not None:
                     review.note_clock(r.headers, self.snapshot if r.status_code == 200 else None,

@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ... import unheard
 from . import Context, visible
 
 #: A stage as its holder reported it.
@@ -253,7 +254,7 @@ def unverified(ctx: Context) -> list[tuple[Goal, str]]:
     """Goals given on THIS person's behalf and reported done, that nobody else will look at: no other member is here to, or
     none has for as long as a review waits before it asks (`checkpoints.STALL_AFTER`). With why, in words."""
     from ..checkpoints import STALL_AFTER
-    here = {p.get("id") for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict) and p.get("connected")}
+    here = {p.get("id") for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict) and p.get("connected") and unheard.since(p) is None}
     out = []
     for goal in goals(ctx).values():
         if goal.state != "reported" or goal.asker != ctx.me_id or not ctx.me_id or goal.holder == ctx.me_id:

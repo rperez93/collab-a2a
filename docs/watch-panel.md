@@ -170,7 +170,7 @@ no size: the panel comes back, with that first and a count of the warnings that 
 fit, and where even that has no room the foot of the screen says it. A notice at the
 foot goes by itself after ten seconds.
 
-- the host, and the daemon's state; how many members are online, you among them; the tunnel of this
+- the host, and the daemon's state; how many members are online, you among them, and how many were not heard from; the tunnel of this
   machine, as «none», «up», «no address yet» or «failed» with the class of the error;
 - for the HOST only, the hub's own check of the public route: «public route:
   verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
@@ -576,7 +576,9 @@ seconds (default 30), it shows connectivity as unknown rather than leaving an
 old online badge looking current. A successful fetch or conditional 304
 revalidation restores current status.
 Working/idle describes reported activity, while online/offline describes the
-connection. Missing activity remains unknown.
+connection, and «not heard from for 75 s» says that nothing has come over an open one
+([what the three mean](concepts.md#online-not-heard-from-offline)). Missing activity
+remains unknown.
 
 For reproducible CPU/RAM checks of the combined sidebar, separate roster and
 chat, run `PYTHONPATH="$PWD/src" python benchmarks/panel_refresh.py --seconds 20`

@@ -47,6 +47,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable
 
+from . import unheard
+
 #: Names listed per part before «and N more».
 SHOWN = 6
 
@@ -125,6 +127,8 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
     tasks = snapshot.get("tasks") if isinstance(snapshot.get("tasks"), list) else []
     offline = [_said(p.get("name")) for p in people
                if isinstance(p, dict) and p.get("id") != me and not p.get("connected")]
+    offline += [f"{_said(p.get('name'))} (not heard from)" for p in people
+                if isinstance(p, dict) and p.get("id") != me and p.get("connected") and unheard.since(p) is not None]
     done = [_said(t.get("id"), 24) for t in tasks
             if isinstance(t, dict) and str(t.get("state") or "").endswith("COMPLETED")]
     rows = _ro(station / "journal" / "dispatch.db" if station else Path("/nonexistent"),

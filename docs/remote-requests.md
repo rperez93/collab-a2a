@@ -209,8 +209,8 @@ NAME is a member, never an address or a machine's id. `--slot` and `--agent`
 mean there what they mean here, and one of them is needed: the slots of that
 machine's team are not known on yours. What runs is that machine's own setting
 for it, in its folders and on its owner's accounts; the request carries no
-command, path or program. A name that is nobody's, or whose listener is away,
-sends nothing. A member whose listener runs on your own machine: the agent starts
+command, path or program. A name that is nobody's, or whose listener is away or
+[not heard from](concepts.md#online-not-heard-from-offline), sends nothing. A member whose listener runs on your own machine: the agent starts
 here, and the first line says so. **Which machine is NAME's** is taken from the
 key that opened it, by the hub's record, and not from what NAME says of itself: a
 machine that no key has opened yet, or that somebody else's opened, sends

@@ -5,7 +5,7 @@ figure nobody reported is «?», never 0; a quota carries its age.
 """
 from __future__ import annotations
 
-from ... import parties
+from ... import parties, unheard
 from .. import orchestrator_name
 from . import Context, Line, flow
 
@@ -29,6 +29,8 @@ def _state(person: dict, ctx: Context) -> tuple[str, str, str]:
     from . import work
     if not person.get("connected"):
         return "○", "offline", "dim"
+    if quiet := unheard.said(person, unheard.hub_now(ctx.snapshot, ctx.now)):
+        return "◌", quiet, "warn"                           # before what it said it does: nothing was heard since
     activity = person.get("activity")
     if is_working(activity):
         return "●", describe(activity) or "working", "good"
@@ -94,7 +96,8 @@ def reviewed(person: dict, ctx: Context) -> str:
     marks = {p["id"]: p["launched"] for p in people(ctx) if isinstance(p.get("launched"), dict) and isinstance(p.get("id"), str)}
     bits = [b for b in (LABEL if within(marks, str(reviewer.get("id")), str(person.get("id"))) else "",
                         COVERAGE.get(str(row.get("coverage")), ""),
-                        "" if row.get("counts") else "OFFLINE" if not reviewer.get("connected") else "not reviewing now") if b]
+                        "" if row.get("counts") else "OFFLINE" if not reviewer.get("connected") else "not reviewing now",
+                        unheard.said(reviewer, unheard.hub_now(ctx.snapshot, ctx.now)) if reviewer.get("connected") else "") if b]
     return f"reviewed by {reviewer.get('name') or '?'}" + (f" ({', '.join(bits)})" if bits else "")
 
 
