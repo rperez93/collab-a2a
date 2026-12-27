@@ -210,7 +210,7 @@ a request is not queued, the command says how many wait and for how long, and
 exits non-zero. **What waits is not all delivered after a long cut.** A request that
 does not say otherwise lives for five minutes from when it was made, and the hub takes
 24 requests and 96 reports a minute of one participant. What is over by then is
-`expired`, and its sender is told so. Requests reach this machine's station from the feed above,
+`expired`, and its sender is told so, in one line where there are more than three. Requests reach this machine's station from the feed above,
 paged from a cursor kept in the same file, at start, after every reconnect and
 whenever a request of ours arrives; a row whose ledger answer was pruned
 (`outcome: null`) is passed, never run. The station's journal claims each

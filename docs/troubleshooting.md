@@ -512,7 +512,7 @@ Whoever reads it is told how long it lay: «[written 22 min before it reached th
 session]». It is not delivered, and you are told why, if the member it was for has
 left or goes by another name by then, if the room is gone, or if you are not in
 the session or that room any more. Up to 1,000 messages and requests can wait
-together (1 MiB).
+together (4 MiB).
 
 With the conversation worker on, what you send is kept by the worker for the
 same hour, with the same words in front ([the worker](conversation-worker.md)).

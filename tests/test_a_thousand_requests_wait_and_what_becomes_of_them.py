@@ -64,9 +64,31 @@ def test_what_waited_longer_than_it_lives_is_expired_and_said_and_not_sent(tmp_p
         for one in due:
             operations.send(box, one, hub, background=True)
     assert asked == [lives["op_id"]], "the one that asked for an hour"
+    (untold,) = box.untold()
+    line = operations.describe_untold(untold)
+    assert "40 of your requests ran out" in line and "40 goal.progress" in line and "40 were not run" in line and "may or may not" not in line
+    box.told(untold["op_id"])
+    assert box.untold() == [] and box.figures()["not_run"] == []
+
+
+@pytest.mark.parametrize("many, lines", [(3, 3), (4, 1), (operations.MAX_QUEUED, 1)])
+def test_a_full_outbox_that_runs_out_is_one_line_and_not_a_thousand_turns(tmp_path, many, lines):
+    """EACH LINE THAT THE WAKE TYPES IS A TURN of the agent's, one every fifteen seconds at the most: four hours of them after a cut. Those that
+    may have run are named, since making one of them anew does it twice."""
+    box, long_ago = operations.Outbox(tmp_path), time.time() - 400
+    ids = [box.enqueue(_report(), now=long_ago)["op"]["op_id"] for _ in range(many)]
+    box.unanswered(ids[-1], now=long_ago)
+    for one in ids:
+        operations.send(box, one, None, background=True)
     untold = box.untold()
-    assert len(untold) == 40 and {row["state"] for row in untold} == {"expired"}
-    assert "expired" in operations.describe_untold(untold[0]) or "not sent" in operations.describe_untold(untold[0])
+    said = [operations.describe_untold(row) for row in untold]
+    assert len(said) == lines and all(one.startswith("Collab request: ") and "\n" not in one and len(one) < 1_000 for one in said)
+    assert sum("may or may not have run" in one and ids[-1] in one for one in said) == 1
+    if lines == 1:
+        assert f"{many} of your requests" in said[0] and f"{many - 1} were not run" in said[0]
+    for row in untold:
+        box.told(row["op_id"])
+    assert box.untold() == []
 
 
 def test_the_hubs_own_pace_decides_how_many_arrive(live_server, tmp_path):

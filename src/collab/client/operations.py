@@ -91,6 +91,8 @@ NOBODY_ASKED = (*OUR_LOOPS, "goal.ack", "followup.sent")
 #: turn of the agent's, and one telling can bring hundreds. More than these come in the next line, since each has to be named to be
 #: sent again.
 IN_ONE_LINE = 10
+#: Requests that ran out are told one by one up to here, each with its reason. More are one line together (`untold`).
+EACH_BY_ITSELF = 3
 
 #: Ops whose ORDER is the person's intent: a later one of the family replaces
 #: any still unsent (review C15). `collab pause` queued while the hub was
@@ -461,7 +463,7 @@ class Outbox:
             away = db.execute("SELECT op_id, name, said, said_at FROM launches_away WHERE said<>'' AND said_at<? ORDER BY said_at",
                               (time.time() - self.AWAY_LEFT,)).fetchall() if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='launches_away'").fetchone() else []
-        out, former = [], []
+        out, former, over = [], [], []
         for op_id, text, state, answer, at in rows:
             kind, said, kept = "", {}, {}
             with contextlib.suppress(ValueError, AttributeError):
@@ -472,7 +474,11 @@ class Outbox:
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
-            (former if state == FORMER_HOST else out).append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at, **kept})
+            (former if state == FORMER_HOST else over if state == "expired" and kind != MESSAGE else out).append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at, **kept})
+        # A CUT ENDS MANY AT ONCE, and each line that the wake types is a turn of the agent's: a full outbox was a thousand of them, one
+        # every fifteen seconds at the most, over four hours. So more than a few are one line, whatever their number.
+        out += over if len(over) <= EACH_BY_ITSELF else [
+            {**over[0], "op_id": " ".join(one["op_id"] for one in over), "expired": [(one["op_id"], one["kind"], one["answer"]) for one in over]}]
         for i in range(0, len(former), IN_ONE_LINE):
             these = former[i:i + IN_ONE_LINE]
             out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
@@ -805,6 +811,19 @@ def describe_untold(row: dict[str, Any]) -> str:
                 f"may not be in the session – the host that took them had lost the session to another one by then, and says so. It does not "
                 f"say which. Nothing was sent again. Look at the conversation and the board first and send only what is missing: what did "
                 f"arrive would be there twice")
+    if ended := row.get("expired"):
+        # WHICH MAY HAVE RUN decides what is made anew: those by name first, as many as a line has room for.
+        unsure = [one for one, kind, said in ended if said.get("code") == "expired_unanswered" or had_it(kind, said)]
+        kinds: dict[str, int] = {}
+        for _, kind, _ in ended:
+            kinds[scrub(str(kind or "request"))] = kinds.get(scrub(str(kind or "request")), 0) + 1
+        most = sorted(kinds.items(), key=lambda one: -one[1])
+        named = ", ".join(f"{n} {kind}" for kind, n in most[:5]) + (" and others" if len(most) > 5 else "")
+        return (f"Collab request: {len(ended)} of your requests ran out while the hub did not answer ({named}). "
+                + (f"{len(ended) - len(unsure)} were not run. " if len(unsure) < len(ended) else "")
+                + (f"{len(unsure)} may or may not have run, since they were sent and no answer came: {', '.join(unsure[:IN_ONE_LINE])}"
+                   + (" and others" if len(unsure) > IN_ONE_LINE else "") + ". Look in the session before you make those anew. " if unsure else "")
+                + "Nothing is sent again. Make anew only what is still wanted")
     if row["state"] == FORMER_HOST:
         # «MAY NOT»: part of what such a host names went over with the session, and it cannot know which.
         of = row.get("of") or [(row["op_id"], row.get("kind"))]
