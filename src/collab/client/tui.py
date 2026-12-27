@@ -3895,6 +3895,74 @@ class KeyWait:
         return False
 
 
+class FocusReports:
+    """«Tell me when you have the focus» (DECSET 1004), asked of a tmux that says it would (`looked_at`), and taken back.
+
+    TAKEN BACK WHEREVER THE SCREEN IS GIVEN UP, at the end and for a Ctrl-Z: left on, each change of window types `^[[I` into the
+    shell that has the terminal next. ncurses has its own answer to Ctrl-Z, which cannot be called from here, so while the reports are on
+    ours does the same."""
+
+    ON, OFF = b"\x1b[?1004h", b"\x1b[?1004l"
+
+    def __init__(self, win) -> None:
+        self.win, self.on, self._before = win, False, None
+
+    def _say(self, what: bytes) -> None:
+        try:
+            os.write(1, what)
+        except OSError:
+            pass
+
+    def ask(self) -> None:
+        import signal
+        self.on = True
+        self._say(self.ON)
+        try:
+            self._before = signal.signal(signal.SIGTSTP, self._stopped)
+        except ValueError:                                  # not the main thread, which then gets no Ctrl-Z of ours either
+            pass
+
+    def _stopped(self, number, _frame) -> None:
+        import signal
+        self._say(self.OFF)
+        curses.def_prog_mode()
+        curses.endwin()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)                        # stopped here, until `fg`
+        signal.signal(number, self._stopped)
+        curses.reset_prog_mode()
+        self.win.redrawwin()
+        self.win.refresh()
+        self._say(self.ON)
+
+    def end(self) -> None:
+        if self.on:
+            self.on = False
+            self._say(self.OFF)
+
+    def read(self, key: int) -> bool | None:
+        """True or False where this key begins the terminal's word on the focus; None for anything else, with nothing taken.
+
+        By name where this terminal's description has one (`kxIN`), and else as its three characters."""
+        if key > 255:
+            try:
+                return {b"kxIN": True, b"kxOUT": False}.get(curses.keyname(key))
+            except (curses.error, ValueError):
+                return None
+        if key != 27:
+            return None
+        taken = []
+        for wanted in ((91,), (73, 79)):                    # «[», then «I» or «O»
+            got = self.win.getch()
+            if got != -1:
+                taken.append(got)
+            if got not in wanted:
+                for one in reversed(taken):
+                    curses.ungetch(one)
+                return None
+        return taken[1] == 73
+
+
 #: What a loop answers when it ends because its terminal has gone, and not by a key. It is the exit too.
 GONE = 1
 
@@ -3999,11 +4067,15 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         if view == "dashboard":
             from .looked_at import Looked
             looked = Looked()
+        focus = FocusReports(win)
+        reports.append(focus)
         while True:
             # A TURN THAT NOBODY WOULD SEE READS AND PAINTS NOTHING, and still
             # waits for a key the same quarter of a second, so that somebody
             # who attaches has the news as soon as they ever had it.
             worth = looked is None or looked.due()
+            if looked is not None and looked.told_of_focus and not focus.on:
+                focus.ask()
             if looked is not None and tui.dash is not None and tui.dash.scripts is not None:
                 tui.dash.scripts.rest(looked.away)          # they have a thread and a clock of their own
             if worth:
@@ -4027,11 +4099,15 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     return GONE
                 continue
             keys.came()
-            if looked is not None:
-                looked.touched()
             win.timeout(0)
+            somebody = False
             try:
                 while key != -1:
+                    if focus.on and (told := focus.read(key)) is not None:
+                        looked.focused(told)            # the terminal's word, and no key of a person's
+                        key = win.getch()
+                        continue
+                    somebody = True
                     if key == 27:
                         # The tail of an escape sequence is not a command: an
                         # arrow key would otherwise scroll unbidden.
@@ -4055,13 +4131,18 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             except curses.error:
                 pass
             finally:
+                if looked is not None and somebody:
+                    looked.touched()
                 win.timeout(int(POLL_SECONDS * 1000))
 
+    reports: list[FocusReports] = []
     _THEME_POLLING[0] = True
     try:
         ended = on_screen(loop)
         return say_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
+        for one in reports:
+            one.end()
         _THEME_POLLING[0] = False
         if tui.composer is not None:
             tui.composer.finish()

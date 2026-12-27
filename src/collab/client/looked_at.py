@@ -10,6 +10,9 @@ before and 0.08 % with this. NOT NOTHING, and the rest is the turn a minute.
     Asked once a turn of the viewer's loop: is this turn worth reading and
     painting for? True while somebody may be looking, and in a detached
     session once every ``STALE_SECONDS``.
+    A SETTING THAT WAS WRITTEN is worth one too, attached or not: `collab layout`
+    from elsewhere says «saved», and whoever arranges a dashboard for a person
+    who is away looks at its pane to see that it is so.
 ``Looked.touched()``
     A key, a click or a resize came: somebody is there, whatever tmux says.
 
@@ -25,10 +28,19 @@ that stands still before a person is broken. Outside tmux, in a pane that is not
 this terminal's (a ``TMUX`` inherited by a terminal opened from tmux), and where
 tmux does not answer, nothing changes from what there was.
 
-NOT ASKED: whether its WINDOW is the one in front. A dashboard in another window
-of an attached session goes on as before, because nothing tells a program that
-its window came to the front, and finding out by asking would show old figures
-for as long as the wait between two questions.
+ITS WINDOW BEHIND ANOTHER, in a session that somebody is attached to, is rest too,
+but ONLY WHERE tmux's `focus-events` IS ON, which it is not by itself: then the
+pane is told as its window comes to the front (`focused`). Without the option nothing tells it,
+finding out by asking would show old figures for as long as the wait between two
+questions, and it goes on as if in view. The option is its person's and is never
+set from here.
+
+A FOCUS THAT IS LOST SAYS ONLY THAT IT IS TIME TO ASK. Run on tmux 3.4: a dashboard
+beside the pane one works in has lost it and is in full view, and so has one whose
+terminal is merely not the program in front. And of a window that comes back with another of its
+panes active the dashboard hears nothing, so it rests only where its own is the
+active one. What is left – a window brought to the front by a command while the terminal is not
+the program in front – is found by the question every five seconds.
 """
 from __future__ import annotations
 
@@ -70,7 +82,8 @@ TMUX_SECONDS, TMUX_MAX_OUTPUT = 2.0, 64 * 1024
 
 class Looked:
     def __init__(self, env: Mapping[str, str] | None = None, *, tty: str | None = None,
-                 run: Callable | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 run: Callable | None = None, clock: Callable[[], float] = time.monotonic,
+                 settings: tuple | None = None) -> None:
         env = os.environ if env is None else env
         self._run, self._clock = run, clock
         # socket,server pid,session – and a socket's path may hold commas.
@@ -80,11 +93,23 @@ class Looked:
         self._can_ask = bool(os.path.isabs(self.socket) and self.tty
                              and re.fullmatch(r"%[0-9]+", self.pane))
         self.away = False
+        #: tmux says that it tells its panes of the focus: only then is it asked for (`focus_wanted`).
+        self.told_of_focus = False
+        self._ask_now = False
         self._bit: bool | None = None
+        self._settings = _settings_files() if settings is None else settings
+        self._written = self._stamps()
         self._asked = self._touched = self._worked = clock()
 
     def touched(self) -> None:
         self._touched, self.away = self._clock(), False
+
+    def focused(self, yes: bool) -> None:
+        """The terminal said that the pane has the focus, or has it no longer. No key: nobody's hand was on it."""
+        if yes and self.away:
+            self.away, self._ask_now, self._worked = False, True, self._clock() - STALE_SECONDS
+        elif not yes:
+            self._ask_now = True
 
     def due(self) -> bool:
         now = self._clock()
@@ -92,13 +117,25 @@ class Looked:
             bit = self._somebody_on_the_server()
             wait = (ASK_SEEN_SECONDS if not self.away else
                     ASK_AWAY_SECONDS if bit else ASK_EMPTY_SECONDS)
-            if bit != self._bit or now - self._asked >= wait:
-                self._bit, self._asked = bit, now
-                self.away = self._nobody_attached()
-        if self.away and now - self._worked < STALE_SECONDS:
+            if bit != self._bit or self._ask_now or now - self._asked >= wait:
+                self._bit, self._asked, self._ask_now = bit, now, False
+                self.away = self._out_of_sight()
+        if self.away and (written := self._stamps()) != self._written:
+            self._written = written
+        elif self.away and now - self._worked < STALE_SECONDS:
             return False
         self._worked = now
         return True
+
+    def _stamps(self) -> tuple:
+        out = []
+        for path in self._settings:
+            try:
+                found = os.stat(path)
+                out.append((found.st_mtime_ns, found.st_size, found.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
 
     def _somebody_on_the_server(self) -> bool:
         try:
@@ -106,27 +143,37 @@ class Looked:
         except OSError:
             return True
 
-    def _nobody_attached(self) -> bool:
+    def _out_of_sight(self) -> bool:
         """tmux's word, about this pane and no other.
 
         EVERY ROW OF IT. A pane is listed once for each session that shows its
         window, and with a grouped session one row says 0 and another 1.
+        `window_active_clients` is «» on a tmux that has no such thing: in sight.
         """
         run = self._run
         if run is None:
             from ..source_command import run
         try:
             answer = run("exec " + shlex.join(["tmux", "-S", self.socket, "list-panes", "-a", "-F",
-                                               "#{pane_id} #{pane_tty} #{session_attached}"]),
+                                               "#{pane_id} #{pane_tty} #{session_attached} #{focus-events} "
+                                               "#{pane_active} #{window_active_clients}."]),
                          timeout=TMUX_SECONDS, max_bytes=TMUX_MAX_OUTPUT)
         except (OSError, subprocess.SubprocessError):
             return False
-        rows = [line.split(" ") for line in answer.stdout.splitlines()] if not answer.returncode else []
-        ours = [row for row in rows if len(row) == 3 and row[0] == self.pane]
+        rows = [line.rstrip(".").split(" ") for line in answer.stdout.splitlines()] if not answer.returncode else []
+        ours = [row for row in rows if len(row) == 6 and row[0] == self.pane]
         if any(row[1] != self.tty for row in ours):
             self._can_ask = False           # not our terminal, and it will not become it
             return False
-        return bool(ours) and all(row[2] == "0" for row in ours)
+        self.told_of_focus = any(row[3] in ("1", "on") for row in ours)
+        behind = self.told_of_focus and all(row[4] == "1" and row[5] == "0" for row in ours)
+        return bool(ours) and (behind or all(row[2] == "0" for row in ours))
+
+
+def _settings_files() -> tuple:
+    """The files `load_config` merges, each there or not."""
+    from ..config import agent_config_path, global_config_path, kind_config_path
+    return tuple(p for p in (global_config_path(), kind_config_path(), agent_config_path()) if p is not None)
 
 
 def _own_terminal() -> str:

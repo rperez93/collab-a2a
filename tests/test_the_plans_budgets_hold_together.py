@@ -875,7 +875,8 @@ NOT_MET = {
         "comes with messages over hours (docs/performance.md)",
     "a detached dashboard costs nothing":
         "0.08% of a core on a busy machine, where it was 0.68: once a minute it still reads and paints, for who reads the pane without attaching. "
-        "Only tmux tells that nobody is there: in another terminal, and in a window of an attached session that is not in front, it goes on",
+        "Only tmux tells that nobody is there: in another terminal it goes on, and so it does in a window behind another where tmux's "
+        "`focus-events` is off, as it is by itself",
 }
 
 #: Built with another figure than the plan's, on purpose, by the code's own words.

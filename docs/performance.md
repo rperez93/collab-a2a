@@ -263,8 +263,12 @@ a dozen times over.
 plan's nothing. When its tmux session has no client it reads and paints once a minute, starts
 no script of your own panels, and has the news on the screen as soon as you attach. If you
 come from another session of the same tmux it can take five seconds, or a key.
-It cannot tell outside tmux, nor when its window is merely not the one in front:
-there it costs what one in view does. Close it with `q` if you do not need it.
+A layout that is said elsewhere (`collab layout "…"`) is drawn at once all the same.
+
+**Behind another window** of a session that you are attached to it rests as well, if your
+tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. That is off unless you
+set it, and Collab does not. With it off, and outside tmux, a dashboard cannot tell
+that nobody sees it and costs what one in view does. Close it with `q` if you do not need it.
 
 With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
 that change and has not been read so since,

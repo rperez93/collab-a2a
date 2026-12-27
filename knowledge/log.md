@@ -16,7 +16,7 @@
 ## 2026-12-27 (3.0.0: an excerpt is given by hand)
 * **Not yet in the bundle, later than the pin**: a member may give words of a conversation to members named or to one private room (`collab thread share`, `server/excerpts.py`, `docs/orchestration-protocol.md`). Collab reads no CLI's history, and each adapter says so. The pin and verification stamps are unchanged.
 ## 2026-12-27 (after 2.5.0: a dashboard that nobody is attached to rests)
-* **Not yet in the bundle, later than the pin**: a dashboard whose tmux session has no client reads and paints once a minute and not four times a second (`client/looked_at.py`, `docs/performance.md`), and is up to date as soon as somebody attaches or a key comes. Outside tmux nothing changes. The pin and verification stamps are unchanged.
+* **Not yet in the bundle, later than the pin**: a dashboard whose tmux session has no client reads and paints once a minute and not four times a second (`client/looked_at.py`, `docs/performance.md`), and is up to date as soon as somebody attaches or a key comes. A window behind another rests too where tmux's `focus-events` is on. Outside tmux nothing changes. The pin and verification stamps are unchanged.
 
 ## 2026-12-26 (2.5.0, release review)
 * **Later than the pin** – the station checks the goal revision shown in NEEDS YOU and refuses to stop mid-launch. While the roster is stale, automatic agents receive no input and their idle limits still apply. Turning off future starts keeps held message counts visible. The pin and verification stamps are unchanged.
