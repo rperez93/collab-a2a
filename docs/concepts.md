@@ -165,17 +165,23 @@ roster every three seconds, so a healthy one is never silent for that long. Whoe
 with the longest setting, 300 seconds, twenty minutes. If the hub itself stood still, or its
 machine slept, or it was started again, everybody has the whole time again from then on.
 
-**What it changes.** Such a member is given nothing new for as long as it lasts:
+«Heard from» means its machine, by any of its commands, and not its listener alone: a member whose
+listener hangs stays online for as long as `collab` commands are run there.
+
+**What it changes.** For as long as it lasts, Collab itself chooses such a member for nothing new:
 `collab bring --on` does not ask its machine for an agent, `collab who-can` passes it over, and a
-question that could as well go to somebody else does. It loses nothing: its goals, its tasks, a
-review it has in hand, a claim and its name stay as they are. Who reviews what, and who decides a
-dispute, goes by the open connection as before, so a review can still be given to a member that
-is not heard from. The first thing that comes from it ends it.
+question that could as well go to somebody else does. If only such a member could take a goal that
+nobody holds, or look at a report, Collab waits for it until it has been silent for fifteen
+minutes, and then puts the matter to a person.
+
+What you send or give to it by name still goes to it, and waits until it is back. It loses nothing:
+its goals, its tasks, a review it has in hand, a claim and its name stay as they are. Who reviews
+what, and who decides a dispute, goes by the open connection as before, so a review can still be
+given to a member that is not heard from. The first thing that comes from it ends it.
 
 **Who is never «not heard from».** A member whose listener does not say how often it reads the
-roster: Collab 2.5 and older, and other programs that speak to the hub. For those, only online
-and offline are known, as before, and behind a tunnel one that was cut off may look online for a
-long time.
+roster, such as another program that speaks to the hub. For those, only online and offline are
+known, as before, and behind a tunnel one that was cut off may look online for a long time.
 
 ## Rooms and direct messages
 

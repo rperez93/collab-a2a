@@ -47,7 +47,8 @@ def rhythm(said: str | None) -> int | None:
 
 
 class LastHeard:
-    """One for each hub. `clock` goes on through sleep where the system has such a one (`held.clock`)."""
+    """One for each hub. `clock` goes on through sleep where the system has such a one (`held.clock`): the hub's own sleep is
+    then seen at once as time that it stood still. With one that stops in sleep nobody would be called silent wrongly either."""
 
     def __init__(self, clock: Callable[[], float] = held.clock, wall: Callable[[], float] = time.time) -> None:
         self._clock, self._wall = clock, wall
