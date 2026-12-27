@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, public_stats, supports_orchestration
+from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
@@ -1445,6 +1445,12 @@ class Store:
                 if members is not None and not (viewer in members
                                                 and int(r["seq"]) > members[viewer]):
                     return False
+            if r["kind"] == KIND_ACTIVITY and private() and "payload" in r.keys():
+                # A LINE FROM BEFORE, in the open room, with a private task's title in it (`private_task`). What is told now has none.
+                said = (json.loads(r["payload"] or "{}").get("body") or {}).get("what")
+                task = self.private_task(r["sender_id"] or "", None, said)
+                if task is not None and viewer not in private().get(task["room"], ()):
+                    return False
             return True
         return visible
 
@@ -2100,6 +2106,23 @@ class Store:
         predicate's read-only use on the delivery path."""
         self.private_rooms()                # refresh the cache if stale
         return self._rooms_cache[1]
+
+    def private_task(self, sender: str, named: Any, what: Any) -> dict[str, Any] | None:
+        """The private room's task that an activity of `sender`'s is about, or None.
+
+        BY ITS ID; OR BY ITS TITLE, in the words themselves: a 2.5 hub took the id out and left the title, its members sent that again every five minutes,
+        and it stands so in what was stored. ONLY OF A ROOM THAT ITS SENDER READS: asked of anybody's words, whoever is outside could try a title and see
+        whether it is taken for one."""
+        rooms = self._private_rooms_cached()
+        if not rooms or not sender:
+            return None
+        from ..activity import CLOSED_TASKS, tells
+        rows = [t for t in self._task_query("SELECT id, title, room, state, owner_id FROM tasks WHERE room IN (SELECT name FROM rooms WHERE private=1)", ())
+                if sender in rooms.get(t["room"], ())]
+        found = next((t for t in rows if named and t["id"] == named), None)
+        # Of several by that title: the sender's own open one, or it would be over at once.
+        return found or min((t for t in rows if tells(what, t["title"])), default=None,
+                            key=lambda t: (t["owner_id"] != sender, t["state"] in CLOSED_TASKS))
 
     def private_rooms(self) -> dict[str, dict[str, int]]:
         """Every private room → {member id: since_seq}, from a cache.

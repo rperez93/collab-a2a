@@ -1126,7 +1126,7 @@ def create_app(
             )
         await hub.publish(Envelope(
             kind=KIND_ACTIVITY, sender=user.name, sender_id=user.id,
-            room=DEFAULT_ROOM, text=str(clean.get("what") or ""), body=clean,
+            room=DEFAULT_ROOM, text=str((told := hub.told_of(user.id, clean)).get("what") or ""), body=told,
         ))
         return {"activity": clean}
 

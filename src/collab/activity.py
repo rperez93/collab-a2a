@@ -286,6 +286,30 @@ def ago(activity: Any, *, now: float | None = None) -> str:
 STALE_AFTER = 900.0
 
 
+#: States of a task that is over.
+CLOSED_TASKS = frozenset({"TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
+
+#: What stands on everybody's roster, and in #general, for work in a private room.
+PRIVATE_WORK = "private work"
+
+
+def tells(what: Any, title: Any) -> bool:
+    """Are these words that title? As it is cut for an activity, and with the pull request that the hub puts behind it (`Hub.follow_pr`)."""
+    said, named = str(what or "").strip(), str(title or "").strip()
+    return bool(named) and (said == named[:MAX_WHAT].strip() or said.startswith(f"{named} (PR #"[:MAX_WHAT]))
+
+
+def of_a_private_task(activity: dict[str, Any], task: dict[str, Any], *, owner_id: str, reads: bool) -> dict[str, Any]:
+    """An activity about a private room's task, as one reader is to have it: whole for whoever reads that room, and «private work» for everybody else.
+    Over with the task for both. `reads`: may this reader see the room?"""
+    if task.get("state") in CLOSED_TASKS or (task.get("owner_id") or "") != owner_id:
+        return {}
+    if not reads:
+        return {k: v for k, v in activity.items() if k not in ("task", "files")} | {"what": PRIVATE_WORK}
+    words = activity.get("what")
+    return {**activity, "task": task["id"], "what": task["title"] if words in (None, "", PRIVATE_WORK) else words, "private": True}
+
+
 def as_seen(activity: Any, *, owner_id: str, open_tasks: dict[str, dict],
             last_spoke: float) -> dict[str, Any]:
     """A status as the roster shows it, checked against the board and the
