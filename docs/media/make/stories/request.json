@@ -168,6 +168,11 @@
      }
     ]
    }
+  ],
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   }
   ]
  },
  "codex-1": {
@@ -188,6 +193,11 @@
       "run": "collab goal complete {G} --commit 9c02ab71fe4d3c58"
      }
     ]
+   }
+  ],
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
    }
   ]
  }
