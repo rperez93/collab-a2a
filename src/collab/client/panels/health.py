@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from . import Context, Line
+from . import Context, Line, flow
 from .needs_you import whole
 
 
@@ -239,7 +239,23 @@ def _route(ctx: Context) -> Line | None:
     return (f"public route: an answer this build does not know · {when}", "warn")
 
 
+def warnings(ctx: Context) -> list[Line]:
+    """Of what the panel says, what no size may hide."""
+    return [line for line in said(ctx) if line[1] in ("bad", "warn")]
+
+
 def render(ctx: Context, width: int, height: int) -> list[Line]:
+    """All of it where it fits, the long lines over the rows to spare. Where it does not: WHAT IS WRONG FIRST, and how
+    much more there is. In order, four rows of a panel showed that the daemon was live and not that a launch could not be checked."""
+    lines = said(ctx)
+    if len(lines) > height:
+        lines = sorted(lines, key=lambda line: line[1] not in ("bad", "warn"))
+    if len(lines) > height > 1:
+        lines = [*lines[:height - 1], (f"+{len(lines) - height + 1} more · key 5", "dim")]
+    return flow(lines, width, height)
+
+
+def said(ctx: Context) -> list[Line]:
     snap = ctx.snapshot
     people = [p for p in snap.get("participants") or [] if isinstance(p, dict)]
     online = sum(1 for p in people if p.get("connected"))

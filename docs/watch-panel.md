@@ -140,7 +140,10 @@ to run a skill is listed by `collab skills requests`. It can show:
   them.
 
 **HEALTH** says where each figure came from, and «not reported» for what
-nobody reports:
+nobody reports. In the layout you never changed, a screen under 100 columns or 30 rows
+leaves it out while nothing in it is a warning; key `5` opens it. What is wrong is hidden by
+no size: the panel comes back, with that first, and where even that does not fit the foot
+of the screen says it.
 
 - the host, and the daemon's state; how many agents are online; the tunnel of this
   machine, as «none», «up», «no address yet» or «failed» with the class of the error;

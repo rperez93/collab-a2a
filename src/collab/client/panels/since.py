@@ -29,7 +29,7 @@ import os
 from pathlib import Path
 import time
 
-from . import Context, Line, private_to_others
+from . import Context, Line, flow, private_to_others
 
 CURSOR = "dashboard-seen.json"
 #: Events read for one recap. A week of a busy session is a few thousand; the
@@ -227,7 +227,7 @@ def summary(rc: Recap | None) -> str:
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     rc = ctx.recap
     if rc is None or rc.since_seq is None:
-        return [(summary(rc), "dim")]
+        return flow([(summary(rc), "dim")], width, height)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     lines: list[Line] = [(f"since {when}", "accent")]
     shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
@@ -243,4 +243,4 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
             or [("nothing new", "dim")]
     if rc.truncated:
         lines.append((f"(at least: only the last {MAX_EVENTS} events were read)", "dim"))
-    return lines
+    return flow(lines, width, height)

@@ -150,6 +150,16 @@ def panels_in(node: Node) -> list[str]:
     return [name for child in node.children for name in panels_in(child)]
 
 
+def without(node: Node, name: str) -> Node | None:
+    """`node` with the panel `name` taken out of it, its room given to those beside it; None where nothing is left."""
+    if isinstance(node, Panel):
+        return None if node.name == name else node
+    left = [(child, size) for one, size in zip(node.children, node.sizes) if (child := without(one, name)) is not None]
+    if len(left) < 2:
+        return left[0][0] if left else None
+    return Split(node.direction, tuple(size for _, size in left), tuple(child for child, _ in left))
+
+
 def parse_node(data: Any, path: str = "layout", depth: int = 0) -> Node:
     """One validated tree. Raises LayoutError naming ``path``."""
     if depth > MAX_DEPTH:

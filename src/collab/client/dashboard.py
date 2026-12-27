@@ -28,7 +28,7 @@ import time
 from typing import Any
 
 from . import layout, panels
-from .panels import needs_you, since, tasks as tasks_panel, goal as goal_panel, told
+from .panels import health, needs_you, since, tasks as tasks_panel, goal as goal_panel, told
 
 #: Used when no ``dashboard_layout`` is stored. The watch settings describe a
 #: two-pane viewer and would leave the dashboard without tasks or a recap,
@@ -656,7 +656,12 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     cells += [(2 + row, 0, clip(display_line(" " + text), width - 1), tone) for row, (text, tone) in enumerate(strip)]
     body_top = HEAD_ROWS - 1 + len(strip)
     body_h = max(height - body_top - FOOT_ROWS, 0)
-    current = tree(dash)
+    current, wrong = tree(dash), health.warnings(ctx)
+    wanted = layout.panels_in(current)
+    if "health" in wanted and not wrong and (width < 100 or height < 30) and dash.override is None and record() is DEFAULT:
+        # AS THE PLAN DREW 80×24: four rows of nothing wrong, each cut at 24 columns, take them from the panels that say
+        # something. Key `5` opens it. Only in the layout nobody chose, and never while a line of it is a warning.
+        current = layout.without(current, "health") or current
     dash.placed = layout.panels_in(current)
     if dash.focus not in dash.placed and dash.placed:
         dash.focus = dash.placed[0]
@@ -672,6 +677,8 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         placements = layout.arrange(current, width, body_h).placements
     if dash.over is None and dash.asked is None and not dash.zoom:
         dash.on_screen = [place.panel for place in placements if place.height > 0 and place.width > 1]
+    # OR WHERE EVEN SMALLER A SCREEN HAS DROPPED IT: then the first warning has the foot, which every size has.
+    unseen = [text for text, _ in wrong] if "health" in wanted and all(p.panel != "health" for p in placements) else []
     own = _own_panels(tui, placements) if dash.scripts is not None or any(":" in p.panel for p in placements) else None
     for place in placements:
         if place.height <= 0 or place.width <= 1:
@@ -708,9 +715,11 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         foot = dash.notice or "↑/↓ scroll · ? ask another · Esc back to the panels · q quit"
     elif dash.over is not None:
         foot = dash.notice or OVER.get(dash.over["name"], "Esc back to the panels · q quit")
+    elif unseen and not dash.notice:
+        foot = f"5 HEALTH: {unseen[0]}" + (f" · +{len(unseen) - 1} more" if len(unseen) > 1 else "") + " · q quit"
     else:
         foot = dash.notice or keys
-    cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
+    cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice or foot.startswith("5 HEALTH") else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
 
