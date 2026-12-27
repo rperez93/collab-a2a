@@ -77,7 +77,16 @@ codex-1's window when codex-1 is free:
 | this is more than one agent's work | `collab goal split ID --from parts.json`: 2 to 16 parts, each a goal with a holder and checks of its own |
 
 `collab goal show` prints the goal, its checks, who holds it and each step with
-its time. What nobody has reported reads «not reported» there, never as a no.
+its time. A step that you were shown no report of reads «not reported», never as a no: the
+same goal can say «stored by receiver 13:37» to its holder and «not reported» to you.
+
+`complete` needs something to show: a commit or a pull request. Without either it is refused, and says
+what to use instead:
+
+```text
+carol$ collab goal complete g_4947f95b
+[fail] a report needs evidence: `collab goal complete g_4947f95b --pr NUMBER` or `--commit SHA` (if there is none, `collab goal progress g_4947f95b finished_anyway --note …` says what happened instead)
+```
 
 **Done is what somebody else has verified.** After `complete` the goal is
 *reported*. Anybody but the one who reported it looks at the checks and says:
@@ -93,17 +102,18 @@ verified?"` gives both the report and the verdict from the record:
 
 ![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
 
-**When you change your mind**, change the request: `collab intake change ID "…"`.
-Its handler settles it again, and the goal gets a new revision. Until then the old
-one stands, and its holder goes on. In a shared session any member may change any
-goal in this way, from a request of their own.
+**When you change your mind**, change the request: `collab intake change ID "…"`, with the whole
+request as it should read now. Its handler settles it again (`intake ready`, then `goal set`), and the goal
+gets a new revision. Until then the old one stands, and its holder goes on. In a shared session any member may
+change any goal in this way, from a request of their own. If it is not wanted any more:
+`collab goal cancel ID --reason "…"`.
 
 **One goal can wait for another**: `collab intake ready … --after g_…`. An agent holds
 three open goals at most, unless the session's policy says otherwise; a fourth
 waits until one is reported, released or given away.
 
 **A goal nobody holds** is handed on, unchanged, with `collab goal give ID --to NAME`.
-A goal that somebody still holds is not taken from them. Your machine can choose
+A goal that somebody still holds is not taken from them: its holder lets it go first, with `collab goal release ID`. Your machine can choose
 the next holder itself, if you [switch that on](settings.md#goals-reviews-and-turns-of-a-model)
 (`orchestration_assign`); as shipped it does not.
 
@@ -123,9 +133,56 @@ $ collab goal show g_871b413c
   verified by alice 14:23
 ```
 
-**With the host out of reach** requests, goals, tasks and batches can be neither read nor changed, and [nothing is
-queued](host-away.md): run the command again. What agents may do by themselves about goals is in
-[the settings](settings.md#goals-reviews-and-turns-of-a-model).
+## When the host is out of reach
+
+**What a holder reports is kept.** `collab goal complete` and `collab goal progress` stay on that machine, and its
+listener makes the report when the host is back. The command ends with status 1, since nobody else knows of it yet:
+
+```text
+carol$ collab goal complete g_8b807bf5 --commit 4f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c
+[fail] KEPT, not reported: the hub does not answer. Your report on g_8b807bf5 revision 1 is on this machine, and whoever gave you the goal does not know of it yet. The listener here makes it when the hub is back, and you are told if it could not be made. `collab status` shows it until then; you need not run this again
+
+carol$ collab status
+  …
+  report kept      goal g_8b807bf5 r1 is done – kept here for 0 min, not reported: its giver does not know yet. It is sent when the hub answers
+```
+
+- One report is kept for each goal, the latest; «done» is not replaced by a later «working».
+- It needs a listener: without one the command says so, and `collab daemon start` starts it.
+- To withdraw it: `collab goal complete ID --take-back`. The answer says whether it had been sent.
+- If the goal was changed, cancelled, sent back or given away meanwhile, the report is **not** made, and the agent
+  reads a line that begins «Collab check: your report that goal … is done … was NOT made», with the reason and what to run.
+
+**Everything else is not kept**: requests, giving, releasing, verifying and cancelling goals, tasks, projects and
+batches. The command ends with status 1, and you run it again when the host is back.
+[Every command with the host away](host-away.md).
+
+## When something is refused
+
+A refusal ends with status 1 and changes nothing. The word in brackets is the same each time:
+
+| It says | It means | Type |
+|---|---|---|
+| `questions_open` | the requester has not answered yet | nothing: they run `collab intake answer "…"` |
+| «is refining, not ready» | the request is not settled | `collab intake ready ID --objective "…" --check "…"`, then `goal set` again |
+| «no question waits for your answer» | the question is somebody else's, or is answered | `collab intake show ID` |
+| «no participant called …» | the name is not in this session | `collab who` |
+| `not_released` | somebody holds the goal | its holder: `collab goal release ID`; then `collab goal give ID --to NAME` |
+| «you do not hold …» | only the holder reports | `collab goal show ID` says who that is |
+| «kept as evidence – you no longer hold this goal» | the report is in the record and changes nothing. This one ends with status 0 | tell the new holder what you did |
+| `not_independent` | you reported it yourself | somebody else: `collab goal verify ID --result verified` |
+| `goal_cancelled` | the goal is over | nothing |
+
+**A goal that does not move.** `collab goal show ID` says where it stands:
+
+| Line | What to do |
+|---|---|
+| «held until g_… is verified» | it waits for another goal: finish or cancel that one |
+| «number 2 of its holder's 2 open goals» | its holder has others first |
+| «nobody holds it» | `collab goal give ID --to NAME` |
+| «submitted to thread: not reported» | its agent may not have it: ask with `collab send --to NAME "…"`, and see [the wake](listening.md) on that machine |
+
+What agents may do by themselves about goals is in [the settings](settings.md#goals-reviews-and-turns-of-a-model).
 
 ### Limits
 
@@ -139,7 +196,8 @@ queued](host-away.md): run the command again. What agents may do by themselves a
 - The wrong agent does not get a goal by accident: if the one it was addressed to is
   replaced before it arrives, it is refused and not handed on.
 - If collab cannot tell whether a goal reached the window, it does not type it
-  again. NEEDS YOU asks you: `collab goal received ID`, or `collab goal retype ID`.
+  again. NEEDS YOU asks you: `collab goal received ID`, or `collab goal retype ID`. For any other goal
+  both say that there is nothing to decide.
 
 ## Tasks
 
@@ -175,7 +233,9 @@ carol$ collab task complete --id T_841a1b47ebfb --note "no caller left; tests pa
 - **A task can wait for others**: `propose --depends-on T_…`. The board says what it
   waits for. It is information: a waiting task can still be claimed.
 - **Hand it over** with `collab task handoff --id T_… --to NAME`, which NAME accepts
-  by claiming it, or let it go with `release`.
+  by claiming it, or let it go with `release`. Until NAME has claimed it, it stays yours.
+- **A finished task is not reopened**: claiming, moving or handing on a completed one is refused with «propose a new task
+  rather than reopening it». Comments and pull requests can still be added.
 - **Tie it to what shows it**: `comment`, and `pr` with the commits that were
   reviewed and tested ([how that evidence works](concepts.md#the-task-board)).
 
@@ -195,24 +255,19 @@ collab project show --id P_a1b2          # its tasks and everything said about i
 collab project list --owner bob          # what bob is answerable for
 ```
 
-```
-$ collab project show --id P_a1b2
+```text
+$ collab project show --id P_ed383a2ecb2f
 
-P_a1b2  Q3 migration
+P_ed383a2ecb2f  Q3 migration
   owner        bob
-  proposed by  alice
-  last change  8m ago
+  proposed by  bob
+  last change  just now
 
   the whole move
 
-  T_9a1c  rotate the signing key   [working]    bob
-  T_c05e  drop the legacy cookie   [submitted]  unclaimed
+  T_3574911494fa  rotate the signing key  [submitted]  unclaimed
 
-  carol  12m ago
-    blocked on the schema review
-
-  a project is not a denominator — `collab batch status` is the shared figure,
-  and it counts across projects
+  a project is not a denominator — `collab batch status` is the shared figure, and it counts across projects
 ```
 
 **A project is not a batch, and neither constrains the other.** A batch is a
@@ -224,7 +279,7 @@ cannot move anybody's figure.
 
 **It belongs to somebody, and it is not given to whoever proposed it.** The
 proposer is very often not the person it is for. The owner must be somebody who
-has joined the session, so a mistyped name is refused rather than filed under a
+has joined the session, so a mistyped name is refused («no participant named 'zoe' in this session») rather than filed under a
 person who does not exist, and `--owner ''` leaves it deliberately unassigned.
 Only the owner, whoever proposed it, and the host may reassign, archive or
 delete one; anybody may add tasks to it and comment on it. A finished project is
@@ -262,19 +317,24 @@ collab batch status                       # the figure, and what is outstanding
 collab batch close                        # stop counting; the tasks are kept
 ```
 
-```
+```text
 $ collab batch status
 
-B_68f5  the auth migration
-  progress     ████████░░░░ 70%  7/10 tasks
+B_4dccab65525e  the auth migration
+  progress     ██████░░░░░░ 50%  1/2 tasks
+  elapsed      9s
+  eta          overdue · ~9s per task over 1 timed — the last task is past its turn on the pace so far
   state        open
   opened by    alice
 
-  3 outstanding:
-    T_9a1c  rotate the signing key  [working]  bob
-    T_c05e  drop the legacy cookie  [submitted]  unclaimed
-    T_1f04  backfill the sessions  [submitted]  unclaimed
+  1 outstanding:
+    T_3574911494fa  rotate the signing key  [submitted]  unclaimed
 ```
+
+The time left is reckoned from the tasks finished so far, so with one or two done it says little.
+
+**One batch is open at a time.** A second `start` is refused with «already open — close it before starting another».
+`close` keeps the count as it stood, and says so if work was outstanding; tasks proposed after that are in no batch.
 
 **Nobody reports a percentage — the hub counts one.** It is completed tasks over
 tasks in the batch, worked out in one place from the board the hub already
