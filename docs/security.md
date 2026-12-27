@@ -827,8 +827,10 @@ Be clear-eyed about the limits.
   and what you say of your work. Afterwards it is all that you send and receive, for
   as long as you are on that plain address and not on the session's own
   [TLS entrance](local-routes.md). Once you are a member, your collab asks the host
-  at such an address to prove itself before it sends anything. On a network that
-  others share, host through a tunnel all the same.
+  at such an address to prove itself before it sends anything. What that stops, and what it does
+  not, stands above under «What a plain `http://` address on a network is worth». A plain
+  `http://` link is for a network that you trust; on one that others share, host
+  through a tunnel all the same.
 - **A malicious hub is still a party to the conversation.**
   The client validates URLs, filenames, and payloads from a hub. Private peer
   files can authorize loopback only; authenticated hub metadata can authorize
