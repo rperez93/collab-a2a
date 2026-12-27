@@ -18,6 +18,8 @@ import sqlite3
 import time
 import uuid
 
+from . import instant
+
 MAX_TEXT_BYTES = 6000
 MAX_RECORDS = 128
 MAX_SENDER_RECORDS = 16
@@ -648,11 +650,9 @@ def wire_text(offer):
 
 
 def _arrived(envelope):
-    """When the hub stamped this message, in seconds, or None. The «Z» it ends in is read by Python from 3.11 on: on
-    3.10 this was always None, and an offer was judged by this machine's clock alone (`receive`)."""
-    from datetime import datetime
+    """When the hub stamped this message, in seconds, or None."""
     try:
-        return datetime.fromisoformat(envelope.ts.replace("Z", "+00:00")).timestamp()
+        return instant.read(envelope.ts).timestamp()
     except (AttributeError, TypeError, ValueError, OverflowError, OSError):
         return None
 

@@ -77,6 +77,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from . import instant
 from .protocol import MONTHS, local_day_clock  # noqa: F401
 #: `MONTHS` is a RE-EXPORT and is not read in this module — the comment here
 #: used to say it was. It is kept because `stats.MONTHS` is how the figures'
@@ -1388,7 +1389,7 @@ def parse_reset(value: Any):
         zone = "+00:00" if zone == "Z" else (zone if ":" in zone else zone[:3] + ":" + zone[3:])
         stamp = base + (("." + fraction[:6].ljust(6, "0")) if fraction else "") + zone
         try:
-            return datetime.fromisoformat(stamp.replace(" ", "T")).astimezone(timezone.utc)
+            return instant.read(stamp.replace(" ", "T")).astimezone(timezone.utc)
         except (ValueError, OverflowError):
             return None
     else:

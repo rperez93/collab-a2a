@@ -27,7 +27,7 @@ from typing import Any, Callable
 import httpx
 from httpx_sse import aconnect_sse
 
-from .. import (__version__, activity as act, diagnostics, ed25519_check, lockfile,
+from .. import (__version__, activity as act, diagnostics, ed25519_check, instant, lockfile,
                owner as ownership, peers, roster_clocks, wake)
 from ..batch import DELTA_SHOWN_FOR
 from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_for_home,
@@ -3060,9 +3060,8 @@ class Daemon:
     def _sent_at(env: Envelope, now: float) -> float:
         """When it was put to the room, by the hub's stamp: a listener that was away is read it later. One that cannot
         be read, or lies ahead of our clock, is taken as put now: nothing happens without this agent's own vote."""
-        from datetime import datetime
         try:
-            return min(now, datetime.fromisoformat(str(env.ts).replace("Z", "+00:00")).timestamp())
+            return min(now, instant.read(str(env.ts)).timestamp())
         except (ValueError, OverflowError, OSError):
             return now
 

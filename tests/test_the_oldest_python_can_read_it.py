@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import re
 import sys
 import tokenize
 import warnings
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -94,21 +96,57 @@ def test_what_the_oldest_python_reads_is_known_on_every_other(source, readable):
     assert bool(refused(source)) is not readable, refused(source)
 
 
-def test_a_time_that_ends_in_z_is_read_by_the_oldest_python_too():
+def test_a_time_is_read_in_one_place():
     """`datetime.fromisoformat` takes the «Z» that every hub's stamp ends in from 3.11 on. Two places gave it one as it
     came and took the refusal for «no time»: on 3.10 an offer to work here was dropped for good where two clocks lay
     30 seconds apart, and the host could not read what became of its own. On a later Python both are right, so no test
-    of what they do sees it there: the call itself is looked at. A place that makes the zone in another way is named."""
-    by_another_way = {"src/collab/stats.py"}
-    bare = []
-    for path in sorted((ROOT / "src").rglob("*.py")):
-        name = str(path.relative_to(ROOT))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "fromisoformat"
-                    and ast.unparse(node.func.value).endswith("datetime") and name not in by_another_way
-                    and not re.search(r"\.replace\('Z', '\+00:00'\)", ast.unparse(node.args[0]))):
-                bare.append(f"{name}:{node.lineno}")
-    assert not bare
+    of what they do sees it there: who calls it is looked at. (`date.fromisoformat` has no zone to read.)"""
+    others = [f"{path.name}:{node.lineno}" for path in sorted((ROOT / "src").rglob("*.py")) if path.name != "instant.py"
+              for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Attribute) and node.attr == "fromisoformat" and ast.unparse(node.value) != "date"]
+    assert not others
+
+
+class _Oldest(datetime):
+    """As 3.10 reads: no «Z», and three digits behind the second, or six, or none."""
+
+    @classmethod
+    def fromisoformat(cls, text):
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3}|\.\d{6})?([+-]\d\d:\d\d)?", text):
+            raise ValueError(f"Invalid isoformat string: {text!r}")
+        return datetime.fromisoformat(text)
+
+
+@pytest.mark.parametrize("fraction", ["", ".5", ".123", ".123456", ".123456789"])
+@pytest.mark.parametrize("name", ["remote_requests", "feedback_cli", "goal_evidence", "capacity", "debate", "protocol", "cli",
+                                  "stats", "codex_usage, a turn", "codex_usage, its tokens", "daemon", "skill_requests"])
+def test_every_reader_of_a_time_reads_one_that_ends_in_z(name, fraction, monkeypatch):
+    """Each by its own function, with what the oldest Python would refuse, on whatever Python this is."""
+    from types import SimpleNamespace
+
+    from collab import capacity, cli, codex_usage, feedback_cli, goal_evidence, instant, protocol, remote_requests, skill_requests, stats
+    from collab.client import daemon, debate
+    monkeypatch.setattr(instant, "datetime", _Oldest)
+    text, at = f"2026-12-27T14:46:37{fraction}Z", 1798382797 + float(f"0{fraction or '.0'}"[:8])
+    said = SimpleNamespace(ts=text)
+    monkeypatch.setattr(feedback_cli, "_event", lambda *a: said)
+    line = {"type": "turn_context", "timestamp": text, "payload": {"model": "m"}}
+    tokens = {"type": "event_msg", "timestamp": text, "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 1}}}}
+
+    def pending():
+        asked = protocol.Envelope(kind="chat", sender="a", sender_id="p_a", to="me", to_id="p_me", seq=1,
+                                  ts=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + fraction + "Z",
+                                  body={"skill_request": {"id": "sr_0123456789ab", "skill": "x", "args": ""}})
+        found = skill_requests._skill_requests(SimpleNamespace(history=lambda limit: [asked]), SimpleNamespace(name="me", participant_id="p_me"))
+        return at if [one["state"] for one in found] == ["pending"] else found
+    got = {"remote_requests": lambda: remote_requests._arrived(said), "feedback_cli": lambda: feedback_cli._event_ts(".", 1),
+           "goal_evidence": lambda: goal_evidence._when(text), "capacity": lambda: capacity._stamp(text),
+           "debate": lambda: debate._when({"ts": text}), "protocol": lambda: protocol.local_datetime(text).timestamp(),
+           "cli": lambda: cli._stamp_seconds(text), "stats": lambda: stats.parse_reset(text).timestamp(),
+           "codex_usage, a turn": lambda: codex_usage._turn_model(json.dumps(line).encode())["model_observed_at"],
+           "codex_usage, its tokens": lambda: codex_usage._token_usage(json.dumps(tokens).encode())["observed_at"],
+           "daemon": lambda: daemon.Daemon._sent_at(said, at + 60), "skill_requests": pending}[name]()
+    assert got == pytest.approx(at, abs=1e-5)
 
 
 def test_a_program_in_a_string_can_be_read_by_the_oldest_python_too():

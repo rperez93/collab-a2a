@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 
+from .. import instant
 from ..protocol import Envelope, KIND_CHAT, KIND_SYSTEM
 from ..skill_sharing import NAME_RE
 from . import approval_alarms as events
@@ -72,7 +73,7 @@ class SkillApprovals:
         try:
             if type(env.get("ts")) is not str:
                 raise ValueError("invalid timestamp")
-            stamp = datetime.fromisoformat(env["ts"].replace("Z", "+00:00"))
+            stamp = instant.read(env["ts"])
             if stamp.tzinfo is None:
                 raise ValueError("timestamp needs timezone")
             issued = int(stamp.timestamp())

@@ -42,9 +42,10 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from itertools import combinations
 from typing import Any, Iterable
+
+from .. import instant
 
 #: Plan 4.4's defaults (`debate_unanswered_seconds`, `debate_exchange_limit`).
 UNANSWERED_AFTER = 600.0
@@ -184,7 +185,7 @@ def _when(message: dict[str, Any]) -> float | None:
     if not isinstance(stamp, str):
         return None
     try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        return instant.read(stamp).timestamp()
     except ValueError:
         return None
 

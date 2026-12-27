@@ -42,6 +42,8 @@ import secrets
 import time
 from typing import Any, Callable, Iterable
 
+from . import instant
+
 KINDS = ("helpful", "slow", "incorrect", "redundant", "missed")
 DIRNAME = "feedback"
 MARKS = "marks.jsonl"
@@ -235,8 +237,7 @@ def _event_ts(directory: Path | str, seq: int) -> float | None:
     if event is None:
         return None
     try:
-        from datetime import datetime
-        return datetime.fromisoformat(event.ts.replace("Z", "+00:00")).timestamp()    # Python 3.10 reads no «Z»
+        return instant.read(event.ts).timestamp()
     except (AttributeError, TypeError, ValueError):
         return None
 

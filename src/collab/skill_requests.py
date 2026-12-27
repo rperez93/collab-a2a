@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import instant
+
 SKILL_STATES = ("accepted", "declined", "done")
 REQUEST_ID_RE = re.compile(r"sr_[0-9a-f]{12}")
 SKILL_REQUEST_TTL = 24 * 3600
@@ -67,8 +69,7 @@ def _skill_requests(client, profile) -> list[dict[str, Any]]:
             state = ("done" if accepted and legacy == "done" else "accepted" if accepted
                      else "declined" if legacy == "declined" else "pending")
             try:
-                age = (datetime.now(timezone.utc) - datetime.fromisoformat(
-                    source.ts.replace("Z", "+00:00"))).total_seconds()
+                age = (datetime.now(timezone.utc) - instant.read(source.ts)).total_seconds()
             except ValueError:
                 age = SKILL_REQUEST_TTL + 1
             if state == "pending" and age > SKILL_REQUEST_TTL:
@@ -93,8 +94,7 @@ def _skill_requests(client, profile) -> list[dict[str, Any]]:
             continue
         seen.add(key)
         try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(
-                str(env.ts).replace("Z", "+00:00"))).total_seconds()
+            age = (datetime.now(timezone.utc) - instant.read(str(env.ts))).total_seconds()
         except ValueError:
             age = SKILL_REQUEST_TTL + 1  # no readable time: never pending forever
         state = states.get(key, "pending")

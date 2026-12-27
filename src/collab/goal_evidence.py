@@ -32,8 +32,9 @@ is a known word), never the note.
 from __future__ import annotations
 
 import time
-from datetime import datetime
 from typing import Any, Iterable
+
+from . import instant
 
 #: Progress stages, in the order a goal moves through them; the latest seen wins.
 STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
@@ -95,7 +96,7 @@ def _when(ts: Any) -> float | None:
         return float(ts)
     if isinstance(ts, str):
         try:
-            return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            return instant.read(ts).timestamp()
         except ValueError:
             return None
     return None

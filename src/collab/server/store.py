@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
 from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
@@ -2463,7 +2464,6 @@ class Store:
         """Participant id -> when they last sent a message or a task change,
         from the events kept anyway, in one query. The hub loads it once and
         keeps it current itself."""
-        from datetime import datetime
         with self._lock:
             rows = self._db.execute(
                 "SELECT e.sender_id AS who, e.ts AS ts FROM events e JOIN"
@@ -2472,7 +2472,7 @@ class Store:
         out = {}
         for row in rows:
             try:
-                out[row["who"]] = datetime.fromisoformat(str(row["ts"]).replace("Z", "+00:00")).timestamp()
+                out[row["who"]] = instant.read(str(row["ts"])).timestamp()
             except ValueError:
                 pass
         return out

@@ -25,7 +25,7 @@ from typing import Any
 
 from . import (__version__, activity, lockfile, owner, peers, reboot, rules,
                update, wake)
-from . import batch as batch_progress
+from . import batch as batch_progress, instant
 from .client import exclusive, onboard
 # FROM daemon_files, NOT daemon: these read the daemon's files, and the module
 # that also holds the daemon imports httpx, websockets and asyncio at the top.
@@ -8462,7 +8462,7 @@ def _open_proposal(profile: SessionProfile) -> dict[str, Any] | None:
 
 def _stamp_seconds(ts: str) -> float:
     with contextlib.suppress(ValueError, TypeError, AttributeError):
-        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+        return instant.read(str(ts)).timestamp()
     return 0.0
 
 

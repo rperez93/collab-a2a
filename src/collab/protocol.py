@@ -8,6 +8,7 @@ emits, one JSON object per event.
 
 from __future__ import annotations
 
+from . import instant
 from .terminal_text import HUB_LABEL, display_text
 
 import time
@@ -671,7 +672,7 @@ def local_datetime(ts: str) -> datetime | None:
         )
     except ValueError:
         try:
-            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            parsed = instant.read(ts)
         except ValueError:
             return None
         if parsed.tzinfo is None:
