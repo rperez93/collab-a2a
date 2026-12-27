@@ -95,10 +95,11 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
                  'no token was sent – if the session was handed over, ask its host for a fresh link')
 
 
+#: NOT «this is tried again by itself»: a listener does, and its log says when; nobody tries a command or a join again but the one who typed it.
 #: Said when a plain address of the network is answered by somebody who cannot get the key that this session's host has to sign for it now (`HostProof`).
 #: NOT «ask for a fresh link» FIRST: the host is off or its link is down, as a rule, and a new link would be a plain one again.
 NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, does not prove to be the host of this session, so nothing '
-             'was sent. The host may be off or out of reach, and something else be answering in its place; this is tried again by itself. '
+             'was sent. The host may be off or out of reach, and something else be answering in its place. '
              'If it stays so, ask its person, by another way than this address, whether the session runs there')
 
 #: The way back from it, where the file is known (`not_shown`). A host that lost `host-signing.json` makes a new key, and every member at a plain address

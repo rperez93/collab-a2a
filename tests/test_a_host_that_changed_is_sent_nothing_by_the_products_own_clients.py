@@ -440,6 +440,7 @@ def test_the_way_back_to_a_host_with_a_new_key_is_named_and_what_has_to_be_known
     profile = SessionProfile.load_from(session_dir(MINE))
     said = _reads((lambda _: _join(somebody, way)) if isinstance(way, str) else way, profile)
     assert str(file) in said and _carried(somebody) == []
+    assert "by itself" not in said, "nobody tries a command again but the one who typed it"
     for words in ("never accepted against it", "ONLY after the host's person has confirmed, by another way than this address", "somebody in its place"):
         assert words in said, words
     assert isinstance(way, str) or away.answered(H.SessionUnproven(said)) == "not_shown"
