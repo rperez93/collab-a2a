@@ -9,6 +9,7 @@ As in the file beside this one, the address is loopback and is SAID to be of the
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import shutil
@@ -758,6 +759,101 @@ def test_what_no_waiting_mends_is_said_at_the_first_try(tmp_path, how, at_once):
     said = away.noted(tmp_path, gone=0.1, since=time.time(), ever=False, seq=0, how=how)
     assert (said is not None) is at_once
     assert away.noted(tmp_path, gone=away.AFTER, since=time.time(), ever=False, seq=0, how=how) is not None
+
+
+def _asked_by_hand(profile, token, where, asynchronous, path="/ext/collab/v1/participants", method="GET"):
+    """One request by a client that was made while its address was another: `where` is a list of one."""
+    from collab.client import asks_first
+    about = (lambda: where[0], lambda: MINE, lambda: host_term.known(profile.dir), lambda: token)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+    async def listener():
+        async with httpx.AsyncClient() as client:
+            asks_first.install(client, *about)
+            where[0] = profile.url
+            await client.request(method, profile.url + path, headers=headers)
+    if asynchronous:
+        return asyncio.run(listener())
+    with httpx.Client() as client:
+        asks_first.install(client, *about)
+        where[0] = profile.url
+        client.request(method, profile.url + path, headers=headers)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["a command", "the listener"])
+def test_a_client_made_at_another_address_sends_nothing_by_the_proxy_either(proxied, asynchronous):
+    """Made at an https address, it went directly; then the address became the plain one, which goes by the proxy, and that was looked at once."""
+    proxy, profile = proxied
+    with pytest.raises(httpx.ConnectError, match=BEHIND):
+        _asked_by_hand(profile, TOKEN, ["https://entrance.example"], asynchronous)
+    assert _carried(proxy) == []
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["a command", "the listener"])
+def test_and_one_made_behind_the_proxy_asks_once_it_goes_directly(at, member, monkeypatch, asynchronous):  # noqa: F811
+    stranger = at(STRANGER)
+    profile = member(stranger.url)
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with pytest.raises(httpx.ConnectError, match="whoever answers"):
+        _asked_by_hand(profile, TOKEN, ["http://192.0.2.7:7700"], asynchronous)
+    assert stranger.raw and _carried(stranger) == []
+
+
+@pytest.mark.parametrize("token, method, goes", [("", "GET", True), (TOKEN, "GET", False), ("", "POST", False)])
+def test_by_the_proxy_goes_the_public_question_alone(proxied, token, method, goes):
+    proxy, profile = proxied
+    with contextlib.nullcontext() if goes else pytest.raises(httpx.ConnectError, match=BEHIND):
+        _asked_by_hand(profile, token, [profile.url], False, path="/ext/collab/v1/health", method=method)
+    assert bool(proxy.raw) is goes
+
+
+@pytest.fixture
+def unknown(monkeypatch):
+    """An httpx whose pool is of a kind that collab does not know: a later one, or one that another tool has wrapped."""
+    import httpcore
+    for transport, pool in ((httpx.HTTPTransport, httpcore.ConnectionPool), (httpx.AsyncHTTPTransport, httpcore.AsyncConnectionPool)):
+        def made(self, *args, _real=transport.__init__, _kind=type("Another", (pool,), {}), **more):
+            _real(self, *args, **more)
+            self._pool.__class__ = _kind
+        monkeypatch.setattr(transport, "__init__", made)
+
+
+@pytest.mark.parametrize("way", [_by_a_command, WAYS[2]])
+def test_an_httpx_that_collab_does_not_know_takes_nothing_to_a_plain_address(at, member, unknown, way):  # noqa: F811
+    """THE RULE WAS OFF IN SILENCE: the proof was asked for once, by a request, one line in the log said so, and the host that came after was sent the
+    token and a message's words. Here it is the host itself, and nothing goes to it either."""
+    host = at("host")
+    with pytest.raises(REFUSED) as end:
+        way(member(host.url))
+    said = str(end.value)
+    assert _carried(host) == [] and f"httpx {httpx.__version__}" in said and "https link" in said and "Install collab again" in said
+    assert away.answered(end.value) == "cannot_ask"
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_nor_does_a_join_go_by_one(door, unknown, name):
+    host = door("host")
+    with pytest.raises(H.HubError, match="cannot ask who answers"):
+        _join(host, name)
+    assert _carried(host) == []
+
+
+def test_and_elsewhere_it_goes_on_as_it_did(at, member, unknown):  # noqa: F811
+    host = at("names no key")
+    _by_a_command(member(host.url, key=""))
+    assert _carried(host) == ["token"]
+
+
+def test_no_install_brings_an_httpx_that_was_not_tried():
+    """What is refused above is met by nobody who installs collab as it says: both libraries are bounded from above."""
+    import httpcore
+    from packaging.requirements import Requirement
+    needs = {one.name: one.specifier for one in map(Requirement, pytest.importorskip("tomllib").loads(
+        (Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["dependencies"])}
+    for name, tried, untried in (("httpx", ("0.28.1", "0.29.0", httpx.__version__), "0.30"), ("httpcore", ("1.0.5", "1.0.7", "1.0.9", httpcore.__version__), "1.1")):
+        assert [needs[name].contains(version) for version in tried] == [True] * len(tried) and not needs[name].contains(untried), name
 
 
 def test_one_that_keeps_no_key_goes_by_a_proxy_as_before(proxied):

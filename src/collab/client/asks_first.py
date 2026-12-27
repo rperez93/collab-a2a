@@ -28,7 +28,8 @@ itself has to answer with that key's signature, which shows that the real host a
 stream has not noticed yet, and the connections it opened meanwhile carried the token.
 
 httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the
-address is reached through a proxy of the environment's, `install` says so and the caller asks by a request.
+address is reached through a proxy of the environment's, `install` says so and the caller asks by a request; and where the host's key has
+to be shown, nothing is sent there (`_nothing_unasked`).
 """
 
 from __future__ import annotations
@@ -382,45 +383,52 @@ def install(client: Any, base: Callable[[], str], session: Callable[[], str], kn
             token: Callable[[], str] | None = None) -> _Asks | None:
     """Let an httpx client ask on every connection it opens whether `base()` is `session()`'s hub; "" for the session asks
     nothing. `known()` is the term kept of its host, with its key (`host_term.known`), and `token()` whose question it is, for a plain
-    address of the network. None where it cannot: another transport, or a proxy of the environment's in between. Through a
-    proxy nothing of ours goes to a plain address of the network (`_nothing_by_a_proxy`)."""
+    address of the network. None where it cannot: another transport, or a proxy of the environment's in between. Where the host's key
+    has to be shown, nothing of ours then goes there at all (`_nothing_unasked`)."""
     import httpx
     transport = getattr(client, "_transport", None)
+    if not isinstance(transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport)):
+        return None                                            # somebody's own, which opens no connection of httpx's
     pool = getattr(transport, "_pool", None)
     inner = getattr(pool, "_network_backend", None)
-    if type(pool) not in (httpcore.ConnectionPool, httpcore.AsyncConnectionPool) or inner is None:
-        if isinstance(transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport)):
-            _say_that_it_cannot(httpx.__version__)
-        return None
+    asks = None
+    if type(pool) in (httpcore.ConnectionPool, httpcore.AsyncConnectionPool) and inner is not None and hasattr(client, "_transport_for_url"):
+        # ALSO WHERE THE ADDRESS IS BEHIND A PROXY NOW: it changes while the client lives, and then this pool is the one that is used.
+        pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session, known, token)
+    else:
+        _say_that_it_cannot(httpx.__version__)
+    _nothing_unasked(client, asks, transport, base, session, known)
     try:
-        if client._transport_for_url(httpx.URL(base())) is not transport:
-            _nothing_by_a_proxy(client, base, session, known)
-            return None
+        return asks if asks is not None and client._transport_for_url(httpx.URL(base())) is transport else None
     except httpx.InvalidURL:
         return None
-    except AttributeError:
-        _say_that_it_cannot(httpx.__version__)
-        return None
-    pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session, known, token)
-    return asks
 
 
-def _nothing_by_a_proxy(client: Any, base: Callable[[], str], session: Callable[[], str], known: Callable[[], Any] | None) -> None:
-    """Behind a proxy of the environment's no connection leads to the host, so none can be asked for its proof: at a plain address of the
-    network, for whoever keeps the host's key, NOTHING BUT THE PUBLIC QUESTIONS GOES THAT WAY. The proof was asked once, by a request, and a host
-    that changed behind the proxy after it was sent the token and a message's words. Asked before each request there would still be a
-    moment between the two, and twice the questions, which a host counts. Without a key nobody is held to anything, there as elsewhere."""
+def _nothing_unasked(client: Any, asks: _Asks | None, transport: Any, base: Callable[[], str], session: Callable[[], str],
+                     known: Callable[[], Any] | None) -> None:
+    """At a plain address of the network, for whoever keeps the host's key, NOTHING BUT THE PUBLIC QUESTIONS GOES BY A CONNECTION THAT CANNOT BE ASKED for its
+    proof. The proof was asked once, by a request, and a host that changed after it was sent the token and a message's words. Asked before
+    each request there would still be a moment between the two, and twice the questions, which a host counts. Without a key nobody is held to anything.
+
+    Two such connections there are: a proxy's of the environment's, which does not lead to the host; and all of an httpx that collab does not know, where one line
+    in the log was all that said so.
+
+    DECIDED FOR EACH REQUEST, and not once for the address of that moment: a client made at an `https://` address, which went directly, took the token
+    to the proxy when the address became the plain one."""
     import httpx
 
-    from ..compatibility import by_a_proxy
+    from ..compatibility import by_a_proxy, cannot_ask
     public = tuple(EXT_PREFIX + path for path in ("/compatibility", "/health", "/identity"))
 
     def refuse(request: Any) -> None:
         if request.method == "GET" and "authorization" not in request.headers and request.url.path.endswith(public):
             return
-        asks = _Asks(None, base, session, known)
         try:
-            if session() and asks._proof(base(), session()) is not None:
+            if not session() or _Asks(None, base, session, known)._proof(base(), session()) is None:
+                return
+            if asks is None:
+                raise NotShown(cannot_ask())
+            if client._transport_for_url(request.url) is not transport:
                 raise NotShown(by_a_proxy(base()))
         except NotShown as exc:
             raise httpx.ConnectError(str(exc), request=request) from exc
@@ -436,7 +444,8 @@ def _say_that_it_cannot(version: str) -> None:
     global _said
     if not _said:
         _said = True
-        logger.warning("httpx %s has no place known to collab for a question on each connection; whose hub it is, is asked once", version)
+        logger.warning("httpx %s has no place known to collab for a question on each connection; whose hub it is, is asked once, and nothing is sent to a "
+                       "plain address of the network whose host's key is kept", version)
 
 
 async def by_a_request(client: Any, base: str, session: str) -> None:

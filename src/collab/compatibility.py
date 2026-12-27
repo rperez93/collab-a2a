@@ -132,6 +132,17 @@ ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, 
              'its connections open, or ask the host for an https link')
 
 
+#: Said where the httpx that is installed has no place that collab knows for a question on each connection (`asks_first.install`).
+CANNOT_ASK = ('the saved address is a plain one on the network, and this collab cannot ask who answers on each connection')
+
+
+def cannot_ask() -> str:
+    import httpcore
+    import httpx
+    return (f'{CANNOT_ASK}: it does not know httpx {httpx.__version__} with httpcore {getattr(httpcore, "__version__", "?")}, which is installed here. The host may be another one from '
+            'one connection to the next, so nothing was sent. Install collab again as it was installed, which brings the versions it knows, or ask the host for an https link')
+
+
 def by_a_proxy(address: str) -> str:
     """The sentence for it, with the variable that names the proxy and never its value, which may hold a password."""
     from urllib.parse import urlsplit
