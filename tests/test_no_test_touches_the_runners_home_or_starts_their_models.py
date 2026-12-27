@@ -102,3 +102,22 @@ def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_mo
     assert "codex exec by the process" in said and "claude by-a-login-shell" in said
     assert "claude in-a-pane" in said or not shutil.which("tmux")
     assert "7 passed, 4 errors" in said, said[-3000:]
+
+
+def test_a_test_may_replace_what_the_guards_would_have_called(monkeypatch, tmp_path):
+    """They stand in every start of a process. A `shutil.which` of one argument, put there by a test of something else, was
+    called by them with two."""
+    def never(*a, **k):
+        raise AssertionError("the guard went through a name that a test had replaced")
+    import builtins
+    import shutil as real
+    (tmp_path / "x").mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(real, "which", lambda _: None)
+        for module, name in ((os.path, "isfile"), (os.path, "exists"), (os.path, "isdir"), (os, "access"), (os, "stat"), (builtins, "open")):
+            m.setattr(module, name, never)
+        m.setattr(os, "environ", {"PATH": "/nowhere"})
+        for env in (None, {"PATH": "/usr/bin:/bin"}):
+            run = subprocess.Popen(["/bin/sh", "-c", "exit 7"], env=env)
+            code = run.wait(20)
+            assert code == 7

@@ -63,6 +63,25 @@ if not os.environ.get("COLLAB_CONFIG"):
     os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
     os.environ.setdefault("COLLAB_NO_WORKER", "1")
 
+# WHAT RUNS INSIDE EVERY TEST GOES BY ITS OWN NAMES. The guards below stand in each start of a process, and a test may have put
+# something else in the place of whatever they call: two tests of the certificate tool put a `shutil.which` of one argument
+# there, and both failed in the guard, always, on the way to 2.5.1. So what is used at that moment is taken here, before any
+# test: the functions themselves, and THE environment that a child inherits, whatever `os.environ` names by then.
+_ENVIRON, _SEP, _stat, _access, _open = os.environ, os.pathsep, os.stat, os.access, open
+
+
+def _led_to(name, path):
+    """What `name` is on this PATH, or None: `shutil.which` without going through anything that has a name elsewhere."""
+    for folder in path.split(_SEP):
+        there = f"{folder.rstrip('/') or '/'}/{name}" if folder else name
+        try:
+            if _stat(there).st_mode & 0o170000 == 0o100000 and _access(there, 1):       # a file, that may be run
+                return there
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 # NO TEST OPENS A TUNNEL OF THIS MACHINE'S. A hub that nobody tells otherwise publishes itself, and a test that starts a real one
 # with the environment it was given ran the machine's own ngrok, with its owner's account: on 2026-12-25 `ngrok http 42344` was seen
 # under a test of a hub that is stopped (test_a_hub_stopped_on_purpose_stays_stopped.py), for hubs with invites in them. The
@@ -71,7 +90,7 @@ if not os.environ.get("COLLAB_CONFIG"):
 # have ended what those test, without a word.
 _NGROK_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ngrok_floor")
 #: This machine's own, or None. Looked up before the stand-in is in front of it, and past that of a run that started this one.
-THE_MACHINES_NGROK = _shutil.which("ngrok", path=os.pathsep.join(
+THE_MACHINES_NGROK = _led_to("ngrok", os.pathsep.join(
     p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.basename(p) != "ngrok_floor"))
 os.environ["PATH"] = os.pathsep.join([_NGROK_FLOOR, os.environ.get("PATH", os.defpath)])
 
@@ -99,7 +118,8 @@ _FLOOR_DIRS = [folder for folder in (_MODEL_FLOOR, _TREE_BIN) if os.path.isdir(f
 _MODEL_CLIS = tuple(sorted(name for folder in _FLOOR_DIRS for name in os.listdir(folder)))
 _PAST_THE_FLOOR = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.basename(p) not in ("model_cli_floor", "tree-bin"))
 #: This machine's own, by name; past the stand-ins of a run that started this one.
-THE_MACHINES_MODELS = {name: found for name in _MODEL_CLIS if (found := _shutil.which(name, path=_PAST_THE_FLOOR))}
+THE_MACHINES_MODELS = {name: found for name in _MODEL_CLIS if (found := _led_to(name, _PAST_THE_FLOOR))}
+_THEIR_FOLDERS = frozenset(os.path.dirname(real) for real in THE_MACHINES_MODELS.values())
 os.environ["PATH"] = os.pathsep.join([*_FLOOR_DIRS, _PAST_THE_FLOOR])
 if not os.environ.get("TESTS_MODEL_CLI_ASKED"):
     os.environ["TESTS_MODEL_CLI_ASKED"] = os.path.join(os.environ["TESTS_HOME"], "a-model-was-started")
@@ -108,7 +128,7 @@ _MODELS_ASKED = os.environ["TESTS_MODEL_CLI_ASKED"]
 
 def _models_asked():
     try:
-        with open(_MODELS_ASKED, encoding="utf-8", errors="replace") as said:
+        with _open(_MODELS_ASKED, encoding="utf-8", errors="replace") as said:
             return said.read().splitlines()
     except FileNotFoundError:
         return []
@@ -134,10 +154,9 @@ os.environ["PYTHONPATH"] = os.pathsep.join([_CRASH_FLOOR, *filter(None, [os.envi
 
 def _with_the_model_floor(path):
     """The floor just before the first folder that has one of the machine's own: a test's stand-ins stay in front of it."""
-    folders = path.split(os.pathsep)
-    theirs = {os.path.dirname(real) for real in THE_MACHINES_MODELS.values()}
-    at = next((n for n, folder in enumerate(folders) if folder in theirs), 0)
-    return os.pathsep.join([*folders[:at], *_FLOOR_DIRS, *folders[at:]])
+    folders = path.split(_SEP)
+    at = next((n for n, folder in enumerate(folders) if folder.rstrip("/") in _THEIR_FOLDERS), 0)
+    return _SEP.join([*folders[:at], *_FLOOR_DIRS, *folders[at:]])
 
 
 # AND ONE THAT IS GIVEN A PYTHONPATH OF ITS OWN, as some seventy places here do: the floor is put before it as it is
@@ -148,16 +167,16 @@ _start = _subprocess.Popen.__init__
 
 def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
                         close_fds=True, shell=False, cwd=None, env=None, *rest, **more):
-    if env is not None and env.get("PATH") and THE_MACHINES_NGROK and _shutil.which("ngrok", path=env["PATH"]) == THE_MACHINES_NGROK:
-        env = {**env, "PATH": _NGROK_FLOOR + os.pathsep + env["PATH"]}      # a PATH written out by hand that leads to it all the same
+    if env is not None and env.get("PATH") and THE_MACHINES_NGROK and _led_to("ngrok", env["PATH"]) == THE_MACHINES_NGROK:
+        env = {**env, "PATH": _NGROK_FLOOR + _SEP + env["PATH"]}      # a PATH written out by hand that leads to it all the same
     # AND THE MODELS' FLOOR, whether the PATH was written into `env` or into this process's own by a test. What such a
     # process starts in its turn – a station's agent, a private tmux server and its panes, a login shell – inherits it: the
     # real ones are in folders of the runner's home, and no profile of theirs is read under the suite's.
-    given = os.environ if env is None else env
-    if given.get("PATH") and any(_shutil.which(n, path=given["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
+    given = _ENVIRON if env is None else env
+    if given.get("PATH") and any(_led_to(n, given["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
         env = {**given, "PATH": _with_the_model_floor(given["PATH"]), "TESTS_MODEL_CLI_ASKED": given.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
-    if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(os.pathsep):
-        env = {**env, "PYTHONPATH": _CRASH_FLOOR + os.pathsep + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
+    if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(_SEP):
+        env = {**env, "PYTHONPATH": _CRASH_FLOOR + _SEP + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
                "TESTS_LEAVE_CRASHES_IN": _CRASHES}
     _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
 
@@ -333,7 +352,7 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")
     # Nor a tunnel of this machine's (`_NGROK_FLOOR`): said at import for all, and again here for a test after one that wrote PATH anew.
-    if _shutil.which("ngrok") == THE_MACHINES_NGROK is not None:
+    if _led_to("ngrok", _ENVIRON.get("PATH", "")) == THE_MACHINES_NGROK is not None:
         monkeypatch.setenv("PATH", _NGROK_FLOOR + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "collab" / "config.json"))
     # This agent's own settings (R21), isolated per test like the machine file.

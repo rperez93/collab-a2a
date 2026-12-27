@@ -14,6 +14,9 @@ from __future__ import annotations
 import os
 import signal
 
+# Taken before any test: several put an `os.kill` or a `signal.signal` of their own in the place of these.
+_kill, _pid, _set, _set_to = os.kill, os.getpid, signal.signal, signal.getsignal
+
 SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name))
 
 _run = 0            # the pid of the run itself, once it is known
@@ -22,10 +25,10 @@ _said = False
 
 def _ended(number, _frame):
     global _said
-    if os.getpid() != _run:
+    if _pid() != _run:
         # A FORK OF THE RUN has this function too, and is no run: it ends as it would have.
-        signal.signal(number, signal.SIG_DFL)
-        os.kill(os.getpid(), number)
+        _set(number, signal.SIG_DFL)
+        _kill(_pid(), number)
         return
     if _said:
         # ONCE. `timeout` sends its signal to the process and then to the whole group, which is it again: a
@@ -39,9 +42,9 @@ def watch() -> None:
     """In the run's own process, and again before each test: asyncio puts the default back when a loop that listened for
     SIGTERM ends. ONLY OVER THE DEFAULT: a signal that is ignored (`nohup`) or that a test has taken stays as it is."""
     global _run
-    _run = _run or os.getpid()
-    if os.getpid() != _run:
+    _run = _run or _pid()
+    if _pid() != _run:
         return
     for number in SIGNALS:
-        if signal.getsignal(number) is signal.SIG_DFL:
-            signal.signal(number, _ended)
+        if _set_to(number) is signal.SIG_DFL:
+            _set(number, _ended)
