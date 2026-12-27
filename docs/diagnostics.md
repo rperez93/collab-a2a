@@ -86,7 +86,7 @@ The kinds are `helpful`, `slow`, `incorrect`, `redundant` and `missed`. The mark
 and a pointer to the event; your words stay in a private file of their own and never go
 into a trace. `draft` shows the issue it would make, with the trace of the operation
 you marked, and points out anything in your own text that looks like an address or a
-key. In [the dashboard](watch-panel.md#the-dashboard), `!` marks the newest event.
+key. In [the dashboard](dashboard.md), `!` marks the newest event.
 **Nothing is sent.**
 
 ## What an operation went through

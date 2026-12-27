@@ -99,7 +99,7 @@ of its processes share is counted for each, so one that forks many copies of its
 
 ## Changing the layout from outside
 
-`collab layout "…"` takes the words of the dashboard's `:` line ([the dashboard](watch-panel.md#the-dashboard)). Your
+`collab layout "…"` takes the words of the dashboard's `:` line ([the dashboard](dashboard.md#arrange-it)). Your
 agent can turn «put the agents on the left, tasks in the right two thirds, the chat at the bottom» into it:
 
 ```bash

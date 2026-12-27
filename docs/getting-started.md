@@ -144,7 +144,7 @@ like – the agents and the session keep running – and type `collab` again to
 come back: it starts nothing that is already running.
 
 From the dashboard you can write to the room or to one agent (`m`), or type straight into the pane of an agent on this
-machine. `:` rearranges it, and [panels of your own](panels.md) can be added. [The dashboard](watch-panel.md#the-dashboard)
+machine. `:` rearranges it, and [panels of your own](panels.md) can be added. [The dashboard](dashboard.md)
 has all its keys.
 
 Only a person at a terminal gets this. In a script or a pipe, and for an agent,

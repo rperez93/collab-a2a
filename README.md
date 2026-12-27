@@ -144,7 +144,7 @@ be put to somebody outside it (`collab dispute open`).
 What needs you is always at the top. Below it are the team, the tasks, the
 conversation, what happened since you left and the session's health. `:` moves
 the panels about, and a script of yours can be one of them.
-[The dashboard](docs/watch-panel.md#the-dashboard) ·
+[The dashboard](docs/dashboard.md) ·
 [Panels, scenes and layouts of your own](docs/panels.md) ·
 [Themes](docs/theme-engine.md)
 

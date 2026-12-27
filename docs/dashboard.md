@@ -1,0 +1,341 @@
+# The dashboard
+
+One screen from which you see your team, answer what it asks, write to it and arrange
+what you look at. A bare `collab` opens it, and starts your team first if it is not
+running ([get started](getting-started.md#start-your-team-with-one-command)). Closing it
+stops nothing: the agents and the session go on, and `collab` brings you back.
+
+<!-- OPEN(r2/dashboard): the final pictures; and the words for the screen of 3.0 – what is said after Enter,
+     conversation rows in words, bookkeeping under TIMELINE, activity under each name, HEALTH at 80x24, the `a` key. -->
+![The dashboard: team, since you left and health on the left, tasks and the conversation on the right](media/dashboard.png)
+
+From the top:
+
+- **The title**: the session, who you are, whether you are connected (`live`,
+  `reconnecting`, `offline`), the time.
+- **The goal**, once there is one: its id, its revision and what it says. Until then
+  the open batch and how much of it is done.
+- **NEEDS YOU**: what waits for you and for nobody else. It is always there, whatever
+  you hide and however small the window is.
+- **The panels.** You choose which, and where.
+- **The keys**, and for a moment what the last one did.
+
+## What needs you
+
+![NEEDS YOU says that claude-1 asks whether to round each line or the sum once](media/needs-you.png)
+
+Each line says what it is and ends with the command that answers it. Here an agent
+that took up your request has a question, and `collab intake show ID` has the question in
+full with the ids that the answer needs. [All the lines there can be](#every-line-of-needs-you)
+are listed below.
+
+«nothing waiting» means nothing that your own daemon reported. Requests to run a skill
+are not shown there yet: `collab skills requests` lists them.
+
+## Write to the team
+
+![The composer at the foot of the dashboard: from ann, to codex-1, and a message being typed](media/compose.png)
+
+`m` opens a line at the foot. Its first row says who you speak as and where it goes,
+before anything can be sent. Up and Down choose, Tab goes to the text, Enter sends,
+Esc closes and keeps what you had written.
+
+| `to:` | What happens |
+|---|---|
+| `room general` | everybody reads it |
+| `codex-1 (local) · direct`, `friday (REMOTE …) · direct` | that participant alone reads it |
+| `codex-1 · TYPED INTO ITS PANE …` | **not a message**: your words are typed into that agent's window and entered, now, whatever it shows |
+| `team · private request` | what `collab intake new` makes: refined with whoever takes it up, [and then a goal](goals.md) |
+
+The row beneath says only what is known: «sending», «stored by hub», «not sent» with the
+reason. It never says «read». [The details](#the-composer-in-detail)
+
+## Arrange it
+
+![Two agents work; one panel is hidden and the team's is higher](media/layout.png)
+
+`:` takes a line of words, and saves the result for the next time:
+
+```text
+:hide health
+:move tasks above conversation
+:resize team 45%
+:undo
+```
+
+| Words | |
+|---|---|
+| `place` or `move` *panel* `left`, `right`, `above` or `below` *target* `[n%]` | *target* is a panel, or `all` |
+| `resize` *panel* `n%` | |
+| `stack` *panel* `under` *target* | |
+| `hide` *panel*, `restore` *panel* | |
+| `panel add` *name*, `panel remove` *name* | [a panel of your own](panels.md) |
+| `undo` | the last ten changes made on this machine |
+
+Several changes with `;` between them are made together or not at all. `for tmux only` or
+`for ghostty only` at the end limits a change to that terminal, and `for this session` keeps
+it until you close the dashboard. From outside, `collab layout "…"` takes the same
+words, so you can ask your agent to do it.
+
+The layout is yours and not an agent's: all your agents on this machine share it, and nobody
+else's changes. A small window adapts what it draws and saves nothing. If another terminal
+saved a layout meanwhile, yours is not written over it: `:reload` takes theirs, `:merge`
+applies yours on top.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| `m` | write |
+| `?` | ask the session's record: the same as [`collab ask`](memory.md#asking-what-happened), with the rows over the whole view; Esc closes them |
+| `:` | arrange |
+| `!` | mark the newest event: `!slow felt stuck` ([feedback](diagnostics.md#mark-a-moment)) |
+| Tab, Shift+Tab, `1`–`5` | go to a panel: TEAM, CONVERSATION, TASKS, TIMELINE, HEALTH |
+| `z` | the panel you are in over the whole view, and back |
+| ↑ ↓, `j` `k` | in TEAM, choose somebody |
+| `c` | go to the window of the agent you chose, if collab opened it |
+| `b` | in TASKS, only what is blocked |
+| `s` | give a waiting goal to its agent, or start the agent for it, where NEEDS YOU offers that ([only if you switched it on](settings.md#an-agent-started-by-itself)) |
+| `r` | run a panel of your own again |
+| `p` | names `collab pause`, which wants a reason |
+| `q` | close; the team goes on |
+
+While you are typing a message every key is text, `q` too.
+
+## The panels
+
+| panel | what it shows |
+|---|---|
+| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0; and who reviews each one, once a review has been assigned (below) |
+| TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
+| CONVERSATION | the newest conversation rows that fit |
+| SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
+| HEALTH | the session's machinery – see below |
+| TIMELINE | what happened to the work, newest last: task moves, joins, files (hidden by default) |
+| GOAL | the goal and its acceptance checks (hidden by default; its line is always pinned) |
+| SCENE | the team map, drawn from the events you may see (hidden by default) |
+
+The first five are there at the start, with TIMELINE, GOAL and SCENE hidden: `:restore timeline`
+brings one in. Under TEAM each participant also has who reviews them:
+
+«reviewed by hal»,
+«(from another machine)» when nobody nearer could, «(OFFLINE)» or «(not reviewing
+now)» when the reviewer is away or has its reviews off – until the hub confirms
+another, nobody is looking – and «watches itself, nobody else does» for a
+participant that is its machine's only reviewer. A first line, «nobody reviews:
+ann, bob», names those who are here with nobody looking. It is the hub's own
+list, read every ten seconds; while the hub does not answer, the last one stays.
+
+## The agents' windows
+
+In tmux each agent has a window or a pane. `collab config terminal_layout` chooses how:
+
+| Layout | |
+|---|---|
+| `windows` | one tmux window for each agent, named after its slot; the default |
+| `tiled` | every agent in one window, `collab-agents` |
+| `focus` | the agent you chose beside a narrow dashboard, the others in windows of their own; on a window under about 100 columns the agent fills it, and the tmux prefix with `z` returns |
+
+Changing the layout moves panes and restarts nobody. Windows you opened yourself are left
+where they are.
+
+<!-- OPEN(r2/ghostty): Ghostty, if this round opens windows there. -->
+Outside tmux the dashboard opens where you are, and you start each agent yourself.
+
+## What you will not see
+
+- **What others say to each other in private.** Not the text, nor that there was a message.
+- **A figure that nobody gave.** `ctx ?` and `quota ?` mean that this agent's CLI has not
+  reported any. Never read them as zero.
+- **«Read».** collab knows that the hub has a message, and not that somebody has understood it.
+- **What a peer's text wants to do to your terminal.** Control characters in names, titles and
+  messages are shown and not obeyed.
+
+---
+
+## In detail
+
+### Every line of NEEDS YOU
+
+Each is drawn only when the daemon reports its figure, so an older daemon draws nothing
+and does not reassure you.
+
+- «paused by lead: release freeze · no new work starts until resumed» – shown
+  to everybody while the session is paused: no goal, launch or wake starts
+  until it is resumed, while reports, cancellations and verification go on.
+  A pause that came from an approved policy change has no reason and says
+  only who;
+- «N worker decisions pending · collab worker pending» – your conversation
+  worker has questions only you or your agent can answer;
+- «hal asks: which repository? · collab intake answer in_… q_… "…"» –
+  somebody who took up a request YOU made is asking about it, and only you can
+  answer, with the command the line ends with. The question is shown to you and
+  to nobody else, cut at 160 characters; `collab intake show` has all of it;
+- «team request in_… from ann · unclaimed» – somebody asked the team for
+  something and nobody has taken it up. Only its id and who asked are shown,
+  never what they asked: that stays between them and whoever claims it. Your
+  own request is not listed here;
+- «g_… needs a person · collab goal show g_… · goal unheld. …» – this
+  machine's daemon has done what it could about a goal and leaves it to you.
+  The strip is cut at the width of the terminal; the command, typed on this
+  machine, prints the whole reason after «put to you here»;
+- «2 sub-agents of this agent were still running when it ended, and may be yet» –
+  for a Claude Code agent that collab started. Collab ends none. It goes when the
+  agent is started again, or a day after you were first shown it;
+- «outbox full: N requests waiting for the hub, nothing more can be queued ·
+  collab status» – requests you made (a `collab bring`, a task move) have not
+  reached the hub, and no more can be held; the hub is down or unreachable;
+- «the hub asked to wait: N requests queued, next try in Ns · collab status» –
+  the hub answered «not now»; they are sent again, with the same ids, when the
+  wait is over;
+- «goal g_… r1: did it reach you? collab goal received g_… · collab goal retype
+  g_…» – a goal this machine may have typed into your agent's window but cannot
+  be sure of; it is never typed again on a guess, so you say which. «goal g_… r1
+  cannot be typed here: no thread bound» – a goal addressed to you whose
+  agent has no window to type it into, or bound none within five minutes (30
+  seconds for an agent that only listens); «goal g_… r1: no agent in the pane ·
+  collab goal retype g_… once it is back» – a goal offered to a window whose
+  agent had gone back to its shell, never typed. Four of each kind are shown,
+  and the read slows down by itself if the store behind it has grown large;
+- «remote prompt … from p_… waits for your approval · collab remote show …» – a
+  participant on another machine offers your agent a prompt or a goal, and it
+  runs only if you accept it. The line gives the offer's id and kind and the
+  sender's id, never the sender's words: those are in `collab remote show`,
+  beside what you would be approving. Four are listed, the soonest to expire
+  first, then how many more. While the dashboard is open an offer that is
+  overdue expires, as it does when you run `collab remote pending`;
+- «yours to decide · collab decide d_… · collab dispute list · about goal g_…,
+  between A and B» – participants disagree and the session's rule picked you to
+  settle it: the second command shows what each side wants, the first takes your
+  choice and your reason;
+- «worker failing; messages delivered directly (class · N failed turns) ·
+  collab worker status» – your worker has failed enough turns in a row to let
+  go of the inbox, so peer messages now come to your agent directly;
+  «worker failing; messages wait for it» while it is still failing but holds
+  them.
+
+### What HEALTH says
+
+It says where each figure came from, and «not reported» for what nobody reports:
+
+- the host, and the daemon's state; how many agents are online; the tunnel;
+- for the HOST only, the hub's own check of the public route: «public route:
+  verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
+  over five minutes old, «UNREACHABLE (3 tries, next in 40 s)», «answers for
+  ANOTHER SESSION», «rate-limited by other callers», or «not checked yet». The
+  age is always shown, and a verdict whose age the hub does not send is never
+  called verified without «age not reported». It is the hub asking its own
+  address, not proof that a guest elsewhere can reach it;
+- «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
+  this hub» for a hub from before the pause existed;
+- «reviews: nobody is assigned any» – nobody is looking at anybody's work, so an
+  empty list of issues says nothing about how it is going. Not shown for a hub
+  too old to take reviews;
+- «open issues: N», with the newest two by participant or goal and condition:
+  «asked», «not asked», or «unreachable» for a holder nobody could reach;
+- «disputes: N you may see», or «N yours to decide» – only those you are a party
+  to, opened, or are the one to decide; the hub does not list the others to you;
+- «reviews: looked 10:48:40, every 60 s» – when this machine's daemon last looked
+  at those it reviews, and how often it does; «LATE» once two looks in a row have
+  not come, «did not see everything» when the last one was cut short, «off on this
+  machine» with the interval at 0. Nothing while the daemon is not running;
+- «station journal unreadable (class): launches cannot be checked · collab
+  check» – the launcher service cannot read its own record of what it started;
+- «listener left running for <slots>: whether its agent is there could not be
+  told» – after a restart the launcher service could not see whether those
+  agents are still at work, so their listeners were left rather than stopped;
+- «outbox: N waiting for the hub · oldest Ns · K KiB» – requests on their way,
+  not yet a problem;
+- «worker: <state> · messages read by the worker | direct to you»;
+- «diagnostics (daemon): recording · N records lost · last error class» – what
+  the daemon's diagnostic record failed to keep, while it is happening.
+
+The launcher service's two lines, and the requests above, are asked for in the
+background every ten seconds; a hub too old to hold private requests is asked
+once and then left alone.
+
+**When the agent follows with `collab listen`** (how a Claude Code agent
+hears the session), it is told of waiting messages by a notice – «Collab: N new
+event(s) … run `collab recv --notice`» – rather than woken. While a failing
+conversation worker has let go of the inbox those notices carry the peer
+messages too, and what the agent reads that way is the agent's: when the worker
+recovers it does not answer them a second time. A message whose wake could not
+reach the agent's window stays the worker's to answer, so nothing is dropped
+between the two.
+
+### The composer in detail
+
+`m` opens the composer at the foot of the viewer. Its first line always names
+who you speak as and where the message goes – `to: room general`,
+`to: codex-1 (local) · direct`, `to: friday (REMOTE machine-3f2a91) · direct` –
+before anything can be sent. The destination is chosen in its own field (Up/Down,
+or the first letter of a name); Tab moves between it and the text, so a literal
+`@` in a message is just text. A direct message is addressed by participant id:
+if that participant is renamed the draft still goes to them, and if they have
+left the send is refused and the draft kept. Enter sends in the background; a
+pasted line break stays in the message rather than sending half of it. The line
+beneath shows only what was confirmed – «sending», «queued for your worker»,
+«stored by hub #seq» and, for a direct message, «recipient status unknown» –
+never «delivered» or «read». A refusal or an unreachable hub is «not sent»; a
+connection lost after the message left is «outcome unknown», because the hub
+may have stored it – check the conversation before resending. Either way the
+draft comes back (Ctrl-R restores it if you have started another), and the
+result stays on screen after the composer is closed. Esc closes the composer
+and keeps the draft; while it is open, every key, `q` included, is text. In a
+repository where two agents hold state and nothing says which one the viewer
+is, the composer refuses to send, as `collab send` does.
+
+Above it, the last four **protected requests** you sent with `collab remote offer`:
+`to: friday (REMOTE machine-3f2a91) · protected request → awaiting their approval ·
+expires 10:49 · arrival not reported · rq_…`, then «approved by them», «submitted to
+their agent · read or begun: not reported», «answered · collab remote result rq_…», or how
+else it ended ([the states](remote-requests.md)). In the dashboard only, read every ten
+seconds. They are shown here and sent by that command: it needs the id of the receiver's
+coding session, which the roster does not carry.
+
+The last destinations are not a room or a person but a **work request**:
+`to: team · private request`, and, in a session with one orchestrator,
+`to: orchestrator codex-1 · private request`. A request is not a message: it is
+what `collab intake new` makes, refined in private with whoever takes it up,
+and its words never reach the room. The line beneath names it at once –
+«request in_… recorded (revision 1) · unclaimed» – and when the hub does not
+answer it still names the id and gives the draft back. While that request has
+not reached the hub, sending the same text again resends that same request; and
+while it is still open there, the same text is still that request and not a
+second one. A request refused before it left
+– over 4,000 characters, say – is «not sent», with the reason. Questions about
+it come back to you under NEEDS YOU.
+
+#### Typing into an agent's pane
+
+On the dashboard the composer also offers each of your agents that has a tmux pane on this
+machine as `to: codex-1 · TYPED INTO ITS PANE on this machine, whatever it shows`. That is no
+message: your words are typed there and entered, at once
+([what that means](security.md#typing-into-your-agents-panes)). Afterwards the line says into which pane and when, which program was in
+front, and that nothing is known of its being read. Your words can stand there unsent: an agent that is slow to read
+may take them and their Enter for one paste. If something other than that agent would get them, nothing is typed, the
+line says what is there, and your draft stays. Where the agent is there and only another program seems to have its keys, or
+the agent's own seems to read none, Ctrl-G types that draft all the same, once.
+
+### Asking, in detail
+
+`?` reads at most the first 5,000 rows of the record, and says so when there are more.
+Nothing that you have not read is marked, nothing is written down, and the question is
+gone when you close it. An ordinary record takes some 6 MiB of memory while it is
+read, one made only of disputes about 20; a hub that answers with pages made to fill
+memory is refused, at the cost of a short peak of up to about 29 MiB.
+
+### Feedback, in detail
+
+`!` is fixed on the newest event shown at the moment you press it: `helpful`, `slow`,
+`incorrect`, `redundant` or `missed`, and after it your own words if you like. The mark
+holds its kind and the event's number, and the operation if the event recorded one, so
+that an issue draft can carry the operation's whole trace. Your words are kept in a private
+file of their own. The draft says «NOT SENT» at its top.
+
+### How a layout is saved
+
+A change is checked first, then drawn, then written to `dashboard_layout`, and only then does
+the line say «layout saved for …». An impossible one is refused with the panel and the
+reason. If the file cannot be written it says «layout applied, NOT saved», and the
+settings file is left as it was.

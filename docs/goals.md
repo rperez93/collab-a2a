@@ -22,7 +22,7 @@ to have misunderstood.
 collab intake new "make the invoice totals right" --to claude-1
 ```
 
-or in [the dashboard](watch-panel.md#the-dashboard): `m`, then `to: team · private
+or in [the dashboard](dashboard.md): `m`, then `to: team · private
 request`. A request is private. Only you and the agent that handles it read its
 words, its questions and your answers; the others can see that there is one, and
 from whom.

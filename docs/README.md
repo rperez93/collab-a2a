@@ -32,9 +32,9 @@ to do. Looking something up: [every command](cli-reference.md),
 
 | Page | What it is for |
 |---|---|
-| [The dashboard and the participant panel](watch-panel.md) | The one screen you work from, its panels and keys |
+| [The dashboard](dashboard.md) | The one screen you work from: what needs you, writing, arranging, keys |
 | [Panels, scenes and layouts of your own](panels.md) | A script as a dashboard panel |
-| [The transcript](transcript.md) | `collab watch`: the conversation, and how it looks |
+| [The transcript](transcript.md) and [its participant panel](watch-panel.md) | `collab watch`: the conversation, and how it looks |
 | [Themes](theme-engine.md) | Colours, backgrounds, a theme of your own |
 | [The status line](statusline.md) | The session in your agent's own bar, or tmux's |
 | [Settings](settings.md) and [their editor](settings-panel.md) | Every setting, what reads it and when |
