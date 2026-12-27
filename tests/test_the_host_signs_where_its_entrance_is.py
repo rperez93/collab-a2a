@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import threading
 import time
@@ -25,12 +24,10 @@ from collab.config import SessionProfile, session_dir
 from test_a_host_that_changed_is_sent_nothing_by_the_products_own_clients import INVITE, REFUSED, Door, _carried, _typed, door  # noqa: F401  (fixture)
 from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, SECURE, _answers
 from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
-    ANOTHER, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, at, member)
+    ANOTHER, HASH, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, at, member)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
 from test_nothing_goes_in_the_clear_once_the_pinned_entrance_is_known import (  # noqa: F401  (fixtures)
     OPEN_EVERYWHERE, _chosen, _holds, certificates, entrance, holder)
-
-HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
 
 
 class Signs(Door):
@@ -127,13 +124,36 @@ async def test_the_listener_chooses_the_entrance_the_first_time(both, member):  
 
 @pytest.mark.parametrize("signs", ["nobody", "another key", "another number", "and was changed"])
 @pytest.mark.parametrize("key", [KEY[1], ""], ids=["keeps the key", "a first contact"])
-def test_a_word_that_the_host_did_not_sign_changes_nothing(both, member, signs, key):  # noqa: F811
-    """Whoever stands in between can leave it out. What they put in its place is no word of the host's, and is not acted on."""
+@pytest.mark.parametrize("way", [_by_a_command, _by_the_status_line, _by_the_listener])
+def test_an_answer_without_the_hosts_signed_word_on_its_entrance_is_no_proof(both, member, way, signs, key):  # noqa: F811
+    """A machine in between took the word out, or put one of its own there, and the member went on in the clear, as with a host that has no entrance. It is part of the proof."""
     plain, _, _ = both
     plain.signs = signs
     profile = member(plain.url, key)
-    _by_a_command(profile)
-    assert host_term.entrance(profile.dir) == {} and not routes.pinned(routes.load(profile))
+    with pytest.raises((*REFUSED, light_http.LightError)) as end:
+        way(profile)
+    assert plain.raw and _carried(plain) == [] and compatibility.NOT_WHOLE in str(end.value) and away.answered(end.value) == "not_whole"
+    assert "fresh link" not in str(end.value) and "collab url --pinned" in str(end.value)
+    assert host_term.entrance(profile.dir) == {} and not routes.pinned(routes.load(profile)), "and nothing is written down"
+
+
+@pytest.mark.parametrize("way", [_by_a_command, _by_the_status_line, _by_the_listener])
+@pytest.mark.parametrize("key", [KEY[1], ""], ids=["keeps the key", "a first contact"])
+def test_a_host_that_signs_that_it_has_none_is_served_by_its_proof(at, member, way, key):  # noqa: F811
+    """A hub on its own machine alone, reached by a port that somebody forwards: it says «none», and its member goes on there as it did."""
+    host = at("host")
+    way(member(host.url, key))
+    assert _carried(host) == ["token"]
+
+
+def test_none_and_nothing_said_are_not_the_same():
+    question = succession.Question(TOKEN)
+    asked = dict(parse_qsl(question.query[1:]))
+    said = succession.answer(asked, session=MINE, term=1, key=KEY, token_hash=HASH)
+    assert said["entrance"] is None and question.entrance(said, MINE, 1, succession.Term(1, KEY[1])) == {} == question.entrance(said, MINE, 1, 0)
+    for broken in ({name: value for name, value in said.items() if name != "entrance"}, {name: value for name, value in said.items() if name != "entrance_signature"},
+                   {**said, "entrance": {"port": 7701, "pin": "A" * 43}}, {**said, "entrance": {}}, {**said, "entrance": False}, {**said, "entrance_signature": said["signature"]}):
+        assert question.entrance(broken, MINE, 1, succession.Term(1, KEY[1])) is None
 
 
 def test_nor_does_one_that_a_stranger_signed_with_a_key_of_its_own(both, member):  # noqa: F811
@@ -141,8 +161,9 @@ def test_nor_does_one_that_a_stranger_signed_with_a_key_of_its_own(both, member)
     plain, behind, _ = both
     plain.signs = "a stranger, all of it"
     profile = member(plain.url, "")
-    _by_a_command(profile)
-    assert host_term.entrance(profile.dir) == {} and behind.raw == []
+    with pytest.raises(REFUSED):
+        _by_a_command(profile)
+    assert host_term.entrance(profile.dir) == {} and behind.raw == [] and _carried(plain) == []
 
 
 async def test_one_unproved_answer_to_the_public_question_is_not_written_down(holder, monkeypatch):  # noqa: F811
@@ -433,7 +454,7 @@ def test_a_hub_that_hears_its_own_machine_alone_signs_none(tmp_path):
     ann = Person(tmp_path, "ann")
     try:
         assert ann("host", "--no-tunnel", "--no-daemon", "--no-update-check", "--keep", "--name", "ann").returncode == 0
-        assert _signed_word(ann.record("hub.json")["port"]) is None
+        assert _signed_word(ann.record("hub.json")["port"]) == {}, "it says so, and does not only leave it out"
     finally:
         ann("kill")
 

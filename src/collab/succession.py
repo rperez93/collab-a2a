@@ -167,7 +167,8 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str], token_h
            links: Iterable[dict[str, Any]] = (), at: str = "", entrance: tuple[int, str] | None = None) -> dict[str, Any]:
     """What `/identity` adds for a member that sent a `nonce`; {} for anybody else.
     `token_hash` is that of the member whose `who` was sent, "" for nobody's; `at`
-    the address this host is published at; `entrance` the port of its protected entrance on the network and the pin of the certificate there."""
+    the address this host is published at; `entrance` the port of its protected entrance on the network and the pin of the certificate there, None
+    for a host that has none."""
     nonce, whose = asked.get("nonce"), asked.get("who")
     if type(nonce) is not str or not _NONCE.fullmatch(nonce):
         return {}
@@ -177,10 +178,10 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str], token_h
         # BESIDE the signature above, which older members check as it is.
         out["at"] = [at]
         out["at_signature"] = sign(key[0], "identity at", {**said, "at": [at]})
-    if entrance is not None:
-        # SIGNED, and not only said, as `/health` says the port: a member acts on this one for good. Beside the others, as `at` is.
-        out["entrance"] = {"port": entrance[0], "pin": entrance[1]}
-        out["entrance_signature"] = sign(key[0], "identity entrance", {**said, "entrance": out["entrance"]})
+    # ALWAYS SAID, «NONE» TOO, and part of the proof at a plain address of the network: said only where there is one, a machine in between took it out of the answer, and a member that
+    # had never known of an entrance went on in the clear. The signature above stays as it was for a 2.x member, which has to get as far as reading that it is too old.
+    out["entrance"] = {"port": entrance[0], "pin": entrance[1]} if entrance is not None else None
+    out["entrance_signature"] = sign(key[0], "identity entrance", {**said, "entrance": out["entrance"]})
     if type(whose) is str and len(whose) == 64:
         # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise: this
         # answer does not say which digests are members. How OFTEN one is answered can
@@ -211,12 +212,13 @@ class Question:
         return _believed_at(self, said, session, term, known)
 
     def entrance(self, said: dict[str, Any], session: str, term: int, known: int) -> dict[str, Any] | None:
-        """`{"port", "pin"}` of the host's protected entrance on the network, SIGNED for this question by the key that `known` came with or one it handed on, or, with
-        no key kept, by the host that shows it knows our token; else None. A machine in between can leave it out, and cannot change it."""
-        found = said.get("entrance")
-        if type(found) is not dict or set(found) != {"port", "pin"} or not entrance_named(found) or self.believed(said, session, term, known) is None:
+        """`{"port", "pin"}` of the host's protected entrance on the network, or {} where it says that it has none, SIGNED for this question by the key that `known` came with
+        or one it handed on, or, with no key kept, by the host that shows it knows our token. None for an answer without that statement, or with another's: no proof."""
+        found = said.get("entrance", "")
+        if (found is not None and (type(found) is not dict or set(found) != {"port", "pin"} or not entrance_named(found))
+                or self.believed(said, session, term, known) is None):
             return None
-        return found if signed_by(said["key"], "identity entrance", {**self._said(session, term, said["key"]), "entrance": found},
+        return (found or {}) if signed_by(said["key"], "identity entrance", {**self._said(session, term, said["key"]), "entrance": found},
                                   said.get("entrance_signature")) else None
 
     def believed(self, said: dict[str, Any], session: str, term: int, known: int) -> Term | None:

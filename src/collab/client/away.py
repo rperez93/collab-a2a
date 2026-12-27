@@ -31,10 +31,10 @@ OTHER_MAJOR = ("older_host", "newer_host")
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "too_often", "not_shown", "entrance", "ends_each", "cannot_ask", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "not_shown", "not_whole", "entrance", "ends_each", "cannot_ask", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
-    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, CANNOT_ASK, ENDS_EACH, ENTRANCE_ONLY, KEY_UNREAD, NOT_SHOWN, STALE_HOST
+    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, CANNOT_ASK, ENDS_EACH, ENTRANCE_ONLY, KEY_UNREAD, NOT_SHOWN, NOT_WHOLE, STALE_HOST
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -58,6 +58,8 @@ def answered(fault: BaseException | None) -> str:
             return "too_often"
         if said.startswith(NOT_SHOWN):
             return "not_shown"
+        if said.startswith(NOT_WHOLE):
+            return "not_whole"
         if said.startswith(ENTRANCE_ONLY):
             return "entrance"
         if said.startswith(ENDS_EACH):
@@ -105,6 +107,9 @@ ANSWERS = {
     "not_shown": ("something answers where the host was that does not prove to be this session's host, and is sent nothing",
                   "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person, by "
                   "another way than that address, whether the session runs there. If its key was made anew, `daemon.log` here says what to do"),
+    "not_whole": ("something answers where the host was that does not say, signed, whether the host has a protected entrance, and is sent nothing",
+                  "ask the host's person, by another way than that address, which collab runs there: one before 3.0 says nothing of it. If it is newer, something in between "
+                  "changes the answers: join by the link that `collab url --pinned` prints there"),
     "by_a_proxy": ("the host's plain address is reached through a proxy, where nobody can tell who answers, so nothing is sent there",
                    "if this machine reaches the host directly, add its address to NO_PROXY and start the listener again; else ask the host for "
                    "an https link"),

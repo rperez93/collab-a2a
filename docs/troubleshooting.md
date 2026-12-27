@@ -629,6 +629,12 @@ another way than that address**: by voice, or in another chat.
 A host that has a copy of `host-signing.json` stops the session, puts the file back
 and starts it again; then no member has to do anything.
 
+## «Does not say, signed by this session's host, whether the host has a protected entrance»
+
+You go to the host by a plain `http://` address on a network. Every host from 3.0 on proves itself there and says in the same proof whether it has a
+protected entrance. This answer has no such word, so nothing of yours was sent. Either the host still runs an older collab: ask its person for `collab --version`, by another
+way than that address, and have it updated. Or something in between changes its answers: then join by the link that `collab url --pinned` prints on the host's machine.
+
 ## «The host's machine is there, and its protected entrance cannot be reached»
 
 You are in the session by a plain `http://` link on a network, and your collab

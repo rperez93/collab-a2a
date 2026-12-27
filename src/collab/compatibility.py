@@ -160,6 +160,18 @@ ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, 
 CANNOT_ASK = ('the saved address is a plain one on the network, and this collab cannot ask who answers on each connection')
 
 
+#: Said of an answer at a plain address of the network that names the session, and has not in it what the host signs of its protected entrance. NOT «ask for a fresh link»: whoever took it out would like that.
+NOT_WHOLE = ('whoever answers at the saved address, a plain one on the network, does not say, signed by this session\'s host, whether the host has a protected entrance, as every host from '
+             'collab 3.0 on does, so nothing was sent. The host may still run an older collab: ask its person, by another way than this address, for `collab --version` there. If it is 3.0 or newer, something in '
+             'between changes its answers: join by the link that `collab url --pinned` prints there')
+
+
+def cannot_check_it(otherwise: str) -> str:
+    """`otherwise`, or that it is this machine that can check no signature."""
+    from .ed25519_check import cannot
+    return CANNOT_CHECK.format(why=why) if (why := cannot()) else otherwise
+
+
 def cannot_ask() -> str:
     import httpcore
     import httpx
@@ -257,7 +269,7 @@ class HostProof:
         # A term without its host's key is one that was only ever claimed.
         self.session, self.base = session, base
         self.keep(known)
-        self.named, self.term, self.silent = '', None, False
+        self.named, self.term, self.silent, self.unsaid = '', None, False, False
         self.question, self.token, self.said = Question(token), token, {}
         #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
         self.refused_for_number, self.named_wait = False, None
@@ -321,6 +333,8 @@ class HostProof:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
         if self.pinned and self.must_show:
             return ENTRANCE_ONLY
+        if self.unsaid:
+            return cannot_check_it(NOT_WHOLE)
         if self.unread == NO_KEY and self.must_show:
             return KEY_NOT_KEPT
         if self.unread and self.must_show:
@@ -346,28 +360,32 @@ class HostProof:
         if self.term is None and self.must_show and self.known == 1:
             return 'claimed'                    # it gave us a key once, and says now that it knows of none
         if self.term is None:
-            return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named else ''
+            return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named or self._speaks_of_its_entrance() else ''
         if self.term < self.known:
             return 'stale'
         if self.term > 1 and (self.known or self.token) and self.proved is None:
             return 'claimed'
         if self.must_show and not self.question.shown(self.said, self.session, self.term, self.known):
             return 'claimed'
-        if self._names_its_entrance():
+        if self._speaks_of_its_entrance():
             return 'unproven'
         return ''
 
-    def _names_its_entrance(self) -> bool:
-        """Does this host sign, at a plain address of the network, that it has a protected entrance there? THEN NOTHING GOES TO THE PLAIN ONE, and it is written down, so that no
+    def _speaks_of_its_entrance(self) -> bool:
+        """Is there, at a plain address of the network, a reason in what the host says of its protected entrance there to send it nothing? A PROOF HAS TO SAY OF IT, «I have none» or which one,
+        signed: an answer without that word is no proof, whoever it came through (`unsaid`). And where it has one, NOTHING GOES TO THE PLAIN ONE, and it is written down, so that no
         later request does either: `ENTRANCE_ONLY` from here on, and `routes` finds the way in. An updated member's listener sent its token to the plain address
         by itself, up to five times, since that was where it asked by which certificate to come.
 
-        HERE, where every reader of the answer is judged, commands, the listener and what it does beside its feed. Not for one with nowhere to keep it: a newcomer by a plain link."""
+        HERE, where every reader of the answer is judged, commands, the listener and what it does beside its feed. OF A MEMBER, by its host's key or by its own token where no
+        key is kept yet; a newcomer by a plain link has neither, and nobody to hold to anything."""
         from pathlib import Path
-        if self.pinned or not self.file or self.term is None or not in_the_open(self.base):
+        if self.pinned or not self.file or not (self.known or self.token) or not in_the_open(self.base):
             return self.pinned and self.must_show
-        if (found := self.question.entrance(self.said, self.session, self.term, self.known)) is None:
-            return False
+        found = self.question.entrance(self.said, self.session, self.term, self.known) if self.term is not None else None
+        self.unsaid = found is None
+        if not found:
+            return self.unsaid
         from .client import host_term
         host_term.keep_entrance(Path(self.file).parent, found['port'], found['pin'], joined_by=self.base)
         self.pinned = self.must_show = True

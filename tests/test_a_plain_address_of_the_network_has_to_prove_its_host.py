@@ -6,6 +6,7 @@ session that had been handed over once. Here the address is loopback and is SAID
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import socket
 import threading
@@ -21,6 +22,8 @@ from collab.client import hub_client as H
 from collab.compatibility import advertisement
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN, StandIn, _profile
 
+#: What a hub keeps of the member's token, by which it shows a first contact that it is this session's.
+HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
 KEY = succession.new_signing_key()
 ANOTHER = succession.new_signing_key()
 
@@ -40,13 +43,14 @@ class Host(StandIn):
 
     def identity_for(self, query):
         asked = dict(parse_qsl(query))
-        real = {"session_id": MINE, "term": 1, **succession.answer(asked, session=MINE, term=1, key=KEY)}
+        real = {"session_id": MINE, "term": 1, **succession.answer(asked, session=MINE, term=1, key=KEY, token_hash=HASH)}
         if self.how == "host":
             self.said_before = real
             return 200, real
         return {"names no key": (200, {"session_id": MINE, "term": 1}),
                 "names the key, which anybody can read": (200, {"session_id": MINE, "term": 1, "key": KEY[1]}),
                 "signs with a key of its own": (200, {**real, **succession.answer(asked, session=MINE, term=1, key=ANOTHER)}),
+                "is the host, with a key made anew": (200, {**real, **succession.answer(asked, session=MINE, term=1, key=ANOTHER, token_hash=HASH)}),
                 "names the key and signs with its own": (200, {**real, "signature": succession.answer(asked, session=MINE, term=1, key=ANOTHER)["signature"]}),
                 "says again what the host said before": (200, self.said_before or {}),
                 "says that it knows of no such question": (404, {"detail": "Not Found"}),
@@ -357,11 +361,18 @@ def test_the_host_itself_is_served_as_before(at, member, way):
 
 
 @pytest.mark.parametrize("way", WAYS)
-def test_a_member_that_keeps_no_key_goes_on_as_it_did(at, member, way):
-    """The first contact, or a host from before keys: there is nothing to hold it to."""
-    host = at("names no key")
+def test_a_member_that_keeps_no_key_is_given_only_to_who_knows_its_token(at, member, way):
+    """HELD UNTIL 3.0: «there is nothing to hold it to», and its token went to whoever answered there, a machine that took the host's word of its entrance out of the
+    answer included. It has its own token to hold them to: a hub shows that it knows it (`first`), and says of its entrance."""
+    host = at("host")
     way(member(host.url, key=""))
     assert host.leaked()
+    host.raw.clear()
+    for how in ("names no key", "names the key, which anybody can read", "signs with a key of its own", "says that it knows of no such question"):
+        host.how = how
+        with pytest.raises((H.HubError, light_http.LightError, httpx.HTTPError, RuntimeError)):
+            way(member(host.url, key=""))
+        assert not host.leaked(), how
 
 
 @pytest.mark.parametrize("way", WAYS)

@@ -50,8 +50,12 @@ answering is no reason to use it.
 the answer of `/identity` to a member's fresh number names the entrance's port and the SHA-256 of its certificate,
 signed with the key that the member keeps of its host. A member that an older version left without knowing of the entrance learns of it that way,
 before its token goes to the plain address, and fetches the certificate from the entrance by that digest. The port in `/health`
-is signed by nobody: it is tried, and nothing is written down for it. **The limit**: a machine in between can leave the signed word
-out. A member that has never known of an entrance then goes on in the clear, as with a host of 2.5, and `collab status` says that it does.
+is signed by nobody: it is tried, and nothing is written down for it.
+
+**The word on the entrance is part of the host's proof**, also where there is none: a host that listens on its own machine alone signs that it has no entrance
+on the network, and its members go on at the address by which they reach it. An answer without that word, or with one the host did not sign, is no proof, and nothing is sent: a machine in
+between cannot take it out and have the member go on in the clear. A host before 3.0 does not sign it, and is refused in the same words, which name both reasons.
+**What is left** is the first join by a plain link, by somebody who has neither the host's key nor a token yet.
 
 What is known of the entrance is kept twice, in `routes.json` and beside the host's key in `host-term.json`. With the first
 deleted or damaged the member still goes nowhere else, and puts it right from the entrance. This does not concern a hub that listens on its own machine alone,
