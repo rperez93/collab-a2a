@@ -194,7 +194,7 @@ def announced(tmp_path, monkeypatch):
     for key in config.AGENT_SESSION_KEYS:
         monkeypatch.delenv(key, raising=False)
     me = Stamp(pid=1234, started="stamp", boot="boot")
-    monkeypatch.setattr(owner, "current", lambda: me)
+    monkeypatch.setattr(owner, "current", lambda **_: me)
     repo = tmp_path / "repo"
     repo.mkdir()
 

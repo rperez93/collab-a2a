@@ -333,7 +333,7 @@ def test_a_conversation_finds_its_session_after_the_clock_was_corrected(tmp_path
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
     recorded = Stamp(1234, "stamp", "btime:1788794192")
     lockfile.acquire(lockfile.Lock(name="alice", session_id="s1", hub_pid=os.getpid(), owner=recorded.encode()), home)
-    monkeypatch.setattr(owner, "current", lambda: Stamp(1234, "stamp", boot))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(1234, "stamp", boot))
     assert slr._conversation_owned_home("conv-A", tmp_path) == (home if found else None)
 
 
