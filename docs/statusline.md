@@ -95,7 +95,7 @@ line. The narrow fallback for a cramped terminal keeps the same filter.
 | nothing at all | no session here, or no listener | `collab statusline render --json`: `no-profile` is no session in this terminal, `no-daemon` is a stopped listener – `collab daemon start` |
 | nothing in tmux, though the line is there in the agent | tmux does not know who you are | [the two lines above](#in-tmux-two-lines-of-your-own) |
 | cut off in tmux | tmux's 40 columns | `set -g status-right-length 120` |
-| `◐ … reconnecting…` | the host is out of reach | wait; if you host, `collab resume ID` in the terminal where you started, with the dashboard closed |
+| `◐ … reconnecting…` | the host is out of reach | wait; if you host, `collab` and Enter, or `collab resume ID`, in the terminal where you started, with the dashboard closed |
 | `hub v?` beside `reconnecting…` | the hub has not been heard yet since your listener started, so its version is not known | nothing, until it answers: only then does the version say something |
 | `daemon v3.0.0 — …` | your listener is older than what you installed | `collab daemon stop`, `collab daemon start` |
 | ✉ stays | your agent has not read those messages | `collab recv`, or [see to it that it listens](listening.md) |

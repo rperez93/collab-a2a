@@ -128,7 +128,8 @@ slowly as a hand, cannot be told from you.
 
 `p` asks why, and Enter shows your reason back: «pause for everybody: “release freeze”? Ctrl-X: yes · Esc: no». Only **Ctrl-X**
 does it: no letter and no Enter is ever a yes. No new goal, launch or wake then starts for anybody, everybody's dashboard shows your
-name and the reason, and work under way goes on.
+name and the reason, and work under way goes on. Whoever asks for something new is refused with the same: «new work is paused by
+ann: “release freeze” – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on».
 
 While the session is paused the key asks to lift that pause, with whose it is, since when and why, and Ctrl-X lifts that one and no
 other. With the host away it says «queued: pauses once the hub is back, within 5 min»; `p` again takes it back.
@@ -137,7 +138,7 @@ other. With the host away it says «queued: pauses once the hub is back, within 
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TEAM | whom you expect from another machine (`collab config team_remote`) and who is not here yet, last; and each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
@@ -203,7 +204,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 
 | On the screen | It means | Do |
 |---|---|---|
-| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest nothing: it comes back by itself. **If you host**, your hub has ended: `collab resume ID`, with the id in the title. A bare `collab` starts it too, but on another port, and then members from elsewhere do not find it |
+| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest nothing: it comes back by itself. **If you host**, your hub has ended: `collab` and Enter, or `collab resume ID` with the id in the title. It comes back on the port it had, and its members find it by themselves. «port … is taken» means that somebody else has that port now: give the members the new link |
 | title `offline` | your listener is stopped; nothing arrives, and the panels are old | `collab daemon start` |
 | the clock in the title stands still | tmux has nobody attached, or a slow terminal; at rest it paints once a minute | attach, or press a key |
 | «not sent: Ctrl-K keeps it here until the host is back» | your message went to nobody, and is still in the line | Ctrl-K, or Esc and send it later. HEALTH then shows it, with the command that takes it back |
