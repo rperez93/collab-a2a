@@ -51,15 +51,25 @@ def act(steps):
 
 
 def worker_turn() -> None:
-    """`claude --print`, as collab's conversation worker calls it: one reply that the story has, in the envelope that CLI ends with.
+    """`claude --print` or `codex exec`, as collab's conversation worker calls it: one reply that the story has, in the envelope that CLI ends with.
 
     THE FIGURES ARE INVENTED, as those of `collab stats --report` are, and stand in the fields that the real one fills. That collab reads,
-    adds up and shows them is real. A slot without `worker` answers nobody, and is not to be asked."""
-    said = json.loads(STORY.read_text()).get(SLOT, {})["worker"]
+    adds up and shows them is real. A slot without `worker` has read what there was and answers nobody."""
+    story = json.loads(STORY.read_text()).get(SLOT, {})
+    said = story.get("worker") or {"to": "", "reply": "", "summary": ""}
     prompt = sys.stdin.read()
-    asked = said["to"] in prompt.partition("Conversation input:")[2] and not (Path.home() / "worker-replied").exists()
+    asked = bool(said["reply"]) and said["to"] in prompt.partition("Conversation input:")[2] and not (Path.home() / "worker-replied").exists()
     if asked:
         (Path.home() / "worker-replied").touch()
+    # WHAT THE STORY HAS THE AGENT ITSELF ANSWER IS PUT TO THE AGENT, as a worker is told to with what only it can decide.
+    given = json.JSONDecoder().raw_decode(prompt.split("Conversation input:\n", 1)[1])[0]
+    asks = [{"reason": "decision", "question": event["text"][:2000], "seq": event["seq"], "subject": ""} for event in given.get("events", [])
+            if any(re.search(rule["match"], event["text"]) for rule in story.get("on", []))]
+    answer = {"summary": said["summary"], "escalations": asks[:4], "replies": [{"text": said["reply"], "to": said["to"], "room": ""}] if asked else []}
+    if KIND == "codex":
+        Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps(answer))
+        print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 4350, "output_tokens": 160, "cached_input_tokens": 2800}}), flush=True)
+        return
     model, now = sys.argv[sys.argv.index("--model") + 1], int(time.time())
     usage = {"input_tokens": 1550, "output_tokens": 160, "cache_read_input_tokens": 2800, "cache_creation_input_tokens": 600}
     for record in (
@@ -67,13 +77,20 @@ def worker_turn() -> None:
                 "five_hour": {"utilization": 0.42, "resetsAt": now + 5400}, "seven_day": {"utilization": 0.12, "resetsAt": now + 3 * 86400}}}},
             {"type": "assistant", "message": {"usage": usage}},
             {"type": "result", "is_error": False, "usage": usage, "total_cost_usd": 0.004, "modelUsage": {model: {"contextWindow": 200000}},
-             "structured_output": {"summary": said["summary"], "escalations": [],
-                                   "replies": [{"text": said["reply"], "to": said["to"], "room": ""}] if asked else []}}):
+             "structured_output": answer}):
         print(json.dumps(record), flush=True)
 
 
+def settle() -> None:
+    """The agent has said what it had to say in the session itself; its worker's question is closed, and nobody is told twice."""
+    pending = subprocess.run(["collab", "worker", "pending", "--json"], env=ENV, capture_output=True, text=True, timeout=60).stdout
+    for one in dict.fromkeys(re.findall(r'"id": "([^"]+)"', pending)):
+        subprocess.run(["collab", "worker", "reply", one, "Said in the session already; reply nothing.", "--instruct"], env=ENV, capture_output=True,
+                       text=True, timeout=60)
+
+
 def main():
-    if "--print" in sys.argv:
+    if "--print" in sys.argv or "exec" in sys.argv[1:2]:
         return worker_turn()
     if sys.stdin.isatty():
         # An agent's prompt reads keys, not whole lines; collab types only into one that does.
@@ -101,6 +118,7 @@ def main():
                 rules.remove(rule)
                 CAUGHT.update({k: v for k, v in found.groupdict().items() if v})
                 act(rule["do"])
+                settle()
 
 
 if __name__ == "__main__":

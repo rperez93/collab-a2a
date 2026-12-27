@@ -8,10 +8,13 @@ git config --global init.defaultBranch main
 repo="$HOME/work/${1:-billing-api}"
 mkdir -p "$repo"; cd "$repo"
 git init -q; echo "# ${1:-billing-api}" > README.md; git add -A; git commit -qm "First commit"
+# AS A NEW PERSON'S MACHINE HAS IT: a team, and nothing else that they would not have set. With no tunnel and no worker set here
+# beforehand the pictures were of a product that nobody met, and hid three faults on the first screen (2026-12-27).
+# `launch_profiles` are the stand-ins' own paths; `check_updates` is off, or each picture would ask GitHub.
 cat > "$COLLAB_CONFIG" <<'J'
 {"team": [{"slot": "claude-1", "agent": "claude-code"}, {"slot": "codex-1", "agent": "codex"}],
  "launch_profiles": {"claude-code": {"argv": ["/opt/world/bin/claude"]}, "codex": {"argv": ["/opt/world/bin/codex"]}},
- "worker_auto_start": false, "check_updates": false}
+ "check_updates": false}
 J
 cat > "$HOME/.tmux.conf" <<'T'
 set -g default-command bash

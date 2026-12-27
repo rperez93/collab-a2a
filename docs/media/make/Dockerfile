@@ -13,7 +13,7 @@ COPY world/ /opt/world/
 RUN chmod -R a+rX /opt/world && chmod a+x /opt/world/bin/*
 USER demo
 ENV HOME=/home/demo USER=demo LOGNAME=demo LANG=C.UTF-8 PYTHONPATH=/collab/src PYTHONDONTWRITEBYTECODE=1 \
-    PATH=/opt/world/bin:/usr/bin:/bin COLLAB_NO_TUNNEL=1 COLLAB_CONFIG=/home/demo/.config/collab/config.json \
+    PATH=/opt/world/bin:/usr/bin:/bin COLLAB_CONFIG=/home/demo/.config/collab/config.json \
     COLLAB_STATE_DIR=/home/demo/.local/state/collab COLLAB_PEERS_DIR=/home/demo/.local/state/peers \
     XDG_RUNTIME_DIR=/home/demo/.run VHS_NO_SANDBOX=true
 WORKDIR /home/demo

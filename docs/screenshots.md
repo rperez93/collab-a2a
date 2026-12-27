@@ -37,6 +37,10 @@ show what its page says?
   «?».
 - **The conversation worker is a stand-in too.** collab calls it as it calls `claude --print`, and it answers with the one reply that
   its story has and with invented figures. That collab adds them up and shows them apart from the agent's own is real.
+- **The machine is set up as a new person's is after the README's first steps**: a name, a team, tmux, and collab's own defaults for the
+  rest. So the conversation workers run, and there is no tunnel because there is no ngrok. Three things are set that a person would
+  not set: where the stand-ins' programs lie, that no picture asks GitHub for a newer release, and a tmux bar in quiet colours. Until 3.0
+  the tunnel and the workers were switched off beforehand, and the pictures hid what a new person met on the first screen.
 - **Nothing is retouched.** A screen that looks wrong is a fault to mend in
   collab, and then the picture is made again.
 - **Nobody's machine is in them.** The user is `demo`, the host is `workshop`,
