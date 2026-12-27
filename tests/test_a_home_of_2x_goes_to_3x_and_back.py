@@ -78,7 +78,7 @@ def _fill(old, alice, bob, at):
     alice.ok(old, "send", "to you alone", "--to", "bob")
     (alice.home / "work" / "plan.txt").write_text("the plan")
     alice.ok(old, "file", "send", str(alice.home / "work" / "plan.txt"), "--keep")
-    alice.ok(old, "wake", "set", "--yes", "--", "/bin/true")
+    alice.ok(old, "wake", "set", "/bin/true", "--yes")   # in this order: 2.5.0 loses a word after an option on Python 3.12.3
 
 
 def test_everything_that_250_kept_is_there_under_3x_and_under_250_again(two):
