@@ -601,7 +601,9 @@ def _refreshable(exe: str) -> list[tuple[str, list[str]]]:
                               ("tmux", sli.status_tmux())):
             if state.get("installed"):
                 out.append((f"status line for {target}",
-                            [exe, "statusline", "install", "--agent", target]))
+                            [exe, "statusline", "install", "--agent", target,
+                             # Whose line tmux's is stays: this may be typed anywhere, by an agent too.
+                             *(["--refresh"] if target == "tmux" else [])]))
     except Exception:                                         # noqa: BLE001
         pass
     return out

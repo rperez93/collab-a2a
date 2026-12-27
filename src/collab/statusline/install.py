@@ -13,9 +13,11 @@ byte untouched.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import time
@@ -612,7 +614,37 @@ def _for_tmux(words: str) -> str:
     return words.replace("#", "##").replace("%", "%%")
 
 
-def install_tmux(executable: str | None = None) -> InstallResult:
+#: Columns of tmux's right side. Its own default is 40, of which its clock and title take 26: «◐  collab  v3.0» was all there was
+#: room for. The whole segment, with four others here and what one is doing, is some 85.
+TMUX_RIGHT = 120
+
+#: Whose line it is, for a reader of the file and for the next install.
+WHOSE = "# the line of the session kept in "
+
+
+def _own_state() -> str:
+    """The state folder of the session that this terminal is in, or "" where that is none, or cannot be told for sure."""
+    from ..config import SessionProfile, bound_home, claimed_home, collab_home, held_homes
+    if named := os.environ.get("COLLAB_HOME"):
+        return named
+    try:
+        home = claimed_home() or bound_home() or (collab_home() if len(held_homes()) < 2 else None)
+        return str(home) if home is not None and SessionProfile.current() is not None else ""
+    except Exception:                                         # noqa: BLE001 – the line is installed all the same
+        return ""
+
+
+def _whose_line(block: str) -> str:
+    """The folder that an installed block carries, or ""."""
+    for line in block.splitlines():
+        if line.startswith(WHOSE):
+            with contextlib.suppress(ValueError):
+                return str(json.loads(line[len(WHOSE):]))
+    return ""
+
+
+def install_tmux(executable: str | None = None, *, refresh: bool = False) -> InstallResult:
+    """`refresh`: brought up to date by `collab update`, from whatever terminal that was typed in: whose line it is stays."""
     exe = executable or collab_executable()
     backups: list[Path] = []
     body = _conf_text(TMUX_CONF) if TMUX_CONF.exists() else ""
@@ -625,10 +657,20 @@ def install_tmux(executable: str | None = None) -> InstallResult:
     # end tmux's own single-quoted string at the first of them and leave the
     # rest of the line as tmux syntax. It was broken before the quoting too,
     # differently: unquoted, `#(/home/a b/collab …)` runs `/home/a`.
-    block = _marker_block_for_conf(
-        f'set -ag status-right " #({_for_tmux(render_words(exe, plain=True))})"'
-    )
+    #
+    # WHOSE LINE, said in it. tmux runs the command for its bar, which belongs to no terminal: for somebody who had started with
+    # a bare `collab`, or joined from a pane, it found no session and drew nothing, with a client attached and all else right.
     found = BLOCK_RE.search(body)
+    before = _whose_line(found.group(0)) if found is not None else ""
+    home = before if refresh and before else _own_state() or before
+    if "\n" in home:
+        home = ""                                             # it would end the line, and the rest be tmux's to read
+    words = render_words(exe, plain=True)
+    # AND ROOM FOR IT, by tmux itself as it reads the file, so that what any other file of the person's set counts. Never less.
+    block = _marker_block_for_conf("\n".join([
+        *([WHOSE + json.dumps(home)] if home else []),
+        "if -F '#{e|<:#{status-right-length},%d}' 'set -g status-right-length %d'" % (TMUX_RIGHT, TMUX_RIGHT),
+        f'set -ag status-right " #({_for_tmux((f"COLLAB_HOME={shlex.quote(home)} " if home else "") + words)})"']))
     if found is not None:
         # IN PLACE, AND EVERY COPY OF IT.
         #
@@ -677,7 +719,11 @@ def install_tmux(executable: str | None = None) -> InstallResult:
     _write_conf(TMUX_CONF, fresh)
     return InstallResult(
         action, TMUX_CONF, TMUX_CONF, backups,
-        ["appended to status-right; run `tmux source-file ~/.tmux.conf` to apply"],
+        ["appended to status-right; run `tmux source-file ~/.tmux.conf` to apply",
+         *(["a tmux that runs already shows the former line beside this one until it is started again"] if action == "updated" else []),
+         f"its right side is given {TMUX_RIGHT} columns where it has fewer (tmux's own default is 40); one that you made wider stays",
+         (f"it is the line of the session kept in {home}; for another, install it from that one's terminal" if home else
+          "this terminal is in no session, so tmux's bar may have none to show: install it again from the one where you start or join")],
     )
 
 
@@ -811,25 +857,25 @@ def detect_targets() -> list[str]:
 
 
 def install_one(target: str, scope: str = "global",
-                *, executable: str | None = None) -> InstallResult:
+                *, executable: str | None = None, refresh: bool = False) -> InstallResult:
     target = _canonical_target(target)
     if target == "claude-code":
         return install_claude_code(scope, executable=executable)
     if target == "antigravity":
         return install_antigravity(executable=executable)
     if target == "tmux":
-        return install_tmux(executable)
+        return install_tmux(executable, refresh=refresh)
     return InstallResult("instructions", Path("-"), Path("-"), [],
                          generic_snippet(executable).splitlines())
 
 
 def install(target: str = "auto", scope: str = "global",
-            *, executable: str | None = None) -> list[InstallResult]:
+            *, executable: str | None = None, refresh: bool = False) -> list[InstallResult]:
     """Install into every detected host, or just the one named."""
     targets = detect_targets() if target == "auto" else [_canonical_target(target)]
     results = []
     for one in targets:
-        result = install_one(one, scope, executable=executable)
+        result = install_one(one, scope, executable=executable, refresh=refresh)
         result.label = TARGETS.get(one, one)
         results.append(result)
     return results

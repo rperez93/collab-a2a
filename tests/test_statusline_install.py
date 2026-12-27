@@ -510,6 +510,129 @@ def test_tmux_runs_it_even_when_the_path_is_awkward(tmp_path, monkeypatch, odd):
         f"tmux accepted the file but never ran the command for a path with {odd!r}"
 
 
+def _bar(conf: Path, socket: str, columns: int = 120) -> str:
+    """What a tmux started with `conf` draws on its bar."""
+    subprocess.run(["tmux", "-L", socket, "kill-server"], capture_output=True, timeout=20)
+    subprocess.run(["tmux", "-L", socket, "-f", str(conf), "new-session", "-d", "sleep 30"], capture_output=True, timeout=20)
+    try:
+        return _drawn_by(socket, columns, b"END")
+    finally:
+        subprocess.run(["tmux", "-L", socket, "kill-server"], capture_output=True, timeout=20)
+
+
+def _drawn_by(socket: str, columns: int = 120, until: bytes = b"<of") -> str:
+    """What a client of `columns` is drawn, up to `until`: only an attached one has the commands of the bar run."""
+    import fcntl
+    import pty
+    import re
+    import select
+    import struct
+    import termios
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ["TERM"] = "xterm-256color"
+        os.execvp("tmux", ["tmux", "-L", socket, "attach"])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+    seen, end = b"", time.monotonic() + 10
+    try:
+        while time.monotonic() < end and until not in seen:
+            if select.select([fd], [], [], 0.2)[0]:
+                seen += os.read(fd, 65536)
+        if select.select([fd], [], [], 0.3)[0]:             # the rest of that drawing
+            seen += os.read(fd, 65536)
+    except OSError:
+        pass
+    finally:
+        subprocess.run(["tmux", "-L", socket, "detach-client"], capture_output=True, timeout=20)
+        os.waitpid(pid, 0)
+        os.close(fd)
+    return re.sub(rb"\x1b\\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b[=>]", b"", seen).decode("utf8", "replace")
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed here")
+@pytest.mark.parametrize("theirs, room", [("", 120), ("set -g status-right-length 200\n", 200)])
+def test_tmux_draws_the_line_of_the_session_it_was_installed_from_and_all_of_it(tmp_path, monkeypatch, theirs, room):
+    """tmux's bar belongs to no terminal: for whoever had started with a bare `collab` it found no session and drew nothing.
+    And told whose it was, it was cut: tmux gives its right side 40 columns, and its own clock takes 26 of them."""
+    home = tmp_path / "it's the #home of %H"
+    home.mkdir()
+    exe = tmp_path / "collab"
+    exe.write_text("#!/bin/sh\n"
+                   "[ -d \"$COLLAB_HOME\" ] && printf 'BEGIN  collab  v3.0.0  ann (host)  +4  2 unread  working: the pages END'\n")
+    exe.chmod(0o755)
+    conf = tmp_path / ".tmux.conf"
+    conf.write_text("set -g status-interval 1\n" + theirs)
+    monkeypatch.setattr(sli, "TMUX_CONF", conf)
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    done = sli.install_tmux(executable=str(exe))
+    monkeypatch.delenv("COLLAB_HOME")                       # tmux is started from anywhere
+    assert any(str(home) in note for note in done.notes) and any("120 columns" in note for note in done.notes)
+    assert _tmux_accepts(conf, _sock("w0")) == ""
+    assert "BEGIN  collab  v3.0.0  ann (host)  +4  2 unread  working: the pages END" in _bar(conf, _sock("w1"))
+
+    subprocess.run(["tmux", "-L", _sock("w2"), "-f", str(conf), "new-session", "-d", "sleep 30"], capture_output=True, timeout=20)
+    try:
+        shown = subprocess.run(["tmux", "-L", _sock("w2"), "show", "-gv", "status-right-length"], capture_output=True, text=True, timeout=20)
+    finally:
+        subprocess.run(["tmux", "-L", _sock("w2"), "kill-server"], capture_output=True, timeout=20)
+    assert shown.stdout.strip() == str(room), "never less than a person set"
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed here")
+def test_an_install_from_another_session_leaves_the_first_ones_bar_as_it_is_drawn(tmp_path, monkeypatch):
+    """One `~/.tmux.conf` has one line, and it is then the second session's. A tmux that runs goes on with the first one's;
+    told to read the file again it has both, and one that is started has the second alone."""
+    exe, conf, socket = tmp_path / "collab", tmp_path / ".tmux.conf", _sock("w3")
+    exe.write_text("#!/bin/sh\nprintf '<of %s>' \"$(basename \"$COLLAB_HOME\")\"\n")
+    exe.chmod(0o755)
+    conf.write_text("set -g status-interval 1\n")
+    monkeypatch.setattr(sli, "TMUX_CONF", conf)
+    tmux = lambda *words: subprocess.run(["tmux", "-L", socket, *words], capture_output=True, text=True, timeout=20)      # noqa: E731
+
+    def install(whose):
+        monkeypatch.setenv("COLLAB_HOME", str(tmp_path / whose))
+        done = sli.install_tmux(executable=str(exe))
+        monkeypatch.delenv("COLLAB_HOME")
+        return done
+    try:
+        install("ann")
+        tmux("-f", str(conf), "new-session", "-d", "sleep 60")
+        assert "<of ann>" in _drawn_by(socket)
+        second = install("bob")
+        assert sli._whose_line(conf.read_text()) == str(tmp_path / "bob") and conf.read_text().count("status-right \"") == 1
+        assert any("beside this one until it is started again" in note for note in second.notes) and len(second.backups) == 1
+        now = _drawn_by(socket)
+        assert "<of ann>" in now and "<of bob>" not in now, "the first session's bar goes on"
+        assert tmux("source-file", str(conf)).stderr == ""
+        now = _drawn_by(socket, until=b"<of bob>")
+        assert "<of ann>" in now and "<of bob>" in now
+        tmux("kill-server")
+        tmux("-f", str(conf), "new-session", "-d", "sleep 60")
+        now = _drawn_by(socket)
+        assert "<of bob>" in now and "<of ann>" not in now
+    finally:
+        tmux("kill-server")
+
+
+def test_whose_line_it_is_changes_by_an_install_and_not_by_an_update(tmp_path, monkeypatch):
+    """`collab update` installs it again from wherever it was typed, by an agent too: tmux then showed that one's line."""
+    conf = tmp_path / ".tmux.conf"
+    monkeypatch.setattr(sli, "TMUX_CONF", conf)
+    whose = lambda: sli._whose_line(conf.read_text())                        # noqa: E731
+    monkeypatch.setenv("COLLAB_HOME", "/of/ann")
+    sli.install_tmux(executable="/opt/collab")
+    assert whose() == "/of/ann" and "COLLAB_HOME=/of/ann " in conf.read_text()
+    monkeypatch.setenv("COLLAB_HOME", "/of/an-agent")
+    again = sli.install_tmux(executable="/opt/collab", refresh=True)
+    assert (again.action, again.backups, whose()) == ("unchanged", [], "/of/ann")
+    assert sli.install_tmux(executable="/opt/collab").action == "updated" and whose() == "/of/an-agent"
+    # FROM A TERMINAL IN NO SESSION, what was known is not forgotten.
+    monkeypatch.setattr(sli, "_own_state", lambda: "")
+    assert sli.install_tmux(executable="/opt/collab").action == "unchanged" and whose() == "/of/an-agent"
+    conf.unlink()
+    assert "is in no session" in sli.install_tmux(executable="/opt/collab").notes[-1] and "COLLAB_HOME" not in conf.read_text()
+
+
 def test_a_config_holding_two_of_our_blocks_converges_and_keeps_its_place(tmp_path, monkeypatch):
     """Two failures in one shape, both on the path `collab update` takes.
 

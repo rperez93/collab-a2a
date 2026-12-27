@@ -80,6 +80,14 @@ def test_a_detected_host_is_not_an_installed_host(targets):
     assert not any("tmux" in " ".join(call) for call in ran.calls)
 
 
+def test_whose_line_tmux_shows_is_not_changed_by_an_update(targets):
+    """An agent that typed `collab update` had tmux's bar show its own session from then on."""
+    targets["tmux"] = True
+    ran = _Ran()
+    update.refresh_installed(runner=ran)
+    assert ["/opt/bin/collab", "statusline", "install", "--agent", "tmux", "--refresh"] in ran.calls
+
+
 def test_each_agent_with_skills_is_named_rather_than_swept_up(targets):
     targets["skills"] = {"claude-code": {"installed": True},
                          "codex": {"installed": False},

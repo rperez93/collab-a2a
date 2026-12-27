@@ -10413,7 +10413,7 @@ def cmd_statusline(args: argparse.Namespace) -> int:
         return 0
     try:
         results = (sli.uninstall(args.agent, args.scope) if args.action == "uninstall"
-                   else sli.install(args.agent, args.scope))
+                   else sli.install(args.agent, args.scope, refresh=getattr(args, "refresh", False)))
     except RuntimeError as exc:
         fail(str(exc))
         return 1
@@ -11611,6 +11611,8 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
     sl.add_argument("--json", action="store_true", help="render structured output")
     sl.add_argument("--cwd", help="render the session for this directory")
     sl.add_argument("--width", type=int, help="truncate the rendered line")
+    sl.add_argument("--refresh", action="store_true",
+                    help="with install: leave tmux's line with the session whose it is, as `collab update` does")
     sl.set_defaults(func=cmd_statusline)
 
     return p
