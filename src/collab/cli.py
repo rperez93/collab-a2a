@@ -223,6 +223,45 @@ def _warn_outside_venv() -> None:
 
 # --- shared pieces -------------------------------------------------------------
 
+def _typed_again(home: str, args: argparse.Namespace) -> str:
+    """The command that was typed, as it is typed for the member whose state is in `home`."""
+    import shlex
+    words = " ".join(shlex.quote(str(word)) for word in getattr(args, "typed", None) or [])
+    return f"COLLAB_HOME={shlex.quote(home)} collab " + (words if words and words.isprintable() and len(words) <= 100 else "…")
+
+
+def _none_in_this_terminal(args: argparse.Namespace) -> str:
+    """That this terminal is in no session, and how a person goes on where one of theirs runs from this folder; "" for none.
+
+    WHO SOMEBODY IS GOES WITH THE TERMINAL in which they started or joined, so a command that the dashboard itself had named
+    said in the next tmux window «no active collab session … start one with `collab host`», beside a session that ran: a second
+    one, for whoever did as it said. A SENTENCE AND NEVER A CHOICE: acting as somebody is for the person to say. AN AGENT IS NOT
+    TOLD whose folder it could take: it is somebody else in the session, and joins as itself."""
+    from .client.workspace import find
+    from .config import STATION_AGENTS
+    from .hosttool import detect
+    from .names import label
+    asked = getattr(args, "session", None)
+    try:
+        rows = [row for row in find() if row.get("daemon") == "live" and (not asked or row["session_id"] == asked)]
+    except Exception:                                         # noqa: BLE001 – the plain sentence is always there
+        return ""
+    if not rows:
+        return ""
+    session = rows[0]["session_id"]
+    one = len({row["session_id"] for row in rows}) == 1
+    mine = [row for row in rows if not Path(row["home"]).parent.name.startswith(STATION_AGENTS)]      # those are agents that collab started
+    if detect() or not mine:
+        return ("no collab session in this terminal. " + (f"One runs from this folder, {session}: join it, as yourself, with `collab join {session} --local`"
+                if one else "Several run from this folder: `collab discover` lists them, and `collab join ID --local` joins one as yourself"))
+    if len(mine) == 1:
+        row = mine[0]
+        return (f"no collab session in this terminal. In another one of yours, from this folder, you are {label(said(row['name']))} in {row['session_id']}"
+                f"{', which you host' if row['role'] == 'host' else ''}. To be that here too:\n  {_typed_again(row['home'], args)}")
+    return "\n".join(["no collab session in this terminal. From this folder you are in more than one place; say which:",
+                      *(f"  {row['session_id']}  {row['role']}  as {label(said(row['name']))}\n    {_typed_again(row['home'], args)}" for row in mine)])
+
+
 def _require_profile(args: argparse.Namespace) -> SessionProfile:
     profile = (
         SessionProfile.load(args.session) if getattr(args, "session", None)
@@ -230,7 +269,7 @@ def _require_profile(args: argparse.Namespace) -> SessionProfile:
     )
     if profile is None:
         raise SystemExit(
-            f"no active collab session in {collab_home()}\n"
+            _none_in_this_terminal(args) or f"no active collab session in {collab_home()}\n"
             "  start one with `collab host`, or join one with `collab join <url>#<invite>`"
         )
     return profile
@@ -4470,7 +4509,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
         if not targets:
             # Not the host of anything: at least stop our own listener.
             if current is None:
-                fail("no active collab session in this repo")
+                fail(_none_in_this_terminal(args) or "no active collab session in this repo")
                 return 1
             # A MACHINE THAT KEEPS A SESSION'S COPY (H6.2). What follows
             # retires this state folder, and with it every copy in it – while
@@ -11645,6 +11684,7 @@ def _decisions_banner(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    args.typed = sys.argv[1:] if argv is None else list(argv)
     private_dirs.quiet = getattr(args, "command", None) == "statusline"
     for line in private_dirs.put_right_from_before():
         if not private_dirs.quiet:
