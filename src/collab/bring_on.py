@@ -59,6 +59,11 @@ OPENS = ("that machine's owner can let others ask: `collab remote-launch ask` (e
          "`collab remote-launch allow`, typed there")
 
 
+#: Said before the request is sent, of a machine the hub tells the asker is open.
+OPEN = {"ask": "that machine takes launches, and its owner is asked each time",
+        "allow": "that machine takes launches, and its owner is not asked each time"}
+
+
 class NotSent(ValueError):
     """Why nothing was sent, said to the person as it is."""
 
@@ -90,6 +95,27 @@ def _roster(hub: Any) -> dict[str, Any]:
     return {"rows": [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
                      and isinstance(row.get("name"), str)],
             "orchestrator": said.get("orchestrator_id"), "mode": said.get("mode")}
+
+
+def _open_to_us(hub: Any, row: dict[str, Any]) -> tuple[str, float]:
+    """`ask`, `allow` or "" for one member's machine, from the capabilities its listener publishes, and the hub's clock
+    less ours. By the number of that one row, so that one row is read. Not known: "" and nothing is said of it."""
+    from .client.hub_client import HubError
+    rev = row.get("cap_rev")
+    if type(rev) is not int or rev < 1:
+        return "", 0.0
+    try:
+        page = hub.capabilities(since=rev - 1, limit=1)
+        served = page.get("served_at")
+        # A CLOCK, and not a number no calendar has: `NaN` and 1e300 are both JSON to Python, and ended the command
+        # in a traceback at the first line with a time in it. Five years is far past any clock that is only wrong.
+        offset = (float(served) - time.time() if type(served) in (int, float) and abs(served - time.time()) < 5 * 365 * 86400
+                  else 0.0)
+        found = next((r for r in page["participants"] if r.get("id") == row["id"]), {})
+        mode = ((found.get("capabilities") or {}).get("station") or {}).get("remote_launch")
+        return mode if mode in ("ask", "allow") else "", offset
+    except (HubError, OSError, KeyError, TypeError, AttributeError):
+        return "", 0.0
 
 
 def _name_of(rows: list[dict[str, Any]], pid: Any) -> str:
@@ -163,6 +189,10 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
             what = f"slot {what}" if what else f"an agent of the kind {op['body'].get('agent_kind')}"
             say(f"asking {name}'s machine for {what}{', with your brief' if op['body'].get('brief') else ''}: their station "
                 "starts it, from their settings and on their accounts. Nothing starts on this machine")
+            # WHICH WAY IT IS OPEN, where the hub tells the asker: it tells whoever may ask. No word of it otherwise, and
+            # never «closed»: the request is the question, and the hub's answer to it the refusal.
+            if (mode := _open_to_us(hub, rows[0])[0]) in OPEN:
+                say(f"  {OPEN[mode]}")
             answer: dict[str, Any] = {}
             state, said = launch_cli.request(profile, op, heard=answer)
             if state != "requested":
@@ -219,7 +249,8 @@ class _Watch:
                 break
             if not more and self.asks and not self.state and not waits_said and time.monotonic() < self.over:
                 waits_said = True
-                self.line(time.time() + self.offset, f"waiting for their person's yes: `collab remote-launch approve "
+                until = _clock(_seconds(self.asked_at) + self.ttl)[:5] if self.asked_at else ""
+                self.line(time.time() + self.offset, f"waiting for their person's yes{', until ' + until if until else ''}: `collab remote-launch approve "
                                                      f"{self.op['op_id']}`, typed there by that machine's owner")
             if time.monotonic() >= self.over + LAST_WORD or (self.state == "uncertain" and time.monotonic() >= self.over):
                 return self._not_known()
@@ -228,24 +259,10 @@ class _Watch:
         return self._joined(*ended) if ended[1]["state"] == "joined" else self._ended(*ended)
 
     def _their_mode(self) -> None:
-        """Does that machine ask its owner each time? From the capabilities its listener publishes, once the hub has TAKEN
-        the request; before, nothing is said of it. Read once, and by the number of that one row. Not known: not said."""
-        from .client.hub_client import HubError
-        row = next((r for r in self.rows if r["id"] == self.executor), {})
-        rev = row.get("cap_rev")
-        if type(rev) is not int or rev < 1:
-            return
-        try:
-            page = self.hub.capabilities(since=rev - 1, limit=1)
-            shown = next((r for r in page["participants"] if r.get("id") == self.executor), {})
-            self.asks = ((shown.get("capabilities") or {}).get("station") or {}).get("remote_launch") == "ask"
-            served = page.get("served_at")
-            # A CLOCK, and not a number no calendar has: `NaN` and 1e300 are both JSON to Python, and ended the command
-            # in a traceback at the first line with a time in it. Five years is far past any clock that is only wrong.
-            if type(served) in (int, float) and abs(served - time.time()) < 5 * 365 * 86400:
-                self.offset = float(served) - time.time()
-        except (HubError, OSError, KeyError, TypeError, AttributeError):
-            return
+        """Does the machine that has it ask its owner each time? Read anew: it may be another member's that carries it out,
+        and what was read before the request may have changed."""
+        mode, offset = _open_to_us(self.hub, next((r for r in self.rows if r["id"] == self.executor), {}))
+        self.asks, self.offset = mode == "ask", offset
 
     def _look(self) -> tuple[bool, tuple[Any, dict[str, Any]] | None]:
         """One page: is there more behind it, and has the request ended?"""

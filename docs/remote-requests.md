@@ -40,9 +40,9 @@ and the receiver still reviews and approves it.
 
 Everybody else gets one refusal, in the same words whatever the reason, so that
 it gives away neither the name nor anything more than the roster already shows.
-It does not hide whether a machine is open: every member can read that, and
-whether its owner approves each launch, in what that machine's listener
-publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
+It does not hide whether a machine is open from whoever may ask for a launch:
+they can read that, and whether its owner approves each one, in what that
+machine's listener publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
 The reasons are: the machine is closed or set to `ask`, the session does not let you ask for launches
 (with one orchestrator, only that one may; a pause of the session does not
 count), nobody there is listening, the listener is of
@@ -219,12 +219,12 @@ remote-launch allow`, each with their enrolled key; it is off until then. See
 a single-orchestrator session only the orchestrator may ask.
 
 One line says what is asked for, of whom and on whose accounts, before anything
-is sent. Then each state is a line with the hub's time, as it happens:
+is sent, and another which way that machine is open, where you may read that. Then each state is a line with the hub's time, as it happens:
 
 | Line | What it means |
 |---|---|
 | `requested` | the hub has recorded it, under the id shown |
-| `waiting for their person's yes` | the machine is set to `ask`; the line has the command its owner types |
+| `waiting for their person's yes, until HH:MM` | the machine is set to `ask`; the line has the command its owner types |
 | `taken by their station`, `started there` | under way there |
 | `joined as NAME` | the agent is in the session |
 | `the brief handed over` | your listener has sent it your brief, once |

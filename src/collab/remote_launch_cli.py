@@ -72,9 +72,9 @@ LIMIT = ("this keeps a program from opening the machine to OTHERS without your k
          "your participant's token, can still start agents here itself, without collab")
 
 
-#: Said before the approval too. A member's capabilities are every member's to read, `station` among them, and no page
-#: and no line told the owner so.
-SEEN = "every member of this session can read that this machine takes launches, and whether you approve each one"
+#: Said before the approval too: the hub serves `station` to whoever may ask for a launch (`server/capabilities.py`).
+SEEN = ("whoever may ask for a launch in this session can read that this machine takes them, and whether you approve each "
+        "one: every member, or the orchestrator alone where there is one")
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:

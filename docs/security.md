@@ -448,9 +448,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   approve OP`) or `allow`. Each of these needs your enrolled key, in the
   approval window; with no key enrolled it is refused, and nothing else is
   asked for instead. `off` is the default and works from anywhere. **Who can see
-  it:** every member of the session can read whether your machine takes launches
-  from others, and whether you approve each one (`ask`) or not (`allow`). It
-  tells them more than that: that you have a key enrolled; with `allow`, that
+  it:** whoever may ask for a launch can read whether your machine takes them, and
+  whether you approve each one (`ask`) or not (`allow`): every member of a
+  shared session, and the orchestrator alone where there is one. Nobody else is
+  told. It tells them more than that: that you have a key enrolled; with `allow`, that
   agents start there on your accounts with nobody asked; and, by the moment it
   goes, when you closed it. It does not say whether anything there can open a
   window for an agent just now. **What `off`

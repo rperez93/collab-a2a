@@ -114,7 +114,8 @@ def test_it_is_asked_for_there_and_every_state_is_a_line_with_its_time(world):
     _briefed(world, asked)
     world.answers("reserved", "started", ("joined", {"participant": new.id}))
     assert world.bring("--on", "cal", "--slot", "builder", "--request", asked, "review", "PR", "12") == 0, world.text()
-    first, *lines = world.said
+    first, way, *lines = world.said
+    assert "takes launches, and its owner is not asked each time" in way
     assert "cal's machine" in first and "slot builder" in first and "on their accounts" in first
     assert "Nothing starts on this machine" in first
     assert all(STAMP.match(line) for line in lines), lines
@@ -167,6 +168,15 @@ def test_a_request_for_another_machine_repeated_without_on_starts_nothing_here(w
     assert world.here == [] and len(world.ops()) == 1
 
 
+def test_a_launch_for_another_machine_is_never_handed_to_this_ones_station(world):
+    """Whoever calls `request`: a station was begun here for nothing, and refused what was under way elsewhere."""
+    world.opened()
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test", "target": {"machine": THERE},
+          "body": {"slot": "builder"}}
+    state, said = launch_cli.request(world.ann, op)
+    assert (state, len(world.ops())) == ("requested", 1) and op["op_id"] in said and world.here == []
+
+
 def test_a_closed_machine_is_said_with_what_its_owner_types_and_nothing_starts_here(world):
     world.opened(mode=None)
     assert world.bring("--on", "cal", "--slot", "builder", "review") == 1
@@ -176,14 +186,15 @@ def test_a_closed_machine_is_said_with_what_its_owner_types_and_nothing_starts_h
 
 
 def test_where_its_owner_is_asked_each_time_the_wait_for_their_yes_is_said(world):
-    """`ask` is the case with a person's consent in it; and before the request is taken nothing is said of the setting."""
+    """`ask` is the case with a person's consent in it; and it is said until when they can give it."""
     world.opened("ask")
     world.answers("reserved", ("joined", {"participant": world.people["hal"].id}), after=0.6)
     assert world.bring("--on", "cal", "--slot", "builder") == 0
     op_id = world.ops()[0]["op_id"]
-    assert "yes" not in world.said[0] and "ask" not in world.said[0].split()
+    assert "its owner is asked each time" in world.said[1]
     waits, = [i for i, line in enumerate(world.said) if "waiting for their person's yes" in line]
     assert f"collab remote-launch approve {op_id}" in world.said[waits]
+    assert re.search(r"yes, until \d\d:\d\d: ", world.said[waits])
     assert "requested" in world.said[waits - 1] and "taken by their station" in world.said[waits + 1]
 
 
@@ -201,6 +212,7 @@ def test_whoever_the_sessions_policy_refuses_is_told_who_may_ask(world):
     world.store.set_policy("single", orchestrator_id=world.people["hal"].id, set_by="test")
     assert world.bring("--on", "cal", "--slot", "builder") == 1
     assert "not_orchestrator" in world.text() and "hal may ask for it" in world.text()
+    assert "takes launches" not in world.text(), "whoever may not ask is not told which machine is open"
     assert world.ops() == [] and world.here == []
 
 

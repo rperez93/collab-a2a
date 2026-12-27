@@ -400,8 +400,9 @@ def test_only_the_enrolled_key_opens_the_machine_and_off_needs_nobodys_leave(wor
     assert _run(mode, me) == 0 and remote.published(me) == mode
     said = capsys.readouterr().out
     assert "can still start agents here itself" in said and said.index("can still") < said.index("approval window is open")
-    # WHO CAN SEE IT, before the approval: it is in the capabilities, which every member may read, and no owner was told.
-    assert "every member of this session can read" in said and said.index("every member of") < said.index("approval window is open")
+    # WHO CAN SEE IT, before the approval: it is in the capabilities, and no owner was told.
+    assert "whoever may ask for a launch in this session can read" in said
+    assert said.index("whoever may ask") < said.index("approval window is open")
     window = json.dumps(hello.windows[-1], default=str)
     assert "remote-launch" in window and mode in window
     assert _run(mode, me) == 0 and len(hello.windows) == 2, "said already, and it stands: no window"
@@ -792,15 +793,35 @@ def test_a_brief_the_hub_did_not_take_is_sent_by_the_next_pass(profile, hub, mon
 
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
-def test_the_pages_say_what_every_member_can_read_of_an_open_machine(world, mode):
-    """`docs/remote-requests.md` had the one refusal hide that a machine is open, while its capabilities told every member."""
+def test_which_launches_a_machine_takes_is_told_to_whoever_may_ask_for_one_and_to_nobody_else(world, mode):
+    """2.5 told every member: who has a key, where an agent starts with nobody asked, and when an owner closed it."""
+    people = world.people
+
+    def read(who):
+        with HubClient(world.live["base"], f"{who}-token") as client:
+            return {row["name"]: row["capabilities"] for row in client.capabilities()["participants"]}
+
     def meanwhile(daemon):
         _open(world, mode)
-        with HubClient(world.live["base"], "hal-token") as somebody:
-            rows = {row["name"]: row["capabilities"] for row in somebody.capabilities()["participants"]}
-        assert rows["cal"]["station"] == {"remote_launch": mode}
+        assert read("hal")["cal"]["station"] == {"remote_launch": mode}, "anybody may ask in a shared session"
+        world.store.set_policy("single", orchestrator_id=people["ann"].id, set_by="test")
+        assert "station" not in read("hal")["cal"] and read("hal")["cal"]["cli"], "and the rest of it is served"
+        assert read("ann")["cal"]["station"] == {"remote_launch": mode}
+        assert read("cal")["cal"]["station"] == {"remote_launch": mode}, "one's own is whole to oneself"
+        # AT THE NEXT READ of somebody who comes to be allowed: no «closed» is left standing.
+        world.store.set_policy("single", orchestrator_id=people["hal"].id, set_by="test")
+        assert read("hal")["cal"]["station"] == {"remote_launch": mode} and "station" not in read("ann")["cal"]
+        with world.store.edit_meta(people["hal"].id) as meta:
+            meta["orchestration"] = 0
+        assert "station" not in read("hal")["cal"], "a client that can send no launch has no use for it"
     world.run(meanwhile)
+    world.store.revoke(people["cal"].id)
+    assert read("ann").get("cal") is None
+
+
+def test_the_pages_say_who_can_read_that_a_machine_takes_launches():
+    """`docs/remote-requests.md` had the one refusal hide that a machine is open, while its capabilities told."""
     docs = Path(__file__).resolve().parent.parent / "docs"
     told = " ".join((docs / "security.md").read_text().split()), " ".join((docs / "remote-requests.md").read_text().split())
-    assert "every member of the session can read whether your machine takes launches" in told[0]
-    assert "It does not hide whether a machine is open" in told[1]
+    assert "whoever may ask for a launch can read whether your machine takes them" in told[0]
+    assert "It does not hide whether a machine is open from whoever may ask" in told[1]
