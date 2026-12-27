@@ -538,7 +538,8 @@ def test_3_quitting_the_dashboard_leaves_the_team_and_collab_again_starts_nothin
     assert team.running("hub_main") == before["hub"] and team.running("station_main") == before["station"]
     assert sorted(team.running("daemon_main")) == before["daemons"]
     team.type("main:0", "clear; collab")
-    preview = team.wait(lambda: "nothing has started" in team.screen() and team.screen(), "the second preview", 30)
+    # BY WHAT ONLY THE SECOND ONE SAYS: the first plan is still on the screen since Enter prints a few lines and not three hundred.
+    preview = team.wait(lambda: "[Enter] open the dashboard" in team.screen() and team.screen(), "the second preview", 30)
     team.facts["second_preview"] = preview
     team.tmux("send-keys", "-t", "main:0", "Enter")
     team.wait(lambda: "SINCE YOU LEFT" in team.screen(), "the dashboard again", 60)

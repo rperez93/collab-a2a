@@ -143,7 +143,10 @@ collab · billing-api · no session yet
 ```
 
 Enter starts it; `t` switches the tunnel on or off first; any other key leaves
-everything as it was. Each agent gets its own tmux window and its own process,
+everything as it was. You are then told that the session started, whether it is
+public, the one line that lets somebody else in, and each agent as it starts and
+as it joins; the dashboard opens after that. What an agent is told on arrival – how
+to listen, how to behave – `collab rules` and `collab check` print for you too. Each agent gets its own tmux window and its own process,
 and joins the session under its slot's name. Close the dashboard whenever you
 like – the agents and the session keep running – and type `collab` again to
 come back: it starts nothing that is already running.

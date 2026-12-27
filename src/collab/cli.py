@@ -1139,8 +1139,13 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     elif args.no_tunnel:
         warn("tunnel disabled (--no-tunnel)")
     else:
-        for line in tunnel_report(cfg, installed=ngrok_path() is not None):
-            print(line)
+        installed = ngrok_path() is not None
+        if installed or not _a_person_at_the_plan(args):
+            for line in tunnel_report(cfg, installed=installed):
+                print(line)
+        else:                                           # the plan has just said so: nothing went wrong that wants a remedy
+            warn("no public tunnel: ngrok was not found, so this session is on this machine only "
+                 "(https://ngrok.com/download, then `collab` again)")
     if cfg.tunnel == "proxy":
         from . import proxy
         from .proxy_host import newer_than_this, why_an_older_one_stayed
@@ -1231,16 +1236,42 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     if not cfg.public_url:
         print(dim(f"  (local only — LAN address is http://{local_ip()}:{cfg.port})"))
 
+    _arrival(profile, status, person=_a_person_at_the_plan(args), hosting=True)
+    return 0
+
+
+def _a_person_at_the_plan(args: argparse.Namespace) -> bool:
+    """Was this reached by Enter on the plan of a bare `collab` (`launch_cli.run_bare`)? No flag says it: whoever types
+    `collab host` or `collab join` may be an agent, and an agent that is not told how to listen does not listen."""
+    return getattr(args, "at_the_plan", False) is True
+
+
+def _arrival(profile: SessionProfile, status: dict[str, Any], *, person: bool, hosting: bool,
+             joined: dict[str, Any] | None = None) -> None:
+    """What whoever has just arrived is to do and to know, printed by `host` and `join`.
+
+    IT IS FOR AN AGENT. A person who pressed Enter on the plan had some three hundred lines of it go past before the
+    dashboard opened – arm your monitor, how to behave, say this to the room – with the one line to share somewhere
+    above them. Told apart by how they came, never by a guess at who reads: see `_a_person_at_the_plan`."""
+    if person:
+        print()
+        _skill_list_notice()                            # what is shared of theirs is theirs to know
+        if joined is not None:
+            _thread_sharing_notice(profile, joined)
+        print()
+        return
     _monitor_hint(profile, status)
     _skill_list_notice()
+    if joined is not None:
+        _thread_sharing_notice(profile, joined)
     # The monitor first — it is the thing that must be armed NOW — then how to
     # behave, which is the other decision an agent makes on arrival.
     print(_rules_briefing())
     if pointer := _learnings_pointer():
         print(pointer)
-    _opening_message(profile)
+    if hosting:
+        _opening_message(profile)
     print()
-    return 0
 
 
 def _opening_message(profile: SessionProfile) -> None:
@@ -1794,17 +1825,12 @@ def cmd_join(args: argparse.Namespace) -> int:
         except HubError:
             pass
 
-    _print_snapshot(snapshot, profile.name, _own_names(profile))
-    from .task_pickup import join_offer
-    if offer := join_offer(snapshot):
-        print(offer)
-    _monitor_hint(profile, status)
-    _skill_list_notice()
-    _thread_sharing_notice(profile, snapshot)
-    print(_rules_briefing())
-    if pointer := _learnings_pointer():
-        print(pointer)
-    print()
+    if not _a_person_at_the_plan(args):                 # whom the dashboard shows all of it, a moment later
+        _print_snapshot(snapshot, profile.name, _own_names(profile))
+        from .task_pickup import join_offer
+        if offer := join_offer(snapshot):
+            print(offer)
+    _arrival(profile, status, person=_a_person_at_the_plan(args), hosting=False, joined=snapshot)
     return 0
 
 

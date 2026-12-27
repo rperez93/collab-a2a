@@ -122,8 +122,9 @@ def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
     from ...terminal_text import display_line
     if width < 2 * len(indent) + 2:
         return [fit(text, width)]           # narrower than its own indent, a row held nothing else and this never ended
-    out, line, room = [], "", width
-    for word in display_line(text).split():
+    text = display_line(text)
+    out, line, room = [], text[:len(text) - len(text.lstrip(" "))][:len(indent)], width
+    for word in text.split():
         if line.strip() and columns(line) + 1 + columns(word) > room:
             out.append(line)
             line = indent

@@ -413,7 +413,9 @@ def enter_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[An
     if kind == "adopt":
         os.environ["COLLAB_HOME"] = found["home"]
         return SessionProfile.current(), 0
-    code = cli.cmd_join(cli.build_parser().parse_args(["join", found, "--local"]))
+    args = cli.build_parser().parse_args(["join", found, "--local"])
+    args.at_the_plan = as_launcher              # `cli._arrival`: an agent's briefing is not for the person at the plan
+    code = cli.cmd_join(args)
     return (SessionProfile.current() if not code else None), code
 
 
@@ -559,7 +561,9 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                     # public address, and that is no word of the person's to keep it local for good.
                     said = ["--no-tunnel"] if no_tunnel else ["--tunnel"] if plan.public else []
                     host = ["host"] + (([*(["--resume", saved] if saved else []), *said]) if chosen and said else [])
-                    code = cli.cmd_host(cli.build_parser().parse_args(host))
+                    hosting = cli.build_parser().parse_args(host)
+                    hosting.at_the_plan = True
+                    code = cli.cmd_host(hosting)
                     profile = SessionProfile.current()
                     if code or profile is None:
                         out("the session did not come up; `collab status` says why")
@@ -568,7 +572,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
         except LaunchBusy as busy:
             out(f"collab: {busy}")
             return 1
-    failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out)
+    failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out, person=True)
     if failed:
         out(f"{failed} agent(s) did not start; the others are unaffected. `collab bring --slot NAME` retries one.")
     return open_dashboard(profile)
@@ -633,7 +637,7 @@ def _running_slots(profile: Any, slots: list[dict[str, Any]] | None = None) -> d
 
 
 def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = "",
-                wait: float = 30.0, out: Callable[[str], None] = print) -> int:
+                wait: float = 30.0, out: Callable[[str], None] = print, person: bool = False) -> int:
     """Ask for each slot through a recorded operation, and say what became of each. Returns failures.
 
     ONE OPERATION PER SLOT, COMMITTED BEFORE IT IS EXECUTED. The hub records
@@ -656,7 +660,8 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
                                     "session": profile.session_id,
                                     "body": {"slot": slot, **({"brief": brief} if brief else {})}})
         state, said = request(profile, op, station=station)
-        out(f"  {slot}: {said}")
+        if not person or state not in GOING:            # what is under way is said as it goes, once, by `follow`
+            out(f"  {slot}: {said}")
         asked.append((slot, op["op_id"], state))
     # ALL REQUESTED FIRST, THEN WATCHED TOGETHER. The station answers a launch
     # at once with `reserved` and does the slow part — enrolling the agent,
@@ -664,7 +669,7 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
     # and waiting on each would make a team of four take four times as long to
     # appear for no reason.
     final = follow(station, {op_id: slot for slot, op_id, state in asked if state in GOING},
-                   seconds=wait, out=out)
+                   seconds=wait, out=out, words=FOR_A_PERSON if person else {})
     return sum(1 for slot, op_id, state in asked if final.get(op_id, state) not in GOING)
 
 
@@ -683,8 +688,13 @@ FOLLOW_SECONDS = 30.0
 FOLLOW_BRIEFLY = 3.0
 
 
+#: A launch's states as the person at the plan reads them; any other is said by its own name.
+FOR_A_PERSON = {"reserved": "starting", "started": "its window is open"}
+
+
 def follow(station: Any, wanted: Mapping[str, str], *, seconds: float, out: Callable[[str], None] = print,
-           sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None) -> dict[str, str]:
+           sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None,
+           words: Mapping[str, str] | None = None) -> dict[str, str]:
     """Print each launch's transitions until all have settled or `seconds` pass. Returns op_id → state.
 
     Reads the station's own account (`status()`), which is where a launch's
@@ -709,7 +719,7 @@ def follow(station: Any, wanted: Mapping[str, str], *, seconds: float, out: Call
             if op_id in wanted and state and seen.get(op_id) != state:
                 seen[op_id] = state
                 detail = "".join(f" – {entry[key]}" for key in ("class", "detail") if entry.get(key))
-                out(f"  {wanted[op_id]}: {state}{detail}")
+                out(f"  {wanted[op_id]}: {(words or {}).get(state, state)}{detail}")
         if all(seen.get(op_id) in SETTLED for op_id in wanted) or clock() >= deadline:
             break
         sleep(0.5)

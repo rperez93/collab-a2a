@@ -1124,11 +1124,12 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(scrub(f"  {line}")))
     for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
-    if goal.get("reported_by") and goal["state"] == "reported":     # verified, it still asked to be
+    if goal.get("reported_by"):
         from .held import mark
         report = goal.get("report") if isinstance(goal.get("report"), dict) else {}
         if waited := mark(report.get("held_s") or 0, report.get("held_least") is True):
             print(dim(f"  the report: {waited}"))
+    if goal.get("reported_by") and goal["state"] == "reported":     # verified, it still asked to be
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
                   f"`collab goal verify {goal['id']} --result verified|rejected`"))
     if goal.get("same_machine") is True:
