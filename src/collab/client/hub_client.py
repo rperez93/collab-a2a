@@ -325,9 +325,14 @@ class HubClient:
         if self._asks is not None:
             self._asks.patience, self._asks.told = seconds, told
 
+    #: Has the host to show the key that is kept of it, at an https address too (`onboard._let_in`)?
+    demands_the_key = False
+
     def _known(self) -> Any:
         from . import host_term
-        return host_term.known(self.state_dir)
+        found = host_term.known(self.state_dir)
+        found.demanded = self.demands_the_key
+        return found
 
     def close(self) -> None:
         self._client.close()

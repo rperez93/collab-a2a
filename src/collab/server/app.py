@@ -493,13 +493,20 @@ def create_app(
         return current["url"]
 
     stable_local_url = public_url if local_url is None else local_url
-    secure = {"url": "", "certificate": ""}
+    secure = {"url": "", "certificate": "", "port": 0}
+
+    def on_the_network() -> bool:
+        """Does the entrance listen for other machines? Its address cannot say so: of a hub that listens on all of them it is loopback."""
+        from ..peers import is_loopback
+        return bool(secure["port"]) and local_tls_config is not None and (
+            local_tls_config.bind in ("0.0.0.0", "::", "*") or not is_loopback(f"http://{local_tls_config.bind}"))
 
     def routes() -> dict[str, Any]:
         said: dict[str, Any] = {
             "session_id": session_id, "local_url": stable_local_url,
             "secure_local_url": secure["url"], "public_url": live_url(),
-            "local_certificate": secure["certificate"]}
+            "local_certificate": secure["certificate"], "entrance_open": on_the_network(),
+            "entrance_port": secure["port"] if on_the_network() else 0}
         # Where the session would go in a handoff (H6.4), while that is known.
         if standby := app.state.replica_enrolment.route(time.time()):
             said.update(standby_url=standby["url"], standby_until=standby["until"])
@@ -602,19 +609,24 @@ def create_app(
                                                urlsplit(cfg.local_url).hostname)
             if context is None:
                 return
-            forwarder = LocalTLS(cfg.local_url, cfg.bind, context, port=wanted)
-            try:
+            # THE SAME PORT EACH TIME: a member that holds the certificate goes nowhere else, and a firewall is opened for one. The hub before this one may be
+            # letting go of it still, so it is asked for a while; then another is taken, which the plain port names to whoever asks (`/health`), and it is said.
+            forwarder = None
+            for port in [wanted] * 10 * bool(wanted) + [0]:
+                forwarder = LocalTLS(cfg.local_url, cfg.bind, context, port=port)
                 try:
                     await forwarder.start()
+                    break
                 except OSError:
-                    if not wanted:
-                        raise
-                    forwarder = LocalTLS(cfg.local_url, cfg.bind, context)
-                    await forwarder.start()
-                    logger.warning("port %s of the TLS entrance was taken; it is on %s", wanted, forwarder.port)
-            except OSError:
+                    forwarder = None
+                    if port:
+                        await asyncio.sleep(0.2)
+            if forwarder is None:
                 logger.warning("local TLS listener unavailable; using the public route")
                 return
+            if wanted and forwarder.port != wanted:
+                logger.warning("port %s, by which members reach the protected entrance, is taken by another program: it is on %s now. A firewall that was opened for "
+                               "the first one keeps them out", wanted, forwarder.port)
             cfg.secure_port = cfg.secure_port_was = forwarder.port
             certificate = read_certificate(cfg.dir)
             if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port, secure_port_was=cfg.secure_port):
@@ -622,7 +634,7 @@ def create_app(
                 cfg.secure_port = 0
                 logger.warning("local TLS discovery could not be saved; using the public route")
                 return
-            secure.update(url=cfg.secure_local_url, certificate=certificate)
+            secure.update(url=cfg.secure_local_url, certificate=certificate, port=cfg.secure_port)
             app.state.local_tls = forwarder
 
         @app.on_event("shutdown")
@@ -631,7 +643,7 @@ def create_app(
             forwarder = getattr(app.state, "local_tls", None)
             if forwarder is not None:
                 await forwarder.close()
-            secure.update(url="", certificate="")
+            secure.update(url="", certificate="", port=0)
             local_tls_config.secure_port = 0
             update_fields(local_tls_config.dir, secure_port=0)
 
@@ -2746,7 +2758,10 @@ def create_app(
         token, and took a host that had given the session away for a healthy one (`routes.healthy`).
         ALL THE REST only to a participant: who is connected and the public address, the host's name, and how much is
         being said here and since when (reviews R11-3 and R32-4). No client we released reads any of it."""
-        said = {"status": "ok", "session_id": session_id, "authority": store.authority()["state"]}
+        said = {"status": "ok", "session_id": session_id, "authority": store.authority()["state"],
+                # BY WHICH PORT THE PROTECTED ENTRANCE IS REACHED, for a member that holds its certificate and finds it nowhere: that is what vouches for it, so
+                # this is no secret and no authority (`routes._entrance`).
+                **({"entrance": secure["port"]} if on_the_network() else {})}
         if not request.user.is_authenticated:
             return said
         return {

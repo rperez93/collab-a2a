@@ -155,7 +155,7 @@ def test_what_is_typed_and_what_is_begun_anew_is_not_taken_from_the_record(ann):
     assert _printed(done, "127.0.0.1") not in (typed, first["port"]) and "is taken" not in done.stdout
 
 
-@pytest.mark.parametrize("record, tls", [({"secure_port_was": 0}, True), ({"secure_port_was": 70000}, True), ({"secure_port_was": None, "secure_port": "x"}, False),
+@pytest.mark.parametrize("record, tls", [({"secure_port_was": 0}, True), ({"secure_port_was": 70000}, True), ({"secure_port_was": 0, "secure_port": 0, "entrance_port": "first"}, True), ({"secure_port_was": None, "secure_port": "x"}, False),
                                          ({"port_was": 70000, "port": -4}, True)])
 def test_a_record_is_read_as_a_guess(ann, record, tls):
     """One from before `secure_port_was`, whose hub was killed, has the TLS port in `secure_port` alone; and 70000 there ended the hub."""
@@ -163,11 +163,13 @@ def test_a_record_is_read_as_a_guess(ann, record, tls):
     first = _up(ann)
     _ends(ann, first)
     path = next(ann.home.rglob("sessions/*/hub.json"))
+    if "entrance_port" in record:                       # what a build of 3.0 from before its release wrote
+        record = {**record, "entrance_port": first["secure_port"]}
     path.write_text(json.dumps({**json.loads(path.read_text()), "secure_port": first["secure_port"], **record}))
     done = ann(*HOST)
     assert done.returncode == 0, done.stdout + done.stderr
     now = _up(ann)
-    assert now["secure_port"] == first["secure_port"] or not tls
+    assert "entrance_port" not in now and (now["secure_port"] == first["secure_port"] or not tls)
     assert now["port"] == first["port"] or "port" in record
 
 
@@ -252,4 +254,4 @@ def test_the_hubs_log_names_both_ports_of_a_tls_entrance_that_moved(tmp_path, ca
             now = HubConfig.load("s", tmp_path)
             assert now.secure_port == now.secure_port_was != was
         store.close()
-    assert f"port {was} of the TLS entrance was taken; it is on {now.secure_port}" in caplog.text
+    assert f"port {was}, by which members reach the protected entrance, is taken by another program: it is on {now.secure_port} now" in caplog.text

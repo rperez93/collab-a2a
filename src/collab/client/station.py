@@ -1393,12 +1393,12 @@ def _way_in(station: Station, slot: dict[str, Any], route: dict[str, Any] | None
             raise _Outcome(gone.state, gone.error_class, gone.detail,
                            {"name": _called(station, slot["slot"]), "slot": slot["slot"],
                             "agent_kind": slot["agent"]}) from gone
-        url, invite, repo = (str(route.get(k) or "") for k in ("url", "invite", "repo"))
+        url, invite, repo, pin = (str(route.get(k) or "") for k in ("url", "invite", "repo", "pin"))
         if not url.startswith(("https://", "http://")) or "#" in url or not invite:
             raise _Outcome("unavailable", "network", "no usable way into the session was handed over") from gone
         # WITH THE SESSION IT IS FOR: the join asks the address first, and gives
         # the invite to nobody who serves another.
-        return f"{url}?collab_session={station.session_id}#{invite}", repo
+        return f"{url}?collab_session={station.session_id}#{invite}" + (f".{pin}" if pin else ""), repo
 
 
 def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | None = None) -> dict[str, Any]:

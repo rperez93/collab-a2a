@@ -7449,6 +7449,18 @@ def cmd_url(args: argparse.Namespace) -> int:
     except InviteBusy as busy:
         fail(str(busy))
         return 1
+    if getattr(args, "pinned", None) is not None:
+        from .server.session import pinned_line
+        line, why = pinned_line(cfg, args.pinned)
+        if not line:
+            fail(f"no such link: {why}")
+            return 1
+        print(line)
+        print(dim("  (for your own network: it names this host's certificate, so nobody in between hears the invite or can answer in its place. The port has to be let "
+                  "through by a firewall, if there is one)"))
+        if aside:
+            warn(aside)
+        return 0
     print(join_line(cfg))
     if aside:
         warn(aside)
@@ -11540,6 +11552,9 @@ def build_parser() -> argparse.ArgumentParser:
     st.set_defaults(func=cmd_status)
 
     u = sub.add_parser("url", help="reprint the join line (host only)")
+    u.add_argument("--pinned", nargs="?", const="", metavar="ADDRESS",
+                   help="for a machine on your own network: the link of the protected entrance, with its certificate named in it; "
+                        "ADDRESS (HOST or HOST:PORT) where others reach this machine by another one than its own")
     u.add_argument("--rotate", action="store_true",
                    help="retire every invite issued so far, mint a new one and "
                         "print it — the session stays up and nobody already in "

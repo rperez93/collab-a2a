@@ -429,7 +429,7 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
                     "state": "needs_local_action" if no.code == "agents_not_admitted" else "unavailable"}
         except HubError as exc:
             raise StationError(f"the hub gave no invite for the launch ({type(exc).__name__})", "no_invite") from exc
-        return station.execute(op, **fields, route={"url": address, "invite": given, "name": name, "repo": str(repo_for_home(profile.home))})
+        return station.execute(op, **fields, route={"url": address, "pin": routes.newcomers_pin(profile, address), "invite": given, "name": name, "repo": str(repo_for_home(profile.home))})
 
 
 def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,

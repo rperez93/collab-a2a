@@ -210,10 +210,10 @@ class _Asked:
         from .hub_client import WRONG_SESSION
         path, maximum = SESSION_ROUTES[-1]
         proof, known = None, self.question.known
-        if (getattr(known, "key", "") or getattr(known, "unread", "")) and in_the_open(self.question.base):
+        if (getattr(known, "key", "") or getattr(known, "unread", "") or getattr(known, "pinned", False)) and in_the_open(self.question.base):
             proof = HostProof(self.question.session, known, self.question.token, base=self.question.base)
-            if proof.unread or url.startswith("http"):  # whole: a proxy is to pass it on, and the next one may go to another host
-                raise LightError(proof.why if proof.unread else by_a_proxy(self.question.base))
+            if proof.unread or proof.pinned or url.startswith("http"):  # whole: a proxy is to pass it on, and the next one may go to another host
+                raise LightError(proof.why if proof.unread or proof.pinned else by_a_proxy(self.question.base))
             path, maximum = proof.asked("/identity"), SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on
@@ -379,11 +379,13 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     raises `LightError` with `WRONG_SESSION` and never names the other session;
     a former host of this session, with `host_term.said` (H6.1). Returns the term
     the host proved, if it did."""
-    from ..compatibility import SESSION_ROUTES, HostProof, in_the_open, incompatibility
+    from ..compatibility import ENTRANCE_ONLY, SESSION_ROUTES, HostProof, in_the_open, incompatibility
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
-    until = time.monotonic() + deadline
+    kept, until = host_term.known(getattr(profile, "dir", None)), time.monotonic() + deadline
+    if kept.pinned and in_the_open(str(profile.url)):
+        raise LightError(ENTRANCE_ONLY)                 # not so much as which version it is
     try:
         peer = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None,
                     timeout=timeout, deadline=until - time.monotonic())
@@ -396,7 +398,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return None
-    if getattr(host_term.known(getattr(profile, "dir", None)), "key", "") and in_the_open(str(profile.url)):
+    if kept.key and in_the_open(str(profile.url)):
         # EACH READ THAT CARRIES A TOKEN ASKS FOR IT ON ITS OWN CONNECTION there (`_Asked`), and one proof is enough: a host counts them.
         return None
     proof = None

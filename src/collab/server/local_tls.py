@@ -173,7 +173,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
             if re.fullmatch(r"[A-Za-z0-9.-]{1,253}", hostname):
                 names.append("DNS:" + hostname)
         proc = subprocess.Popen([executable, "req", "-x509", "-newkey", "ed25519",
-            "-nodes", "-days", "365", "-subj", "/CN=collab-local",
+            "-nodes", "-days", "3650", "-subj", "/CN=collab-local",
             "-addext", "subjectAltName=" + ",".join(names),
             "-addext", "basicConstraints=critical,CA:FALSE",
             "-addext", "keyUsage=critical,digitalSignature",

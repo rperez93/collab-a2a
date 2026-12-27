@@ -37,15 +37,33 @@ candidates use numeric loopback, RFC 1918 LAN or IPv6 ULA addresses; DNS and
 arbitrary public destinations are excluded. Every local TLS connection trusts
 only the supplied session certificate, without system CA roots. A wrong
 certificate fails before bearer submission; relaying opaque TLS does not
-reveal credentials. An explicitly supplied legacy HTTP address retains its
-existing trust, while discovered plaintext LAN addresses are never adopted.
+reveal credentials. Discovered plaintext LAN addresses are never adopted.
+
+**Once a member holds the certificate of an entrance on the network, nothing of it goes to a
+plain address there again**, the one it joined by included. That address is asked one public question at the
+most: by which port the entrance is reached now (`entrance` in the public answer of
+`/health`). Whatever it says is tried with the one certificate, so a false answer leads
+nowhere. A member whose way to the entrance is shut stays unconnected and says so; the plain port
+answering is no reason to use it. This does not concern a hub that listens on its own machine alone,
+whose entrance is nobody else's, nor `https://` addresses with a public certificate.
+
+The entrance keeps its port and its certificate over every start, so a firewall can be opened for it:
+the port is in the link that `collab url --pinned` prints. If another program has taken it, the
+entrance takes a free one for that time, `hub.log` says so, and members find it by the question above.
+
+**A link that names the certificate.** `collab url --pinned` prints
+`collab join https://ADDRESS:PORT#INVITE.PIN`. The pin is the SHA-256 of the entrance's certificate and stands behind
+the `#`, so it is never sent. A join by it compares the certificate before it says a word, and everything from
+the invite on goes over that connection. `collab url --pinned HOST[:PORT]` is for a machine that others reach by
+another address than its own, a forwarded port for one. Every other link stays as it was, and the ordinary one of a session on a network is still
+a plain one: the certificate arrives in the answer to that first join, in the clear.
 
 Local probes share one 750 ms budget. All public fallback probes share one
 five-second budget, divided so the original URL still gets a chance after a
 silent newly advertised address. Thus reconnect has at most 5.75 seconds of
 network probe budgets, rather than a separate full deadline per candidate.
-Where a plain `http://` address on the network has just answered, the pinned TLS
-entrance is asked once more, for up to four seconds, before that address is used.
+Where a plain `http://` address on the network has just answered, which says that the host is there, the pinned TLS
+entrance is asked again, for up to four seconds in all.
 An expected-session health preflight on a hinted join has its own five-second
 bound; ordinary short legacy links need no additional session-id health read.
 

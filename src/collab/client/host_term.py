@@ -67,6 +67,8 @@ def known(directory: Path | str | None) -> Term:
         found.file = str(Path(directory) / FILE)
         from_before_keys = record is not None and bool(term) and "key" not in record
         found.unread = "" if good or from_before_keys or record is None and not why else why or DAMAGED
+        from ..routes import holds_a_pin
+        found.pinned = holds_a_pin(directory)
     return found
 
 

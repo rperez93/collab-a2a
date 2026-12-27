@@ -350,7 +350,7 @@ token leaves:
   moment, and no more. A machine that has taken the host's plain `http://` address,
   and can still reach the host where it is now, passes that one question on, is
   believed, and is then sent the member's token and words. Keeping one out
-  is the work of TLS: at the `https://` entrance it gets nothing. At a new address, by a fresh link, it gets nothing: the
+  is the work of TLS: at the `https://` entrance it gets nothing, and a member that knows the entrance goes nowhere else on that network. At a new address, by a fresh link, it gets nothing: the
   host also signs the `https://` address it is published at, and a member that
   comes back sends its token only there ([security](security.md)).
 - **Term 1, elsewhere than at a plain address.** Every session starts there, and

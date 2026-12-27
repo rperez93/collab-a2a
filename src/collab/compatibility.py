@@ -137,6 +137,13 @@ KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file 
 BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
 
 
+#: Said at a plain address of the network to a member that holds its host's certificate (`routes.pinned`). NOT «ask for a fresh link» FIRST: whoever can shut the entrance
+#: would have the person come back by a plain link, and that is the one way in that nobody can prove.
+ENTRANCE_ONLY = ('the saved address is a plain one on the network, and this machine holds the certificate of the host\'s protected entrance, so nothing is sent there any '
+                 'more. The listener looks for the entrance by itself; `collab status` says whether it has it. If it stays shut, a firewall in between may let the plain '
+                 'port through and not that one: its port is in the link that `collab url --pinned` prints on the host\'s machine')
+
+
 #: Said where that address ends each connection after one answer: there is none left then on which the host has proved itself.
 ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, proved to be the host and ended the connection at once, so nobody can tell '
              'who answers on the next one, and nothing was sent. As a rule something in front of the host does that, a reverse proxy say: let it keep '
@@ -255,8 +262,12 @@ class HostProof:
         """What is kept of the host. TOGETHER WITH WHAT IT ASKS FOR: a join learns the session's name first and puts the term in afterwards, and
         with the demand worked out before that, from 0, it gave the saved token to whoever named the session."""
         self.known = known if getattr(known, 'key', '') else 0
-        self.unread, self.file = getattr(known, 'unread', ''), getattr(known, 'file', '')
-        self.must_show = bool(self.known or self.unread) and in_the_open(self.base)
+        self.unread, self.file, self.pinned = getattr(known, 'unread', ''), getattr(known, 'file', ''), getattr(known, 'pinned', False)
+        self.must_show = bool(self.known or self.unread or self.pinned) and in_the_open(self.base)
+        if getattr(known, 'demanded', False):
+            # At a certificate that a link vouches for and not the one that is kept: by the key, or not at all.
+            self.must_show, self.pinned = True, False
+            self.unread = self.unread or ('' if self.known else 'it names none')
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
@@ -302,6 +313,8 @@ class HostProof:
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
+        if self.pinned and self.must_show:
+            return ENTRANCE_ONLY
         if self.unread and self.must_show:
             return KEY_UNREAD.format(file=self.file, why=self.unread)
         if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
@@ -318,7 +331,7 @@ class HostProof:
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
-        if self.unread and self.must_show:
+        if (self.unread or self.pinned) and self.must_show:
             return 'unproven'
         if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'

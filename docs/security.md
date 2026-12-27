@@ -670,8 +670,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   It does NOT stop a machine that has taken the address and can still reach the host: that one passes the question on, brings the
   answer back, and is believed. It is then sent your token and your words, and both are LOST: your collab shows them as delivered, and they
   never reach the host. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
-  no key to ask for. The `https://` entrance, whose certificate is pinned, is open to none of the three once a member is on it. On a
-  network that is not yours, host with an `https://` address and give out that link.
+  no key to ask for.
+- **Which is why a member goes there once at the most.** With the answer to its join it gets the certificate of the host's protected
+  [entrance](local-routes.md), and from then on nothing of it goes to a plain address of that network again: not the listener, not a command, and not a
+  second join by the same link. To whoever sits in between, a machine that passes everything on to the host included, the entrance is unreadable, and
+  another machine at the host's address has not its certificate. Where the entrance cannot be reached the member says so and waits; it never goes back to the plain port.
+- **What is left is that one join by a plain link.** The certificate itself comes in its answer, in the clear: whoever read along
+  has the invite and the first token, and whoever stood in between chose the certificate. `collab url --pinned` prints a link that names it,
+  and by that link there is no such moment. Or host through a tunnel or the shared proxy.
 - **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
   asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
   computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 300 there for as long as they go on.
@@ -864,18 +870,16 @@ Be clear-eyed about the limits.
 - **A plain `http://` link crosses the network unencrypted.**
   A session hosted on a network address (`collab host --bind ADDRESS`) without a
   tunnel has such a link. At the join that is the invite, the token you are given
-  and what you say of your work. Afterwards it is all that you send and receive, for
-  as long as you are on that plain address and not on the session's own
-  [TLS entrance](local-routes.md). Once you are a member, your collab asks the host
-  at such an address to prove itself before it sends anything. What that stops, and what it does
+  and what you say of your work. After it you are on the session's own
+  [TLS entrance](local-routes.md) and stay there. What that stops, and what it does
   not, stands above under «What a plain `http://` address on a network is worth». A plain
-  `http://` link is for a network that you trust; on one that others share, host
-  through a tunnel all the same.
+  `http://` link is for a network that you trust; on one that others share, give out the link
+  of `collab url --pinned`, or host through a tunnel.
 - **A malicious hub is still a party to the conversation.**
   The client validates URLs, filenames, and payloads from a hub. Private peer
   files can authorize loopback only; authenticated hub metadata can authorize
-  pinned private LAN TLS, and never a plaintext LAN address other than the one you
-  joined by yourself.
+  pinned private LAN TLS, and never a plaintext LAN address. The one you
+  joined by yourself is used for that join alone, where the session has an entrance.
   It cannot prevent a hub you deliberately joined from seeing what you send it.
 - **Denial of service by an admitted participant.**
   Rate limits, size caps, and input bounds blunt accidental and casual abuse.
@@ -915,7 +919,8 @@ Be clear-eyed about the limits.
   empty entry, which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
 - On a network that others share, host through a tunnel – with the shared proxy or
   without it – whose links are `https://`. A plain `http://` link, that of a session
-  hosted on a network address, crosses that network unencrypted.
+  hosted on a network address, crosses that network unencrypted as somebody joins by it; the link of
+  `collab url --pinned` does not.
 - Host without a tunnel (`--no-tunnel`) when everyone is on this machine, or on a
   network that only you use, and you do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays

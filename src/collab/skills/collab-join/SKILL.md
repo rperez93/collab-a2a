@@ -32,7 +32,9 @@ The refusal names the two ways out – the host and every guest upgrade, or this
 machine goes back to 2.x for the session. Both are your person's choice: tell them
 what it says, and run neither by yourself, `collab update --major` included.
 Preserve the whole supplied join link, including any expected session-id hint
-and its invite fragment. Join through the original visible address or verified
+and its invite fragment, with the part behind the dot of a link from `collab url --pinned`: it names the
+host's certificate. If the protected entrance is said to be out of reach, tell your person; never join by a plain
+`http://` link to get round it. Join through the original visible address or verified
 private same-machine discovery. Query local addresses/certificates cannot
 authorize credentials; the authenticated response may establish pinned local
 TLS for later traffic. Route changes retain identity and the SSE cursor.

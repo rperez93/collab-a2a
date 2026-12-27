@@ -2010,14 +2010,18 @@ options:
 ## url
 
 ```text
-usage: collab url [-h] [--rotate] [--session SESSION]
+usage: collab url [-h] [--pinned [ADDRESS]] [--rotate] [--session SESSION]
 
 options:
-  -h, --help         show this help message and exit
-  --rotate           retire every invite issued so far, mint a new one and
-                     print it — the session stays up and nobody already in it
-                     is disconnected
-  --session SESSION  act on this session id instead of the current one
+  -h, --help          show this help message and exit
+  --pinned [ADDRESS]  for a machine on your own network: the link of the
+                      protected entrance, with its certificate named in it;
+                      ADDRESS (HOST or HOST:PORT) where others reach this
+                      machine by another one than its own
+  --rotate            retire every invite issued so far, mint a new one and
+                      print it — the session stays up and nobody already in it
+                      is disconnected
+  --session SESSION   act on this session id instead of the current one
 ```
 
 ## kick

@@ -345,6 +345,9 @@ class HubConfig:
         # The selected location owns this record, including old relative homes
         # and state moved to another folder. Never resolve it again after chdir.
         data["home"] = str(base.resolve())
+        # A build of 3.0 from before its release wrote the port of the TLS entrance by another name.
+        if not data.get("secure_port_was") and data.get("entrance_port"):
+            data["secure_port_was"] = data["entrance_port"]
         try:
             cfg = cls(**{k: v for k, v in data.items() if k in known})
         except TypeError:
@@ -1061,6 +1064,31 @@ def _daemon_pid(cfg: HubConfig) -> Stamp:
         return parse_stamp((cfg.dir / "daemon.pid").read_text())
     except OSError:
         return Stamp()
+
+
+def pinned_line(cfg: HubConfig, where: str = "") -> tuple[str, str]:
+    """`where`: the address, with its port if that is another, by which others reach this machine; "" for its own on the network. (the line that joins by this session's protected entrance on the network, ""), or ("", why there is none). It names the entrance's certificate, so whoever joins by
+    it speaks to this host alone from the first byte: `join_line`'s, on a network, has the invite and the first token cross it in the clear."""
+    from ..routes import _host_port, pin_of
+    from .local_tls import read_certificate
+    from .tunnel import local_ip
+    if cfg.bind in ("127.0.0.1", "localhost", "::1") and not where:
+        return "", "this hub listens on this machine alone, so no other can join by its address. Start it with `--bind 0.0.0.0` to open it to your network"
+    if not cfg.secure_port or not cfg.hub_stamp().alive():
+        return "", "its protected entrance is not up: the hub does not run, or could not make a certificate (`hub.log` in the session's folder says which)"
+    address = where or (local_ip() if cfg.bind in ("0.0.0.0", "::", "*") else cfg.bind)
+    if not where and address.startswith("127."):
+        return "", "this machine's own address on the network could not be found out. Name it: `collab url --pinned ADDRESS`"
+    pin = pin_of(read_certificate(cfg.dir))
+    if not pin:
+        return "", "the certificate of its protected entrance cannot be read"
+    from urllib.parse import urlsplit
+    from ..routes import url
+    # A forwarded port is somebody's own doing, and only they know it: the certificate vouches for the host whatever leads there.
+    given = url("https://" + (f"[{address}]" if address.count(":") > 1 and "[" not in address else address))
+    if not given or urlsplit(given).path:
+        return "", f"{address!r} is no address. It is HOST or HOST:PORT, as others reach this machine"
+    return f"collab join {given if urlsplit(given).port or address.endswith(':443') else _host_port(given, cfg.secure_port)}#{cfg.invite}.{pin}", ""
 
 
 def join_line(cfg: HubConfig) -> str:

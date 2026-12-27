@@ -170,7 +170,9 @@ Stopping one hub leaves the shared proxy and other hubs alone. A distinct
 reserved domain requires `collab host --tunnel own`; do not stop another
 session to resolve a domain conflict. `--no-tunnel` keeps hosting local-only.
 The proxy recovers on the hub watcher cycle, and exits after the last live
-hub disappears. Confirm the actual URL with `collab url`. A `--no-tunnel`
+hub disappears. Confirm the actual URL with `collab url`. For somebody on the user's own
+network (`--bind`, no tunnel) give `collab url --pinned` instead: it names the host's certificate, and
+nothing of that join crosses the network in the clear. A `--no-tunnel`
 session is never routed by the proxy. Moving a running session onto it
 (`collab host --resume <id> --tunnel proxy`) stops its listener, hub and own
 tunnel first, and refuses if a hub was started for it meanwhile.

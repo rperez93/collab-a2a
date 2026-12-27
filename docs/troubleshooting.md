@@ -478,6 +478,7 @@ waiting mends them.
 | the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
 | something answers where the host was that does not prove to be this session's host | nothing at first: the host may be off. If it stays so, ask its person, by another way than that address ([more](#whoever-answers-at-the-saved-address--does-not-prove-to-be-the-host)) |
 | the host's plain address is reached through a proxy | if this machine reaches the host directly, add its address to `NO_PROXY` and start the listener again; else ask the host for an `https://` link |
+| the host's machine is there, and its protected entrance cannot be reached | a firewall may let the plain port through and not the entrance's ([more](#the-hosts-machine-is-there-and-its-protected-entrance-cannot-be-reached)) |
 | what this machine keeps of the host's key cannot be read | put right `host-term.json` in the session's folder; `daemon.log` there says what is wrong with it |
 | something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
 
@@ -627,6 +628,20 @@ another way than that address**: by voice, or in another chat.
 
 A host that has a copy of `host-signing.json` stops the session, puts the file back
 and starts it again; then no member has to do anything.
+
+## «The host's machine is there, and its protected entrance cannot be reached»
+
+You joined by a plain `http://` link on a network, or by one of `collab url --pinned`, and your collab
+holds the certificate of the host's protected entrance. It goes there and nowhere else: the host's plain port
+answers, and nothing of yours is sent to it. Your listener goes on trying and comes back by itself.
+
+- **A firewall** often lets the plain port through and not the entrance's. Ask the host's person which port
+  that is: it is the number before the `#` in what `collab url --pinned` prints there. It stays the same from one start to the next.
+- **A forwarded port** (a virtual machine, WSL, a container, a router) has to be forwarded for the entrance too.
+- **The host has another certificate now**, on a new machine or after its files were lost: join by a new link of
+  `collab url --pinned`, which names it. Have it given to you by another way than that address. Your saved name goes only to a host that also shows the key it was known by.
+- If nobody can say why it is shut on a network that others share, somebody may be shutting it. Do not join by a plain
+  link to get round it: that is the one join on which others can read along.
 
 ## «Says it holds this session now and does not prove it»
 

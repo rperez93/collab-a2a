@@ -31,10 +31,10 @@ OTHER_MAJOR = ("older_host", "newer_host")
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "too_often", "not_shown", "ends_each", "cannot_ask", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "not_shown", "entrance", "ends_each", "cannot_ask", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
-    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, CANNOT_ASK, ENDS_EACH, KEY_UNREAD, NOT_SHOWN, STALE_HOST
+    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, CANNOT_ASK, ENDS_EACH, ENTRANCE_ONLY, KEY_UNREAD, NOT_SHOWN, STALE_HOST
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -58,6 +58,8 @@ def answered(fault: BaseException | None) -> str:
             return "too_often"
         if said.startswith(NOT_SHOWN):
             return "not_shown"
+        if said.startswith(ENTRANCE_ONLY):
+            return "entrance"
         if said.startswith(ENDS_EACH):
             return "ends_each"
         if said.startswith(CANNOT_ASK):
@@ -88,7 +90,7 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 
 
 #: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
-AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
+AT_ONCE = ("entrance", "by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
 
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
@@ -106,6 +108,9 @@ ANSWERS = {
     "by_a_proxy": ("the host's plain address is reached through a proxy, where nobody can tell who answers, so nothing is sent there",
                    "if this machine reaches the host directly, add its address to NO_PROXY and start the listener again; else ask the host for "
                    "an https link"),
+    "entrance": ("the host's machine is there, and its protected entrance cannot be reached from here; nothing is sent to its plain port once that entrance is known",
+                 "nothing at first: this participant comes back by itself once it is open. If it stays shut, ask the host's person, by another way than that address, "
+                 "whether a firewall lets the entrance's port through (`collab url --pinned` there names it)"),
     "ends_each": ("what answers at the host's plain address ends each connection at once, so nobody can tell who answers the next, and nothing is sent there",
                   "a reverse proxy in front of the host does that, as a rule: ask its person to let it keep connections open, or for an https link"),
     "cannot_ask": ("this collab does not know the httpx that is installed here, and cannot ask who answers at the host's plain address, so nothing is sent there",
