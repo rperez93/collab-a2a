@@ -4,7 +4,7 @@ A peer that takes nothing loses its connection (`paced`, `replica_routes`). ASGI
 has no word for that, so the server is asked, and the request must say which
 connection it came by. `scope["client"]` does not: uvicorn puts the address of
 `X-Forwarded-For` there, with port 0, whenever the peer is on loopback – every
-request through `collab proxy` or a tunnel. Nothing matched, nothing was ended,
+request through the shared proxy or a tunnel. Nothing matched, nothing was ended,
 and 120 stalled answers stayed for as long as their peer liked (review R10P-3).
 
 THE FORWARDED ADDRESS IS STILL WANTED: `/join` and the identity check count tries
