@@ -268,7 +268,7 @@ host is away is on [a page of its own](docs/host-away.md).
 
 ## Not there yet
 
-<!-- OPEN(r2): held against the 3.0 line at d1dd1375 on 27 December; the tabs in Ghostty and the first line go by that piece's read. -->
+<!-- OPEN(r2): held against the 3.0 line at d1dd1375 on 27 December; once more at the final head. -->
 - Opening windows for agents works in tmux only. Elsewhere the dashboard opens
   where you are, and you start each agent yourself.
 - An agent on another machine cannot be woken from yours.
