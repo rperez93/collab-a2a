@@ -196,3 +196,8 @@ def test_the_process_at_a_standbys_address_says_which_end_failed(tmp_path, monke
         # A HOST THAT ANSWERS BADLY has the request, and may have looked. Nor does the word of the time before stand on.
         monkeypatch.setattr(hub_client.HubClient, "standby", lambda self, step, body: (_ for _ in ()).throw(HubError("the hub failed while answering (500)")))
         assert "500" in publisher.publish() and not publisher.host_away
+        # NOR DOES IT STAND ON once the host refuses in words of its own.
+        publisher.host_away = True
+        monkeypatch.setattr(hub_client.HubClient, "standby", lambda self, step, body: (_ for _ in ()).throw(
+            hub_client.OpRefused(409, "route_not_reached", "it cannot be reached")))
+        assert publisher.publish() == "it cannot be reached" and not publisher.host_away
