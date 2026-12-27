@@ -11,7 +11,8 @@ in `/health` to anybody. A program that lies gives back the id, which is no secr
 
 ONE EXCHANGE A CONNECTION, about a millisecond on this machine and one round trip through a tunnel. A hub, or something
 in front of it, that ends the connection after its answer is connected to once more and not asked again: milliseconds
-lie between, and an honest one must not be locked out for how it answers. One that ends it WITHOUT A WORD, twice, is found out
+lie between, and an honest one must not be locked out for how it answers; but where the host's key has to be shown, see below, such a one is refused
+(`Ends`). One that ends it WITHOUT A WORD, twice, is found out
 by the first request, which carries no token: from then on that client asks on a connection of its own, each time it opens
 one, and uses the next.
 
@@ -62,6 +63,15 @@ class NotSaid(httpcore.ConnectError):
 class NotShown(NotSaid):
     """It names this session, and does not prove to be its host where that is asked for. Its text is whole, for a person. Nothing
     but the question was sent, and it is not put twice: this was an answer."""
+
+
+class Ends(NotShown):
+    """It proved itself, and ended that connection. AT A PLAIN ADDRESS OF THE NETWORK THE NEXT ONE IS NOT USED UNASKED, as it is elsewhere: «milliseconds lie
+    between», but a name has as many addresses as somebody gives it, and the token went to the second. Put once more: a hub that ends just then does this too."""
+
+    def __init__(self) -> None:
+        from ..compatibility import ENDS_EACH
+        super().__init__(ENDS_EACH)
 
 
 class Former(NotShown):
@@ -219,7 +229,7 @@ class Asks(_Asks, httpcore.NetworkBackend):
         try:
             return self._ask(stream, connect, base, session, until)
         except NotSaid as exc:
-            if isinstance(exc, NotShown) or time.monotonic() + PAUSE >= until:
+            if isinstance(exc, NotShown) and not isinstance(exc, Ends) or time.monotonic() + PAUSE >= until:
                 raise
         time.sleep(PAUSE)
         return self._ask(connect(), connect, base, session, until)
@@ -241,6 +251,8 @@ class Asks(_Asks, httpcore.NetworkBackend):
             try:
                 if _settle(done.value, session, proof, self._was_shown(base)) and not self.apart:
                     return stream
+                if proof is not None:
+                    raise Ends()
             except BaseException:
                 stream.close()
                 raise
@@ -302,7 +314,7 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
         try:
             return await self._ask(stream, connect, base, session, until)
         except NotSaid as exc:
-            if isinstance(exc, NotShown) or time.monotonic() + PAUSE >= until:
+            if isinstance(exc, NotShown) and not isinstance(exc, Ends) or time.monotonic() + PAUSE >= until:
                 raise
         await self.inner.sleep(PAUSE)
         return await self._ask(await connect(), connect, base, session, until)
@@ -319,6 +331,8 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
                     out = talk.send(data)
                 except StopIteration as done:
                     again = _settle(done.value, session, proof, self._was_shown(base)) and not self.apart
+                    if proof is not None and not again:
+                        raise Ends()
                     break
                 if out is not None:
                     await stream.write(out, timeout=left)

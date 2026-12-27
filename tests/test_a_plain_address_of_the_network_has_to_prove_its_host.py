@@ -5,7 +5,10 @@ hub tells to anybody. The member's listener sent it the token sixteen times in 7
 session that had been handed over once. Here the address is loopback and is SAID to be of the network (`in_the_open`)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
 from urllib.parse import parse_qsl
 
 import httpx
@@ -21,12 +24,18 @@ KEY = succession.new_signing_key()
 ANOTHER = succession.new_signing_key()
 
 
+def _said(host, conn, body, status=200):
+    out = json.dumps(body).encode()
+    ends = "Connection: close\r\n" if host.ends_each else ""
+    conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\n{ends}\r\n".encode() + out)
+
+
 class Host(StandIn):
     """Whoever answers at the address: `how` it speaks for the session is the case's."""
 
-    def __init__(self, how="host"):
-        self.how, self.said_before = how, None
-        super().__init__(identity=MINE, health=MINE, served=True)
+    def __init__(self, how="host", place=("127.0.0.1", 0)):
+        self.open, self.how, self.said_before = {}, how, None
+        super().__init__(identity=MINE, health=MINE, served=True, place=place)
 
     def identity_for(self, query):
         asked = dict(parse_qsl(query))
@@ -42,11 +51,38 @@ class Host(StandIn):
                 "says that it knows of no such question": (404, {"detail": "Not Found"}),
                 "is asked too often": (429, {"detail": "slow down"})}[self.how]
 
+    #: Does it end each connection after one answer, as something in front of a hub may? A hub does not.
+    ends_each = False
+
+    def __setattr__(self, name, value):
+        """ANOTHER IS ANOTHER MACHINE: who comes to the address gets none of the connections that the one before had."""
+        changed = name == "how" and getattr(self, "how", value) != value
+        super().__setattr__(name, value)
+        if changed:
+            self.hang_up_all()
+
+    def hang_up_all(self):
+        others = {conn: of for conn, of in list(self.open.items()) if of is not threading.current_thread()}
+        for conn in others:
+            with contextlib.suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+        # WAITED FOR: a thread that was closing its own just then had not told the client yet, which went on using it.
+        for of in others.values():
+            of.join(timeout=5)
+
+    def close(self):
+        super().close()
+        self.hang_up_all()
+
     def _one(self, conn):
-        with conn:
-            if data := self.whole(conn):
+        self.open[conn], how = threading.current_thread(), self.how
+        with conn, contextlib.suppress(OSError):
+            while self.alive and how == self.how and (data := self.whole(conn)):
                 self.raw.append(data)
                 self.answer(conn, data)
+                if self.ends_each:
+                    break
+        self.open.pop(conn, None)
 
     def answer(self, conn, data):
         """To one request that was read. What a kind of host does otherwise is said HERE, by the request it is given: put in for a moment in place of
@@ -59,8 +95,7 @@ class Host(StandIn):
             status, body = self.identity_for(query)
         elif path.endswith("/health"):
             body = {"status": "ok", "session_id": MINE}
-        out = json.dumps(body).encode()
-        conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
+        _said(self, conn, body, status)
 
 
 NO_PROOF = ["names no key", "names the key, which anybody can read", "signs with a key of its own", "names the key and signs with its own",
@@ -72,8 +107,8 @@ def at():
     """`at(how)`: somebody at an address."""
     made = []
 
-    def one(how="host"):
-        made.append(Host(how))
+    def one(how="host", *place):
+        made.append(Host(how, *place))
         return made[-1]
     yield one
     for host in made:
@@ -165,6 +200,60 @@ def test_the_status_lines_own_read_asks_on_its_connection(at, member):
     with pytest.raises(light_http.LightError, match="whoever answers"):
         light_http._get(profile, "/ext/collab/v1/participants", maximum=65536, token=profile.token, timeout=5, deadline=5)
     assert not somebody.leaked()
+
+
+@pytest.mark.parametrize("first", [0, 1], ids=["the host first", "the stranger first"])
+@pytest.mark.parametrize("way", WAYS)
+def test_a_connection_that_ends_after_its_proof_is_not_replaced_unasked(at, member, monkeypatch, way, first):
+    """A name with two addresses, the host's and a stranger's, and something in front of the host that ends each connection: the proof came from the one, and
+    the token went to the other on the next connection, which nobody asked. The command said that all was well."""
+    host = at("host")
+    port = int(host.url.rpartition(":")[2])
+    stranger = at("names the key, which anybody can read", ("127.0.0.2", port))
+    host.ends_each = True
+    real, turn = socket.getaddrinfo, [first]
+
+    def by_turns(name, port, *args, **more):
+        if name not in ("hub.example", b"hub.example"):
+            return real(name, port, *args, **more)
+        turn[0] += 1
+        return real("127.0.0.2" if turn[0] % 2 == 0 else "127.0.0.1", port, *args, **more)
+    monkeypatch.setattr(socket, "getaddrinfo", by_turns)
+    profile = member(f"http://hub.example:{port}")
+    for _ in range(3):
+        with pytest.raises((H.HubError, light_http.LightError, httpx.HTTPError, RuntimeError)):
+            way(profile)
+    assert host.raw and stranger.raw and not host.leaked() and not stranger.leaked()
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_and_the_person_reads_what_ends_it(at, member, way):
+    host = at("host")
+    host.ends_each = True
+    with pytest.raises((H.HubError, light_http.LightError, httpx.HTTPError, RuntimeError), match="ended the connection at once.*a reverse proxy.*https link"):
+        way(member(host.url))
+    assert not host.leaked() and 2 <= sum(b"/identity" in raw for raw in host.raw) <= 4, "asked once more, since a hub that ends just then does this too"
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_one_that_ended_once_is_asked_again_and_served(at, member, way):
+    host = at("host")
+
+    class Once(type(host)):
+        def answer(self, conn, data):
+            self.ends_each = b"/identity" in data and not any(b"/identity" in raw for raw in self.raw[:-1])
+            super().answer(conn, data)
+    host.__class__ = Once
+    way(member(host.url))
+    assert host.leaked()
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_where_no_key_is_kept_such_a_host_is_served_as_before(at, member, way):
+    host = at("host")
+    host.ends_each = True
+    way(member(host.url, key=""))
+    assert host.leaked()
 
 
 @pytest.mark.parametrize("way", WAYS)

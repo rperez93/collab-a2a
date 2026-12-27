@@ -29,7 +29,7 @@ from collab.client import hub_client as H
 from collab.compatibility import KEY_UNREAD, NOT_SHOWN
 from collab.config import SessionProfile, session_dir
 from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
-    ANOTHER, KEY, WAYS, Host, _by_a_command, at, member)
+    ANOTHER, KEY, WAYS, Host, _by_a_command, _said, at, member)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
 
 STRANGER = "names the key, which anybody can read"
@@ -63,6 +63,7 @@ class Feeding(Host):
 
     def answer(self, conn, data):
         if self.how == "host" and data.split(b" ")[1].partition(b"?")[0].endswith(b"/events"):
+            del self.open[conn]                             # it stays open whoever is there now: nobody has noticed yet
             conn.sendall(b"HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: here\n\n")
             while not self.let_go:
                 time.sleep(0.02)
@@ -135,11 +136,6 @@ def test_the_approval_windows_client_asks_again(at, member):  # noqa: F811
 
 # -- the join (M1) ---------------------------------------------------------------------------------------
 
-def _said(conn, body):
-    out = json.dumps(body).encode()
-    conn.sendall(f"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
-
-
 class Door(Host):
     """A host that lets one in; `becomes`: who is there from the first question for the session's proof that was answered."""
     becomes = ""
@@ -153,7 +149,7 @@ class Door(Host):
     def answer(self, conn, data):
         if not data.split(b" ")[1].endswith(b"/join"):
             return super().answer(conn, data)
-        _said(conn, {"session_id": MINE, "name": json.loads(data.partition(b"\r\n\r\n")[2])["name"], "host": "h", "token": "new-token",
+        _said(self, conn, {"session_id": MINE, "name": json.loads(data.partition(b"\r\n\r\n")[2])["name"], "host": "h", "token": "new-token",
                      "id": "p_1", "snapshot": {"seq": 0}})
 
 
@@ -263,7 +259,7 @@ class Caller(Door):
             named = self.says[0]
             self.says = self.says[1:] or self.says
             body = {"status": "ok", **({"session_id": named, "term": 1} if named else {})}
-        _said(conn, body)
+        _said(self, conn, body)
 
 
 def _typed(somebody, name, *more, link="{}#" + INVITE):
@@ -398,7 +394,7 @@ def test_nor_is_it_given_to_the_proven_host_of_another_session_of_ours(door, cap
                 return super().answer(conn, data)
             session, key = (MINE, KEY) if self.still_ours else (OTHER, ANOTHER)
             self.still_ours = False
-            _said(conn, {"session_id": session, "term": 1, **succession.answer(dict(parse_qsl(query)), session=session, term=1, key=key)})
+            _said(self, conn, {"session_id": session, "term": 1, **succession.answer(dict(parse_qsl(query)), session=session, term=1, key=key)})
     assert _typed(door("host"), "me") == 0
     known = Known("host")
     try:

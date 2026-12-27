@@ -42,13 +42,13 @@ MINE, OTHER = "s_mine0001", "s_other002"
 class StandIn:
     """A raw HTTP server on loopback that records every request's bytes."""
 
-    def __init__(self, *, identity=OTHER, health=OTHER, served=False):
+    def __init__(self, *, identity=OTHER, health=OTHER, served=False, place=("127.0.0.1", 0)):
         self.identity, self.health, self.served = identity, health, served
         self.raw: list[bytes] = []
         self.sock = socket.socket()
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind(place)
         self.sock.listen(16)
-        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.url = "http://%s:%d" % self.sock.getsockname()
         self.alive = True
         self.serving = threading.Thread(target=self._serve, daemon=True)
         self.serving.start()

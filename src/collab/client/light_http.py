@@ -127,6 +127,10 @@ ASKING = 5.0
 PAUSE = 0.25
 
 
+class _Ends(LightError):
+    """It proved to be the host and ended that connection (`asks_first.Ends`)."""
+
+
 class _Unsaid(LightError):
     """Whoever answers did not say whose hub it is. Its `status` stays 0: a 404 here says nothing of the route that was
     to be read, and the callers take one for «this hub has no such route»."""
@@ -178,7 +182,8 @@ class _Question(NamedTuple):
 class _Asked:
     """One of http.client's connections that asks before its request goes out, in the same terms as `asks_first`:
     another session's name is an answer; a bad answer is asked about once more on a new connection; and one that ends
-    the connection after its answer is connected to again and not asked again, since milliseconds lie between."""
+    the connection after its answer is connected to again and not asked again, since milliseconds lie between – but where the
+    host's key has to be shown: there it is refused (`_Ends`)."""
 
     question: _Question | None = None
     bounds: tuple[float, float, int]
@@ -188,7 +193,7 @@ class _Asked:
             until = min(self.bounds[0], time.monotonic() + ASKING)
             try:
                 self._ask(url, headers or {}, until)
-            except _Unsaid:
+            except (_Unsaid, _Ends):
                 self.close()
                 if time.monotonic() + PAUSE >= until:
                     raise
@@ -199,7 +204,7 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import (ASKED_TOO_OFTEN, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session, not_shown,
+        from ..compatibility import (ASKED_TOO_OFTEN, ENDS_EACH, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session, not_shown,
                                      request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
@@ -240,6 +245,9 @@ class _Asked:
                 raise LightError(host_term.said_of(known))
             if proof.fault:
                 raise LightError(proof.why)
+            # NOT ON ANOTHER CONNECTION THAN THIS ONE, which http.client would open by itself (`asks_first.Ends`).
+            if self.sock is None or self.question.apart:
+                raise _Ends(ENDS_EACH)
 
 
 class _Plain(_Asked, http.client.HTTPConnection):

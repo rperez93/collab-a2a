@@ -126,6 +126,12 @@ KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file 
 BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
 
 
+#: Said where that address ends each connection after one answer: there is none left then on which the host has proved itself.
+ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, proved to be the host and ended the connection at once, so nobody can tell '
+             'who answers on the next one, and nothing was sent. As a rule something in front of the host does that, a reverse proxy say: let it keep '
+             'its connections open, or ask the host for an https link')
+
+
 def by_a_proxy(address: str) -> str:
     """The sentence for it, with the variable that names the proxy and never its value, which may hold a password."""
     from urllib.parse import urlsplit
