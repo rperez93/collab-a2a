@@ -249,6 +249,25 @@ def test_a_broken_record_in_the_registry_costs_the_status_line_nothing(announced
         r.stash_agent_stats(json.dumps(PAYLOAD), repo)         # raises nothing
 
 
+@pytest.mark.parametrize("payload", [PAYLOAD, {**PAYLOAD, "product": "antigravity", "conversation_id": "c_1"}], ids=["claude", "antigravity"])
+def test_a_process_that_does_not_answer_costs_the_line_and_no_traceback(announced, monkeypatch, capsys, payload):
+    """Who runs a command is asked of the processes above it, each for a second at the most, and one that is silent is «not known». A
+    command stops there with words; the status line ended in a traceback, before the guard that swallows everything else began."""
+    from collab.process_reads import Unread
+    repo, claim = announced
+    mine = claim("mine")
+
+    def silent(*, or_raise=False):
+        if or_raise:
+            raise Unread(4242)
+        return None
+    monkeypatch.setattr(owner, "current", silent)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+    monkeypatch.setattr(r, "_read_stdin_if_ready", lambda: json.dumps({**payload, "workspace": {"current_dir": str(repo)}}))
+    assert r.main([]) == 0
+    assert "Traceback" not in "".join(capsys.readouterr()) and not [*mine.rglob(stats.STATS_FILE), *mine.rglob(stats.UNATTRIBUTED_FILE)], "and nobody was given the figures"
+
+
 def test_a_home_with_two_records_is_one_home(announced, tmp_path):
     """A listener that was started again leaves the record of the one before it. Counted twice the home was «ambiguous»,
     and its figures went to nobody."""

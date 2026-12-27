@@ -150,7 +150,8 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
             return
         write_stats(profile, whole_picture(figures))
     except (OSError, ValueError, HomeSelectionError):
-        # Whose they are cannot be told: nobody's then. A command stops there and says so; under a prompt it would be a traceback in the line's place.
+        # WHOSE THEY ARE COULD NOT BE TOLD JUST NOW, since a process above did not say in time what it is: nobody's then, and the
+        # next prompt brings them again. A command stops there and says so; under a prompt it was a traceback in the line's place.
         pass
 
 
