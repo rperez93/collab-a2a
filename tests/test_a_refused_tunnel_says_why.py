@@ -18,14 +18,14 @@ from collab import config
 from collab.server import tunnel as t
 
 #: What ngrok 3.39 wrote to its log for ERR_NGROK_334, both the logfmt line
-#: and the plain ERROR lines, as captured from the live failure.
+#: and the plain ERROR lines, in the form it gave them; the address is invented.
 REFUSAL = (
     't=2026-11-13T17:25:59-0500 lvl=crit msg="command failed" err="failed to '
-    "start tunnel: The endpoint 'https://willing-settled-iguana.ngrok-free.app'"
+    "start tunnel: The endpoint 'https://your-name.ngrok-free.app.example'"
     " is already online. Either\\n1. stop your existing endpoint first, or\\n2."
     ' start both endpoints\\r\\n\\r\\nERR_NGROK_334\\r\\n"\n'
     "ERROR:  failed to start tunnel: The endpoint "
-    "'https://willing-settled-iguana.ngrok-free.app' is already online. Either\n"
+    "'https://your-name.ngrok-free.app.example' is already online. Either\n"
     "ERROR:  ERR_NGROK_334\n"
 )
 
@@ -43,7 +43,7 @@ def _fake_ngrok(tmp_path, body: str, status: int = 1) -> str:
 
 def test_ngroks_reason_is_read_back_whole_including_the_dotted_domain(tmp_path):
     """The message quotes a domain; a terminator on any «.» cut it at the first
-    label and left «https://willing-settled-iguana» as the reason."""
+    label and left «https://your-name» as the reason."""
     log = tmp_path / "ngrok.log"
     log.write_text("earlier run: ERR_NGROK_108\n" + REFUSAL)
     offset = len("earlier run: ERR_NGROK_108\n")
@@ -51,7 +51,7 @@ def test_ngroks_reason_is_read_back_whole_including_the_dotted_domain(tmp_path):
     reason = t.failure_from_log(str(log), offset)
 
     assert reason == ("ERR_NGROK_334: The endpoint "
-                      "'https://willing-settled-iguana.ngrok-free.app' "
+                      "'https://your-name.ngrok-free.app.example' "
                       "is already online")
 
 

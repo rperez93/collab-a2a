@@ -244,7 +244,7 @@ def test_the_local_address_is_taken_even_when_a_tunnel_is_advertised(tmp_path):
     allowed to learn this way."""
     profile = _profile(tmp_path, name="bob", is_host=False, url="http://old")
     peers.announce(session_id="s", name="alice", role="host",
-                   url="https://willing-iguana.ngrok-free.app",
+                   url="https://your-name.ngrok-free.app.example",
                    local_url="http://127.0.0.1:50321",
                    repo="/api", home="/api/.collab", invite="inv",
                    host_name="alice")
@@ -393,7 +393,7 @@ def test_when_nothing_can_be_followed_it_says_so(tmp_path, caplog):
 
     profile = _profile(tmp_path, name="bob", is_host=False, url="http://old")
     peers.announce(session_id="s", name="alice", role="host",
-                   url="https://willing-iguana.ngrok-free.app",
+                   url="https://your-name.ngrok-free.app.example",
                    repo="/api", home="/api/.collab", host_name="alice", invite="i")
 
     with caplog.at_level(logging.WARNING, logger="collab.client.daemon"):
