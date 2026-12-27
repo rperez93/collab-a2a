@@ -3096,7 +3096,7 @@ def _words_for_a_claim(profile: SessionProfile, task: dict[str, Any]) -> str:
     return task["title"] if mine.get("what") and shown_title(mine["what"]) == shown_title(task["title"]) and not mine.get("private") else PRIVATE_WORK
 
 
-def _paused_since(profile: SessionProfile, snapshot: Any = None) -> str:
+def _paused_since(profile: SessionProfile | None, snapshot: Any = None) -> str:
     """«the session is paused since 10:34, by "ann": reason», or "" while it runs or nobody can say. From the hub where no
     `snapshot` is given."""
     if snapshot is None:
@@ -3112,7 +3112,8 @@ def _paused_since(profile: SessionProfile, snapshot: Any = None) -> str:
     from .names import label
     people = snapshot.get("participants") if isinstance(snapshot.get("participants"), list) else []
     who = next((str(p.get("name")) for p in people if isinstance(p, dict) and p.get("id") == found.get("by") and p.get("name")), "")
-    clock, why = at_clock(found.get("at")), " ".join(said(str(found.get("reason") or "")).split())[:160]
+    # The spaces first: a line break taken out as a control character ran two words into one.
+    clock, why = at_clock(found.get("at")), said(" ".join(str(found.get("reason") or "").split()))[:160]
     return ("the session is paused" + (f" since {clock}" if clock else "") + (f", by {label(said(who))}" if who else "")
             + (f" («{why}»)" if why else ""))
 
@@ -7050,7 +7051,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     for n, line in enumerate((payload.get("away") or {}).get("says") or ()):
         print(f"  {'' if n else 'connection':<16} {line if n else c(line, '33')}")
     if payload.get("paused"):
-        print(f"  {'paused':<16} {payload['paused']}: {PAUSE_STOPS}")
+        # OF THE LAST TIME THE HUB ANSWERED, where it does not now: somebody may have lifted it since.
+        print(f"  {'paused':<16} {payload['paused']}: {PAUSE_STOPS}; `collab unpause` lifts it"
+              + ("" if payload["figures_current"] else f" {dim('· when last connected')}"))
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):

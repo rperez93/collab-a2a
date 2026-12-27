@@ -589,7 +589,7 @@ A former holder's report is kept as evidence and does not change the goal. All t
 - pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`);
 - **a resume is never refused for being one too many.** The way out of a pause is not something a member can close. Pauses are bounded per participant – three in ten minutes, then `429 pause_flipping` with the real wait in `retry_after` – so nobody spends anybody else's. A member can still pause three times in ten minutes, each lifted by anybody; removing that member is the remedy for more.
 
-The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session).
+The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session). `collab mode` and `collab status` say while it lasts who paused and why. **A pause typed while the host is out of reach is queued, and takes effect when the host is back**, if that is within five minutes; `collab unpause` takes a queued one back.
 
 ## Remote launch
 

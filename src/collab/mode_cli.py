@@ -92,6 +92,13 @@ def _show(current: dict[str, Any], hub, ok, dim) -> int:
         ok("this session has no orchestration mode: it keeps the rules it was created with")
         print(dim("  the host's human can give it one with `collab mode set shared`"))
         return 0
+    # THE PAUSE FIRST. A session that starts nothing answered «shared mode · policy revision 2» and no more: of the commands that a person
+    # asks how it stands, `collab status` says it, and this one did not (seen 2026-12-27). The policy has the flag; who and why come by a
+    # second question, and where that fails the flag is said all the same.
+    from .cli import PAUSE_STOPS, _paused_since
+    from .goal_cli import _snapshot
+    if stopped := _paused_since(None, _snapshot(hub)) or ((current.get("policy") or {}).get("paused") and "the session is paused"):
+        print(f"  {stopped}: {PAUSE_STOPS}; `collab unpause` lifts it")
     line = f"{mode} mode · policy revision {revision}"
     if mode == "single":
         who = _names(hub).get(current.get("orchestrator_id") or "") or current.get("orchestrator_id")
