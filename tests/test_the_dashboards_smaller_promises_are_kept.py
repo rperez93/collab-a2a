@@ -38,7 +38,7 @@ def test_a_send_that_was_refused_after_all_is_said_to_be(tmp_path, monkeypatch, 
     import threading
     monkeypatch.setattr(C, "STUCK_SECONDS", 0.05)
     gate = threading.Event()
-    composer, _ = _composer(tmp_path, send=Recorder(C.Receipt(False, "not sent", "the room is closed", anyway="less: it reads no keys"), gate=gate))
+    composer, _ = _composer(tmp_path, send=Recorder(C.Receipt(False, "not sent", "the room is closed", anyway="less: it reads no keys", keepable=True), gate=gate))
     composer.open()
     composer.handle(C.TAB)
     _type(composer, "maybe")
@@ -54,6 +54,7 @@ def test_a_send_that_was_refused_after_all_is_said_to_be(tmp_path, monkeypatch, 
     assert "was not sent after all: the room is closed" in composer.notice and "can be sent again" in composer.notice
     assert composer.text == "maybe" + more, "the draft was given back once, and is the person's"
     assert composer._refused is None, "one key would type what was refused long ago"
+    assert composer._keepable is None, "and one would keep it for the host, beside the draft that the person has again"
 
 
 @pytest.fixture()

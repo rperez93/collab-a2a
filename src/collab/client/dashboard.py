@@ -1201,12 +1201,10 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
         ran = dash.scripts is not None and dash.scripts.again(dash.focus)
         dash.notice = f"{dash.focus} runs again" if ran else f"{dash.focus} is not on screen"
     elif key == ord("p"):
-        if alone:                                           # as `a`: not a letter of a line that something typed in here
-            from . import pausing
-            pausing.begin(tui)
+        from . import pausing
+        pausing.begin(tui)
     elif key == ord("u"):
-        if alone:
-            dash.notice = commands(dash).run("undo")
+        dash.notice = commands(dash).run("undo")
     elif key == ord("s") and any(row.get("goal_id") for row in dash.held_goals.get("to_start") or []):
         # THE ONE THAT IS NAMED FIRST ON THE SCREEN NOW, and off the UI thread, as below.
         if dash.going:
