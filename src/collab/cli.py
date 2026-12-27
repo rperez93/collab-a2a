@@ -995,6 +995,13 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         warn(f"ignoring the ngrok_domain setting {ignored!r}: not a domain "
              "ngrok can serve — `collab config ngrok_domain <domain>` fixes it")
 
+    if previous and not args.fresh and not args.port:
+        # WHERE IT WAS, whoever brings it back: `collab resume`, a bare `collab` and `collab host` alike come through here.
+        # Guests on other machines come back by themselves to the address they have, and to no other. Only `resume` handed
+        # the port on; after the hub had died a bare `collab` took one of chance, and each guest stayed «reconnecting» for
+        # good, and was refused its own name with the new link until a `collab kick`. As if it had been typed, so that a
+        # port which somebody else has by now is said below.
+        args.port = previous[0].port
     port = args.port or free_port()
     started = None                      # the hub started here; none where another resume was first
     # True when another `collab host` resumed this session while this one
@@ -4792,6 +4799,19 @@ def _not_this_machines(address: str) -> str:
     return ""
 
 
+def where_it_was(cfg: Any) -> list[str] | None:
+    """What `collab host` is told to bring a session back on the address and under the name it had, for `collab resume` and
+    for a bare `collab`; None, and said, where that address is gone. The port `cmd_host` takes from the record itself."""
+    if gone := _not_this_machines(cfg.bind):
+        # SAID, AND NOT BOUND ELSEWHERE by itself: a host chose that address, and the next one may be open to more
+        # people. After a change of network the hub died with «cannot assign requested address», and no way out.
+        fail(f"this session was hosted on the address {gone}, which is not this machine's any more; nothing was started. "
+             f"`collab host --resume {cfg.session_id}` brings it back on this machine alone, and with `--bind ADDRESS` on "
+             "another address of it. Members who came by the old one need the new link")
+        return None
+    return ["--bind", cfg.bind, *(["--name", cfg.host_name] if cfg.host_name else [])]
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
@@ -4915,12 +4935,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                      f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
                 return 1
             local = local or (cfg.no_tunnel and not args.tunnel)
-            if gone := _not_this_machines(cfg.bind):
-                # SAID, AND NOT BOUND ELSEWHERE by itself: a host chose that address, and the next one may be open to more
-                # people. After a change of network the hub died with «cannot assign requested address», and no way out.
-                fail(f"this session was hosted on the address {gone}, which is not this machine's any more; nothing was started. "
-                     f"`collab host --resume {args.session_id}` brings it back on this machine alone, and with `--bind ADDRESS` on "
-                     "another address of it. Members who came by the old one need the new link")
+            if (where := where_it_was(cfg)) is None:
                 return 1
             # Written before the host starts: it saves the whole record on its way, and one that failed there would
             # have left the default as if somebody had chosen it. `--tunnel` is left for the host to write, which
@@ -4935,11 +4950,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 # back local after a reboot as after a crash; `--tunnel` is
                 # the way to publish it again, here and on `collab host`.
                 *(["--no-tunnel"] if local else ["--tunnel"] if args.tunnel else []),
-                # AND WHERE IT WAS: guests on other machines come back by themselves to the
-                # address they have, and to no other. It came back on 127.0.0.1 and a port
-                # of chance, and each of them needed a new link and a `collab kick` first.
-                "--bind", cfg.bind, *(["--port", str(cfg.port)] if cfg.port else []),
-                *(["--name", cfg.host_name] if cfg.host_name else []),
+                *where,
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             host_args.at_the_plan = "typed" if _a_person_types() else False

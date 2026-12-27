@@ -560,21 +560,30 @@ def create_app(
             from .local_tls import LocalTLS, read_certificate, server_context
             from .session import update_fields
             cfg = local_tls_config
+            # WHERE IT WAS, too: a member that holds this certificate looks for it at the port it had.
+            wanted = cfg.secure_port_was
             cfg.secure_port = 0
             update_fields(cfg.dir, secure_port=0)
             context = await asyncio.to_thread(server_context, cfg.dir,
                                                urlsplit(cfg.local_url).hostname)
             if context is None:
                 return
-            forwarder = LocalTLS(cfg.local_url, cfg.bind, context)
+            forwarder = LocalTLS(cfg.local_url, cfg.bind, context, port=wanted)
             try:
-                await forwarder.start()
+                try:
+                    await forwarder.start()
+                except OSError:
+                    if not wanted:
+                        raise
+                    logger.warning("the TLS entrance's port %s was taken; it is on another", wanted)
+                    forwarder = LocalTLS(cfg.local_url, cfg.bind, context)
+                    await forwarder.start()
             except OSError:
                 logger.warning("local TLS listener unavailable; using the public route")
                 return
-            cfg.secure_port = forwarder.port
+            cfg.secure_port = cfg.secure_port_was = forwarder.port
             certificate = read_certificate(cfg.dir)
-            if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port):
+            if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port, secure_port_was=cfg.secure_port):
                 await forwarder.close()
                 cfg.secure_port = 0
                 logger.warning("local TLS discovery could not be saved; using the public route")

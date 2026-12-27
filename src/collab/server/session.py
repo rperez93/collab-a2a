@@ -170,6 +170,8 @@ class HubConfig:
     #: Optional pinned-certificate entrance; HTTP/tunnel routes remain usable
     #: when local TLS setup is unavailable. Written only by the serving hub.
     secure_port: int = 0
+    #: The last one it listened on, kept while no hub runs: the next hub asks for the same, since members hold that address.
+    secure_port_was: int = 0
 
     def __post_init__(self) -> None:
         if not self.home:

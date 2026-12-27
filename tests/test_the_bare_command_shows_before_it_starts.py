@@ -275,6 +275,19 @@ def test_the_host_is_told_what_the_key_chose_and_nothing_where_it_was_not_presse
     assert hosting.press(*keys) == (says, cfg.session_id if says else None)
 
 
+@pytest.mark.parametrize("gone, hosted", [("", 1), ("10.9.8.7", 0)])
+def test_enter_brings_the_session_back_on_the_address_and_under_the_name_it_had(hosting, monkeypatch, gone, hosted):
+    """On 127.0.0.1 in place of the host's own network its guests did not find it; and where that address is gone, it is
+    said, and nothing is opened on one that nobody chose."""
+    from collab import cli
+    from collab.server.session import create_session
+    create_session("the-host", 9000, bind="10.9.8.7")
+    monkeypatch.setattr(cli, "_not_this_machines", lambda address: gone)
+    code = launch_cli.run_bare(lambda: None, prompt=lambda text: "", out=hosting.said.append)
+    assert [(one.bind, one.name) for one in hosting.hosted] == [("10.9.8.7", "the-host")] * hosted
+    assert hosted or code == 1
+
+
 def _drawn(world):
     return world.said[0]
 

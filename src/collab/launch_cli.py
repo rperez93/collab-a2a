@@ -589,6 +589,11 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                     # public address, and that is no word of the person's to keep it local for good.
                     said = ["--no-tunnel"] if no_tunnel else ["--tunnel"] if plan.public else []
                     host = ["host"] + (([*(["--resume", saved] if saved else []), *said]) if chosen and said else [])
+                    if kept is not None:
+                        # WHERE IT WAS, as `collab resume` brings it back.
+                        if (where := cli.where_it_was(kept)) is None:
+                            return 1
+                        host += where
                     hosting = cli.build_parser().parse_args(host)
                     hosting.at_the_plan = True
                     code = cli.cmd_host(hosting)
