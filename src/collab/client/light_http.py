@@ -92,13 +92,13 @@ class _Clocked(io.RawIOBase):
     def readinto(self, buffer: Any) -> int:
         left = self.until - time.monotonic()
         if left <= 0:
-            raise LightError(LATE)
+            raise _late(LATE, not self.taken)
         self.sock.settimeout(min(self.timeout, left))
         try:
             got = self.raw.readinto(buffer) or 0
         except TimeoutError:
-            raise LightError(LATE if self.until - time.monotonic() <= 0.001 else
-                             f"no answer in {self.timeout:g} s") from None
+            raise _late(LATE if self.until - time.monotonic() <= 0.001 else
+                        f"no answer in {self.timeout:g} s", not self.taken) from None
         self.taken += got
         if self.in_head and self.taken > MAX_HEAD:
             raise LightError(f"the answer's headers are over {MAX_HEAD // 1024} KiB")
@@ -113,6 +113,14 @@ class _Clocked(io.RawIOBase):
 
 
 LATE = "no whole answer before the deadline"
+
+
+def _late(words: str, silent: bool) -> LightError:
+    """Out of time: `silent` where not one byte had come, which is a host out of reach (`unreached`) and no matter of its version."""
+    error = LightError(words)
+    error.ended_by = TimeoutError(words) if silent else None
+    return error
+
 
 #: The question on a connection, a second try with it, and the pause between: `asks_first.SECONDS` and `PAUSE`.
 ASKING = 5.0
@@ -134,7 +142,7 @@ def _connect(until: float, timeout: float, address: Any, _timeout: Any = None, s
     for family, kind, proto, _, place in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
         left = until - time.monotonic()
         if left <= 0:
-            raise LightError(LATE)
+            raise _late(LATE, True)
         sock = socket.socket(family, kind, proto)
         try:
             sock.settimeout(min(timeout, left))

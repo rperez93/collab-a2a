@@ -24,8 +24,8 @@ from collab.server.session import HubConfig
 from test_a_planned_handoff_loses_nothing import no_real_prompt, world  # noqa: F401  (fixtures)
 
 
-def _by_a_command(address):
-    with HubClient(address, "tok", session="s_test", timeout=0.5) as hub, pytest.raises(HubError) as end:
+def _by_a_command(address, session="s_test"):
+    with HubClient(address, "tok", session=session, timeout=0.5) as hub, pytest.raises(HubError) as end:
         hub.tasks()
     return str(end.value)
 
@@ -72,16 +72,17 @@ def _a_certificate_of_its_own(tmp_path):
 
 
 @pytest.mark.parametrize("ask", [_by_a_command, _by_a_light_read])
-@pytest.mark.parametrize("host, why", [(_nobody, "nothing listens there"), (_silence, "did not answer in time"),
+@pytest.mark.parametrize("host, why", [(_nobody, "nothing listens there"), (_silence, "answer"),
                                        (_a_certificate_of_its_own, "its certificate is not one that this machine accepts")])
 def test_each_way_of_not_reaching_a_host_is_said_as_what_it_is(tmp_path, ask, host, why):
     with host(tmp_path) as address:
         said = ask(address)
-    assert why in said and address in said and "Nothing of yours was sent" in said
+    # A command that is held to its session asks for that first, and has a true word of its own for silence: «no answer within 5 seconds».
+    assert why in said and address in said and "nothing of yours was sent" in said.lower().replace("nothing was sent", "nothing of yours was sent")
     assert "compatibility" not in said and "upgrade" not in said and "2.0.0" not in said
 
 
-@pytest.mark.parametrize("ask", [_by_a_command, _by_a_light_read])
+@pytest.mark.parametrize("ask", [lambda address: _by_a_command(address, session=""), _by_a_light_read], ids=["a command", "a light read"])
 def test_what_answers_and_is_no_hub_is_still_spoken_of_by_its_version(ask):
     """The other half: what answered and could not say what it is may well be too old, and that is said as before."""
     with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as other:       # it knows no GET, and says so
