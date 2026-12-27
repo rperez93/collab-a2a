@@ -63,6 +63,7 @@ a message is shown, never obeyed.
 |---|---|
 | Tab, Shift+Tab | move between the panels on screen |
 | `1`, `2`, `3`, `5` | go to TEAM, CONVERSATION, TASKS, HEALTH; one that is not on the screen opens over the others, and Esc goes back |
+| `a` | answer the question that NEEDS YOU shows first about a request of yours. It opens a line there, under the whole question and the name of whoever the answer goes to; Enter sends it, as `collab intake answer` does and with the same words afterwards, and Esc sends nothing. Refused, your words are still in the line, with the reason. It approves nothing. Text that arrives all at once, a paste or a line typed by a program, is never sent by the Enter inside it |
 | `4` | every step, each with its id: TIMELINE over the panels, whatever the layout. ↑/↓ scroll, Esc or `4` goes back. It has the last 200 events and what came since; `collab watch` has the older ones |
 | `z` | zoom the focused panel, and back |
 | `b` | TASKS shows only what is blocked – failed, rejected, waiting on input, or waiting for a dependency – and counts it in the heading |

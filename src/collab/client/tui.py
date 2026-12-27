@@ -4113,6 +4113,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             keys.came()
             win.timeout(0)
             somebody = False
+            tui.together = False
             try:
                 while key != -1:
                     if focus.on and (told := focus.read(key)) is not None:
@@ -4139,7 +4140,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                         _on_resize(win)
                     elif not tui.handle(key):
                         return 0
-                    key = win.getch()
+                    key, tui.together = win.getch(), True       # it was waiting already: typed for somebody, or pasted
             except curses.error:
                 pass
             finally:

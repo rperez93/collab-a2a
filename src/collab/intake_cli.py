@@ -56,9 +56,8 @@ def run(args: Any, profile: Any) -> int:
             ok(f"asked {done['question_id']} on {done['id']}")
             return 0
         if action == "answer":
-            intake_id, question_id, question = _the_question(profile, args.id, args.question_id, args.text)
-            done = intake.answer(profile, intake_id, question_id, args.text)
-            ok(f"answered {done['question_id']} on {done['id']}")
+            said, question = answered(profile, args.id, args.question_id, args.text)
+            ok(said)
             if question:
                 print(dim(f"  the question was {_quoted(question)}"))     # not named by its id, so say which it was
             return 0
@@ -94,6 +93,17 @@ def run(args: Any, profile: Any) -> int:
         return 1
     fail(f"unknown intake action {action}")
     return 2
+
+
+def answered(profile: Any, intake_id: str, question_id: str, text: str) -> tuple[str, str]:
+    """Send the answer: what is known of it afterwards, and the question where it was not named whole. `IntakeError` says
+    why not. THE ONE WAY AN ANSWER GOES, from this command and from the dashboard's key `a` alike."""
+    from .client import intake
+    if not text.strip():
+        raise intake.IntakeError("an empty answer was not sent")
+    intake_id, question_id, question = _the_question(profile, intake_id, question_id, text)
+    done = intake.answer(profile, intake_id, question_id, text)
+    return f"answered {_said(done['question_id'])} on {_said(done['id'])}", question
 
 
 def _the_question(profile: Any, first: str, second: str, text: str) -> tuple[str, str, str]:

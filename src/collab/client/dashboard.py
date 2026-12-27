@@ -17,7 +17,8 @@ zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
 the station; ``p`` names the pause command; ``m`` writes; ``?`` asks the
 session's record (client/ask_record.py), whose rows then take the body until
-Esc; ``r`` runs the focused panel again if it is a script of one's own
+Esc; ``a`` answers the question somebody asks about one's own request
+(client/answering.py); ``r`` runs the focused panel again if it is a script of one's own
 (client/script_panels.py); ``q`` quits.
 """
 from __future__ import annotations
@@ -97,6 +98,12 @@ class State:
         self.on_screen: list[str] = []
         #: Which line is open: ":" for layout commands, "!" for feedback, "?" for a question.
         self.prompt_kind = ":"
+        #: The question that `a` answers, as it was when its line opened (`answering.waiting`); None while none is open.
+        self.answer: dict[str, str] | None = None
+        #: Bytes of a letter that has not come whole.
+        self.decoder: Any = None
+        self.key_at = float("-inf")
+        self.size = (24, 80)
         #: The event `!` marks: the newest visible one when the line opened.
         self.feedback_seq: int | None = None
         self.commands: Any = None
@@ -621,6 +628,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     """
     from ..columns import clip
     dash = tui.dash
+    dash.size = (height, width)
     if not dash.selected:
         snapshot = tui.model.snapshot if isinstance(tui.model.snapshot, dict) else {}
         dash.selected = next((p.get("id") for p in snapshot.get("participants") or []
@@ -652,7 +660,11 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     cells.append((0, 0, bar + "─" * max(width - len(bar) - len(clock) - 2, 0) + " " + clock, "accent"))
     text, tone = goal_panel.line(ctx)
     cells.append((1, 0, clip(display_line(" " + text), width - 1), tone))
-    strip = needs_you.strip(ctx, width - 2, needs_rows(height))
+    if dash.prompt is not None and dash.prompt_kind == "a" and dash.answer is not None:
+        from .answering import form
+        strip = form(dash.answer, dash.prompt, width - 2)
+    else:
+        strip = needs_you.strip(ctx, width - 2, needs_rows(height))
     cells += [(2 + row, 0, clip(display_line(" " + text), width - 1), tone) for row, (text, tone) in enumerate(strip)]
     body_top = HEAD_ROWS - 1 + len(strip)
     body_h = max(height - body_top - FOOT_ROWS, 0)
@@ -704,7 +716,11 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
             dash.scene_part = (ctx, place, body_top, len(cells), len(cells) + len(drawn))
         cells += drawn
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
-    if dash.prompt is not None and dash.prompt_kind == "!":
+    if needs_you.questions(ctx):
+        keys = "a answer" + keys.removeprefix("Tab next") if keys is KEYS else "a answer · " + keys.replace(" · Tab panel", "")
+    if dash.prompt is not None and dash.prompt_kind == "a":
+        foot = dash.notice or "Enter: send your answer · Esc: send nothing"
+    elif dash.prompt is not None and dash.prompt_kind == "!":
         foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
                 "helpful|slow|incorrect|redundant|missed [note] · Esc cancels")
     elif dash.prompt is not None and dash.prompt_kind == "?":
@@ -828,7 +844,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
+            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer),
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             still, str(config.get("dashboard_scene")) if scene else "",
@@ -896,6 +912,11 @@ def feedback(tui, text: str) -> str:
 def handle(tui, key: int) -> bool:
     """Dashboard keys. True when the key was the dashboard's."""
     dash = tui.dash
+    from . import answering
+    alone = answering.alone(tui)
+    if dash.prompt is not None and dash.prompt_kind == "a":
+        answering.handle(tui, key, alone)
+        return True
     if dash.prompt is not None:
         handle_prompt(tui, key)
         return True
@@ -909,6 +930,10 @@ def handle(tui, key: int) -> bool:
             return True
     if key == ord(":"):
         dash.prompt, dash.prompt_kind = "", ":"
+        return True
+    if key == ord("a"):
+        if alone:                                       # and not a letter of a line that something typed in here
+            answering.begin(tui)
         return True
     if key == ord("!"):
         # Feedback on the event in front of the person NOW: the newest one

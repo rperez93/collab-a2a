@@ -127,31 +127,40 @@ def _name(ctx: Context, participant_id: Any) -> str:
     return str(participant_id or "someone")[:40]
 
 
-def intakes(ctx: Context) -> list[str]:
-    """Clarifications waiting for this person's answer, then unclaimed team requests."""
+def questions(ctx: Context) -> list[dict[str, str]]:
+    """What is asked about THIS person's own requests and has no answer: `{intake, question_id, asker, question, recommended}`,
+    the words whole. What the key `a` answers (`answering`) is what the line below shows, and nothing else."""
     found = ctx.intakes if isinstance(ctx.intakes, dict) else {}
-    out: list[str] = []
-    asked: list[tuple[str, str, str, str]] = []
+    out = []
     for intake in found.get("mine") or []:
         if not isinstance(intake, dict) or intake.get("requester_id") != ctx.me_id:
             continue
         if intake.get("state") != "awaiting_clarification":
             continue
-        asker = _name(ctx, intake.get("handler_id"))
         for question in intake.get("questions") or []:
             if not isinstance(question, dict) or question.get("answer") is not None:
                 continue
             text = " ".join(str(question.get("question") or "").split())
-            if not text:
-                continue
-            if len(text) > QUESTION_CHARS:
-                text = text[:QUESTION_CHARS - 1] + "…"
-            asked.append((asker, text, str(intake.get("id") or "")[:40], str(question.get("question_id") or "")[:40]))
-    ids = [qid for *_rest, qid in asked]
-    for asker, text, intake_id, qid in asked:
+            if text:
+                out.append({"intake": str(intake.get("id") or ""), "question_id": str(question.get("question_id") or ""),
+                            "asker": _name(ctx, intake.get("handler_id")), "question": text,
+                            "recommended": " ".join(str(question.get("recommendation") or "").split())})
+    return out
+
+
+def intakes(ctx: Context) -> list[str]:
+    """Clarifications waiting for this person's answer, then unclaimed team requests."""
+    found = ctx.intakes if isinstance(ctx.intakes, dict) else {}
+    out: list[str] = []
+    asked = questions(ctx)
+    ids = [one["question_id"] for one in asked]
+    for one in asked:
+        text, qid = one["question"], one["question_id"][:40]
+        if len(text) > QUESTION_CHARS:
+            text = text[:QUESTION_CHARS - 1] + "…"
         # AS SHORT AS IT CAN BE AND STILL MEAN THIS ONE (`intake_cli._the_question` reads it the same way).
-        which = "" if len(asked) == 1 else f"{qid} " if ids.count(qid) == 1 else f"{intake_id} {qid} "
-        out.append(f"{asker} asks: {text} · collab intake answer {which}\"…\"")
+        which = "" if len(asked) == 1 else f"{qid} " if ids.count(one["question_id"]) == 1 else f"{one['intake'][:40]} {qid} "
+        out.append(f"{one['asker']} asks: {text} · collab intake answer {which}\"…\"")
     for row in found.get("open") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue
