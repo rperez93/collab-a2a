@@ -305,11 +305,12 @@ def test_a_current_figure_says_when_it_was_sent(profile, isolated_config, monkey
 
 
 def test_check_carries_the_reason(profile, isolated_config, monkeypatch):
-    config.set_stats_source(command="sh -c 'echo boom >&2; exit 1'", interval=15)
+    command = "sh -c 'echo boom >&2; exit 1'"
+    config.set_stats_source(command=command, interval=15)
     stats.write_stats(profile, {"model": "x", "cost_usd": 1})
     _live_status(profile, file_written_at=time.time() - 3000, sent_at=time.time() - 3000,
                  post_error=None, route="command",
-                 source_error={"at": time.time() - 30, "command": "sh -c …",
+                 source_error={"at": time.time() - 30, "command": command,
                                "detail": "boom"})
     monkeypatch.setattr(cli, "is_running", lambda p: 4242)
     monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
@@ -388,6 +389,9 @@ def test_junk_timestamps_in_status_json_never_raise(profile, isolated_config, mo
     the check reads is a remote-ish value and is judged the same way."""
     monkeypatch.setattr(cli, "is_running", lambda p: 4242)
     stats.write_stats(profile, {"model": "x", "cost_usd": 1})
+    # The failure below is this command's: one of a command that is not the
+    # configured one is not reported at all.
+    config.set_stats_source(command="c", interval=60)
     for junk in JUNK:
         _live_status(profile, file_written_at=time.time() - 2, sent_at=junk,
                      post_error=None, source_error=None, route="file")

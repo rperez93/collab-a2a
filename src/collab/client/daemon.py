@@ -2064,11 +2064,22 @@ class Daemon:
         from ..telemetry_setup import source, state
         command, _interval, _env = source(self.profile)
         mtime = self._stats_file_mtime()
+        # A FAILURE BELONGS TO THE COMMAND THAT FAILED. Only a run that worked
+        # used to retract it, so `collab stats --source ''` – the remedy that
+        # `collab check` prints – took away the one thing that could, and the
+        # check went on calling a command that no longer existed «failing» for
+        # the rest of the session (measured on 2.5.0: 31 s after the clear and
+        # counting). Asked here rather than on the `--source ''` path because
+        # a source also goes by other roads: another command in its place,
+        # `config --unset`, automatic setup turned off, a switch of tool.
+        error = self._stats_source_error
+        if error is not None and error.get("command") != command:
+            error = self._stats_source_error = None
         return {
             "route": "command" if command else ("file" if mtime else None),
             "file_written_at": mtime or None,
             "sent_at": self._stats_sent_at or None,
-            "source_error": self._stats_source_error,
+            "source_error": error,
             "post_error": self._stats_post_error,
             "sharing": share_stats_enabled(),
             "setup": state(self.profile),

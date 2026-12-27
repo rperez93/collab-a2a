@@ -3822,6 +3822,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
         figures = stamp_observations(figures)
         merged = {**previous, **figures}
         statmod.write_stats(profile, {k: v for k, v in merged.items() if v is not None})
+        statmod.note_hand_report(profile)
         if not share_stats_enabled():
             warn("recorded, but sharing is off (collab stats --share on)")
             return 0
@@ -5543,7 +5544,7 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     Returns (verdict, detail, fix), or None when there is nothing to say.
     """
     from .client.daemon import STATS_REASSERT, STATUS_HEARTBEAT
-    from .stats import read_stats, unattributed
+    from .stats import hand_report_age, read_stats, unattributed
 
     exe = Path(sys.argv[0]).name
     now = time.time()
@@ -5551,22 +5552,44 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     block = status.get("stats") if isinstance(status.get("stats"), dict) else {}
     age = _stats_age(profile)
     written_at = now - age if age is not None else 0.0
-    from .telemetry_setup import source as telemetry_source
+    from .telemetry_setup import own_probe, source as telemetry_source
     source, interval, _env = telemetry_source(profile)
+
+    # ONLY OF THE COMMAND CONFIGURED NOW. The listener drops a failure whose
+    # command has gone, on its next beat; asked here as well so that a check
+    # run in the same breath as `stats --source ''` is right at once, and so
+    # that a listener started before the update is not believed for the rest
+    # of its session. Two spellings of collab's own probe are one command.
+    error = block.get("source_error") if isinstance(block.get("source_error"), dict) else None
+    probed = own_probe(source)
+    if error and (failed := str(error.get("command") or "")) != source and not (
+            probed and own_probe(failed) == probed):
+        error = None
 
     # Figures the status line received and could give to nobody, more recent
     # than anything this agent owns: the number the room sees stopped here.
+    #
+    # UNLESS ANOTHER ROUTE OF ITS OWN IS CARRYING THEM. The marker is written
+    # again on every redraw, so it is newer than ANY file a moment later, and
+    # comparing the two times alone made the warning outlive both remedies: a
+    # report by hand (measured on 2.5.0: said again «0s ago» after it) and a
+    # usage command that works. Each answers for as long as its figure is news:
+    # a command for two of its turns, a report by hand until it is history.
     marker = unattributed(repo_for_home(profile.home))
     marker_at = _moment(marker.get("at"))
-    if marker_at and marker_at > written_at:
+    by_hand = hand_report_age(profile)
+    # Either side of now: a clock set back must not make a report last a day.
+    carried = ((by_hand is not None and abs(by_hand) <= STATS_ARE_HISTORY)
+               or (bool(source) and not error and age is not None
+                   and age <= 2 * interval + 15))
+    if marker_at and marker_at > written_at and not carried:
         return (CHECK_WARN,
                 f"the status line received usage figures {_ago_seconds(now - marker_at)}"
                 " that could not be attributed to you — the room sees nothing new",
                 f"start this agent with COLLAB_HOME={profile.home} in its environment"
-                f" (the status line inherits it), or report by hand:"
-                f" {exe} stats --report '<json>'")
+                f" (the status line inherits it), or report by hand, which stands for"
+                f" {STATS_ARE_HISTORY / 60:.0f} min: {exe} stats --report '<json>'")
 
-    error = block.get("source_error") if isinstance(block.get("source_error"), dict) else None
     setup = block.get("setup") if isinstance(block.get("setup"), dict) else {}
     from .runtime_settings import get
     from .config import load_config
@@ -5597,10 +5620,20 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
     if error:
         failed_at = _moment(error.get("at"))
         since = _ago_seconds(max(now - failed_at, 0.0)) if failed_at else "just now"
+        # A PROBE OF COLLAB'S OWN IS NAMED AS THIS COLLAB WOULD RUN IT, not by
+        # the path on record: that may be an install since moved or replaced
+        # (the listener names the one beside its interpreter), and there is
+        # nothing in it for anybody to «fix». `--agent` writes the path anew,
+        # which is what a stored one needs; the automatic one is never stored.
+        if probed:
+            stored = bool(load_config().get("stats_command"))
+            fix = (f"see why with `{exe} stats --probe {probed}`"
+                   + (f", set it again with {exe} stats --agent {probed}" if stored else ""))
+        else:
+            fix = f"fix `{source}` so it prints usage JSON"
         return (CHECK_WARN,
                 f"your usage command has been failing since {since}: {error.get('detail')}",
-                f"fix `{error.get('command')}` so it prints usage JSON, or clear it:"
-                f" {exe} stats --source ''")
+                f"{fix}, or clear it: {exe} stats --source ''")
     how = (f"{exe} stats --report '<json>'" if not source
            else f"check that `{source}` still runs and prints usage JSON")
     if age is None:

@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-27 (2.5.1: a warning ends when its remedy is taken)
+* **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that a usage command's failure goes with the command, that a report by hand stands for thirty minutes beside a status line whose figures can be given to nobody, and that such a status line also finds a home named by hand through the machine registry, by the same proof. The pin and verification stamps are unchanged.
+
 ## 2026-12-26 (2.5.0, release review)
 * **Later than the pin** – the station checks the goal revision shown in NEEDS YOU and refuses to stop mid-launch. While the roster is stale, automatic agents receive no input and their idle limits still apply. Turning off future starts keeps held message counts visible. The pin and verification stamps are unchanged.
 

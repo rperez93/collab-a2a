@@ -328,10 +328,19 @@ the file itself has stopped moving:
    an agent's own claim exists only after its join returns and a guess made in
    that window lands in somebody else's file. Start the agent with
    `COLLAB_HOME=<its state dir>` in its environment — the status line inherits
-   it — or run `collab statusline install` with it set.
+   it — or run `collab statusline install` with it set. An agent that was
+   running before it joined and gives `COLLAB_HOME` to its commands only is
+   found by its listener's record on this machine, if the session's lock names
+   that same agent process (one joined with `--keep` names none). Where nothing
+   can be proven, report by hand: `collab stats --report '<json>'` ends the
+   warning for thirty minutes, whatever the status line goes on writing, and so
+   does a usage command for as long as it works.
 2. **«your usage command has been failing»** — the `--source` command exited
    non-zero or printed nothing collab understands; the line shows its last line
-   of output. Fix it or clear it with `collab stats --source ''`.
+   of output. Fix it or clear it with `collab stats --source ''`: the warning
+   goes with the command, at once. For a probe that collab ships, run
+   `collab stats --probe codex` to see why it fails; if it was stored by an
+   install that has moved since, `collab stats --agent codex` writes it anew.
 3. **«sharing is off»** — `collab stats --share on`.
 4. **«the hub has not accepted it»** — the listener retries every heartbeat;
    if it persists, `collab daemon stop && collab daemon start`.

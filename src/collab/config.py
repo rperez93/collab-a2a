@@ -325,12 +325,42 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     who = owner.current()
     if who is None or not who.started or not who.boot:
         return None
+    # AND THE HOMES THAT WERE NAMED BY HAND, which stand anywhere. An agent that
+    # was running before it joined can put COLLAB_HOME in front of its commands
+    # and not into its own environment, so its status line looked only among the
+    # namespaces, found nobody, and its figures reached nobody for as long as it
+    # ran. The machine registry says where such a home is; it is no proof, and
+    # the proof asked of it is the same: a held lock with this process's stamp.
+    homes = {home.resolve(): home for home in (
+        *workspace_home(cwd).glob("agents/*/.collab*"), *_announced_homes(cwd))}
     matches = []
-    for home in workspace_home(cwd).glob("agents/*/.collab*"):
+    for home in homes.values():
         lock = _held_by(home)
         if lock is not None and decode(lock.owner).same_as(who):
             matches.append(home)
     return matches[0] if len(matches) == 1 else None
+
+
+def _announced_homes(cwd: Path | None = None) -> list[Path]:
+    """State homes that listeners on this machine announce for this workspace.
+
+    READ HERE AND NOT THROUGH `peers.discover`, which folds two records of one
+    session into one and deletes the stale: this runs on a redraw, where it may
+    lose no candidate – two are what makes a match ambiguous – and may write
+    nothing.
+    """
+    from .peers import peers_dir
+    root = str(repo_root(cwd))
+    found = []
+    with contextlib.suppress(OSError):
+        for record in peers_dir().glob("*.json"):
+            try:
+                data = json.loads(record.read_text())
+                if data["repo"] == root and data["home"]:
+                    found.append(Path(data["home"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return found
 
 
 def resolve_home(name: str = "", cwd: Path | None = None) -> Path:

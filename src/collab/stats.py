@@ -1014,6 +1014,35 @@ def unattributed(cwd: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+#: Empty; its mtime is when this agent last reported by hand. BESIDE THE FIGURES
+#: AND NOT AMONG THEM: a listener from before this file existed publishes any
+#: key of `agent_stats.json` that it does not know, so a mark kept in there
+#: would have reached everybody's roster until that listener was restarted.
+HAND_REPORT_FILE = "agent_stats.by-hand"
+
+
+def note_hand_report(profile: Any) -> None:
+    """Remember that the person or the agent said the figures themselves.
+
+    `collab check` needs to know it. A status line whose figures can be given to
+    nobody writes its marker again on every redraw, so the marker is always
+    newer than the figures, and the report that the check itself advised ended
+    nothing: told at 0 s, reported, told again at 0 s.
+    """
+    try:
+        (Path(profile.dir) / HAND_REPORT_FILE).touch()
+    except OSError:
+        pass                    # the report counts; only its mark is missing
+
+
+def hand_report_age(profile: Any) -> float | None:
+    """Seconds since the last report by hand, or None when there was none."""
+    try:
+        return time.time() - (Path(profile.dir) / HAND_REPORT_FILE).stat().st_mtime
+    except OSError:
+        return None
+
+
 def read_stats(profile: Any) -> dict[str, Any]:
     """This profile's own figures. Somebody else's are not returned at all.
 

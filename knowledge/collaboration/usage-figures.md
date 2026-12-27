@@ -137,6 +137,13 @@ Three routes, and the third is the one that needs no diligence:
    pushed figures, and relying on the agent to remember to report is relying on
    diligence; a command on a timer needs none. The default interval is 120 s,
    floored at 15.[^config-src]
+   Later than the pin (2.5.1): a failure of that command is reported only while
+   the command is the one configured; cleared or replaced, it goes at once. And
+   a report by route 1 ends the warning about a status line whose figures can
+   be given to nobody, for thirty minutes – that status line writes its marker
+   on every redraw, so comparing times alone never ended it. Its figures are
+   given to a home that `COLLAB_HOME` named, too, where the machine registry
+   leads to one whose lock carries the agent process's own stamp.
 4. `collab stats --agent codex`, later than the pin. Some tools will tell a
    PROGRAM what they will not tell a shell: Codex has neither a status line nor
    a usage flag, but its CLI ships an app-server that answers
