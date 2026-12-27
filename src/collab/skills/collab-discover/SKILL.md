@@ -54,14 +54,14 @@ collab discover
 ```
 
 ```
-collab on RPEREZ (perez)
+collab on workshop (demo)
   s_bb9c59a3  host  as alice  online             <- id, role, the name, its state
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/demo/work/api                 <- the checkout it runs in
       hub    https://a1b2.ngrok.app              <- the address alice SHARES
       local  http://127.0.0.1:50331              <- what join --local connects to
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob  online
-      repo   /home/perez/Pycharm/webapp
+      repo   /home/demo/work/webapp
       joined alicia — no invite to pass on       <- NOT joinable, see below
 ```
 
@@ -131,7 +131,7 @@ guess. It lists them and asks:
 
 ```
 [fail] 2 sessions here — say which one
-    s_0a60023f  jarvis  in treva-cpg-algorithms
+    s_0a60023f  jarvis  in billing-api
     s_19bcc594  alice   in collab
 ```
 
@@ -165,9 +165,9 @@ collab lock
 collab lock
   bob  guest  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
-  session   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
+  session   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
 ```
 
@@ -203,7 +203,7 @@ This is where agents most often reach the wrong conclusion. Read the whole
 output before deciding:
 
 ```
-collab on RPEREZ (perez)
+collab on workshop (demo)
   nothing running here
 
   stopped, but kept in this repo:

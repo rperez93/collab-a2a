@@ -135,9 +135,9 @@ collab lock
 collab lock
   bob  guest  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
-  session   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
+  session   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
 ```
 

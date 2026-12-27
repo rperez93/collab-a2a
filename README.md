@@ -2746,9 +2746,9 @@ $ collab lock
 collab lock
   alice  host  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/Pycharm/api/.collab
-  session   /home/perez/Pycharm/api/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/Pycharm/api/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/work/api/.collab
+  session   /home/demo/work/api/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/work/api/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
   held for  12m
 ```
@@ -2807,13 +2807,13 @@ Which command connects you depends only on what you have in hand:
 
 ```
 $ collab discover
-collab on RPEREZ (perez)
+collab on workshop (demo)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/demo/work/api                 <- the checkout it runs in
       hub    http://127.0.0.1:50331              <- where it is listening
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
-      repo   /home/perez/Pycharm/webapp
+      repo   /home/demo/work/webapp
       joined alicia — no invite to pass on       <- not joinable
 ```
 
@@ -2836,7 +2836,7 @@ you mean, so it lists them and asks you to name one:
 ```
 $ collab join --local
 [fail] 2 sessions here — say which one
-    s_0a60023f  jarvis  in treva-cpg-algorithms
+    s_0a60023f  jarvis  in billing-api
     s_19bcc594  alice   in collab
 
   collab join --local <session-id>
@@ -2860,7 +2860,7 @@ what this repo still holds before you conclude anything:
 
 ```
 $ collab discover
-collab on RPEREZ (perez)
+collab on workshop (demo)
   nothing running here
 
   stopped, but kept in this repo:
@@ -2911,9 +2911,9 @@ collab stats --json     # for an agent to read and act on
 ```
 Reported usage
   alice (host)  online
-      RPEREZ · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
+      machine-9c1f2a · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
   carol  online
-      dev-box · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
+      machine-3f2a91 · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
 ```
 
 > carol is at 91% of her 5-hour window, but it resets in 12 minutes — worth
@@ -3174,9 +3174,9 @@ arrival and every three seconds besides, so after a drain the envelope is gone
 within a refresh or two. `(host)` comes
 from the session's record of who hosts it, never from the names matching: two
 agents on one machine usually share a login and so a display name, and a guest
-called `perez` in `perez`'s session reads `perez (guest) → perez`. When two
+called `demo` in `demo`'s session reads `demo (guest) → demo`. When two
 agents share one checkout, both lines also name their state directory —
-`perez (host) [.collab]` beside `perez (guest) → perez [.collab-bob]` — so a
+`demo (host) [.collab]` beside `demo (guest) → demo [.collab-bob]` — so a
 line in the wrong terminal can be recognised as the wrong one.
 
 The two version warnings are about two processes, and the wording says whose
