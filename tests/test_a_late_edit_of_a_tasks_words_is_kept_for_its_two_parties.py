@@ -454,7 +454,7 @@ def test_edits_of_tasks_put_no_goals_conflict_out_of_view(team):
     assert list(task_proposals.on_the_board(store, dave)) == ["T_open"]
 
 
-@pytest.mark.parametrize("what", ["long", "digits", "2**70", "inf", "half a character", "half in the title"])
+@pytest.mark.parametrize("what", ["long", "digits", "2**70"])
 @pytest.mark.parametrize("who", ["bob", "olde", "carol"])
 def test_what_cannot_be_kept_is_refused_as_it_always_was(client, team, what, who):
     """Three of these were a 500 that any member could cause, and one a 413 for
@@ -462,19 +462,32 @@ def test_what_cannot_be_kept_is_refused_as_it_always_was(client, team, what, who
     import json
     task_id, before = _claimed(client, team)
     said = {"detail": LATE, "revision": before,
-            **{"long": {"detail": "x" * 8001}, "digits": {"revision": int("9" * 400)}, "2**70": {"revision": 2**70},
-               "inf": {"revision": float("inf")}, "half a character": {"detail": "\ud800"},
-               "half in the title": {"title": "\ud800"}}[what]}
+            **{"long": {"detail": "x" * 8001}, "digits": {"revision": int("9" * 400)}, "2**70": {"revision": 2**70}}[what]}
     r = client.post(TASKS, headers={**_headers(team[who]), "Content-Type": "application/json"},
                     content=json.dumps({"action": "update", "id": task_id, **said}))
     assert r.status_code == 409 and "stale_revision" in r.json()["detail"], r.text
     assert ("proposal_id" in r.json()) is (what == "2**70" and who == "bob") and _rows(team) <= 1
 
 
+@pytest.mark.parametrize("said", [{"revision": float("inf")}, {"detail": "\ud800"}, {"title": "\ud800"}, {"proposal": "\ud800"}],
+                         ids=["inf", "half a character", "half in the title", "half in an id"])
+@pytest.mark.parametrize("who", ["bob", "olde", "carol"])
+def test_what_nobody_could_be_sent_is_refused_before_the_task_is_looked_at(client, team, said, who):
+    """400, and no longer «stale_revision» or «unknown_proposal»: whichever revision or proposal it names, it could not be stored or shown.
+    No client of ours can send one, so none is told anything new; and it is the same answer whoever asks and whatever is there."""
+    import json
+    task_id, before = _claimed(client, team)
+    words = client.get(TASKS, headers=_headers(team[who])).json()
+    r = client.post(TASKS, headers={**_headers(team[who]), "Content-Type": "application/json"},
+                    content=json.dumps({"action": "update", "id": task_id, "detail": LATE, "revision": before, **said}))
+    assert r.status_code == 400 and "nothing was done" in r.json()["detail"], r.text
+    assert _rows(team) == 0 and client.get(TASKS, headers=_headers(team[who])).json() == words
+
+
 def test_an_id_that_is_none_of_ours_is_unknown(client, team):
     import json
     task_id, _ = _claimed(client, team)
-    for odd in ("\ud800", "pr_x", "", None, 7, ["pr_"]):
+    for odd in ("pr_x", "", None, 7, ["pr_"]):
         r = client.post(TASKS, headers={**_headers(team["dave"]), "Content-Type": "application/json"},
                         content=json.dumps({"action": "update", "id": task_id, "proposal": odd}))
         assert r.status_code == 404 and "unknown_proposal" in r.json()["detail"], (odd, r.text)
