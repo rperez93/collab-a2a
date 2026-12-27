@@ -105,7 +105,9 @@ def test_what_the_first_letter_opened_is_closed_by_the_second(world, first):
 
 
 def test_a_held_arrow_goes_on_scrolling(world):
-    """It repeats every 30 ms, and behind a slow paint several wait at once. So do the page keys, `j` and `k`, and Tab."""
+    """It repeats every 30 ms, and behind a slow paint several wait at once. So do the page keys, `j` and `k`, and Tab. What
+    being asked costs each of them, measured on 2026-12-27 over 20,000 keys, three times by turns: 2.3 → 3.2 µs of processor
+    time, where the frame that follows takes some 1,750."""
     world.press("4")
     _paint(world, 80, 24, now=NOW)
     for keys, burst in (([curses.KEY_UP] * 5, {"apart": 0.03}), ([curses.KEY_UP] * 5, {"waiting": True}), ("kkkkk", {"apart": 0.001})):
@@ -237,7 +239,8 @@ time.sleep(60)     # tmux goes with its last pane, and nobody could have read th
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
         see("NEEDS YOU")
         for line in ("my message for the other window", "quit what you are doing", ":hide health", "please ask him, quickly"):
-            call("send-keys", "-l", line)
+            time.sleep(.1)          # away from the key before it, or the clock tells the line and the loop need not: «q» is
+            call("send-keys", "-l", line)                   # the letter that cannot be taken back once it was handled
             see("a line came all at once")
             time.sleep(.2)
             call("send-keys", "Enter")
