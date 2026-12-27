@@ -227,7 +227,7 @@ Collab: 3 new event(s), through sequence 98. Conversation is waiting in your inb
 
 | You see | It means | Type |
 |---|---|---|
-| `✗ listener   the listener is not running` | nothing is received on this machine. **`collab recv` then prints nothing and ends with status 0**, as in a quiet conversation | `collab daemon start`; what you missed comes with it |
+| `✗ listener   the listener is not running` | nothing is received on this machine. `collab recv` says so too, on the error output, and still ends with status 0: it reads what had come before | `collab daemon start`; what you missed comes with it |
 | `✗ watching   nothing is reading this session` | messages arrive and your agent is not told | arm a monitor or a wake: the table at the top of this page |
 | `right now   somebody is already reading` in `collab wake show` | your agent ran `collab recv` by itself less than ten minutes ago, or a `collab listen` or viewer is open | nothing, or close it. A read that follows a wake does not count |
 | `right now   notice already delivered; waiting for collab recv` | the agent was told once, and is not told again until it has read | in the agent: `collab recv --notice` |
