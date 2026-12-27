@@ -25,6 +25,9 @@ from typing import Any
 #: Seconds without a connection before it is said. A listener comes back from an ordinary drop within half a minute.
 AFTER = 60.0
 
+#: The host is there and speaks another protocol. No drop: it never mends itself.
+OTHER_MAJOR = ("older_host", "newer_host")
+
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
@@ -85,7 +88,7 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 
 
 #: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
-AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask", "older_host", "newer_host")
+AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
 
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
@@ -160,6 +163,24 @@ def _older_host() -> str:
             f"go back to {BEFORE}.x for this session: {back_to(BEFORE)}  ({UPGRADING})")
 
 
+def which_runs_what(how: str) -> str:
+    """For whoever has to act on it, an agent mostly: both sides, and that waiting is no way out."""
+    from .. import __version__
+    from ..first_run import BEFORE
+    theirs = f"{BEFORE}.x" if how == "older_host" else "a newer major version"
+    return (f"the host of this session runs Collab {theirs} and this machine {__version__}, which do not work together: "
+            "waiting mends nothing")
+
+
+def way_on(how: str, *, own: str = "") -> str:
+    """What to do of it. `own`: `compatibility.own_hub`, where the hub is this machine's."""
+    if own:
+        return own
+    if how == "older_host":
+        return f"tell your person, and ask the host to upgrade; {_older_host()}"
+    return "tell your person; `collab update` says what the step to the host's version means"
+
+
 def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
@@ -178,4 +199,4 @@ def lines(said: dict[str, Any], now: float) -> list[str]:
 TO_ANYBODY = "no connection to the session from here now"
 
 
-__all__ = ["AFTER", "ANSWERS", "TO_ANYBODY", "answered", "lines", "noted", "seen", "short"]
+__all__ = ["AFTER", "ANSWERS", "OTHER_MAJOR", "TO_ANYBODY", "answered", "lines", "noted", "seen", "short", "way_on", "which_runs_what"]

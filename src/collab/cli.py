@@ -1741,7 +1741,7 @@ def cmd_join(args: argparse.Namespace) -> int:
                 where = repo_for_home(stopped[0][0].home).name
                 print(dim(f"  but this repo has it on disk, stopped:"))
                 _describe_stopped(stopped)
-                print(dim(f"\n  `collab host` in {where} brings it back"
+                print(dim(f"\n  `collab resume {stopped[0][0].session_id}` in {where} brings it back"
                           " — the data is kept"))
                 _hosting_is_not_the_fallback(resumable=True)
             else:
@@ -1783,7 +1783,7 @@ def cmd_join(args: argparse.Namespace) -> int:
                 resumable = True
                 print(dim("  that session is down, but this repo still has it:"))
                 _describe_stopped(stopped)
-                print(dim("\n  `collab host` brings it back — the data is kept"))
+                print(dim(f"\n  `collab resume {stopped[0][0].session_id}` brings it back — the data is kept"))
         elif (here := [p for p in peers.discover() if p.joinable]):
             # A LINK THAT NO LONGER REACHES ANYTHING, while a session sits on
             # this machine. The link is not guessed at — a stale one names a
@@ -5389,6 +5389,12 @@ def _worker_status(profile: SessionProfile) -> dict[str, Any] | None:
     return Store(profile.dir).status()
 
 
+def _runs_as_2x(status: dict[str, Any] | None) -> str:
+    """The version a listener was started as, where that is the major before this one, else ""."""
+    version = str((status or {}).get("version") or "")
+    return version if re.fullmatch(r"2(\.\d{1,6}){2}", version) and not __version__.startswith("2.") else ""
+
+
 def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     """Is this agent actually collaborating, or only connected?
 
@@ -5402,6 +5408,9 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     or asking a human.
     """
     from . import activity as act
+    from .client import away
+    from .compatibility import own_hub
+    from .update import back_to
 
     status = read_status(profile)
     pid = is_running(profile)
@@ -5432,9 +5441,18 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         # keyed on failure never fired for the one state that needs a human.
         add("listener", CHECK_FAIL, "the listener is running but not beating",
             f"{exe} daemon stop && {exe} daemon start")
+    elif (seen := away.seen(status, state=state)) and seen["how"] in away.OTHER_MAJOR:
+        # NOT «it retries on its own»: it does, for ever. An agent that reads that on its loop waits.
+        add("listener", CHECK_FAIL, away.which_runs_what(seen["how"]), away.way_on(seen["how"], own=own_hub(profile.dir)))
     elif state != "live":
         add("listener", CHECK_WARN, f"the daemon is {state}",
             "it retries on its own; if this persists the hub may be gone")
+    elif other := _runs_as_2x(status):
+        # LIVE, AND OF NO USE: started before the update, it goes on in its 2.x session, and each
+        # command of this collab is refused there. Nothing said so but the refusal.
+        add("listener", CHECK_FAIL, f"the listener still runs as {other}, and this collab is {__version__}: what you send is refused",
+            own_hub(profile.dir) or f"{exe} daemon stop && {exe} daemon start, once the session's host runs {__version__.split('.')[0]}.x too; "
+                                    f"to go back instead: {back_to(2)}")
     else:
         add("listener", CHECK_OK, f"connected as {profile.name}")
 
@@ -8502,7 +8520,7 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     status = onboard.ensure_daemon(profile, follow=not _keeping(args))
     ok(f"daemon {_effective(profile, status)}")
     from .client import away
-    if (seen := away.seen(read_status(profile))) and seen["how"] in ("older_host", "newer_host"):
+    if (seen := away.seen(read_status(profile))) and seen["how"] in away.OTHER_MAJOR:
         # NOT LEFT TO `status`: «reconnecting» is what every start says for a second, and this one never ends.
         for line in away.lines(seen, time.time()):
             print(f"       {line}")

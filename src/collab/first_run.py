@@ -44,33 +44,40 @@ def _had_another_before(where: Path) -> bool:
     return peers_dir().exists() or any((where / name).exists() for name in ("config.json", "update-check.json", "kinds", "stations", "themes"))
 
 
-def _older_hosts(home: Path | None = None) -> list[tuple[str, str]]:
+def _older_hosts(home: Path | None = None) -> tuple[list[tuple[str, str]], int]:
     """(session, host's name) of the kept sessions whose host answers as an older major; no name
-    for one that is hosted here: its hub was started before the update."""
+    for one that is hosted here: its hub was started before the update. And how many hosts elsewhere
+    were not heard: of those nothing is known, and that is said too."""
     from .client.light_http import LightError, _get
     from .compatibility import other_major
     from .config import SessionProfile
     from .protocol import EXT_PREFIX
     from .saved_sessions import saved_sessions
     found: dict[int, tuple[str, str]] = {}
+    heard: set[int] = set()
 
     def ask(n: int, profile: Any) -> None:
         try:
             said = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None, timeout=WAIT, deadline=WAIT)
         except (LightError, OSError, ValueError):
             return                              # nobody there now: nothing is known of its version
+        heard.add(n)
         if 0 < other_major(said) < PROTOCOL_MAJOR:
             found[n] = profile.session_id, "" if profile.is_host else profile.host_name or "its host"
-    asking = []
-    for n, row in enumerate(saved_sessions(home)[:ASKED]):
+    asking, elsewhere = [], set()
+    for n, row in enumerate(saved_sessions(home)):
         profile = SessionProfile.load_from(Path(row["home"]) / "sessions" / row["session_id"])
         if profile is not None and profile.url:
+            if not profile.is_host:
+                elsewhere.add(n)
+            if len(asking) >= ASKED:
+                continue
             asking.append(threading.Thread(target=ask, args=(n, profile), daemon=True))
             asking[-1].start()
     until = time.monotonic() + WAIT
     for one in asking:
         one.join(max(0.0, until - time.monotonic()))
-    return [found[n] for n in sorted(list(found))]
+    return [found[n] for n in sorted(list(found))], len(elsewhere - heard)
 
 
 def lines(version: str) -> list[str]:
@@ -81,13 +88,19 @@ def lines(version: str) -> list[str]:
             "  Your settings, your team and your kept sessions are read as they are. A hub or a listener that still runs is the "
             "old one until it is started again (a host: `collab kill`, then `collab resume ID`; a guest: `collab daemon stop`, then `start`)."]
     try:
-        older = _older_hosts()
+        older, unheard = _older_hosts()
     except Exception:                                         # noqa: BLE001 – a notice stops no command
-        older = []
+        older, unheard = [], 0
     for session, host in older:
         said.append(f"  {session} is yours, and its hub still runs as {old}.x: `collab kill`, then `collab resume {session}`" if not host else
                     f"  {session}, hosted by {host}, still answers as {old}.x: {host} upgrades too, or for that session go back with: "
                     f"{back_to(old)}")
+    if unheard:
+        said.append(f"  {unheard} kept session{'s' if unheard > 1 else ''} of another host's could not be asked now: whether "
+                    f"{'they still run' if unheard > 1 else 'it still runs'} {old}.x is not known.")
+    if not any(host for _session, host in older):
+        # WHOEVER WAS CARRIED HERE UNASKED needs it most, and has perhaps nobody up to ask: it was a link only.
+        said.append(f"  To go back to {old}.x: {back_to(old)}")
     return [*said, f"  {UPGRADING}"]
 
 
