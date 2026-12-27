@@ -140,3 +140,48 @@ def test_only_the_process_that_is_on_record_is_ended(tmp_path):
         for one in (ours, theirs):
             one.kill()
             one.wait()
+
+
+def test_a_handoff_on_record_is_no_sample_and_no_end(tmp_path):
+    """The row that says when the session went to another host stands among the samples."""
+    rows = hours(lambda m: proc(), minutes=100)
+    rows.insert(50, {"kind": "handoff", "t": 2990.0, "done": 2994.0})
+    (tmp_path / "samples.jsonl").write_text("\n".join(json.dumps(r) for r in (HEAD, *rows, DONE)) + "\n")
+    head, read, end = G.load(tmp_path)
+    assert len(read) == 101 and end == DONE and G.judge(head, read, end)["whole"]
+
+
+def test_the_one_that_is_to_host_is_another_machine_from_its_joining_on_and_only_where_it_is(tmp_path):
+    """«Another machine» is a registry of its own. Given to p1 only at the handoff, it had joined as the host's own machine and could be no standby;
+    given to it in a run without one, that run would no longer be the one of the runs before it."""
+    from types import SimpleNamespace
+    for minute, others in ((40, {"COLLAB_PEERS_DIR"}), (0, set())):
+        one = G.Run(tmp_path, 1, tmp_path, minute * 60)
+        one.world = SimpleNamespace(root=tmp_path)
+        assert set(one.env(1)) - set(one.env(2)) == others and set(one.env(0)) == set(one.env(7)) == {"COLLAB_HOME"}
+
+
+@pytest.mark.parametrize("minute", ["5", "14.9", "60"])
+def test_a_handoff_before_the_copy_is_there_or_after_the_end_is_refused_at_once(tmp_path, monkeypatch, capsys, minute):
+    """And not forty minutes into a run that then ends."""
+    monkeypatch.setattr(sys, "argv", ["growth.py", "run", str(tmp_path / "run"), "--hours", "1", "--handoff-at", minute, "--scratch", str(tmp_path)])
+    with pytest.raises(SystemExit) as ended:
+        G.main()
+    assert ended.value.code == 2 and "--handoff-at" in capsys.readouterr().err and not (tmp_path / "run").exists()
+
+
+def test_a_command_that_fails_leaves_its_words_and_one_that_does_not_leaves_nothing(tmp_path):
+    from types import SimpleNamespace
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "collab").write_text("#!/bin/sh\necho \"about $1\"\nexec test \"$1\" = good\n")
+    (tmp_path / "bin" / "collab").chmod(0o755)
+    one = G.Run(tmp_path, 1, tmp_path)
+    one.world = SimpleNamespace(root=tmp_path, bin=tmp_path / "bin", repo=tmp_path, env={"PATH": "/usr/bin:/bin"})
+    one.do(3, "good")
+    one.do(5, "bad", "note 33")
+    for process, _, _ in one.pending:
+        process.wait(10)
+    one.reap()
+    log = (tmp_path / "run.log").read_text()
+    assert (one.sent, one.failed, one.pending) == (2, 1, []) and not list(tmp_path.glob("said-*"))
+    assert "FAILED (1): p5 bad note 33" in log and "about bad" in log and "good" not in log
