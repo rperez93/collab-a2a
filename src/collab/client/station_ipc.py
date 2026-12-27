@@ -154,9 +154,11 @@ def station_dir(session_id: str, *, create: bool = True) -> Path:
     return path
 
 
-#: The longest runtime directory used for a socket: the name added to it is 28
-#: bytes («/st-» and 24 hex digits and «.sock»).
-_RUNTIME_MAX = MAX_SOCKET_PATH - 29
+#: The longest runtime directory used for a socket: the name added to it is 33
+#: bytes («/st-» and 24 hex digits and «.sock»). It was counted as 28, and with a
+#: runtime directory of 61 to 64 bytes the socket's path was up to 104, which is one
+#: more than macOS binds.
+_RUNTIME_MAX = MAX_SOCKET_PATH - 33
 
 
 def _runtime_dir() -> Path:

@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import os
 import resource
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -160,6 +162,22 @@ def test_an_invalid_session_id_touches_nothing():
     for bad in ("../x", "", "a/b", "x" * 80, "-leading"):
         with pytest.raises(ValueError):
             station_ipc.station_dir(bad)
+
+
+@pytest.mark.parametrize("length", range(58, 68))
+def test_a_runtime_directory_is_used_only_where_the_sockets_name_fits_in_it(tmp_path, monkeypatch, length):
+    """Whether it was too long went by how long pytest's own folder was: one run in a folder of another length failed."""
+    short = Path(tempfile.mkdtemp(prefix="c", dir="/tmp"))
+    try:
+        run = short / ("r" * (length - len(str(short)) - 1))
+        run.mkdir(mode=0o700)
+        monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / ("d" * 60) / ("e" * 60) / "config.json"))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+        path = station_ipc.socket_path("s_deep")
+        assert len(os.fsencode(str(path))) <= station_ipc.MAX_SOCKET_PATH
+        assert path.is_relative_to(run) is (length <= 60)
+    finally:
+        shutil.rmtree(short)
 
 
 def test_a_long_state_path_moves_the_socket_to_a_short_private_directory(tmp_path, monkeypatch):
