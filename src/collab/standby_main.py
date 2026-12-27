@@ -356,6 +356,9 @@ class Publisher(threading.Thread):
         #: Seconds until it looks again by itself: `POLL`, and from `WAKE_GAP`
         #: up to it after a failure, because a frozen host is waiting.
         self.gap, self.said = POLL, ""
+        #: Was it the HOST that could not be reached or trusted, when last it was asked to publish? Then nobody has looked at this
+        #: machine's address, and «check that it leads to this machine's port» sent its owner to the wrong end.
+        self.host_away = False
 
     def wake(self) -> None:
         self.called = True
@@ -396,6 +399,7 @@ class Publisher(threading.Thread):
 
     def publish(self) -> str:
         """"" once the host has checked and published it, else the reason."""
+        self.host_away = False
         from . import routes
         from .client.hub_client import HubClient, HubError, OpRefused
         from .client.standby import Keys
@@ -420,7 +424,8 @@ class Publisher(threading.Thread):
                 self.ended("this machine is no longer the session's standby")
             return exc.detail or exc.code
         except HubError as exc:
-            return str(exc)[:200]
+            self.host_away = True
+            return str(exc)[:400]                   # whole: `client/unreached` ends with what to do
         self.note(state="published", until=until)
         # It serves: what failed before says nothing about the next start.
         (self.directory / "tries.json").unlink(missing_ok=True)
@@ -448,7 +453,7 @@ class Publisher(threading.Thread):
                 why = self.publish()
                 if why:
                     logger.warning("the standby's route is not published: %s", why)
-                    self.note(state="not published", why=why)
+                    self.note(state="not published", why=why, host_away=self.host_away)
                     due, retry = time.monotonic() + retry, min(retry * 2, RETRY_MAX)
                 else:
                     due, retry = time.monotonic() + RENEW, RETRY_FIRST

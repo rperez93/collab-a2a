@@ -21,6 +21,7 @@ from collab.client.hub_client import HubClient, HubError
 from collab.config import SessionProfile
 from collab.server.local_tls import server_context
 from collab.server.session import HubConfig
+from test_a_planned_handoff_loses_nothing import no_real_prompt, world  # noqa: F401  (fixtures)
 
 
 def _by_a_command(address):
@@ -113,3 +114,34 @@ def test_a_hosts_own_listener_finds_the_hub_that_was_started_again_elsewhere(liv
     assert routes.for_resume(profile) == (live_server["base"] if runs else "")
     profile.is_host = False                             # a member with such a file beside it is no host, and asks as before
     assert routes.for_resume(profile) == ""
+
+
+@pytest.mark.parametrize("away, code, hint", [(True, "host_not_reached", "collab status"), (False, "route_not_reached", "leads to this machine's port")],
+                         ids=["the host is away", "the host did not find the address"])
+def test_a_standby_is_sent_to_the_end_that_failed(world, monkeypatch, capsys, away, code, hint):  # noqa: F811
+    """After any reason at all it was told to check that its address leads to its own port, also where its host had not answered and
+    nobody had looked at that address."""
+    import json
+
+    from collab import standby_main
+    world.standby(serve=False)
+    monkeypatch.setattr(standby_main, "spawn", lambda profile: None)
+    monkeypatch.setattr(standby_main, "last_said", lambda directory: {"state": "not published", "why": "because", "host_away": away})
+    capsys.readouterr()
+    assert world.run("bob", "standby", "serve", "--url", world.old, "--json") == 1
+    said = json.loads(capsys.readouterr().out)
+    assert said["code"] == code and hint in json.dumps(said)
+    assert ("leads to this machine's port" in json.dumps(said)) is not away
+
+
+def test_the_process_at_a_standbys_address_says_which_end_failed(tmp_path, monkeypatch):
+    """What the command above goes by, from a real refusal: a host that is not there, and its reason kept whole."""
+    from collab import standby_main
+    from collab.client import standby
+    with _nobody(tmp_path) as address:
+        profile = SessionProfile(session_id="s_test", url=address, name="bob", host_name="alice", token="t", home=str(tmp_path))
+        monkeypatch.setattr(SessionProfile, "load", classmethod(lambda cls, session: profile))
+        monkeypatch.setattr(standby, "Keys", lambda directory: SimpleNamespace(signing=lambda: ("",)))
+        publisher = standby_main.Publisher("s_test", tmp_path, "https://bob.example", None, lambda why: None)
+        why = publisher.publish()
+    assert publisher.host_away and why.endswith("Nothing of yours was sent")

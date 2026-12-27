@@ -7,6 +7,9 @@ needs nothing, and looks no further. The sentence on versions is left for what a
 
 BY THE EXCEPTION'S OWN CAUSES, since httpx and urllib wrap the same few: a certificate that is not accepted, a refused connection, a
 name nobody knows, no answer in time. By name where the class would have to be imported: the status line reads this too.
+
+NOT COVERED: a host that does answer, but so slowly that our own deadline for the whole answer ends the read. That is no failure of the
+connection's, and such a host is still spoken of by its version.
 """
 from __future__ import annotations
 
