@@ -101,10 +101,16 @@ def test_a_package_upgrades_itself_without_asking(
     ran = []
     monkeypatch.setattr(update, "apply_update",
                         lambda: (ran.append(True), (True, ""))[1])
+    # THE REFRESH IS STUBBED TOO. Left real, it ran `skills install --force` for every
+    # agent in the home of whoever ran this suite, and their skills pointed into
+    # the tree under test from then on: dead links once that worktree was removed.
+    refreshed = []
+    monkeypatch.setattr(update, "refresh_installed", lambda: refreshed.append(True) or [])
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is True
     assert ran, "it told the user to run a command instead of running it"
+    assert refreshed, "what the old version wrote into other people's files stayed as it was"
     assert "updated to 1.1.0" in capsys.readouterr().out
 
 
