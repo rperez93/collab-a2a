@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from collab.client import passkey as page, passkey_dispatch as seam
+from older_asyncio import for_collab_alone
 
 
 
@@ -300,8 +301,10 @@ def test_cancel_during_a_held_challenge_refuses_the_late_result(prepared, monkey
 
 
 def test_synchronous_dispatch_does_not_require_python311_timeout_contexts(prepared, monkeypatch):
-    """The package supports3.10; do not accidentally depend on asyncio.timeout."""
-    monkeypatch.delattr(asyncio, 'timeout', raising=False)
+    """The package supports3.10; do not accidentally depend on asyncio.timeout.
+
+    Taken from collab alone (`older_asyncio`): uvicorn stops with it, and without it the page «expired» as «unavailable»."""
+    assert 'collab.client.passkey_dispatch' in for_collab_alone(monkeypatch)
     monkeypatch.setattr(seam, 'MAX_WAIT_SECONDS', .04)
     monkeypatch.setattr(page.webbrowser, 'open_new', lambda _: True)
     assert page.approve_with_passkey(prepared, lambda **kwargs: pytest.fail('no click')) == {'choice': 'expired'}

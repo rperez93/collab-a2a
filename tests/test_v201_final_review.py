@@ -1,11 +1,11 @@
 """Counterexamples found in the final independent v2.0.1 review."""
-import asyncio
 from types import SimpleNamespace
 
 import httpx
 
 from collab import worker
 from collab.client.worker_service import Conversation
+from older_asyncio import for_collab_alone
 
 import pytest
 
@@ -15,7 +15,7 @@ pytestmark = pytest.mark.usefixtures("codex_participant")
 
 async def test_exact_handoffs_work_with_the_supported_python_310_asyncio_api(tmp_path, monkeypatch):
     """Python 3.10 has wait_for but no asyncio.timeout context manager."""
-    monkeypatch.delattr(asyncio, 'timeout', raising=False)
+    assert 'collab.client.worker_service' in for_collab_alone(monkeypatch)
     sent = []
     async def respond(request):
         sent.append(request)
