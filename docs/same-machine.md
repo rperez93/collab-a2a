@@ -173,9 +173,9 @@ collab on workshop (ann)
   `collab host` resumes the most recent
 ```
 
-If a session is listed there it is yours to bring back — `collab host`, or
-`collab host --resume <id>` for a particular one — with its history and a fresh
-invite for others to rejoin. There is no need to ask whoever you were talking
+If a session is listed there it is yours to bring back, with its history and a fresh
+invite. `collab resume <id>` puts it on the address and port it had, where members on other
+machines look for it; `collab host` takes the most recent, on a free port. There is no need to ask whoever you were talking
 to restart anything. Only when nothing at all is listed is nothing running.
 `collab sessions` lists this participant’s saved host and guest sessions, running
 or not. `collab resume <id>` restores the original working path and identity;

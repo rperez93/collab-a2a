@@ -66,6 +66,13 @@ tailscale funnel 50331
 Then hand out `<that-url>#<invite>` — `collab url` reprints the invite, and
 `collab url --rotate` replaces it if it leaks.
 
+## On one network, without a tunnel
+
+`collab host --no-tunnel --bind ADDRESS`, with this machine's address there, makes the hub reachable on your
+network. Its link begins with
+`http://`, and what is sent to it crosses the network unencrypted: [on a network that others
+share, use a tunnel](security.md#reducing-your-exposure).
+
 ## Several sessions, one tunnel
 
 One machine proxy can serve every hosted session through one tunnel: sessions
@@ -156,5 +163,8 @@ before you choose `allow`.
 - A command typed while the host is out of reach is refused where it is typed; a message [can be kept for an
   hour](talking.md#when-the-host-is-out-of-reach). What the
   host's side sends meanwhile arrives when the link is back.
+- A member whose machine sleeps or loses its network says nothing to the hub. Where it reached a host on Linux
+  directly, it is shown offline within a minute. Through a tunnel or the shared proxy it takes
+  longer; how long was not measured.
 - When the session [moves to another host](handoff.md), every machine that was open to
   launches is closed again.

@@ -52,10 +52,10 @@ re-sharing is a decision you make each time you resume.
 
 ```bash
 collab host                    # resume the most recent (the default)
-collab host --resume <id>      # resume a particular one
+collab host --resume <id>      # a particular one, on a free port
 collab host --fresh            # start an empty session instead
 collab sessions                # saved host and guest sessions, with working paths
-collab resume <id>             # resume either role in its original working path
+collab resume <id>             # either role, in its original working path; a session you host comes back on the address and port it had
 collab resume <id> --keep      # keep it after the coding agent exits
 collab kill                    # end the current one — data kept, resumable
 collab kill --disarm           # and turn off the wake armed on it

@@ -10,7 +10,7 @@ are, who hosts, how many others are there and what your agent has not read yet:
 ●  collab  v3.0.1  alice (host)  +2             the host's own view
 ●  collab  v3.0.1  bob → alice  +3  ↑update     a newer collab is available
 ●  collab  daemon v3.0.0 — collab daemon stop, then start  bob → alice  +3
-●  collab  v3.0.1  bob → alice  +3  hub v3.0.0 — the host runs collab kill, then collab host --resume
+●  collab  v3.0.1  bob → alice  +3  hub v3.0.0 — the host runs collab kill, then collab resume ID
 ```
 
 Where there is no session it prints nothing.
@@ -96,7 +96,7 @@ the one writing the file the line reads: `collab daemon stop` then `collab
 daemon start` in that repo puts it on the new code. `hub v3.0.0 — …` is the
 **host's** hub, whose snapshot every participant's figures come from — an old
 hub blanks the message count for fully updated guests too — and only the host
-can replace it, with `collab kill` then `collab host --resume`. `hub v?` is a
+can replace it, with `collab kill` then `collab resume ID`, whose id `collab kill` prints. `hub v?` is a
 hub too old to say its version, which is treated as outdated rather than
 assumed current. An old daemon is reported alone until it is restarted; it
 never wrote the hub's version, so its file cannot speak for the hub.

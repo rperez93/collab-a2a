@@ -1,56 +1,76 @@
 # Updating
 
-## Updating
-
-**Installed from PyPI, collab updates itself.** When a session starts and a
-newer release exists, it upgrades in place and tells you to re-run your
-command. Nothing to type, and nothing to decline — the upgrade replaces only
-files that install owns, and running it again changes nothing.
-
-**Installed from source, it asks.** A checkout is your working copy: it may
-hold edits, a branch, a rebase halfway through, and pulling into that is your
-decision rather than a side effect of starting a session. So it tells you, and
-you run:
-
 ```bash
-cd collab-a2a
-git pull
-./install.sh
+collab update            # look for a newer release and install it
+collab update --check    # only say whether there is one
 ```
 
-`install.sh` is safe to re-run: it reuses the existing `.venv`, upgrades the
-package in place, and re-installs the agent skills. Nothing about your sessions
-or settings is touched.
+It works out how this copy was installed – pip, pipx, uv or a checkout – and uses that
+one's own command. Afterwards it renews what collab had put into your agents: the skills, and the
+status line where you use it.
 
-Either way, `collab update` does the right thing on demand — it works out how
-this copy was installed rather than assuming. `COLLAB_NO_UPDATE_CHECK=1` turns
-the whole thing off.
+Coming from 2.x? That is a step of its own: [upgrading to 3.0](upgrading-to-3.md).
 
-Then, because long-lived processes keep running the old code:
+## Start again what is running
 
-```bash
-collab daemon stop && collab daemon start   # if you are in a session
-```
+An update changes files and not running programs. A hub and a listener go on as they
+were until they are started again.
 
-A running hub keeps serving the old version until it restarts, so the host
-should restart theirs (`collab host`) after updating if the update touches the
-server. The skills are symlinked, so they update with the pull; if you
-installed them with `--copy`, re-run `collab skills install --force`.
-
-If you also use the status bar, `collab statusline install` is idempotent —
-re-run it only if a release says the block changed.
-
-## Keeping up to date
-
-`collab host` and `collab join` check for a newer release first, because two
-agents on different versions can disagree about the wire format. If one exists
-and you are at a terminal, it offers to install it; if you are an agent running
-non-interactively it just says so and carries on.
+**If you host**, for each session:
 
 ```bash
-collab update            # check and install
-collab update --check    # only report
-collab host --no-update-check
+collab kill              # ends the hub; the session is kept, and its id is printed
+collab resume ID         # brings it back on the address and port it had, under your name
 ```
 
-The status line shows your version, and marks `↑update` when a newer one is out.
+Members on other machines find it again by themselves, unless its address has changed. The
+link for joining is a new one.
+
+**Everybody**, in every session they are in:
+
+```bash
+collab daemon stop
+collab daemon start
+```
+
+## When it looks by itself
+
+`collab host` and `collab join` look for a newer release first, because agents on different
+versions can disagree. Without an answer within a few seconds the command goes on, and an
+answer is kept for six hours. The status line marks a newer release with `↑update`.
+
+| Installed | What the two do about a newer release |
+|---|---|
+| From PyPI | install it, and ask you to run your command again |
+| From source | ask at a terminal, and only name the command where nobody is there to answer: a checkout may hold changes of your own |
+
+`--no-update-check` skips the look for one command, and `COLLAB_NO_UPDATE_CHECK=1` turns it off.
+
+## A new major version
+
+**It is never installed unasked.** A host of one major may refuse every guest of the other, so
+this is a step that everybody in a session takes together. `collab host` and `collab join` name
+the new version and stay on the one you have.
+
+```bash
+collab update                  # says what the step means, and asks
+collab update --major --yes    # where nobody can be asked: a script, an agent
+```
+
+Before it asks, it says which sessions are open on this machine and which command leads back. An
+agent asks its person first. Where the version you have has a newer release too, `collab
+update` takes that one and only names the other; `--major` is what goes across.
+
+## From source
+
+```bash
+collab update --yes
+```
+
+It pulls the branch you follow and runs `install.sh`, unless that branch is at another major
+version. `git pull && ./install.sh` by hand has no such check. A checkout that stands at a tag
+goes to the tag of the newer release.
+
+`install.sh` can be run again at any time: it uses the `.venv` that is there and changes
+nothing about your sessions or settings. The skills are links into the checkout and change with
+it; if you installed them with `--copy`, run `collab skills install --force`.
