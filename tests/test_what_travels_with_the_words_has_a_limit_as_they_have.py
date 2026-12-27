@@ -12,7 +12,9 @@ import json
 import pytest
 from test_hub import _join
 
+from collab import cli, worker
 from collab.compatibility import request_headers
+from collab.config import SessionProfile
 from collab.learnings import MAX_BODY, MAX_DESCRIPTION, MAX_TITLE
 from collab.protocol import LABEL_MOST, Envelope
 from collab.server.store import Store
@@ -87,3 +89,56 @@ def test_a_task_stored_before_the_limit_is_mended_when_the_session_opens(client,
     assert size < 10_000 and [t["id"] for t in roster["tasks"]] == ["T_1"]
     r = _post(client, bob["token"], "/tasks", {"action": "claim", "id": "T_1"})
     assert r.status_code == 200 and len(r.content) < 10_000, r.text[:300]
+
+
+# --- and by the client, before it is sent --------------------------------------------------------------
+
+SAYS = "the name of the {} is 230 characters and the limit is 200"
+
+
+@pytest.fixture()
+def bob(live_server, tmp_path, monkeypatch):
+    """bob's own collab at a real hub, and what the hub is asked to take."""
+    import httpx
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    joined = httpx.post(f"{live_server['base']}{EXT}/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "bob", "hello": {}}).json()
+    profile = SessionProfile(session_id="s_test", url=live_server["base"], name="bob", host_name="alice", token=joined["token"],
+                             home=str(tmp_path / "home"), participant_id=live_server["store"].participant_for_token(joined["token"]).id, room="general")
+    profile.save()
+    posted, real = [], httpx.Client.send
+
+    def noted(self, request, **how):
+        if request.method == "POST":
+            posted.append(request.url.path)
+        return real(self, request, **how)
+    monkeypatch.setattr(httpx.Client, "send", noted)
+    return profile, posted
+
+
+@pytest.mark.parametrize("to", [[], ["--to", "alice"]], ids=["to the room", "to one"])
+def test_a_send_into_a_thread_with_too_long_a_name_is_refused_and_nothing_leaves(bob, live_server, capsys, to):
+    """The client cut the name itself on the way out and the hub answered «sent»: two threads that differ behind the two hundredth character
+    became one, and nobody was told. The client of the release before was refused at the same hub."""
+    assert cli.main(["send", WORDS, "--thread", "t" * 230, *to]) == 1
+    assert SAYS.format("thread") in " ".join(capsys.readouterr().err.split())
+    assert bob[1] == [] and not [e for e in live_server["store"].history(limit=50) if e.text == WORDS]
+    assert cli.main(["send", WORDS, "--thread", "t" * 200, *to]) == 0
+    assert [e.thread for e in live_server["store"].history(limit=50, viewer=bob[0].participant_id) if e.text == WORDS] == ["t" * 200]
+
+
+@pytest.mark.parametrize("to_id", ["", "p_alice"])
+@pytest.mark.parametrize("what", ["room", "thread"])
+def test_no_way_a_client_sends_by_lets_a_long_name_through(bob, what, to_id):
+    from collab.client.hub_client import HubClient, HubError
+    with HubClient(bob[0].url, bob[0].token) as hub, pytest.raises(HubError, match=SAYS.format(what)):
+        hub.send(Envelope(kind="chat", text=WORDS, to_id=to_id, **{what: "n" * 230}))
+    assert bob[1] == []
+
+
+def test_a_queued_message_with_too_long_a_name_is_refused_with_the_same_words(bob):
+    store = worker.Store(bob[0].dir)
+    with pytest.raises(ValueError, match=SAYS.format("thread")):
+        store.send(WORDS, to="alice", to_id="p_a", thread="t" * 230)
+    assert store.outbox() == []

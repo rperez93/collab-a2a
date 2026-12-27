@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from ..protocol import EXT_PREFIX, Envelope, RPC_PATH, new_id
+from ..protocol import CLIENT_KINDS, EXT_PREFIX, Envelope, RPC_PATH, new_id, surroundings_refusal
 
 # httpx IS IMPORTED WHERE IT IS CALLED, not here. cli.py imports this module
 # for every command so that `except HubError` can be written, and httpx at the
@@ -1198,6 +1198,11 @@ class HubClient:
     # --- sending, over real A2A ------------------------------------------------
 
     def send(self, env: Envelope) -> dict[str, Any]:
+        # BEFORE ANYTHING IS POSTED, and in the hub's own words: `to_dict` cuts a
+        # long name for whoever reads an old row, and cut here on its way out it
+        # was «sent» into another thread, with the hub none the wiser.
+        if env.kind in CLIENT_KINDS and (reason := surroundings_refusal(env)):
+            raise HubError(f"{reason}; nothing was sent")
         if env.to_id:
             # A2A deliberately discards client target IDs. Sensitive replies
             # instead use the explicit ID-targeted extension: the hub checks

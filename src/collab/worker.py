@@ -747,6 +747,9 @@ class Store:
             raise ValueError("message exceeds 8000 characters")
         if not to.strip() and not room.strip():
             raise ValueError("a queued message needs a recipient or a room")
+        from .protocol import Envelope, surroundings_refusal
+        if reason := surroundings_refusal(Envelope(kind="chat", room=room, thread=thread)):
+            raise ValueError(f"{reason}; nothing was queued")
         if (len(to) > 200 or len(room) > 200 or len(thread) > 200
                 or any("\0" in value for value in (text, to, room, thread))):
             raise ValueError("invalid message routing or NUL in message")
