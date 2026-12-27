@@ -38,7 +38,7 @@ def bob(world, monkeypatch):  # noqa: F811
 def _instead(monkeypatch, tmp_path, code: str) -> None:
     """`code` in the place of the round's own module; `sys.argv[-1]` is the parent's number, as there."""
     program = tmp_path / "python"
-    program.write_text(f"#!/bin/sh\nshift 2\nexec {sys.executable} -c '{textwrap.dedent(code)}' \"$@\"\n")
+    program.write_text(f"#!/bin/sh\nwhile [ \"$1\" != collab.standby_round ]; do shift; done; shift\nexec {sys.executable} -c '{textwrap.dedent(code)}' \"$@\"\n")
     program.chmod(0o755)
     monkeypatch.setattr(standby_round.sys, "executable", str(program))
 
@@ -215,7 +215,7 @@ def test_a_round_ends_with_its_listener_however_that_ends(bob, tmp_path, how):
     pid = tmp_path / "pid"
     deaf = "import ctypes; ctypes.CDLL = None; " if "system" in how else ""
     program = tmp_path / "python"
-    program.write_text(f"#!/bin/sh\nshift 2\nexec {sys.executable} -c '{deaf}import os, sys, time; from collab import standby_round as r; "
+    program.write_text(f"#!/bin/sh\nwhile [ \"$1\" != collab.standby_round ]; do shift; done; shift\nexec {sys.executable} -c '{deaf}import os, sys, time; from collab import standby_round as r; "
                        f"r._tie_to(int(sys.argv[-1])); open(\"{pid}\", \"w\").write(str(os.getpid())); time.sleep(60)' \"$@\"\n")
     program.chmod(0o755)
     listener = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""

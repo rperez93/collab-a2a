@@ -58,15 +58,24 @@ def end_all() -> None:
         _end(one)
 
 
+def command(profile: Any, seconds: float) -> tuple[list[str], dict[str, str]]:
+    """What a round is started with. THE LISTENER STANDS IN SOMEBODY'S REPOSITORY, and a `json.py` there would run in here, beside the keys: so by
+    `own_python`, as every process of ours. What it hands on for the person's own programs is left out: a round starts none."""
+    from . import own_python
+    env = own_python.environment({**{k: os.environ[k] for k in KEPT if k in os.environ}, "COLLAB_HOME": str(profile.home)})
+    env.pop(own_python.HANDED, None)
+    return own_python.argv("-m", "collab.standby_round", profile.session_id, f"{seconds:g}", str(os.getpid())), env
+
+
 def apart(profile: Any, *, seconds: float = 600.0) -> dict[str, Any]:
     """`standby.one_round`, elsewhere: what it brought ({"seq", "ready"}), or its refusal under the same code. Waits; called from a thread of its own, which the
     system ties the round to."""
     from .server.replica import ReplicaError
     until = time.monotonic() + seconds + GRACE
-    # IN THE LISTENER'S OWN FOLDER, though the round needs none: a home, a settings file or a PYTHONPATH may be written from there, and was looked for from the
+    argv, env = command(profile, seconds)
+    # IN THE LISTENER'S OWN FOLDER, though the round needs none: a home or a settings file may be written from there, and was looked for from the
     # copy's folder instead. The copy then stood still for good, and only the log said so.
-    one = subprocess.Popen([sys.executable, "-m", "collab.standby_round", profile.session_id, f"{seconds:g}", str(os.getpid())],
-                           env={**{k: os.environ[k] for k in KEPT if k in os.environ}, "COLLAB_HOME": str(profile.home)},
+    one = subprocess.Popen(argv, env=env,
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     _running.add(one)
     said, errors, complained, why = b"", b"", 0, ""

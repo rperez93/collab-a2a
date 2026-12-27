@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import cli, config, logcap, own_python, proxy_host, standby_main, update
+from collab import cli, config, logcap, own_python, proxy_host, standby_main, standby_round, update
 from collab.client import auto_start, onboard, station, station_ipc
 from collab.config import SessionProfile
 from collab.server import session
@@ -130,7 +130,13 @@ def the_station(tmp_path, repo, started):
     station_ipc.spawn("s_none")
 
 
-STARTS = [listener, hub, proxy, standby, collector, the_station]
+def the_round(tmp_path, repo, started):
+    """Of a standby's copy: it has the keys of the session beside it."""
+    argv, env = standby_round.command(_profile(tmp_path, repo), 5.0)
+    subprocess.Popen(argv, env=env)
+
+
+STARTS = [listener, hub, proxy, standby, collector, the_station, the_round]
 
 
 @pytest.mark.parametrize("start", STARTS, ids=lambda f: f.__name__)
