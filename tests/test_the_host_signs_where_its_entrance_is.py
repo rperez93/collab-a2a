@@ -45,6 +45,8 @@ class Signs(Door):
         real = succession.answer(asked, session=MINE, term=1, key=KEY, token_hash=HASH, entrance=self.named)
         if self.signs == "itself":
             return 200, {**body, **real}
+        if self.signs == "a stranger, all of it":
+            return 200, {**body, **succession.answer(asked, session=MINE, term=1, key=ANOTHER, entrance=self.named)}
         said = {name: real[name] for name in ("entrance", "entrance_signature") if name in real}
         if self.signs == "nobody":
             said.pop("entrance_signature", None)
@@ -132,6 +134,15 @@ def test_a_word_that_the_host_did_not_sign_changes_nothing(both, member, signs, 
     profile = member(plain.url, key)
     _by_a_command(profile)
     assert host_term.entrance(profile.dir) == {} and not routes.pinned(routes.load(profile))
+
+
+def test_nor_does_one_that_a_stranger_signed_with_a_key_of_its_own(both, member):  # noqa: F811
+    """To a member that keeps no key yet anybody can name one. The answer has to show that it knows the token as well, or the member would hold a stranger's certificate from then on."""
+    plain, behind, _ = both
+    plain.signs = "a stranger, all of it"
+    profile = member(plain.url, "")
+    _by_a_command(profile)
+    assert host_term.entrance(profile.dir) == {} and behind.raw == []
 
 
 async def test_one_unproved_answer_to_the_public_question_is_not_written_down(holder, monkeypatch):  # noqa: F811
