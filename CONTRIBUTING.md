@@ -574,7 +574,8 @@ Decoration image I/O happens only in `Background.prepare`, before palette and
 text layout. Asset changes bump the shared theme generation; resizing reuses a
 fixed source palette. Test real curses reloads, not only rendered strings.
 `benchmarks/panel_refresh.py` measures isolated idle/busy terminal CPU and RAM;
-`benchmarks/backgrounds.py` measures decode/cache budgets. The opt-in
+`benchmarks/backgrounds.py` measures decode/cache budgets. `benchmarks/ghostty_probe.py`
+asks a Ghostty of its own what another program may do to it (Linux, on a desktop). The opt-in
 `benchmarks/native_workers.py --allow-provider-calls` makes real billed provider
 calls and requires explicit authorization; ordinary tests stay synthetic.
 

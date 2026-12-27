@@ -501,6 +501,47 @@ References: [Ghostty automation](https://ghostty.org/docs/features/applescript),
 [iTerm2 scripting](https://iterm2.com/documentation-scripting.html),
 [Windows Terminal arguments](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments).
 
+### What Ghostty allows
+
+What another program may do to a running Ghostty, asked by
+`benchmarks/ghostty_probe.py` – run it on your own desktop; it opens a Ghostty of
+its own and leaves yours alone. **Collab does not use any of this yet**: agent
+windows are opened in tmux only. Run on 2026-12-27, in containers without a
+graphics card, with the packages of Arch (1.4.0, 1.3.1) and Ubuntu 26.04 (1.3.0):
+
+| Operation | Linux 1.4.0, X11 (openbox) | Linux 1.4.0, Wayland (mutter, sway) | Linux 1.3.0 and 1.3.1, X11 | macOS – **read, not run** |
+|---|---|---|---|---|
+| A window that runs a command | works | works | works | `new window`, 1.3.0 |
+| A tab beside a given surface | works | works | does not exist | `new tab in` a window, 1.3.0 |
+| A process learns its own id | `GHOSTTY_SURFACE_ID` | `GHOSTTY_SURFACE_ID` | does not exist | terminals have an `id`; `pid` and `tty` to match one by, 1.4.0 |
+| Select a tab by id | works | works | no id to name | `focus` a terminal, 1.3.0 |
+| Bring another *window* to the front by id | works | **does not**: the tab is selected, the window stays behind | no id to name | `focus`, 1.3.0 |
+| Close a surface by id | does not exist | does not exist | does not exist | `close` a terminal, 1.3.0 |
+| End its process: that tab closes, no other | works | works | works (a window) | not looked at |
+
+On Linux the way in is the session bus. `ghostty +new-tab --surface-id=…` opens
+the tab, `org.gtk.Actions.Activate present-surface` selects one, and there is no
+request that closes one by its id – ending the process that was started in a tab
+closes that tab. Seen while running it:
+
+- **Not every Ghostty can be asked.** One started with `-e` takes no name on the
+  bus, even when told to be the single instance. By its documentation (read, not
+  run) the same goes for one started from another terminal or with options on its
+  command line. The one a desktop's menu starts has the name.
+- **An id nobody has is not refused.** `present-surface` then does nothing, and
+  `+new-tab` opens its tab at whichever surface has the focus. Both answer as if
+  they had worked, so an answer proves nothing.
+- **A new tab takes the focus**, and has Ghostty's environment, not the caller's.
+- **A command that ends at once takes its tab with it**, status 1 or not: nothing
+  is left to read of an agent that could not start.
+- **1.3.0 spoils a command given without `--working-directory`**: it adds that
+  option behind `-e`, where the command gets it as an argument.
+
+On Wayland, sway was asked too which window it held focused: the same one after
+every request, also with `focus_on_window_activation focus`. Not run: KDE, a real
+GNOME session, WSLg, Flatpak and Snap packages, and anything on macOS. The macOS
+column is Ghostty's scripting dictionary at the tags v1.3.0 and v1.4.0.
+
 Worker details distinguish the configured model from the last model reported by
 the provider. Claude stream responses supply actual model, context and both
 quota windows when present. Codex exec supplies worker token totals but no
