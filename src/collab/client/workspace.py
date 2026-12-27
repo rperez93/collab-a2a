@@ -212,7 +212,8 @@ def _describe(session_id: str, home: Path, repo: Path, hint: dict[str, Any]) -> 
     except (OSError, ValueError):
         return None
     profile_dir = resolved / "sessions" / session_id
-    if not _private_tree(resolved) or not profile_dir.is_dir():
+    # THE TWO BESIDE IT AS WELL: whoever owns the folder above a home, or its `sessions`, can put one in the place of another there.
+    if not all(map(_private_tree, (resolved.parent, resolved, resolved / "sessions"))) or not profile_dir.is_dir():
         return None
     profile = SessionProfile.load_from(profile_dir)
     hub_file = profile_dir / "hub.json"
@@ -288,7 +289,7 @@ def refused(directory: Path | str | None = None) -> list[str]:
         if why := _why_not(path):
             return [f"what collab keeps of this folder is not looked at: {path} – {why}"]
     for home in _scan_homes(repo):
-        for path in (home.parent, home, *(home / "sessions" / sid for sid, _ in _sessions_in(home))):
+        for path in (home.parent, home, home / "sessions", *(home / "sessions" / sid for sid, _ in _sessions_in(home))):
             if why := _why_not(path):
                 said.append(f"a session's folder is not trusted and not used: {path} – {why}")
                 break

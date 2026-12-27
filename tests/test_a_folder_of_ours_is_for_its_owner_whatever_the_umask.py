@@ -130,14 +130,18 @@ def test_a_folder_that_is_another_users_is_neither_changed_nor_trusted_and_that_
     assert said == [f"collab: a session's folder is not trusted and not used: {home} – it belongs to another user of this machine"]
 
 
-@pytest.mark.parametrize("what", ["the session's folder", "its record", "the agent's folder"])
+@pytest.mark.parametrize("what", ["the session's folder", "its record", "the agent's folder", "the home", "the folder of sessions"])
 def test_what_somebody_planted_while_the_group_could_write_stays_out(state, monkeypatch, what):
-    """Putting a folder right vouches for the folder and for nothing in it."""
+    """Putting a folder right vouches for the folder and for nothing in it. What is planted has modes that nobody could object to: only its owner
+    gives it away."""
     repo, home, folder = state
-    for path in (repo, repo / "agents", home.parent, home):
+    planted = {"the session's folder": folder, "its record": folder / "profile.json", "the agent's folder": home.parent, "the home": home,
+               "the folder of sessions": home / "sessions"}[what]
+    for path in (repo, repo / "agents"):
         path.chmod(0o775)
-    _belongs_to_another(monkeypatch, {"the session's folder": folder, "its record": folder / "profile.json", "the agent's folder": home.parent}[what])
-    assert workspace.find() == []
+    _belongs_to_another(monkeypatch, planted)
+    assert workspace.find() == [] and stat.S_IMODE(repo.stat().st_mode) == 0o700
+    assert what == "its record" or str(planted) in workspace.refused()[0]
 
 
 def test_a_link_is_not_followed_to_change_what_it_leads_to(state, tmp_path):
