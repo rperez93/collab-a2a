@@ -100,7 +100,7 @@ waits until one is reported, released or given away.
 
 **A goal nobody holds** is handed on, unchanged, with `collab goal give ID --to NAME`.
 A goal that somebody still holds is not taken from them. Your machine can choose
-the next holder itself, if you [switch that on](settings.md#operational-settings)
+the next holder itself, if you [switch that on](settings.md#goals-reviews-and-turns-of-a-model)
 (`orchestration_assign`); as shipped it does not.
 
 ### Limits

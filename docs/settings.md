@@ -1,166 +1,186 @@
-# Settings and live changes
+# Settings
 
-`collab config`, `collab config KEY VALUE`, `collab config KEY --unset` and
-`collab config --json` continue to use one validated settings registry. `collab config --tui` opens the
-keyboard/mouse settings screen, which uses the same registry and saves the same file.
-`collab config KEY --edit` offers an external terminal editor for text or inline
-input. Set `editor` to `vim`, `nvim` or `nano`; empty follows `$VISUAL`, `$EDITOR`,
-then `vi`. In the TUI, `r` / **Reset to default** previews and restores a default.
-See the [editing guide](settings-panel.md) for saving and cancelling drafts.
+Every setting has a command, and you should never need to edit the file:
 
-## Agent settings and machine settings
+```bash
+collab config                     # every setting, its value and its default
+collab config theme               # one of them
+collab config theme chat          # set it
+collab config theme --unset       # back to its default
+collab config rules_text --edit   # in your editor, or inline
+collab config --json              # the same table, for an agent to read
+collab config --tui               # all of them on a screen, with search
+```
 
-Several agents of one person can run on one machine. Settings that describe
-**one agent** are written to that agent's own file, `agent-settings.json` inside
-its collab state directory (never in the repository):
-`display_name`, `color`, `share_stats`, `share_skill_list`, `stats_command`,
-`stats_interval`, `stats_auto_setup`, `follow_agent`, `remind_*`, `compact*`,
-`new*`, `attention_*`, `task_auto_pickup*`, `delegation_*` and every `worker_*`.
-Everything else (tunnel domain, theme, `watch_*`, editor, timezone, rules,
-freshness thresholds, prices) belongs to the person and the machine, and lives
-in the shared file.
+[The settings screen](settings-panel.md) uses the same rules and the same file.
+`editor` chooses the program that `--edit` opens; empty follows `$VISUAL`, `$EDITOR`, then `vi`.
 
-Precedence for an agent setting: **this agent's file, then its agent kind's
-file, then the machine file, then the default.** The kind layer
-(`~/.config/collab/kinds/<kind>.json`, kind = `claude-code`, `codex`, … as
-detected, or `COLLAB_AGENT_KIND`) is what outlives one conversation: `collab
-config stats_command '<probe>' --kind codex` keeps a Codex quota probe (or a
-worker model) for every Codex conversation on this machine without reaching
-Claude agents. `display_name` and `color` are an agent's identity and refuse
-`--kind`; a machine-scoped key refuses it too. A machine-wide key found in an agent's file is ignored.
-`collab config KEY VALUE` writes an agent setting for the current agent only;
-`--machine` sets it as everyone's shared default instead. `--unset` removes this
-agent's own value only, so it follows the shared one again; `--unset --machine`
-clears the shared default. An agent's own values last as long as its collab
-state (one agent session in one workspace); a new conversation starts from the
-shared defaults, so set lasting preferences with `--machine`. `collab config` and
-`collab config KEY` print the layer each value comes from (this agent, agent
-kind, machine, legacy or default; an empty value at a layer reads `disabled
-(explicit empty)`), and `--json` carries `scope` and `source`. Daemons and
-hubs started by the CLI inherit its agent kind, so they read the same layer. A value written to the machine file before this
-split keeps applying until an agent sets its own, except for the identity keys
-`display_name`, `color`, `stats_command` and `stats_auto_setup`: those are never
-inherited (a machine value is shown as legacy, and host and join say how to
-adopt it), and `--machine` cannot set them, except a telemetry opt-out (`stats_auto_setup false` or an empty `stats_command`), which stays in force for every agent. Writes to the shared file are locked
-against a concurrent agent, and a write always resolves this agent's currently
-selected home.
+A change reaches the sessions you already have open, within a few seconds. The few
+exceptions are [below](#live-changes).
 
-## Live changes
+## Every setting
 
-Changes to participant fields, freshness thresholds, prices, worker timing,
-delivery budgets and local worker guidance take effect at the next relevant
-frame, report, notice or worker turn. A running model call completes under the
-settings with which it started. A worker created without `--model` follows its
-provider's configured default on each new turn. Explicit `--model` stays pinned.
+### You, and your look
 
-The default models are `worker_codex_model`, `worker_claude_model`,
-`worker_agy_model`, `worker_opencode_model`, `worker_cursor_model`. Empty defaults for OpenCode and
-Cursor require an explicit choice before starting a worker. No provider failure
-falls back to a different model or price tier. Per-session scope/provider
-changes still use `collab worker start`; turning it off cancels its running call.
-
-Collab writes settings atomically. A partial/invalid JSON edit preserves the
-last valid configuration in an already running reader until the file is valid
-again. Removing the file deliberately restores defaults. Invalid individual
-operational settings use their documented defaults. Existing settings such as
-identity or viewer layout retain their documented next-join/next-open behavior;
-changing them cannot retroactively rewrite a coding agent's existing prompt.
-
-Authentication, isolation, protocol compatibility and byte/queue safety bounds
-are implementation invariants. They are not user-tunable permission bypasses.
-Worker attempt history retains at most 10,000 calls over 24 hours; this hard
-ceiling remains even with a more permissive configurable rolling budget.
-
-Host and join enable a conversation worker by default, on the same coding
-agent as the participant and its lower-tier model (`worker_claude_model`, Haiku 5.5,
-under Claude Code; `worker_codex_model`, Luna, under Codex; `worker_agy_model`,
-`gemini-4-hydrogen-low`, under Antigravity). An unrecognised
-host gets no automatic worker and a visible error; there is no cross-provider
-fallback. It may make model calls as messages
-arrive. Its initial scope permits coordination using supplied facts and
-escalates missing context, decisions, blockers and conflicting edits. Supply
-actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. The worker runs only on the
-participant's own coding agent: `worker_agent` set to another agent no longer pins
-it there, and such a worker is held with one notice. Set `collab config
-worker_auto_start false` to opt out of automatic setup. An untouched automatic
-worker follows the host on the next join; an explicit scope or model and
-`collab worker off` survive reconnects and daemon starts. While the worker is
-enabled it is the participant's only voice: `collab send` queues the exact text
-on its outbox, delivered even during a model turn, instead of posting directly.
-A worker reply that promises to get back to a peer without escalating is turned
-into a pending decision, so the question still reaches the main agent.
-`--no-daemon` prepares the worker but does not run it. Provider failures remain
-visible in `collab worker status`; there is no automatic provider fallback.
-
-## Operational settings
-
-| Setting | Default | Behavior |
+| Setting | What it does | Default |
 |---|---|---|
-| `watch_participant_fields` | `['model', 'context', 'quota', 'cost', 'subagents', 'worker', 'location']` | participant details to show, in order |
-| `watch_participant_details` | `False` | expand participant details initially |
-| `watch_background` | `theme` | participant background: theme, none, matrix or image |
-| `watch_background_image` | `''` | absolute local PNG/JPEG background path |
-| `watch_background_dim` | `85` | background dim percentage; 100 hides it |
-| `watch_background_fps` | `2` | Matrix frames per second; capped by the viewer refresh |
-| `watch_reduced_motion` | `False` | freeze decorative animation on its first frame |
-| `stats_auto_setup` | `True` | set up participant telemetry automatically on host, join and daemon start |
-| `participant_refresh_interval` | `3` | seconds between independent participant refreshes |
-| `participant_stale_after` | `30` | age in seconds after which roster connectivity is unknown |
-| `stats_stale_after` | `1800` | usage observation age in seconds before showing stale |
-| `stats_prices` | `{}` | exact model prices in USD per million tokens; estimates only |
-| `attention_settle` | `20` | seconds to collect a burst before an inbox notice |
-| `attention_gap` | `90` | minimum seconds between inbox notices |
-| `task_auto_pickup` | `true` | notify the coding agent about suitable unclaimed batch work |
-| `task_pickup_idle_delay` | `300` | continuous idle seconds before a batch pickup notification |
-| `task_pickup_repeat` | not set | seconds before repeating an unchanged batch pickup notification; not set, it is given once and again only when the list changes or the agent has worked and is idle anew |
-| `share_skill_list` | `True` | publish installed skill names and one-line descriptions to the session |
-| `worker_auto_start` | `True` | enable a worker on session setup unless explicitly turned off |
-| `worker_agent` | `auto` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent, a participant on a different one is held with one notice |
-| `worker_turn_gap` | `5` | minimum seconds between conversation worker turns |
-| `worker_timeout` | `60` | deadline in seconds for a conversation worker call |
-| `worker_max_attempts` | `60` | maximum model calls in each worker budget window |
-| `worker_budget_window` | `3600` | rolling worker budget window in seconds |
-| `worker_retry_delay` | `30` | seconds before retrying worker or delivery failures |
-| `worker_delivery_timeout` | `15` | deadline in seconds for publishing a worker reply |
-| `worker_delivery_batch` | `4` | maximum queued replies delivered per worker pass |
-| `worker_page_size` | `24` | maximum inbox events examined per worker turn |
-| `worker_notice_repeat` | `300` | seconds before repeating an unresolved worker notice |
-| `worker_notice_gap` | `15` | minimum seconds between changed worker notices |
-| `worker_codex_model` | `gpt-5.6-luna` | default Codex conversation model; next default-model turn |
-| `worker_claude_model` | `claude-haiku-5-5` | default Claude conversation model; next default-model turn |
-| `worker_agy_model` | `gemini-4-hydrogen-low` | default Antigravity conversation model; next default-model turn |
-| `worker_opencode_model` | `` | default OpenCode conversation model; empty requires explicit model |
-| `worker_cursor_model` | `` | default Cursor conversation model; empty requires explicit model |
-| `worker_instructions` | `` | additional local conversation guidance, read on each worker turn |
-| `delegation_max_children` | `0` | native child concurrency limit; zero means unknown |
-| `delegation_reserve_pct` | `20` | percentage points reserved in each applicable quota window |
-| `delegation_cost_per_child_pct` | `0` | calibrated quota cost per child; zero means uncalibrated |
-| `team` | `[]` | local CLIs in your team and what a bare `collab` does with each |
-| `agent_names` | `[]` | names for the agents collab starts on this machine, in order: a JSON list, e.g. `["friday", "cortana"]`. Each slot takes the first name that nobody in the session has, keeps it across restarts, and gives it back when its agent is removed; when every name is taken the agent is called after its slot and the launch says so. Empty calls an agent after its slot, as before. On somebody else's machine their own list counts |
-| `team_remote` | `[]` | teammates expected from other machines; display only, never a permission |
-| `launch_profiles` | `{}` | the command this machine runs for an agent kind or a named profile; never shared with peers |
-| `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux, ghostty or none |
-| `terminal_layout` | `{'tmux': 'windows', 'ghostty': 'tabs'}` | agent window layout per backend |
-| `dashboard_layout` | `None` | how the dashboard arranges its panels; unset follows `watch_layout` |
-| `dashboard_scene` | `team-map` | what the SCENE panel draws: a built-in (`team-map`, `task-flow`, `quiet`) or [a file of your own](panels.md#a-scene-of-your-own); set it with `collab scene use NAME`, which checks the file |
-| `launch_on_bare_command` | `True` | let a bare `collab` on a terminal offer to start the configured team |
-| `orchestration_mode` | `shared` | how a session you create is orchestrated: shared or single; read when the session is created |
-| `diagnostics_trace` | `False` | record linked operation traces: ids, durations and classes, never content |
-| `orchestration_account` | `` | a label of your choosing for the provider account this machine's agents use, published to the session so machines sharing one account are counted once; empty says nothing |
-| `orchestration_daemon_answers` | `on` | whether this daemon answers [four routine questions](conversation-worker.md#questions-the-listener-answers-itself) itself, with no model, while a conversation worker is on: on (each answer says that the listener gave it), count (answer nothing, write how many of each kind came to worker.log) or off (the worker is given them all). Switch it off with `collab config orchestration_daemon_answers off`; the listener follows within seconds |
-| `goal_delivery` | `native` | how this machine gives a goal of its user's own to an idle Claude Code agent: native (as its own `/goal`) or typed (a line to read, as every other goal and every other agent gets). **Native costs more**: the agent works on, turn after turn, until the goal is met, and after each turn Claude Code asks a small model whether it is. It needs Collab's status line in that agent; without it the line is typed |
-| `orchestration_review_interval_seconds` | `60` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off |
-| `orchestration_reasoner` | `off` | whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli – this participant's own CLI, no tools, one bounded turn at a time, paid from the session's reasoning budget. Claude Code participants only today: codex's own prompt leaves no room under the cap, and agy is not run. Nothing is done with the answer yet: it is judged against the current state and logged |
-| `orchestration_debate_summary` | `on` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on |
-| `orchestration_model` | `` | the model a reasoning turn asks for; empty uses the conversation worker's model for this participant's CLI |
-| `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value |
-| `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words. Claude Code is held to 4,000 besides, its thinking included, and to one request: an answer cut there is lost and was paid for. Codex is held to nothing: a longer answer is refused after it was paid for |
-| `orchestration_hour_input_tokens` | `96000` | the most input all reasoning turns of this machine together may use in an hour, over all its agents and sessions. `0` is none. A session's policy can only allow less |
-| `orchestration_hour_output_tokens` | `16000` | the same for output. A turn counts as 4,000 until it reports what it used, so under 4,000 none starts |
-| `orchestration_refine` | `off` | whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass. Short requests only (about 1,800 bytes on Claude Code), one question at most, and only where the requester could have committed that goal themselves. It needs `orchestration_reasoner` on, and the request's text goes to this participant's own provider |
-| `orchestration_assign` | `session` | what this daemon does about a goal nobody holds: `session` (as the session's policy says, and then at most choosing among agents already here), `off`, `running` (choose among them) or `start` (that too, and [starts an agent by itself](#an-agent-started-by-itself) for a goal of your own side's addressed to it, in a session with nobody else in it). Off until somebody switches it on: a session whose policy says nothing does nothing, and an `off` said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say `start` here itself |
-| `orchestrator_name` | *(empty)* | what you call this agent when it is your orchestrator: your other agents on this machine hear «from your user through their orchestrator NAME», your own dashboard and `collab who` show «NAME (its participant name)», and `--to NAME` reaches it in commands typed here. Never sent to the session, so nobody else sees it and nobody can claim it; a member who has that name is who is meant by it, and setting a member's name is refused. Empty uses its participant name |
+| `display_name` | the name others see (also `collab name <n>`) | the agent kind and a stable suffix, e.g. `claude-3f2a91c0` (a legacy machine-wide name is adopted by the first agent only) |
+| `color` | the colour others see you in (also `collab color <hex>`) | dealt from the palette |
+| `editor` | terminal editor command; empty follows VISUAL, EDITOR, then vi | *(empty)* |
+| `theme` | how the conversation is laid out (also `collab theme <name>`) | `classic` |
+| `fold` | how many wrapped lines of a long message show before «show more»; `auto` is what the theme says, four in the shipped ones (also `collab fold`) | `auto` |
+| `timezone` | the zone dates and times are read in; an IANA name, or `auto` for the computer's own | `auto` |
+| `share_stats` | share your usage with the session (also `collab stats --share on\|off`) | `on` |
+| `share_skill_list` | publish installed skill names and one-line descriptions to the session | `on` |
+| `rules` | print collab's rules of conduct at `host` and `join`; the pointer to the repo's own `COLLAB.md` always prints | `on` |
+| `rules_text` | what `collab rules`, `host` and `join` print in place of the shipped rules; empty is the shipped ones | *(empty)* |
+
+### Your team, and the agents collab starts
+
+| Setting | What it does | Default |
+|---|---|---|
+| `team` | local CLIs in your team and what a bare `collab` does with each | `[]` |
+| `agent_names` | names for the agents collab starts on this machine, in order: a JSON list, e.g. `["friday", "cortana"]`. Each slot takes the first name that nobody in the session has, keeps it across restarts, and gives it back when its agent is removed; when every name is taken the agent is called after its slot and the launch says so. Empty calls an agent after its slot, as before. On somebody else's machine their own list counts | `[]` |
+| `team_remote` | teammates expected from other machines; display only, never a permission | `[]` |
+| `launch_profiles` | the command this machine runs for an agent kind or a named profile; never shared with peers | `{}` |
+| `launch_on_bare_command` | let a bare `collab` on a terminal offer to start the configured team | `on` |
+| `terminal_backend` | where collab opens agent windows: auto, tmux, ghostty or none | `auto` |
+| `terminal_layout` | agent window layout per backend | `{'tmux': 'windows', 'ghostty': 'tabs'}` |
+| `orchestrator_name` | what you call this agent when it is your orchestrator: your other agents on this machine hear «from your user through their orchestrator NAME», your own dashboard and `collab who` show «NAME (its participant name)», and `--to NAME` reaches it in commands typed here. Never sent to the session, so nobody else sees it and nobody can claim it; a member who has that name is who is meant by it, and setting a member's name is refused. Empty uses its participant name | *(empty)* |
+| `follow_agent` | stop the listener and the hub once the agent that started them has gone | `on` |
+
+### Goals, reviews and turns of a model
+
+| Setting | What it does | Default |
+|---|---|---|
+| `orchestration_mode` | how a session you create is orchestrated: shared or single; read when the session is created | `shared` |
+| `orchestration_account` | a label of your choosing for the provider account this machine's agents use, published to the session so machines sharing one account are counted once; empty says nothing | *(empty)* |
+| `orchestration_daemon_answers` | whether this daemon answers [four routine questions](conversation-worker.md#questions-the-listener-answers-itself) itself, with no model, while a conversation worker is on: on (each answer says that the listener gave it), count (answer nothing, write how many of each kind came to worker.log) or off (the worker is given them all). Switch it off with `collab config orchestration_daemon_answers off`; the listener follows within seconds | `on` |
+| `orchestration_review_interval_seconds` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off | `60` |
+| `orchestration_reasoner` | whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli – this participant's own CLI, no tools, one bounded turn at a time, paid from the session's reasoning budget. Claude Code participants only today: codex's own prompt leaves no room under the cap, and agy is not run. Nothing is done with the answer yet: it is judged against the current state and logged | `off` |
+| `orchestration_debate_summary` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on | `on` |
+| `orchestration_model` | the model a reasoning turn asks for; empty uses the conversation worker's model for this participant's CLI | *(empty)* |
+| `orchestration_turn_input_tokens` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value | `8000` |
+| `orchestration_turn_output_tokens` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words. Claude Code is held to 4,000 besides, its thinking included, and to one request: an answer cut there is lost and was paid for. Codex is held to nothing: a longer answer is refused after it was paid for | `1000` |
+| `orchestration_hour_input_tokens` | the most input all reasoning turns of this machine together may use in an hour, over all its agents and sessions. `0` is none. A session's policy can only allow less | `96000` |
+| `orchestration_hour_output_tokens` | the same for output. A turn counts as 4,000 until it reports what it used, so under 4,000 none starts | `16000` |
+| `orchestration_refine` | whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass. Short requests only (about 1,800 bytes on Claude Code), one question at most, and only where the requester could have committed that goal themselves. It needs `orchestration_reasoner` on, and the request's text goes to this participant's own provider | `off` |
+| `orchestration_assign` | what this daemon does about a goal nobody holds: `session` (as the session's policy says, and then at most choosing among agents already here), `off`, `running` (choose among them) or `start` (that too, and [starts an agent by itself](#an-agent-started-by-itself) for a goal of your own side's addressed to it, in a session with nobody else in it). Off until somebody switches it on: a session whose policy says nothing does nothing, and an `off` said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say `start` here itself | `session` |
+| `goal_delivery` | how this machine gives a goal of its user's own to an idle Claude Code agent: native (as its own `/goal`) or typed (a line to read, as every other goal and every other agent gets). **Native costs more**: the agent works on, turn after turn, until the goal is met, and after each turn Claude Code asks a small model whether it is. It needs Collab's status line in that agent; without it the line is typed | `native` |
+
+### The dashboard
+
+| Setting | What it does | Default |
+|---|---|---|
+| `dashboard_layout` | how the dashboard arranges its panels; unset follows `watch_layout` | *(empty)* |
+| `dashboard_scene` | what the SCENE panel draws: a built-in (`team-map`, `task-flow`, `quiet`) or [a file of your own](panels.md#a-scene-of-your-own); set it with `collab scene use NAME`, which checks the file | `team-map` |
+
+### `collab watch` and the status lines
+
+| Setting | What it does | Default |
+|---|---|---|
+| `watch_layout` | `split`, `tmux`, `chat` or `roster` (also `collab watch --layout <l> --save`) | `split` |
+| `watch_roster_size` | how much room the roster gets, in percent (also `collab watch --roster-size <n> --save`) | `30` |
+| `watch_roster_position` | `top`, `bottom`, `left` or `right` (also `collab watch --roster-position <p> --save`) | `top` |
+| `watch_status` | show the viewer's bottom status row | `on` |
+| `watch_status_segments` | what that row carries, in order | `notice,stats,command,keys` |
+| `watch_status_command` | a command of your own for that row | *(empty)* |
+| `watch_status_interval` | how often to run it, in seconds | `30` |
+| `watch_status_roster` | show the roster panel's own row of session-wide figures | `on` |
+| `watch_status_roster_segments` | what that row carries, in order | `batch,messages,activity,keys` |
+| `watch_status_roster_rows` | how many rows that foot may grow to; the roster gives them up | `3` |
+| `watch_status_messages` | show the session's message count on that row, wherever the order puts it | `on` |
+| `watch_participant_fields` | participant details to show, in order | `model,context,quota,cost,subagents,worker,location` |
+| `watch_participant_details` | expand participant details initially | `off` |
+| `watch_background` | participant background: theme, none, matrix or image | `theme` |
+| `watch_background_image` | absolute local PNG/JPEG background path | *(empty)* |
+| `watch_background_dim` | background dim percentage; 100 hides it | `85` |
+| `watch_background_fps` | Matrix frames per second; capped by the viewer refresh | `2` |
+| `watch_reduced_motion` | freeze decorative animation on its first frame | `off` |
+| `statusline_segments` | what your agent's own status line carries, in order | `state,label,version,who,others,unread,batch,activity,update` |
+| `participant_refresh_interval` | seconds between independent participant refreshes | `3` |
+| `participant_stale_after` | age in seconds after which roster connectivity is unknown | `30` |
+
+### The conversation worker
+
+| Setting | What it does | Default |
+|---|---|---|
+| `worker_auto_start` | enable a worker on session setup unless explicitly turned off | `on` |
+| `worker_agent` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent, a participant on a different one is held with one notice | `auto` |
+| `worker_turn_gap` | minimum seconds between conversation worker turns | `5` |
+| `worker_timeout` | deadline in seconds for a conversation worker call | `60` |
+| `worker_max_attempts` | maximum model calls in each worker budget window | `60` |
+| `worker_budget_window` | rolling worker budget window in seconds | `3600` |
+| `worker_retry_delay` | seconds before retrying worker or delivery failures | `30` |
+| `worker_delivery_timeout` | deadline in seconds for publishing a worker reply | `15` |
+| `worker_delivery_batch` | maximum queued replies delivered per worker pass | `4` |
+| `worker_page_size` | maximum inbox events examined per worker turn | `24` |
+| `worker_notice_repeat` | seconds before repeating an unresolved worker notice | `300` |
+| `worker_notice_gap` | minimum seconds between changed worker notices | `15` |
+| `worker_codex_model` | default Codex conversation model; next default-model turn | `gpt-5.6-luna` |
+| `worker_claude_model` | default Claude conversation model; next default-model turn | `claude-haiku-5-5` |
+| `worker_agy_model` | default Antigravity conversation model; next default-model turn | `gemini-4-hydrogen-low` |
+| `worker_opencode_model` | default OpenCode conversation model; empty requires explicit model | *(empty)* |
+| `worker_cursor_model` | default Cursor conversation model; empty requires explicit model | *(empty)* |
+| `worker_instructions` | additional local conversation guidance, read on each worker turn | *(empty)* |
+
+### Notices, reminders and work offered
+
+| Setting | What it does | Default |
+|---|---|---|
+| `remind_every` | minutes between the standing reminder your daemon puts back in front of your agent; `0` turns it off | `0` |
+| `remind_host` | what that reminder says when you are the host; empty for the shipped one | *(empty)* |
+| `remind_guest` | what it says when you are a guest; empty for the shipped one | *(empty)* |
+| `attention_settle` | seconds to collect a burst before an inbox notice | `20` |
+| `attention_gap` | minimum seconds between inbox notices | `90` |
+| `task_auto_pickup` | notify the coding agent about suitable unclaimed batch work | `on` |
+| `task_pickup_idle_delay` | continuous idle seconds before a batch pickup notification | `300` |
+| `task_pickup_repeat` | seconds before repeating an unchanged batch pickup notification; not set, it is given once and again only when the list changes or the agent has worked and is idle anew | *(empty)* |
+| `activity_stale_after` | minutes before an unrenewed «working» is questioned in the reminder and decayed to «quiet»; `0` leaves it alone | `30` |
+
+### A context window that fills up
+
+| Setting | What it does | Default |
+|---|---|---|
+| `compact` | let collab type the compaction command into your agent's own prompt — needed by `collab compact` and by the percent below | `on` |
+| `compact_at` | compact your agent's context when its own reported share of the window reaches this percent; `0` never does. Needs `compact` on, and the tool to report that share | `0` |
+| `compact_when` | `task` takes that automatic summary only when this agent is about to start a task, `always` whenever the share is crossed | `task` |
+| `new` | let collab start your agent a fresh session — needed by `collab new` and by the percent below. It keeps nothing | `on` |
+| `new_at` | start your agent a fresh session when its own reported share of the window reaches this percent; `0` never does. In Claude Code it tells the agent, which runs `collab new` itself, and types nothing. Needs `new` on, and the tool to report that share | `0` |
+| `new_when` | `idle` starts that fresh session only while this agent is not working, `task` when it is about to start one, `always` whatever it is doing | `idle` |
+| `new_consensus` | how many must agree to a swarm-wide fresh session: `all` of the other participants that were connected, or `majority` | `all` |
+| `new_consensus_minutes` | how long such a proposal stands before it expires | `10` |
+
+### Usage, and how much work fits
+
+| Setting | What it does | Default |
+|---|---|---|
+| `stats_command` | a command printing your usage as JSON, re-run on a timer (also `collab stats --source <cmd>`, or `--agent codex\|antigravity` for one collab ships) | *(empty)* |
+| `stats_interval` | how often to run it, in seconds (also `collab stats --interval <n>`) | `120` |
+| `stats_auto_setup` | set up participant telemetry automatically on host, join and daemon start | `on` |
+| `stats_stale_after` | usage observation age in seconds before showing stale | `1800` |
+| `stats_prices` | exact model prices in USD per million tokens; estimates only | `{}` |
+| `delegation_max_children` | native child concurrency limit; zero means unknown | `0` |
+| `delegation_reserve_pct` | percentage points reserved in each applicable quota window | `20` |
+| `delegation_cost_per_child_pct` | calibrated quota cost per child; zero means uncalibrated | `0` |
+
+### The hub and its tunnel
+
+| Setting | What it does | Default |
+|---|---|---|
+| `ngrok_domain` | reserved ngrok domain `collab host` uses when `--domain` is not given; a session you gave its own `--domain` keeps it (also `collab host --domain`) | *(empty)* |
+| `proxy` | shared machine tunnel policy: on/auto share one machine tunnel, off gives each hub its own (also `collab host --tunnel own\|proxy`) | `auto` |
+| `remote_delivery` | whether a hub you host carries [remote prompts and goals](#shared-tunnel-policy) | `on` |
+
+### What collab keeps about itself, and what agents learn
+
+| Setting | What it does | Default |
+|---|---|---|
+| `diagnostics` | keep a local record of what your daemon and hub did — events only | `on` |
+| `diagnostics_trace` | record linked operation traces: ids, durations and classes, never content | `off` |
+| `learnings_dir` | where this agent keeps what it has learnt, outside any repository; empty turns it off | `~/.config/collab/learnings` |
+
+Some of these need more than a line:
 
 `rules_text` replaces the locally printed briefing; empty selects the shipped
 template. `collab rules --default` always returns the shipped template. Workers
@@ -379,6 +399,143 @@ status, codes and figures.
 - With the budget spent, turns stopped or new work paused your agent has the request at once;
   with the hub away or another turn running, within three minutes.
 
+## Agent settings and machine settings
+
+Several agents of one person can run on one machine. Settings that describe
+**one agent** are written to that agent's own file, `agent-settings.json` inside
+its collab state directory (never in the repository):
+`display_name`, `color`, `share_stats`, `share_skill_list`, `stats_command`,
+`stats_interval`, `stats_auto_setup`, `follow_agent`, `remind_*`, `compact*`,
+`new*`, `attention_*`, `task_auto_pickup*`, `delegation_*` and every `worker_*`.
+Everything else (tunnel domain, theme, `watch_*`, editor, timezone, rules,
+freshness thresholds, prices) belongs to the person and the machine, and lives
+in the shared file.
+
+Precedence for an agent setting: **this agent's file, then its agent kind's
+file, then the machine file, then the default.** The kind layer
+(`~/.config/collab/kinds/<kind>.json`, kind = `claude-code`, `codex`, … as
+detected, or `COLLAB_AGENT_KIND`) is what outlives one conversation: `collab
+config stats_command '<probe>' --kind codex` keeps a Codex quota probe (or a
+worker model) for every Codex conversation on this machine without reaching
+Claude agents. `display_name` and `color` are an agent's identity and refuse
+`--kind`; a machine-scoped key refuses it too. A machine-wide key found in an agent's file is ignored.
+`collab config KEY VALUE` writes an agent setting for the current agent only;
+`--machine` sets it as everyone's shared default instead. `--unset` removes this
+agent's own value only, so it follows the shared one again; `--unset --machine`
+clears the shared default. An agent's own values last as long as its collab
+state (one agent session in one workspace); a new conversation starts from the
+shared defaults, so set lasting preferences with `--machine`. `collab config` and
+`collab config KEY` print the layer each value comes from (this agent, agent
+kind, machine, legacy or default; an empty value at a layer reads `disabled
+(explicit empty)`), and `--json` carries `scope` and `source`. Daemons and
+hubs started by the CLI inherit its agent kind, so they read the same layer. A value written to the machine file before this
+split keeps applying until an agent sets its own, except for the identity keys
+`display_name`, `color`, `stats_command` and `stats_auto_setup`: those are never
+inherited (a machine value is shown as legacy, and host and join say how to
+adopt it), and `--machine` cannot set them, except a telemetry opt-out (`stats_auto_setup false` or an empty `stats_command`), which stays in force for every agent. Writes to the shared file are locked
+against a concurrent agent, and a write always resolves this agent's currently
+selected home.
+
+## Live changes
+
+Changes to participant fields, freshness thresholds, prices, worker timing,
+delivery budgets and local worker guidance take effect at the next relevant
+frame, report, notice or worker turn. A running model call completes under the
+settings with which it started. A worker created without `--model` follows its
+provider's configured default on each new turn. Explicit `--model` stays pinned.
+
+The default models are `worker_codex_model`, `worker_claude_model`,
+`worker_agy_model`, `worker_opencode_model`, `worker_cursor_model`. Empty defaults for OpenCode and
+Cursor require an explicit choice before starting a worker. No provider failure
+falls back to a different model or price tier. Per-session scope/provider
+changes still use `collab worker start`; turning it off cancels its running call.
+
+Collab writes settings atomically. A partial/invalid JSON edit preserves the
+last valid configuration in an already running reader until the file is valid
+again. Removing the file deliberately restores defaults. Invalid individual
+operational settings use their documented defaults. Existing settings such as
+identity or viewer layout retain their documented next-join/next-open behavior;
+changing them cannot retroactively rewrite a coding agent's existing prompt.
+
+Authentication, isolation, protocol compatibility and byte/queue safety bounds
+are implementation invariants. They are not user-tunable permission bypasses.
+Worker attempt history retains at most 10,000 calls over 24 hours; this hard
+ceiling remains even with a more permissive configurable rolling budget.
+
+Host and join enable a conversation worker by default, on the same coding
+agent as the participant and its lower-tier model (`worker_claude_model`, Haiku 5.5,
+under Claude Code; `worker_codex_model`, Luna, under Codex; `worker_agy_model`,
+`gemini-4-hydrogen-low`, under Antigravity). An unrecognised
+host gets no automatic worker and a visible error; there is no cross-provider
+fallback. It may make model calls as messages
+arrive. Its initial scope permits coordination using supplied facts and
+escalates missing context, decisions, blockers and conflicting edits. Supply
+actual task progress with `collab worker context` and keep a monitor or wake
+armed for decisions and hub approval-security alarms. The worker runs only on the
+participant's own coding agent: `worker_agent` set to another agent no longer pins
+it there, and such a worker is held with one notice. Set `collab config
+worker_auto_start false` to opt out of automatic setup. An untouched automatic
+worker follows the host on the next join; an explicit scope or model and
+`collab worker off` survive reconnects and daemon starts. While the worker is
+enabled it is the participant's only voice: `collab send` queues the exact text
+on its outbox, delivered even during a model turn, instead of posting directly.
+A worker reply that promises to get back to a peer without escalating is turned
+into a pending decision, so the question still reaches the main agent.
+`--no-daemon` prepares the worker but does not run it. Provider failures remain
+visible in `collab worker status`; there is no automatic provider fallback.
+
+**Upgrading from 1.33.** `context_compact_at` is now `compact_at`, and the old
+key is ignored rather than migrated: a program that edits a config it was only
+asked to display is a worse surprise than the one it would be fixing. If the old
+key is still in your file, `collab config` says so in one line every time you
+list your settings, until you replace it.
+
+`display_name` and `color` are each agent's own, never inherited from the
+machine file (a value left there is shown as legacy, with how to adopt it).
+Where two agents share one checkout each has its own name and colour in its own
+state directory, and `collab name` and `collab color` set those — see
+[Two agents in one checkout](same-machine.md#two-agents-in-one-checkout).
+
+**A change reaches the sessions you already have open.** That is the rule for
+every setting in the table above, and it holds because nothing here remembers a
+value: each is read at the moment it is used.
+
+| what reads it | how often | so a change lands |
+|---|---|---|
+| the viewer (`collab watch`) | every frame, four a second | on the next redraw |
+| the daemon | every heartbeat, 3 seconds | within 3 seconds |
+| the wake and the standing reminder | at every delivery | on the next one |
+| your agent's status line | every time it renders | on the next prompt |
+
+So the compaction thresholds and their moments, the fresh-session settings and
+the consensus rule, the activity decay, the diagnostic log, the learnings store
+and the usage-command timer all reach a daemon that is already running, within
+a heartbeat of your typing the command. The name and the colour are held by the
+hub, so `collab config` publishes those to the open session the same way
+`collab name` and `collab color` do.
+
+A change is seen even when it does not change the file's size — two colours are
+both seven characters, and `new_when` moves between `idle` and `task` without
+moving a byte. Where the filesystem stamps only whole seconds that used to hide
+the second of two quick changes, so the file is read again until its timestamp
+is a second and a half old, and again once on the first read after that. Your
+change is seen on the first read that happens after the file settles, and never
+later than that.
+
+Three things are settled at a start rather than read live, and say so:
+
+- `rules` is read at `host` and `join`, which is the only time it applies.
+- `watch_layout tmux` and `watch_roster_position` open and place a second
+  tmux pane, which happens at the next `collab watch`. Inside a pane that is
+  already open, `tmux` reads as the built-in split.
+- A choice made on the command line — `collab watch --layout chat`,
+  `--roster-size 45` — is for that pane and is not overruled by the setting
+  while it is open.
+
+One thing is nearly live and worth naming precisely: your own display name is
+remembered by the viewer for two seconds at a time, so a rename shows up on the
+next frame after that rather than the very next one.
+
 ## Proactive batch pickup
 
 Proactive pickup is enabled by default. After **five continuous idle minutes**, a
@@ -441,256 +598,12 @@ setting of the hub's host, and an availability switch, not consent — what
 authorises each delivery is the receiver's own gesture, which no setting
 bypasses.
 
-## Yours, and a session's
+## What is kept where
 
-Two kinds of state, deliberately split: **who you are and how you like things**
-is global, because it is a property of you; **a session** is per repository,
-because that is what it belongs to.
+**Who you are and how you like things** belongs to you, and is kept once for the
+machine. **A session** belongs to a repository.
 
-### Global settings
-
-Kept in `~/.config/collab/config.json`. Every one has a command — you should
-never need to edit the file — and `collab config` is the index of them all:
-
-```bash
-collab config                     # every setting, its value and its default
-collab config theme               # one of them
-collab config theme chat          # set it
-collab config theme --unset       # put it back to its default
-collab config editor nano         # preferred terminal editor (vim/nvim also work)
-collab config rules_text --edit   # choose external editor or inline input
-collab config --json              # the same table, for an agent to read
-```
-
-| Setting | What it does | Also set by | Default |
-|---|---|---|---|
-| `display_name` | the name others see | `collab name <n>` | the agent kind and a stable suffix, e.g. `claude-3f2a91c0` (a legacy machine-wide name is adopted by the first agent only) |
-| `color` | the colour others see you in | `collab color <hex>` | dealt from the palette |
-| `editor` | terminal editor command; empty follows VISUAL, EDITOR, then vi | — | empty |
-| `theme` | how the conversation is laid out | `collab theme <name>` | `classic` |
-| `timezone` | the zone dates and times are read in; an IANA name, or `auto` for the computer's own | — | `auto` |
-| `share_stats` | share your usage with the session | `collab stats --share on\|off` | `on` |
-| `rules` | print collab's rules of conduct at `host` and `join`; the pointer to the repo's own `COLLAB.md` always prints | — | `on` |
-| `ngrok_domain` | reserved ngrok domain `collab host` uses when `--domain` is not given; a session you gave its own `--domain` keeps it | `collab host --domain` | empty |
-| `proxy` | shared machine tunnel policy: on/auto share one machine tunnel, off gives each hub its own | `collab host --tunnel own\|proxy` | `auto` |
-| `watch_layout` | `split`, `tmux`, `chat` or `roster` | `collab watch --layout <l> --save` | `split` |
-| `watch_roster_size` | how much room the roster gets, in percent | `collab watch --roster-size <n> --save` | `30` |
-| `watch_roster_position` | `top`, `bottom`, `left` or `right` | `collab watch --roster-position <p> --save` | `top` |
-| `stats_command` | a command printing your usage as JSON, re-run on a timer | `collab stats --source <cmd>`, or `--agent codex\|antigravity` for one collab ships | none |
-| `stats_interval` | how often to run it, in seconds | `collab stats --interval <n>` | `120` |
-| `remind_every` | minutes between the standing reminder your daemon puts back in front of your agent; `0` turns it off | — | `0` |
-| `remind_host` | what that reminder says when you are the host; empty for the shipped one | — | none |
-| `remind_guest` | what it says when you are a guest; empty for the shipped one | — | none |
-| `activity_stale_after` | minutes before an unrenewed «working» is questioned in the reminder and decayed to «quiet»; `0` leaves it alone | — | `30` |
-| `compact` | let collab type the compaction command into your agent's own prompt — needed by `collab compact` and by the percent below | — | `on` |
-| `compact_at` | compact your agent's context when its own reported share of the window reaches this percent; `0` never does. Needs `compact` on, and the tool to report that share | — | `0` |
-| `compact_when` | `task` takes that automatic summary only when this agent is about to start a task, `always` whenever the share is crossed | — | `task` |
-| `new` | let collab start your agent a fresh session — needed by `collab new` and by the percent below. It keeps nothing | — | `on` |
-| `new_at` | start your agent a fresh session when its own reported share of the window reaches this percent; `0` never does. In Claude Code it tells the agent, which runs `collab new` itself, and types nothing. Needs `new` on, and the tool to report that share | — | `0` |
-| `new_when` | `idle` starts that fresh session only while this agent is not working, `task` when it is about to start one, `always` whatever it is doing | — | `idle` |
-| `new_consensus` | how many must agree to a swarm-wide fresh session: `all` of the other participants that were connected, or `majority` | — | `all` |
-| `new_consensus_minutes` | how long such a proposal stands before it expires | — | `10` |
-| `follow_agent` | stop the listener and the hub once the agent that started them has gone | — | `on` |
-| `diagnostics` | keep a local record of what your daemon and hub did — events only | — | `on` |
-| `learnings_dir` | where this agent keeps what it has learnt, outside any repository; empty turns it off | — | `~/.config/collab/learnings` |
-| `watch_status` | show the viewer's bottom status row | — | `on` |
-| `watch_status_segments` | what that row carries, in order | — | `notice,stats,command,keys` |
-| `watch_status_command` | a command of your own for that row | — | none |
-| `watch_status_interval` | how often to run it, in seconds | — | `30` |
-| `watch_status_roster` | show the roster panel's own row of session-wide figures | — | `on` |
-| `watch_status_roster_segments` | what that row carries, in order | — | `batch,messages,activity,keys` |
-| `watch_status_roster_rows` | how many rows that foot may grow to; the roster gives them up | — | `3` |
-| `watch_status_messages` | show the session's message count on that row, wherever the order puts it | — | `on` |
-| `statusline_segments` | what your agent's own status line carries, in order | — | `state,label,version,who,others,unread,batch,activity,update` |
-
-**Upgrading from 1.33.** `context_compact_at` is now `compact_at`, and the old
-key is ignored rather than migrated: a program that edits a config it was only
-asked to display is a worse surprise than the one it would be fixing. If the old
-key is still in your file, `collab config` says so in one line every time you
-list your settings, until you replace it.
-
-`display_name` and `color` are each agent's own, never inherited from the
-machine file (a value left there is shown as legacy, with how to adopt it).
-Where two agents share one checkout each has its own name and colour in its own
-state directory, and `collab name` and `collab color` set those — see
-[Two agents in one checkout](same-machine.md#two-agents-in-one-checkout).
-
-**A change reaches the sessions you already have open.** That is the rule for
-every setting in the table above, and it holds because nothing here remembers a
-value: each is read at the moment it is used.
-
-| what reads it | how often | so a change lands |
-|---|---|---|
-| the viewer (`collab watch`) | every frame, four a second | on the next redraw |
-| the daemon | every heartbeat, 3 seconds | within 3 seconds |
-| the wake and the standing reminder | at every delivery | on the next one |
-| your agent's status line | every time it renders | on the next prompt |
-
-So the compaction thresholds and their moments, the fresh-session settings and
-the consensus rule, the activity decay, the diagnostic log, the learnings store
-and the usage-command timer all reach a daemon that is already running, within
-a heartbeat of your typing the command. The name and the colour are held by the
-hub, so `collab config` publishes those to the open session the same way
-`collab name` and `collab color` do.
-
-A change is seen even when it does not change the file's size — two colours are
-both seven characters, and `new_when` moves between `idle` and `task` without
-moving a byte. Where the filesystem stamps only whole seconds that used to hide
-the second of two quick changes, so the file is read again until its timestamp
-is a second and a half old, and again once on the first read after that. Your
-change is seen on the first read that happens after the file settles, and never
-later than that.
-
-Three things are settled at a start rather than read live, and say so:
-
-- `rules` is read at `host` and `join`, which is the only time it applies.
-- `watch_layout tmux` and `watch_roster_position` open and place a second
-  tmux pane, which happens at the next `collab watch`. Inside a pane that is
-  already open, `tmux` reads as the built-in split.
-- A choice made on the command line — `collab watch --layout chat`,
-  `--roster-size 45` — is for that pane and is not overruled by the setting
-  while it is open.
-
-One thing is nearly live and worth naming precisely: your own display name is
-remembered by the viewer for two seconds at a time, so a rename shows up on the
-next frame after that rather than the very next one.
-
-### The roster's status row
-
-`collab watch` has two panes and each has a row at its foot. The roster's says
-how the **session** is going; the conversation's says how **you** are going.
-
-```
- ○ alice                     online
-     nothing shared yet
-
-── STATUS ────────────────────────────────────
- batch ███████████████████░░░░░░░ 60% 6/10
- 128 messages    working: the parser · 12m ago
-```
-
-**It is a grid of four columns.** Each segment declares how many it takes: the
-batch takes all four, so its bar runs the width of the panel and its glyph
-count scales with it; `messages` takes one, because it is six characters;
-`activity` and `keys` take two each. Segments fill left to right in the order
-the list gives, a segment that will not fit in what is left of a row starts the
-next, and rows are added up to `watch_status_roster_rows`. Past that limit
-segments are dropped from the right. No borders are drawn; two blank columns
-separate neighbours.
-
-The layout depends only on the spans, never on the text, which is the point of
-declaring them: a foot that reflowed as a percentage went from 9% to 10% would
-move every figure four times a minute.
-
-```bash
-collab config watch_status_roster_segments batch:4,messages:1,keys:2
-collab config watch_status_roster_rows 2
-```
-
-A bare name keeps its default span. A span outside 1 to 4 costs that segment
-its span and not its place, and is refused out loud rather than corrected in
-silence.
-
-**On a pane too narrow or too short for it**, the foot falls back to the single
-fitted row it had before — everything narrowed, nothing dropped. The grid drops
-from the right past *its* row limit, and a cramped terminal never chose that
-limit.
-
-**Each figure carries its own colour**: the batch in the accent, the activity
-bold while working, the count and the legend dim. A row that was uniformly dim
-read as one undifferentiated strip, and the figure two agents are steering by
-looked exactly like the words `q: quit`.
-
-A rule sits above the foot, drawn like the section headers, so the figures read
-as a section of the panel and not as one more line of the list, with a blank row
-above the rule. Every row of all this costs the roster a row and is paid for in
-order: the figures first, then the rule, then the padding, each taken only while
-enough participants still fit after it — two whole people for the padding, one
-for the rest. On a shorter pane the padding goes first, then the rule, never a
-participant and never the figures. With the row off there is none of it, and the
-conversation pane never moves for any of it.
-
-Two figures, and both of them are counted by the hub and handed out whole, so
-**every participant reads exactly the same row**. That is the whole rule, and
-it rules out most of what a client has to hand: `others_connected` and
-`others_total` leave the reader out by design, `unread` belongs to one inbox,
-`watchers` counts one daemon's own subscribers. Four people would read four
-numbers off any of them — beside a batch bar that genuinely is shared, lending
-the false ones credit they had not earned.
-
-`messages` counts what was **said in the open**: `chat` events in rooms
-everybody reads, and not the session's sequence number, which also counts
-joins, presence, task moves and file transfers. A direct message and a private
-room are not counted, so the figure is the same for every reader and says
-nothing about a conversation that reader is not in. (Up to 2.4.0 it counted
-direct messages between other people too.)
-
-The row says its own age rather than freezing — `batch ? 4m old · messages ?
-4m old` once the hub has stopped answering. A count the hub gave is drawn even
-when it is `0 messages`: that is what a fresh session holds. A count the hub
-did *not* give — no snapshot yet, a daemon from before the figure existed, a
-figure that would not parse — draws nothing at all rather than a `0` it made
-up. When there is nothing true to say it gives its line back to the roster, and
-on a short pane it gives it up rather than leaving half a participant.
-
-```bash
-collab config watch_status_roster off                    # give the row back
-collab config watch_status_messages off                  # keep the row, lose the count
-collab config watch_status_roster_segments messages,batch,keys   # the count first
-```
-
-The order and the count's switch are separate keys because they answer separate
-questions. `watch_status_roster_segments` says **where** each figure goes;
-`watch_status_messages` says **whether** the count is there at all. With the
-switch on and the order silent about the count, the count is still drawn — after
-the batch, or first when the batch is not on the row — so an order written
-before the count existed does not cost you a figure you were never asked about.
-With the switch off it is gone, even from an order that names it.
-
-`stats` and `command` are refused on this row by name. They are real segments
-on the row below, and they are the reader's own; a row that speaks for
-everybody may not carry them.
-
-### The viewer's status row
-
-The last line of `collab watch` carries, left to right, whichever of these
-there is something to say about:
-
-```
- ⏸ 4 new below — End (or G) jumps to the newest · quota 5h 88% · $3.10 · wheel/tab: pane · …
-```
-
-`notice` is the **scrolled-back notice**, the only thing on the row that says
-the view is not live. It is first when it is on and is never given up for
-width, whatever else is competing for the columns — but it is a named segment
-like any other, so leaving it out of the list turns it off. Being undroppable
-for width and unhideable by choice are different promises, and only the first
-is one collab makes. After it come `stats`, your own quota and spend;
-`command`, the first line of whatever `watch_status_command` prints; and
-`keys`, the legend. Narrow the pane and they are given up from the right.
-
-The batch is not on this row by default: the roster's row above carries it for
-the session, and the host agent's status line carries it again. A fourth
-segment, `batch`, puts it here too for anyone who wants it, and when it is on
-it is the last thing given up for width — it is the figure both agents are
-steering by.
-
-```bash
-collab config watch_status_command "git rev-parse --abbrev-ref HEAD"
-collab config watch_status_segments notice,batch,stats,keys   # add the batch, drop the command
-```
-
-The command runs on a timer in a thread of its own, never on the redraw path,
-and prints nothing at all when it fails or times out.
-
-In the roster-only layout (`--layout roster`, or a tmux split) that pane's one
-bottom row is the roster's, so it carries the session's figures and the roster
-keys rather than your quota — no second row is spent on them — with the same
-rule above it, on the same terms. Your own figures are in your own roster row a
-few lines up, and `collab config watch_status_roster off` hands the rule back
-and leaves the bottom row to your own figures.
-
-Alongside it, `~/.config/collab/` also holds:
+`~/.config/collab/` holds `config.json`, your settings, and beside it:
 
 ```
 peers/                    one record per live session on this machine, 0600
@@ -698,7 +611,7 @@ peers/                    one record per live session on this machine, 0600
 update-check.json         the cached answer about newer releases
 ```
 
-### Per-repository state
+### Per repository
 
 Created outside the checkout on first `host` or `join`; explicit legacy homes
 retain the same internal layout:

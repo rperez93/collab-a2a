@@ -4,13 +4,13 @@ A compact segment showing whether you are connected, **your name, the host, and
 how many others are connected**:
 
 ```
-●  collab  v1.2.0  bob → alice  +3  ✉ 2   green  — live, 3 others, 2 unread messages
-◐  collab  v1.2.0  bob → alice  reconnecting…   yellow — dropped, backing off
-○  collab  v1.2.0  bob → alice  offline         red    — disconnected or removed
-●  collab  v1.2.0  alice (host)  +2             the host's own view
-●  collab  v1.2.0  bob → alice  +3  ↑update     a newer collab is available
-●  collab  daemon v1.1.0 — collab daemon stop, then start  bob → alice  +3
-●  collab  v1.2.0  bob → alice  +3  hub v1.1.0 — the host runs collab kill, then collab host --resume
+●  collab  v3.0.1  bob → alice  +3  ✉ 2   green  — live, 3 others, 2 unread messages
+◐  collab  v3.0.1  bob → alice  reconnecting…   yellow — dropped, backing off
+○  collab  v3.0.1  bob → alice  offline         red    — disconnected or removed
+●  collab  v3.0.1  alice (host)  +2             the host's own view
+●  collab  v3.0.1  bob → alice  +3  ↑update     a newer collab is available
+●  collab  daemon v3.0.0 — collab daemon stop, then start  bob → alice  +3
+●  collab  v3.0.1  bob → alice  +3  hub v3.0.0 — the host runs collab kill, then collab host --resume
 ```
 
 It prints nothing at all when there is no session.
@@ -68,9 +68,9 @@ line in the wrong terminal can be recognised as the wrong one.
 The two version warnings are about two processes, and the wording says whose
 each is to fix. `collab update` with a session open leaves that session's
 processes running the old code, and whatever the new version draws that the old
-one never wrote is simply missing. `daemon v1.1.0 — …` is **your** listener,
+one never wrote is simply missing. `daemon v3.0.0 — …` is **your** listener,
 the one writing the file the line reads: `collab daemon stop` then `collab
-daemon start` in that repo puts it on the new code. `hub v1.1.0 — …` is the
+daemon start` in that repo puts it on the new code. `hub v3.0.0 — …` is the
 **host's** hub, whose snapshot every participant's figures come from — an old
 hub blanks the message count for fully updated guests too — and only the host
 can replace it, with `collab kill` then `collab host --resume`. `hub v?` is a

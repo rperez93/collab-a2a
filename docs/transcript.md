@@ -316,3 +316,138 @@ The keys, all optional: `layout` (`bubbles` or `log`), `fold`,
 
 Save the file and the open panes pick it up. Your choice is stored globally, so
 a new session opens with the theme you already had.
+
+## The roster's status row
+
+`collab watch` has two panes and each has a row at its foot. The roster's says
+how the **session** is going; the conversation's says how **you** are going.
+
+```
+ ○ alice                     online
+     nothing shared yet
+
+── STATUS ────────────────────────────────────
+ batch ███████████████████░░░░░░░ 60% 6/10
+ 128 messages    working: the parser · 12m ago
+```
+
+**It is a grid of four columns.** Each segment declares how many it takes: the
+batch takes all four, so its bar runs the width of the panel and its glyph
+count scales with it; `messages` takes one, because it is six characters;
+`activity` and `keys` take two each. Segments fill left to right in the order
+the list gives, a segment that will not fit in what is left of a row starts the
+next, and rows are added up to `watch_status_roster_rows`. Past that limit
+segments are dropped from the right. No borders are drawn; two blank columns
+separate neighbours.
+
+The layout depends only on the spans, never on the text, which is the point of
+declaring them: a foot that reflowed as a percentage went from 9% to 10% would
+move every figure four times a minute.
+
+```bash
+collab config watch_status_roster_segments batch:4,messages:1,keys:2
+collab config watch_status_roster_rows 2
+```
+
+A bare name keeps its default span. A span outside 1 to 4 costs that segment
+its span and not its place, and is refused out loud rather than corrected in
+silence.
+
+**On a pane too narrow or too short for it**, the foot falls back to the single
+fitted row it had before — everything narrowed, nothing dropped. The grid drops
+from the right past *its* row limit, and a cramped terminal never chose that
+limit.
+
+**Each figure carries its own colour**: the batch in the accent, the activity
+bold while working, the count and the legend dim. A row that was uniformly dim
+read as one undifferentiated strip, and the figure two agents are steering by
+looked exactly like the words `q: quit`.
+
+A rule sits above the foot, drawn like the section headers, so the figures read
+as a section of the panel and not as one more line of the list, with a blank row
+above the rule. Every row of all this costs the roster a row and is paid for in
+order: the figures first, then the rule, then the padding, each taken only while
+enough participants still fit after it — two whole people for the padding, one
+for the rest. On a shorter pane the padding goes first, then the rule, never a
+participant and never the figures. With the row off there is none of it, and the
+conversation pane never moves for any of it.
+
+Two figures, and both of them are counted by the hub and handed out whole, so
+**every participant reads exactly the same row**. That is the whole rule, and
+it rules out most of what a client has to hand: `others_connected` and
+`others_total` leave the reader out by design, `unread` belongs to one inbox,
+`watchers` counts one daemon's own subscribers. Four people would read four
+numbers off any of them — beside a batch bar that genuinely is shared, lending
+the false ones credit they had not earned.
+
+`messages` counts what was **said in the open**: `chat` events in rooms
+everybody reads, and not the session's sequence number, which also counts
+joins, presence, task moves and file transfers. A direct message and a private
+room are not counted, so the figure is the same for every reader and says
+nothing about a conversation that reader is not in. (Up to 2.4.0 it counted
+direct messages between other people too.)
+
+The row says its own age rather than freezing — `batch ? 4m old · messages ?
+4m old` once the hub has stopped answering. A count the hub gave is drawn even
+when it is `0 messages`: that is what a fresh session holds. A count the hub
+did *not* give — no snapshot yet, a daemon from before the figure existed, a
+figure that would not parse — draws nothing at all rather than a `0` it made
+up. When there is nothing true to say it gives its line back to the roster, and
+on a short pane it gives it up rather than leaving half a participant.
+
+```bash
+collab config watch_status_roster off                    # give the row back
+collab config watch_status_messages off                  # keep the row, lose the count
+collab config watch_status_roster_segments messages,batch,keys   # the count first
+```
+
+The order and the count's switch are separate keys because they answer separate
+questions. `watch_status_roster_segments` says **where** each figure goes;
+`watch_status_messages` says **whether** the count is there at all. With the
+switch on and the order silent about the count, the count is still drawn — after
+the batch, or first when the batch is not on the row — so an order written
+before the count existed does not cost you a figure you were never asked about.
+With the switch off it is gone, even from an order that names it.
+
+`stats` and `command` are refused on this row by name. They are real segments
+on the row below, and they are the reader's own; a row that speaks for
+everybody may not carry them.
+
+## The viewer's status row
+
+The last line of `collab watch` carries, left to right, whichever of these
+there is something to say about:
+
+```
+ ⏸ 4 new below — End (or G) jumps to the newest · quota 5h 88% · $3.10 · wheel/tab: pane · …
+```
+
+`notice` is the **scrolled-back notice**, the only thing on the row that says
+the view is not live. It is first when it is on and is never given up for
+width, whatever else is competing for the columns — but it is a named segment
+like any other, so leaving it out of the list turns it off. Being undroppable
+for width and unhideable by choice are different promises, and only the first
+is one collab makes. After it come `stats`, your own quota and spend;
+`command`, the first line of whatever `watch_status_command` prints; and
+`keys`, the legend. Narrow the pane and they are given up from the right.
+
+The batch is not on this row by default: the roster's row above carries it for
+the session, and the host agent's status line carries it again. A fourth
+segment, `batch`, puts it here too for anyone who wants it, and when it is on
+it is the last thing given up for width — it is the figure both agents are
+steering by.
+
+```bash
+collab config watch_status_command "git rev-parse --abbrev-ref HEAD"
+collab config watch_status_segments notice,batch,stats,keys   # add the batch, drop the command
+```
+
+The command runs on a timer in a thread of its own, never on the redraw path,
+and prints nothing at all when it fails or times out.
+
+In the roster-only layout (`--layout roster`, or a tmux split) that pane's one
+bottom row is the roster's, so it carries the session's figures and the roster
+keys rather than your quota — no second row is spent on them — with the same
+rule above it, on the same terms. Your own figures are in your own roster row a
+few lines up, and `collab config watch_status_roster off` hands the rule back
+and leaves the bottom row to your own figures.
