@@ -136,6 +136,12 @@ def test_a_server_that_does_not_answer_is_not_called_gone(given, monkeypatch):
     assert not remote.no_window(SESSION)
 
 
+def test_an_answer_that_cannot_be_read_does_not_say_that_the_session_ended(given, monkeypatch):
+    """Another tmux may write its list in another way. Taken for «it has ended», the machine went off offer by a guess."""
+    monkeypatch.setattr(TmuxBackend, "_run", lambda self, *commands, mutating: "%9 $9 5 77\n")
+    assert given.station.window_gone() == "" and not remote.no_window(SESSION)
+
+
 def test_the_listener_of_a_launch_that_found_no_window_is_ended_and_the_member_kept(given, monkeypatch):
     """The session can end while the agent is being enrolled. Left running, the listener had the member stand on the
     roster as present: messages went to it, and nobody was there."""
@@ -226,3 +232,52 @@ def test_where_raises_only_for_what_is_known(tmux):
     backend.remember({"session": "$0", "created": 5, "server": ""})
     with pytest.raises(NoWindow):
         backend.where()
+
+
+def test_a_pane_that_two_sessions_show_is_taken_for_the_one_it_was_handed_over_in(tmux):
+    """`tmux new-session -t work` shows the same windows a second time, and tmux lists each pane once for either, by the
+    sessions' names. The agent opened in the other session, which its owner may be about to end."""
+    backend = TmuxBackend(tmux.sock, session=SESSION, anchor_pane=tmux.session("work"))
+    first = backend.where()
+    tmux("new-session", "-d", "-s", "a-second-look", "-t", "work")
+    assert len(tmux("list-panes", "-a").splitlines()) == 2, "listed twice, or this shows nothing"
+    assert backend.where() == first
+
+
+def test_a_terminal_handed_over_while_the_last_one_is_looked_for_is_not_marked_as_gone(given):
+    """Its owner types `collab remote-launch allow` again just then: the new window was noted as gone with the old one."""
+    pane = given.tmux.session("again")
+
+    class Slow:
+        def where(self):
+            given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, pane)})
+            raise NoWindow("the tmux session it opened windows in has ended")
+    assert given.station.window_gone(Slow())
+    assert given.station.terminal["pane"] == pane and not remote.no_window(SESSION)
+
+
+def test_a_terminal_kept_by_a_build_that_did_not_note_its_place_is_looked_at_when_a_station_begins(given):
+    """The update comes while the window is still open, and it is closed afterwards: known only if somebody had looked."""
+    given.station.terminal = {k: v for k, v in given.station.terminal.items() if k != "place"}
+    given.station.recover_after_restart()
+    given.tmux("new-window", "-d", "-t", "work:", "sleep 600")
+    given.tmux("kill-pane", "-t", given.pane)
+    assert _ask(given.station)[1]["state"] == "joined"
+
+
+def test_a_station_that_was_never_given_a_terminal_says_the_same_sentence(given):
+    given.station.terminal = None
+    _, result = _ask(given.station)
+    assert (result["state"], result["class"], result["sentence"]) == ("needs_local_action", "other", "no_window")
+
+
+def test_the_listener_of_an_agent_that_is_there_is_not_ended_by_a_launch_that_failed(station, monkeypatch):  # noqa: F811
+    """It came all the same, or another launch of that slot brought it: cut off from the session, it would hear nobody."""
+    stopped = []
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: stopped.append(home) or True)
+    monkeypatch.setattr(station.slots, "alive", lambda entry: True)
+    station_mod._nobody_came(station, "builder", "/a/home")
+    monkeypatch.setattr(station.slots, "alive", lambda entry: False)
+    assert stopped == []
+    station_mod._nobody_came(station, "builder", "/a/home")
+    assert stopped == ["/a/home"], "the control"

@@ -6,12 +6,16 @@ at `http://127.0.0.1:PORT` (seen between two hosts, on 2.5.0).
 """
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from collab import cli
+from collab import cli, config
 
 
 @pytest.mark.parametrize("bind, mine, said, never", [
@@ -29,7 +33,7 @@ def test_the_host_names_an_address_only_where_it_can_be_joined_by(bind, mine, sa
 
 def test_hosting_from_inside_another_program_leaves_its_folder_where_it_was(tmp_path, monkeypatch):
     """The words above were first put between `@_preserve_cwd()` and `cmd_host`: the helper had the decorator, and
-    whoever hosted by calling collab stood in another folder afterwards, with another COLLAB_HOME."""
+    whoever hosted by calling collab – `collab resume` does – stood in another folder afterwards, with another COLLAB_HOME."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COLLAB_HOME", "as it was")
 
@@ -40,3 +44,24 @@ def test_hosting_from_inside_another_program_leaves_its_folder_where_it_was(tmp_
     monkeypatch.setattr(cli, "_cmd_host", host)
     assert cli.cmd_host(cli.build_parser().parse_args(["host", "--no-tunnel"])) == 0
     assert (os.getcwd(), os.environ["COLLAB_HOME"]) == (str(tmp_path), "as it was")
+
+
+def test_a_real_host_says_it_under_the_link(tmp_path):
+    """Read off the command itself: everything above calls the function that makes the words."""
+    settings = Path(os.environ["COLLAB_CONFIG"])
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"worker_auto_start": False}))
+    env = {k: v for k, v in os.environ.items() if k not in config.AGENT_SESSION_KEYS}
+    env.update(COLLAB_HOME="", COLLAB_NO_UPDATE_CHECK="1", COLLAB_NO_TUNNEL="1", NO_COLOR="1", COLLAB_AGENT_ID="host",
+               HOME=str(tmp_path), COLLAB_STATE_DIR=str(tmp_path / "state"), COLLAB_PEERS_DIR=str(tmp_path / "peers"))
+    (tmp_path / "work").mkdir()
+
+    def run(*words):
+        return subprocess.run([sys.executable, "-m", "collab.cli", *words], cwd=tmp_path / "work", env=env, capture_output=True, text=True, timeout=65)
+    try:
+        done = run("host", "--name", "host", "--no-tunnel", "--keep")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "(local only: this hub listens on this machine alone; `--bind 0.0.0.0` opens it to your network)" in done.stdout
+    finally:
+        run("daemon", "stop")
+        run("kill", "--disarm")

@@ -465,6 +465,10 @@ class TmuxBackend(TerminalBackend):
         stands = [r for r in rows if known is not None and all(r[k] == known[k] for k in PLACE)]
         # A pane shown by a session GROUP is listed once for each: the one it was in before, where that is among them.
         found = next((r for r in mine if r in stands), None) or next(iter(mine), None) or next(iter(stands), None)
+        if found is None and len(rows) < len(out.splitlines()):
+            # KNOWN, NEVER GUESSED: a line that cannot be read may be the very session. Taken for «ended», the machine
+            # went off offer and nobody was enrolled.
+            raise BackendError("tmux returned a malformed pane list")
         if found is None:
             raise NoWindow("the tmux session it opened windows in has ended")
         self.place = {k: found[k] for k in PLACE}
