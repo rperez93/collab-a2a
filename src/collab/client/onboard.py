@@ -51,6 +51,32 @@ def split_join_url(raw: str) -> tuple[str, str]:
     return base, invite
 
 
+def _retire_status(profile: SessionProfile) -> None:
+    """Take back what the listener before this one last said of itself.
+
+    THE FILE OUTLIVES ITS WRITER, AND FOR TEN SECONDS IT IS BELIEVED. A listener that ended without a word – killed, or by a
+    join that could not wait for it – leaves «live» behind with a fresh heartbeat. The next one takes the lock and writes its
+    pid before its own first status, and in that moment there is a process, and there is «live», of two different listeners:
+    `wait_until_live` returned on the old one's word, and a join said it was listening before anything heard. «unauthorized»,
+    left by one whose token had been retired, was believed at any age, and failed the join that had just been given a new one.
+
+    HERE, BEFORE THE NEW PROCESS EXISTS. The listener itself can do it only once it holds the lock, and from then on the old
+    word counts. Not while one holds it: a listener's own word is not ours to write over. One that wins it in between says
+    it again at its next beat. Only the state is taken back; the figures beside it are as old as they were.
+    """
+    if is_running(profile) is not None or not (said := read_status(profile)):
+        return
+    from ..atomic import discard, scratch
+    status = DaemonPaths(profile.dir).status
+    with contextlib.suppress(OSError):          # a listener that cannot write either says so itself, in its log
+        tmp = scratch(status)
+        try:
+            tmp.write_text(json.dumps({**said, "state": "starting"}))
+            tmp.replace(status)
+        finally:
+            discard(tmp)
+
+
 def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     """Start the daemon detached, so it outlives the command that started it.
 
@@ -82,6 +108,7 @@ def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     directory = Path(profile.working_path) if profile.working_path else repo_for_home(profile.home)
     if not directory.is_absolute() or not directory.is_dir():
         directory = repo_for_home(profile.home)
+    _retire_status(profile)
     proc = subprocess.Popen(
         [sys.executable, "-m", "collab.daemon_main", profile.session_id],
         stdout=log, stderr=log, stdin=subprocess.DEVNULL,
