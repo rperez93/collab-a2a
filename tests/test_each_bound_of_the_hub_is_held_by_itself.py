@@ -357,7 +357,122 @@ def test_who_shows_a_token_makes_room_after_who_shows_none_and_before_a_particip
     assert connections.CONNECTION
 
 
+# --- whether a peer takes what waits for it ---------------------------------------------------
+
+
+class Watched:
+    """`Crowd.watch` with a clock and a peer that the test moves; nothing of the network."""
+
+    def __init__(self):
+        self.now, self.waits, self.cut, self.next = 0.0, 0, None, None
+        self.crowd, self.connection = Crowd(9), "it"
+        self.one = SimpleNamespace(ends=self.connection, handed=0, began=0, look=None, seen=None, longer=False, transport=None, loop=self)
+        self.crowd.here[self.connection] = self.one
+        self.crowd.unsent = lambda connection: self.waits
+        self.crowd.drop = lambda connection: setattr(self, "cut", self.now)
+
+    def time(self):
+        return self.now
+
+    def call_later(self, seconds, *what):
+        self.next = self.now + seconds
+        return SimpleNamespace(cancel=lambda: None)
+
+    async def given(self, size, taken=False):
+        """An answer of `size` bytes, taken at once or not at all."""
+        self.one.look = object()                # its timer, which the test is
+        self.waits = 0 if taken else self.waits
+        await self.crowd.timed(self.connection, self._sent)({"type": "http.response.body", "body": b"x" * size})
+        self.waits = 0 if taken else self.waits + size
+
+    async def _sent(self, message):
+        pass
+
+    def look(self):
+        self.crowd.watch(self.connection, self.one)
+
+
+def test_a_feed_whose_few_bytes_are_on_their_way_at_each_look_is_no_stalled_one():
+    """A line of 100 ms and an event now and then: something waits whenever one looks, and far less than 1 KB a second goes.
+    All that waited at the look before is gone each time."""
+    async def run():
+        w = Watched()
+        send = w.crowd.timed(w.connection, w._sent)
+        for n in range(30):
+            w.one.look = object()
+            await send({"type": "http.response.body", "body": b"x" * 5000, "more_body": True})
+            w.waits, w.now = 5000, w.now + connections.STALLED
+            w.look()
+            assert w.cut is None, f"cut off at look {n}"
+    asyncio.run(run())
+
+
+def test_what_an_earlier_answer_took_buys_the_next_one_no_time():
+    """One that read five megabytes and now reads nothing, with a small buffer, had the long time for what it had read before."""
+    async def run():
+        w = Watched()
+        await w.given(5 * MIB, taken=True)
+        await w.given(MIB)
+        w.look()
+        for _ in range(3):
+            w.now += connections.STALLED
+            w.look()
+            if w.cut is not None:
+                break
+        assert w.cut == connections.STALLED
+    asyncio.run(run())
+
+
 # --- an answer that is on its way ---------------------------------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def _an_answer_on_its_way(size, keep_alive=5):
+    """`(crowd, its connection, the peer's socket)`: all of the answer handed to the system, and its peer has read nothing."""
+    import socket
+
+    import uvicorn
+    crowd, given = Crowd(99), asyncio.Event()
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", str(size).encode())]})
+        await send({"type": "http.response.body", "body": b"x" * size})
+        given.set()
+    listening = socket.create_server(("127.0.0.1", 0))
+    listening.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MIB)      # its connections have it too
+    server = uvicorn.Server(uvicorn.Config(connections.behind_a_proxy(app, crowd), http=crowd.protocol, lifespan="off",
+                                           proxy_headers=False, log_level="error", timeout_keep_alive=keep_alive))
+    serving = asyncio.create_task(server.serve(sockets=[listening]))
+    peer = socket.socket()
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    peer.connect(listening.getsockname())
+    try:
+        peer.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        await asyncio.wait_for(given.wait(), 10)
+        [one] = crowd.here.values()
+        until = time.monotonic() + 5
+        while one.transport.get_write_buffer_size():        # what the hub itself still holds is lost either way
+            assert time.monotonic() < until
+            await asyncio.sleep(0.01)
+        assert one.waits() and crowd.unsent(one.ends), "given, and not all of it taken"
+        yield crowd, one, peer
+    finally:
+        peer.close()
+        server.should_exit = True
+        await serving
+
+
+async def _all_it_gets(peer):
+    def read():
+        got = 0
+        with contextlib.suppress(ConnectionResetError):
+            while piece := peer.recv(MIB):
+                got += len(piece)
+        return got
+    return await asyncio.wait_for(asyncio.to_thread(read), 20)
+
+#: What a system takes at once whoever reads: its own limit may be 208 KiB.
+ANSWER = 200 * 1024
 
 
 @pytest.mark.parametrize("ended, whole", [("end", True), ("drop", False)], ids=["to make room", "because it stalled"])
@@ -365,48 +480,26 @@ def test_an_answer_on_its_way_arrives_whole_from_a_connection_that_is_ended_to_m
     """To the hub the answer is given; all of it is in the system, and its peer has read nothing yet. Closed then with a
     reset, as a stalled one is, it was cut in the middle of an honest answer. The other case is the control: the same moment,
     and the reset that belongs to it."""
-    import socket
-
-    import uvicorn
-    size = 200 * 1024                           # what a system takes at once whoever reads: its own limit may be 208 KiB
-
     async def run():
-        crowd, given = Crowd(99), asyncio.Event()
-
-        async def app(scope, receive, send):
-            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", str(size).encode())]})
-            await send({"type": "http.response.body", "body": b"x" * size})
-            given.set()
-        listening = socket.create_server(("127.0.0.1", 0))
-        listening.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, MIB)      # its connections have it too
-        server = uvicorn.Server(uvicorn.Config(connections.behind_a_proxy(app, crowd), http=crowd.protocol, lifespan="off",
-                                               proxy_headers=False, log_level="error"))
-        serving = asyncio.create_task(server.serve(sockets=[listening]))
-        peer = socket.socket()
-        peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-        peer.connect(listening.getsockname())
-        try:
-            peer.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-            await asyncio.wait_for(given.wait(), 10)
-            [one] = crowd.here.values()
-            until = time.monotonic() + 5
-            while one.transport.get_write_buffer_size():        # what the hub itself still holds is lost either way
-                assert time.monotonic() < until
-                await asyncio.sleep(0.01)
-            assert one.waits() and crowd.unsent(one.ends), "given, and not all of it taken"
+        async with _an_answer_on_its_way(ANSWER) as (crowd, one, peer):
             getattr(crowd, ended)(one if ended == "end" else one.ends)
             await asyncio.sleep(0.05)
+            got = await _all_it_gets(peer)
+            assert (got > ANSWER) is whole, got                 # its head besides
+    asyncio.run(run())
 
-            def read():
-                got = 0
-                with contextlib.suppress(ConnectionResetError):
-                    while piece := peer.recv(MIB):
-                        got += len(piece)
-                return got
-            got = await asyncio.wait_for(asyncio.to_thread(read), 20)
-            assert (got > size) is whole, got                   # its head besides
-        finally:
-            peer.close()
-            server.should_exit = True
-            await serving
+
+@pytest.mark.parametrize("head, keep_alive", [(0.3, 60), (60, 0.3)], ids=["the time for the next head", "the server's own time"])
+def test_a_connection_is_not_idle_while_its_peer_still_takes_the_answer(monkeypatch, head, keep_alive):
+    """Two clocks begin when the last of an answer was handed to the system, megabytes before its peer has it: ours for the next
+    request's head, and the server's for an idle connection. Ended by either, the rest was out of our sight and had only the
+    system's limit. And once the answer is taken each ends the connection as before."""
+    monkeypatch.setattr(connections, "HEAD", head)
+
+    async def run():
+        async with _an_answer_on_its_way(ANSWER, keep_alive) as (crowd, one, peer):
+            await asyncio.sleep(1.5)
+            assert crowd.here.get(one.ends) is one, "ended while its peer had not all of it"
+            assert await _all_it_gets(peer) > ANSWER            # and the end: it is idle now
+            assert not crowd.here
     asyncio.run(run())
