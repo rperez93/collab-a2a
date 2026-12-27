@@ -351,6 +351,7 @@ class Publisher(threading.Thread):
 
     def publish(self) -> str:
         """"" once the host has checked and published it, else the reason."""
+        from . import routes
         from .client.hub_client import HubClient, HubError, OpRefused
         from .client.standby import Keys
         from .config import SessionProfile
@@ -361,8 +362,11 @@ class Publisher(threading.Thread):
             return "this machine no longer has the session's profile"
         until = time.time() + HOLDS
         try:
+            # WITH THE CERTIFICATE THAT THE ROUTE IS PINNED TO, as every other client that goes to a profile's address. A member that
+            # reaches its host over the host's own TLS route, on one computer or one private network, was asked for a public one here:
+            # «cannot establish host compatibility», and no address was ever published for it.
             with HubClient(profile.url, profile.token, session=profile.session_id,
-                           state_dir=profile.dir) as hub:
+                           state_dir=profile.dir, **routes.options(profile)) as hub:
                 hub.standby("route", signed_route(Keys(self.directory).signing()[0], self.session,
                                                   self.url, until))
         except OpRefused as exc:
