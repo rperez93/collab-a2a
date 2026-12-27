@@ -134,3 +134,36 @@ async def test_the_hubs_clock_goes_on_through_a_roster_that_did_not_change(tmp_p
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(304))) as client:
         await Daemon._fetch_snapshot(listener, client)
     assert abs(unheard.hub_now(listener.snapshot) - (time.time() + HUB_AHEAD)) < 2
+
+
+def test_the_viewers_first_line_counts_it_as_neither(tmp_path):
+    from collab.client import tui
+    from test_bind_forms_and_header import _model, _Pane
+    model = _model(tmp_path, state="live")
+    model.snapshot["participants"][0]["not_heard_since"] = time.time() - 75
+    win = _Pane()
+    with contextlib.suppress(Exception):                    # no real terminal; the text is what matters
+        tui.Tui(model)._draw(win)
+    assert "1/3 online, 1 not heard from" in " ".join(win.text)
+
+
+def test_the_listener_writes_both_numbers_and_the_status_says_them(tmp_path):
+    from collab.client.daemon import Daemon
+    from collab.client.daemon_files import DaemonPaths
+    profile = SessionProfile(session_id="s_1", url="http://h", name="ann", host_name="ann", token="t", participant_id="p_ann", home=str(tmp_path / "home"))
+    profile.save()
+    listener = Daemon(profile)
+    try:
+        listener.snapshot = _roster()
+        listener.write_status()
+    finally:
+        listener.inbox.close()
+    status = json.loads(DaemonPaths(profile.dir).status.read_text())
+    assert (status["others_connected"], status["others_not_heard_from"], status["others_total"]) == (1, 1, 3)
+
+
+def test_the_dashboards_rows_say_it_and_a_roster_that_is_not_live_says_nothing():
+    by = {row["name"]: row for row in cli.dashboard_rows(_roster(), None)}
+    assert re.fullmatch(r"not heard from for 7[5-9] s", by["cal"]["not_heard_from"])
+    assert by["cal"]["connected"] is True and by["bob"]["not_heard_from"] == by["dan"]["not_heard_from"] == ""
+    assert {row["not_heard_from"] for row in cli.dashboard_rows(_roster(), None, live=False)} == {""}

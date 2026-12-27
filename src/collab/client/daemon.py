@@ -1981,8 +1981,7 @@ class Daemon:
             "url": self.profile.url,
             "bridge_port": self.bridge.port,
             # A member that nothing was heard from is not counted as here, and is said beside the number.
-            "others_connected": sum(1 for p in others if p.get("connected") and unheard.since(p) is None),
-            "others_not_heard_from": sum(1 for p in others if p.get("connected") and unheard.since(p) is not None),
+            **dict(zip(("others_connected", "others_not_heard_from"), unheard.counted(others))),
             "others_total": len(others),
             "unread": unread,
             # Rows Inbox.age marked read because nothing would ever read them.

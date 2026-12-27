@@ -20,6 +20,13 @@ def since(person: Any) -> float | None:
     return float(said) if type(said) in (int, float) and 0 < said < 1e11 else None
 
 
+def counted(people: Any) -> tuple[int, int]:
+    """(online, not heard from) among the rows of a roster. The second are in neither «online» nor «offline»: said beside it."""
+    here = [p for p in people if isinstance(p, Mapping) and p.get("connected")]
+    quiet = sum(since(p) is not None for p in here)
+    return len(here) - quiet, quiet
+
+
 def hub_now(snapshot: Any, now: float | None = None) -> float:
     """What the hub's clock says now: by the time it wrote into this roster, and how long ago that was fetched. The moment above is
     by that clock, and two machines' clocks may lie minutes apart."""
@@ -48,4 +55,4 @@ def said(person: Any, hub_time: float) -> str:
     return "not heard from for " + (f"{for_} s" if for_ < 120 else f"{for_ // 60} min" if for_ < 7200 else f"{for_ // 3600} h")
 
 
-__all__ = ["by_our_clock", "hub_now", "said", "since"]
+__all__ = ["by_our_clock", "counted", "hub_now", "said", "since"]

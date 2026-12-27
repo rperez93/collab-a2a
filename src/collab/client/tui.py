@@ -2623,8 +2623,7 @@ class Tui:
         # column from a badge reading «offline» — the same staleness, in the
         # place the eye lands first.
         if m.roster_is_current():
-            quiet = sum(1 for p in people if p.get("connected") and unheard.since(p) is not None)
-            online = sum(1 for p in people if p.get("connected")) - quiet
+            online, quiet = unheard.counted(people)
             summary = f"{online}/{len(people)} online" + (f", {quiet} not heard from" if quiet else "")
         else:
             summary = f"{len(people)} here, none confirmed"

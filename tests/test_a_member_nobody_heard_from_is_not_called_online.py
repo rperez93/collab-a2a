@@ -257,6 +257,29 @@ def test_a_closed_feed_is_offline_and_nothing_else(live_server):
     assert row["connected"] is False and "not_heard_since" not in row
 
 
+def test_a_line_to_a_feed_is_a_sign_of_the_hubs_work_and_a_closed_one_forgets_what_was_said(live_server, monkeypatch):
+    """By the feed itself: in a session where everybody reads every five minutes, those lines are all that says the hub was there."""
+    from collab.server import events
+    monkeypatch.setattr(events, "KEEPALIVE_SECONDS", 0.05)
+    store, hub = live_server["store"], live_server["app"].state.hub
+    bob = store.add_participant("bob", "bob-token").id
+    hub.last_heard = made = L.LastHeard()
+    signs = []
+    monkeypatch.setattr(made, "served", lambda real=made.served: signs.append(1) or real())
+    with httpx.stream("GET", f"{live_server['base']}{EXT_PREFIX}/events", headers=request_headers("bob-token"), timeout=30) as feed:
+        lines = feed.iter_lines()
+        next(line for line in lines if "ready" in line)
+        made.reads_every(bob, 3)
+        before = len(signs)
+        for _ in range(3):
+            next(line for line in lines if "keepalive" in line)
+        assert len(signs) - before >= 2, "nobody asked anything meanwhile"
+    until = time.monotonic() + 10
+    while hub.is_connected(bob) and time.monotonic() < until:
+        time.sleep(0.02)
+    assert not hub.is_connected(bob) and bob not in made._rounds and bob not in made._heard
+
+
 async def test_a_listener_says_how_often_it_reads(tmp_path, monkeypatch):
     """By its person's setting, as it is at that moment: the hub's patience goes by it."""
     from types import SimpleNamespace

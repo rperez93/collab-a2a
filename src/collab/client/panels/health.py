@@ -331,8 +331,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
 def said(ctx: Context) -> list[Line]:
     snap = ctx.snapshot
     people = [p for p in snap.get("participants") or [] if isinstance(p, dict)]
-    quiet = sum(1 for p in people if p.get("connected") and unheard.since(p) is not None)
-    online = sum(1 for p in people if p.get("connected")) - quiet
+    online, quiet = unheard.counted(people)
     host = snap.get("host") or "unknown"
     you_host = " (you)" if host and host == ctx.me_name else ""
     # THE TERM ONLY ONCE IT TELLS SOMETHING: 1 is the host it began with. It is the highest that was PROVED to this machine.
