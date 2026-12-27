@@ -510,12 +510,24 @@ def test_an_agents_own_bring_does_not_put_the_machine_back_on_offer(given, monke
     assert remote.published(who) == "allow" and from_elsewhere()["state"] == "joined"
 
 
-def test_nor_does_it_where_nobody_had_seen_yet_that_the_session_ended(given):
+def test_nor_does_it_where_nobody_had_seen_yet_that_the_session_ended(given, monkeypatch):
     """No launch had come since, so nothing was marked; the agent's terminal took the place of the owner's, offer and all."""
     pane = given.tmux.session("an-agents-own")
     given.tmux("kill-session", "-t", "work")
-    given.station.handle({"op": "set_terminal", "terminal": _terminal(given.tmux, pane)})
+    given.station.handle({"op": "set_terminal", "terminal": _proved(given.tmux, pane, monkeypatch)})
     assert remote.no_window(SESSION) and given.station.window_gone() == ""
+
+
+@pytest.mark.parametrize("offers", [False, True])
+@pytest.mark.parametrize("placed", [False, True], ids=["an older command", "this one"])
+def test_a_terminal_is_taken_within_the_five_seconds_its_command_waits_though_tmux_hangs(slow, given, monkeypatch, offers, placed):
+    handed = _proved(given.tmux, given.pane, monkeypatch) if placed else _terminal(given.tmux, given.pane)
+    slow.flag.write_text("list-panes")
+    began = time.monotonic()
+    given.station.handle({"op": "set_terminal", "terminal": handed, "offers": offers})
+    took = time.monotonic() - began
+    slow.flag.unlink()
+    assert took < 4.8, took
 
 
 def test_the_owners_command_alone_says_that_it_offers(monkeypatch):

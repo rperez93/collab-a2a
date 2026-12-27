@@ -276,12 +276,14 @@ class Station:
                     TerminalContext.from_dict(terminal)
                 except ValueError as exc:
                     raise StationRefused(str(exc), "invalid") from exc
-            offers = request.get("offers") is True
-            if terminal is not None and not offers:
+            from .tmux_backend import place_of
+            offers, placed = request.get("offers") is True, terminal is not None and place_of(terminal.get("place")) is not None
+            # ONE LOOK OF THE TWO, never both: with the reconciliation after it that is four seconds of a tmux that hangs,
+            # and whoever hands a terminal over waits five.
+            if placed and not offers:
                 self.window_gone()                          # is the last one still there? Ended unseen, this one took its offer
             terminal, why = self.set_terminal(terminal, offers=offers)
-            from .tmux_backend import place_of
-            if terminal is not None and place_of(terminal.get("place")) is None:
+            if terminal is not None and not placed:
                 self.window_gone(proved=True)               # while its pane is there: where is it?
                 terminal = self.terminal
             reconciled = self.reconcile()
