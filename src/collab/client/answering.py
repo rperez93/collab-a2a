@@ -28,8 +28,13 @@ from typing import Any
 MAX_ANSWER = 2000
 #: Two keys closer than this were not two presses. A fast typist is at some 60 ms between keys, a held key at 30 or more.
 APART_S = 0.02
+#: What a key opened is not yet the person's for this long: until then a key with another right behind it closes it again
+#: (`just_opened`). Above it, since a line that comes in pieces was sent to the room with 25 ms after its first letter; below
+#: it, since nobody has a paste ready that soon after the key that opens the place for it.
+OPENING_S = 0.2
 #: More than a question or a recommendation can hold: they stand here whole.
 WHOLE = 4000
+ENTER = (10, 13, curses.KEY_ENTER)
 #: Rows of the answer kept in sight while it is written: its end, where the writing is.
 ROWS = 3
 
@@ -46,6 +51,12 @@ def alone(tui: Any) -> bool:
 def opened(tui: Any, undo: Any) -> None:
     """The key just pressed has opened something that acts for the person; `undo()` closes it again. Every such key says so."""
     tui.dash.undo_open = undo
+
+
+def just_opened(dash: Any) -> bool:
+    """Is what stands open that of the last key, moments ago? Measured from that key to now, so whatever a person types behind a
+    screen that takes longer than this to paint is theirs: a line cut in two there cannot be told from it."""
+    return dash.undo_open is not None and time.monotonic() - dash.key_at < OPENING_S
 
 
 def opened_by_a_line(tui: Any, by_itself: bool) -> bool:
@@ -113,7 +124,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
     if key == 27:
         close(dash)
         dash.notice = "nothing was sent"
-    elif key in (10, 13, curses.KEY_ENTER):
+    elif key in ENTER:
         if not by_itself:
             dash.prompt = (dash.prompt or "") + " "     # a line of a paste ends here, and not the answer
         elif (dash.prompt or "").strip() and dash.pasted:

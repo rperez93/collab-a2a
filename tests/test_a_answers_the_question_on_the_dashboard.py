@@ -273,9 +273,11 @@ tui.run(m.profile, view="dashboard", model=m)
         call("send-keys", "Enter")
         time.sleep(1)
         assert not log.exists(), log.read_text()
-        # In two pieces with a paint between them, where no key is seen to follow the first at once.
+        # Pasted into the form that the person opened: from `OPENING_S` after its key on, it is their text and is never sent by one Enter.
+        time.sleep(.1)
         call("send-keys", "-l", "a")
         see("Enter: send your answer")
+        time.sleep(.3)
         call("send-keys", "-l", "ll tests pass, go on and push it")
         time.sleep(.2)
         call("send-keys", "Enter")

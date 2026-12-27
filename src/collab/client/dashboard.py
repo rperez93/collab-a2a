@@ -988,11 +988,27 @@ def feedback(tui, text: str) -> str:
 #: | `m` composer · `a` answer         | arrows, `j` `k`, page keys             |
 #: | `:` layout · `!` feedback · `?` ask | Tab, `1`–`5`, `z`, `b`               |
 #: | `s` starts an agent · `c` goes to its window | Esc, the wheel              |
-#: | `r` runs a script · `p` pause · `u` undo |                                 |
-#: | `q` ends the viewer               |                                        |
+#: | `r` runs a script · `q` ends the viewer | `p` names a command              |
 #:
+#: EACH WAITS `answering.APART_S`, 20 ms, for another behind it before it does what it does (`doubtful`, `tui.more_behind`): «q»
+#: and, 5 ms later, «uit what you do» ended the viewer, and a program that types a key every 12 ms started an agent by the «s» of
+#: «stop it». None of that can be taken back, and what `m` or `:` opens stood open behind a slow frame.
 #: A HELD ARROW repeats every 30 ms, and when the screen is slow several wait at once: so what only moves is never asked.
-ACTS = frozenset(map(ord, "ma:!?scrpuqQ"))
+ACTS = frozenset(map(ord, "ma:!?scrqQ"))
+
+
+def writing(tui) -> bool:
+    """Is a composer or a line open? Then what comes is text for it."""
+    composer = getattr(tui, "composer", None)
+    return tui.dash.prompt is not None or composer is not None and composer.is_open
+
+
+def doubtful(tui, key: int) -> bool:
+    """Is it to be looked at what comes behind this key, before it is anybody's? A key that acts, while nothing is open; any key
+    right after the one that opened something. AND NEVER ONE THAT GOES INTO WHAT IS OPEN SINCE LONGER: a paste into it is text,
+    and one that began with «p» or «s» closed the line that a person had just opened for it (2026-12-27, in a real terminal)."""
+    from . import answering
+    return answering.just_opened(tui.dash) if writing(tui) else key in ACTS
 
 
 def taken(tui, key: int) -> bool:
@@ -1000,11 +1016,11 @@ def taken(tui, key: int) -> bool:
     before the composer and before anything here (`Tui.handle`). WHERE SOMETHING IS OPEN, a composer or a line, everything
     that comes is text for it, a paste above all."""
     from . import answering
-    dash, composer = tui.dash, getattr(tui, "composer", None)
+    dash = tui.dash
     dash.alone = alone = answering.alone(tui)
     if answering.opened_by_a_line(tui, alone):
         return True
-    if alone or key not in ACTS or dash.prompt is not None or composer is not None and composer.is_open:
+    if alone or key not in ACTS or writing(tui):
         return False
     answering.drop(dash)
     return True
@@ -1023,7 +1039,8 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
     if dash.prompt is not None:
         handle_prompt(tui, key)
         return True
-    dash.notice = ""
+    if key not in answering.ENTER:
+        dash.notice = ""        # AN ENTER IS A KEY FOR NOTHING HERE, and comes 0.2 s after a line: with it went what was said of that
 
     def shut() -> None:
         dash.prompt = None

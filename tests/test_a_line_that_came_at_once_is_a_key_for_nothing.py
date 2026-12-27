@@ -8,13 +8,20 @@ opened something to paste it into.
 from __future__ import annotations
 
 import curses
+import fcntl
 import inspect
+import json
 import os
+import pty
 import re
 import shlex
 import shutil
+import statistics
+import struct
 import subprocess
 import sys
+import termios
+import threading
 import time
 from pathlib import Path
 
@@ -28,7 +35,7 @@ from test_the_dashboard_answers_the_five_questions import HERE, TS, FakeModel, _
 
 NOW = 1_800_000_000.0
 #: What only shows or moves. With `D.ACTS`, every key the dashboard has.
-SHOWS = {ord(c) for c in "12345zbjk"} | {9, curses.KEY_BTAB, 27, curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE}
+SHOWS = {ord(c) for c in "12345zbjkp"} | {9, curses.KEY_BTAB, 27, curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE}
 #: What the person is told, by whichever key.
 SAID = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
 
@@ -174,17 +181,214 @@ class Waiting:
     def getch(self):
         return self.keys.pop(0) if self.keys else -1
 
+    def timeout(self, _ms):
+        pass
+
 
 @pytest.mark.parametrize("behind, more", [
     ([], False), ([ord("u"), ord("i")], True), ([10], True), ([curses.KEY_DOWN], True),
     ([curses.KEY_RESIZE], False), ([27, 91, 73], False), ([27], False),
-    ([curses.KEY_RESIZE, curses.KEY_RESIZE, ord("u"), ord("i")], True), ([curses.KEY_RESIZE, 27, 91, 79], False)])
-def test_a_new_size_or_a_word_on_the_focus_behind_a_key_makes_no_line_of_it(monkeypatch, behind, more):
+    ([curses.KEY_RESIZE, curses.KEY_RESIZE, ord("u"), ord("i")], True), ([curses.KEY_RESIZE, 27, 91, 79], False),
+    ([curses.KEY_MOUSE], False), ([curses.KEY_MOUSE, ord("u")], True), ([27, 91, 73, ord("u")], True),
+    ([27, 91, 79, 27, 91, 73], False), ([27, 91, 48, 109, ord("u")], True), ([27, ord("u")], True), ([27, 91, 73, 27], False)])
+def test_the_terminals_own_words_behind_a_key_are_looked_past(monkeypatch, behind, more):
     """While the screen was slow for a second, a person pressed `q` and the window changed its size: the `q` was dropped, with
-    «a line came all at once» at the foot. Whatever was read to look is there again, in its order."""
+    «a line came all at once» at the foot; a wheel notch and a click did the same. And a line behind such a word is one: with an
+    Esc taken for its end, «q», a report, «uit what you do» ended the viewer. What was read to look is there again, in its order."""
     win = Waiting(monkeypatch, *behind)
     assert T.more_behind(win, T.FocusReports(win)) is more
     assert win.keys == behind
+
+
+#: The dashboard on the demo's session. What would act is written down instead, and each key as the viewer had it.
+WORLD = """
+import json, os, sys, time
+from collab import demo, intake_cli
+from collab.client import ask_record, composer, dashboard as D, tui
+def note(what, **k):
+    with open("log", "a") as log:
+        log.write(json.dumps([what, k]) + chr(10))
+real = composer.Composer.__init__
+def init(self, profile, **k):
+    real(self, profile, **{**k, "send": lambda *a, **kw: note("sent", text=kw.get("text")) or composer.Receipt(True, "stored")})
+composer.Composer.__init__ = init
+D.start_for_goal = lambda profile, waits: note("started") or "started"
+D.go_to_agent = lambda tui: note("window") or "went"
+ask_record.ask = lambda tui, text: note("asked", text=text) or "asked"
+intake_cli.answered = lambda p, i, q, text: (note("answered", text=text), ("answered " + q, ""))[1]
+made = D.State.__init__
+def state(self):
+    made(self)
+    self.intakes_gone = True
+    self.intakes = {"mine": [{"id": "in_1", "state": "awaiting_clarification", "requester_id": "p_me", "handler_id": "p_c",
+                              "questions": [{"question_id": "q_1", "question": "Round?", "answer": None}]}]}
+D.State.__init__ = state
+D.State.held_goals = property(lambda s: {"to_start": [{"goal_id": "g_1", "name": "x", "revision": 1, "participant": "p_c"}]}, lambda s, v: None)
+m = demo.model()
+m.profile.participant_id = "p_me"
+def refresh():
+    if os.path.exists("slow"):
+        os.rename("slow", "slow-now"); time.sleep(.6)
+m.refresh_side = refresh
+draw, frame = tui.Tui.draw, float(sys.argv[1])
+def drawn(self, win):
+    draw(self, win); time.sleep(frame)
+tui.Tui.draw = drawn
+hand = tui.Tui.handle
+def handled(self, key):
+    stays = hand(self, key)
+    note("key", key=key, at=time.monotonic(), notice=self.dash.notice, text=self.dash.prompt if self.dash.prompt is not None else
+         self.composer.text if self.composer is not None and self.composer.is_open else None)
+    return stays
+tui.Tui.handle = handled
+tui.run(m.profile, view="dashboard", model=m)
+note("ended")
+"""
+
+
+class Pty:
+    """That dashboard on a terminal of its own, and no tmux: so this is held wherever Python has a pty."""
+
+    def __init__(self, root: Path, frame: float) -> None:
+        self.root, self.seen = root, b""
+        (root / "world.py").write_text(WORLD)
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")} | {
+            "HOME": str(root), "COLLAB_CONFIG": str(root / "config.json"), "COLLAB_STATE_DIR": str(root / "state"), "TERM": "xterm-256color",
+            "COLLAB_HOME": str(root / "home"), "COLLAB_PEERS_DIR": str(root / "peers"), "PYTHONPATH": str(Path(D.__file__).parents[2])}
+        self.fd, theirs = pty.openpty()
+        self.size(40, 120)
+        self.proc = subprocess.Popen([sys.executable, "world.py", str(frame)], cwd=root, env=env, stdin=theirs, stdout=theirs, stderr=theirs,
+                                     start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+        os.close(theirs)
+        threading.Thread(target=self._drain, daemon=True).start()
+        self.until(lambda: b"NEEDS YOU" in self.seen)
+        time.sleep(.5)
+
+    def _drain(self) -> None:
+        try:
+            while more := os.read(self.fd, 65536):
+                self.seen += more
+        except OSError:
+            pass
+
+    def until(self, true, seconds=30.0) -> None:
+        end = time.monotonic() + seconds
+        while not true():
+            assert time.monotonic() < end and self.proc.poll() is None, (self.log()[-5:], self.seen[-600:])
+            time.sleep(.01)
+
+    def size(self, rows: int, columns: int) -> None:
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+    def type(self, *what) -> None:
+        """Bytes, a time to wait, or a new size."""
+        for one in what:
+            if isinstance(one, float):
+                time.sleep(one)
+            elif isinstance(one, tuple):
+                self.size(*one)
+            else:
+                os.write(self.fd, one.encode())
+
+    def log(self) -> list:
+        kept = self.root / "log"
+        return [json.loads(line) for line in kept.read_text().splitlines()] if kept.exists() else []
+
+    def did(self) -> list:
+        return [what if not said else (what, said["text"]) for what, said in self.log() if what != "key"]
+
+    def last(self) -> dict:
+        return next((said for what, said in reversed(self.log()) if what == "key"), {})
+
+    def held_up(self) -> None:
+        """The loop stands still from now, for 0.6 s."""
+        (self.root / "slow-now").unlink(missing_ok=True)
+        (self.root / "slow").touch()
+        self.until((self.root / "slow-now").exists)
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(10)
+        os.close(self.fd)
+
+
+@pytest.fixture()
+def screen(tmp_path):
+    opened = []
+
+    def start(frame=0.0):
+        opened.append(Pty(tmp_path, frame))
+        return opened[-1]
+    yield start
+    for one in opened:
+        one.close()
+
+
+def slowly(text, apart=0.012):
+    return [part for letter in text for part in (letter, apart)]
+
+
+@pytest.mark.parametrize("frame", [0.0, 0.03], ids=["as it paints", "each frame 30 ms longer"])
+def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame):
+    """In pieces, as it comes through a slow connection or from two commands, and as a program types it that sends key after
+    key. «m», 25 ms, «y message for you⏎go on now⏎» put «go on now» into the room, five times of five; «q» and then its rest
+    ended the viewer, and «stop it» at 12 ms a key started an agent (review, M1 and M2). The gaps are real, and nothing here
+    tells the viewer what came together."""
+    one = screen(frame)
+    for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
+                 ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
+                 ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], slowly("quit it"), slowly("stop it"),
+                 slowly("the faq"), ["q\x1b[Iuit what you do"], ["s\x1b[0mtop please"], ["m\x1b[31my words"], ["\x1b[31mmy words for the other window"], ["\x1bmy hello\rgo on\r"]):
+        one.type("\x1b", .1, "\x1bOB", .3)                      # the notice of the one before goes
+        if line[0][0] != "\x1b":
+            one.until(lambda: one.last().get("notice") == "")
+        one.type(*line, .2, "\r", .3)
+        assert one.did() == [] and one.proc.poll() is None, line
+        assert one.last()["text"] is None and one.last()["notice"] == SAID, (line, "and the Enter behind it leaves that standing")
+    one.type("j", .3)
+    assert one.last()["notice"] == ""
+
+
+@pytest.mark.parametrize("frame", [0.0, 0.03], ids=["as it paints", "each frame 30 ms longer"])
+def test_a_paste_right_into_what_a_person_opened_is_whole_whatever_its_first_letter(screen, frame):
+    """Half a second after the key, and nothing typed between them. «preview team-map» after `:` closed the line and was gone:
+    its «p» was looked behind as if nothing were open. «hide health» was taken, and so no test noticed."""
+    one = screen(frame)
+    for key, paste in ((":", "preview team-map"), (":", "hide health"), ("?", "please say who"), ("!", "slow it felt"),
+                       ("a", "quite so, merge it"), ("a", "all of it: stop, ask? no!")):
+        one.type(key, .5, paste, .4)
+        assert one.last()["text"] == paste, (key, paste, one.last())
+        one.type("\x1b", .3)
+    one.type("m", .5, "\t", .1, "quite many words, stop", .4)
+    assert one.last()["text"] == "quite many words, stop"
+    assert one.did() == [] and one.proc.poll() is None
+
+
+def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):
+    """MEASURED on 2026-12-27, at a load of 20: from the key to what it does 20.2 to 20.3 ms, ten times. And on a screen that is slow, a new size, a report of the focus, a wheel notch or a
+    click beside it makes no line of it: each of them came at once with the key, and the key was dropped."""
+    one, took = screen(), []
+    for _ in range(10):
+        before = len(one.log())
+        one.type(":")
+        sent = time.monotonic()
+        one.until(lambda: len(one.log()) > before)
+        took.append(one.last()["at"] - sent)
+        one.type(.3, "\x1b", .1)
+    print(f"\nkey to act: {min(took) * 1e3:.1f} to {max(took) * 1e3:.1f} ms, median {statistics.median(took) * 1e3:.1f}")
+    assert min(took) >= answering.APART_S * .9 and statistics.median(took) < .15
+    wheel, click = "\x1b[<64;10;10M", "\x1b[<0;10;10M\x1b[<0;10;10m"
+    acts = 0
+    for beside in (["c", (39, 119)], [(40, 120), "c"], ["c", wheel], [click, .1, "c"], ["c", "\x1b[I"]):
+        one.held_up()
+        one.type(*beside, 1.0)
+        acts += 1
+        assert one.did() == ["window"] * acts, (beside, one.last())
+    one.held_up()
+    one.type("q", .1, wheel, (39, 119))
+    one.proc.wait(10)
+    assert one.did()[-1] == "ended"
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")

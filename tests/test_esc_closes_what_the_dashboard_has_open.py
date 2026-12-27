@@ -59,8 +59,8 @@ def test_esc_closes_each_line_and_an_answer_and_an_arrow_closes_none(tmp_path):
             see(opened)
             by_hand("Escape")
             see(opened, there=False)
-        by_hand("?")
-        by_hand("-l", "why")
+        for letter in "?why":
+            by_hand("-l", letter)
         see("?why▏")
         by_hand("Enter")
         see("THE ANSWER")
