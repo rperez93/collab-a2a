@@ -4076,7 +4076,7 @@ class Daemon:
             return
         said = act.sanitise({"state": act.QUIET, "decayed": True,
                              "until": mine.get("updated_at"),
-                             "what": mine.get("what") or "working"},
+                             "what": mine.get("what") or "working", "task": mine.get("task") or ""},
                             previous=mine)
         logger.info("no word and no spend for %sm; the status decays to quiet",
                     minutes)

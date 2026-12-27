@@ -433,40 +433,19 @@ class Hub:
         next one. The only thing carried over is `since`, and only while the
         state has not changed — see collab.activity.sanitise.
         """
-        from ..activity import sanitise
+        return self.hear_activity(participant_id, reported)[0]
 
-        reported = self._of_a_private_room(participant_id, reported)
-        with self.store.edit_meta(participant_id) as meta:
-            if meta is None:
-                return {}
-            clean = sanitise(reported, previous=meta.get("activity"))
-            if not clean:
-                return {}
-            meta["activity"] = clean
-
-        return clean
-
-    def _of_a_private_room(self, participant_id: str, reported: Any) -> Any:
-        """A PRIVATE ROOM'S TITLE IS NEVER KEPT with an activity: it is drawn on everybody's roster and told in #general. The id was taken out and the title
-        left, so everybody read what the task is called, and nothing that ended the task found the words again. Now the id stays, which only the
-        room's members are given, and they get the title from the board (`activity.of_a_private_task`)."""
-        from ..activity import PRIVATE_WORK, tells
+    def hear_activity(self, participant_id: str, reported: Any, allowed: Any = None, *, by_hub: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(What its sender is answered, what everybody is told of it) by `private_activity`. `allowed(meta, facts)`: is it to be written at all? Checked
+        inside the same edit as the write, so that a newer status written in between is never overwritten (friday's review of #192)."""
+        from . import private_activity
         if not isinstance(reported, dict):
-            return reported
-        named = str(reported.get("task") or "")
-        task = self.store.private_task(participant_id, named, reported.get("what"))
-        if task is None:
-            # One that its sender may not read, or that is not there: no id of a private room's goes on.
-            other = self.store.get_task(named) if named else None
-            return {k: v for k, v in reported.items() if k != "task"} if other is not None and other.get("room") in self.store.private_rooms() else reported
-        return {**reported, "task": task["id"], **({"what": PRIVATE_WORK} if tells(reported.get("what"), task["title"]) else {})}
-
-    def told_of(self, participant_id: str, activity: dict[str, Any]) -> dict[str, Any]:
-        """An activity as #general is told of it: nobody is known to read every private room."""
-        from ..activity import PRIVATE_WORK
-        if self.store.private_task(participant_id, activity.get("task"), activity.get("what")) is None:
-            return activity
-        return {k: v for k, v in activity.items() if k not in ("task", "files")} | {"what": PRIVATE_WORK}
+            return {}, {}
+        facts = private_activity.about(self.store, participant_id, reported)        # before: the store's lock is held in there
+        with self.store.edit_meta(participant_id) as meta:
+            if meta is None or allowed is not None and not allowed(meta, facts):
+                return {}, {}
+            return private_activity.keep(meta, reported, facts, by_hub=by_hub)
 
     def follow_task(self, record: dict[str, Any], action: str, previous_id: str = "") -> None:
         """The board and the roster move together, whoever moved the board
@@ -478,27 +457,15 @@ class Hub:
         if action in ("claim", "accept") and owner:
             self.set_activity(owner, {"state": WORKING, "what": record.get("title", ""), "task": task_id})
         if action in ("complete", "fail", "cancel"):
-            self._idle_if_on(owner, task_id)
+            self._idle_if_on(owner, record)
         elif previous_id and previous_id != owner:  # released, handed off, or taken over
-            self._idle_if_on(previous_id, task_id)
+            self._idle_if_on(previous_id, record)
 
-    def _set_activity_if(self, participant_id: str, reported: dict[str, Any], allowed) -> None:
-        """Set a status only if `allowed(current)` holds, checked inside the same
-        edit as the write, so a newer status written in between is never
-        overwritten (friday's review of #192)."""
-        from ..activity import sanitise
-        reported = self._of_a_private_room(participant_id, reported)       # before: the store's lock is held in there
-        with self.store.edit_meta(participant_id) as meta:
-            if meta is None or not allowed(meta.get("activity") or {}):
-                return
-            if clean := sanitise(reported, previous=meta.get("activity")):
-                meta["activity"] = clean
-
-    def _idle_if_on(self, participant_id: str, task_id: str) -> None:
+    def _idle_if_on(self, participant_id: str, record: dict[str, Any]) -> None:
         from ..activity import IDLE
+        from .private_activity import is_on
         if participant_id:
-            self._set_activity_if(participant_id, {"state": IDLE},
-                                  lambda current: current.get("task") == task_id)
+            self.hear_activity(participant_id, {"state": IDLE}, lambda meta, facts: is_on(meta, record, facts["held"]), by_hub=True)
 
     def follow_pr(self, record: dict[str, Any], number: int | None, attached_by: str) -> None:
         """The task's owner attached a PR to it: show the number on their status,
@@ -510,10 +477,11 @@ class Hub:
         if not owner or owner != attached_by or record.get("state") in _CLOSED_TASK_STATES:
             return
         title = record.get("title", "")
-        self._set_activity_if(
+        from .private_activity import is_on
+        self.hear_activity(
             owner, {"state": WORKING, "task": record.get("id", ""),
                     "what": f"{title} (PR #{number})" if number else title},
-            lambda current: current.get("task") == record.get("id") or current.get("state") in (None, IDLE))
+            lambda meta, facts: is_on(meta, record, facts["held"]) or (meta.get("activity") or {}).get("state") in (None, IDLE))
 
     def merge_stats(self, participant_id: str, stats: dict[str, Any]) -> None:
         """Fold what an agent says about itself into what everyone sees.
@@ -707,15 +675,6 @@ class Hub:
 
     # --- snapshot -------------------------------------------------------------
 
-    def _activity_for(self, viewer: str | None, person: Any, open_tasks: dict[str, dict], last_spoke: float) -> dict[str, Any]:
-        from ..activity import as_seen, of_a_private_task
-        said = person.meta.get("activity") or {}
-        task = self.store.private_task(person.id, said.get("task"), said.get("what")) if isinstance(said, dict) else None
-        if task is None:
-            return as_seen(said, owner_id=person.id, open_tasks=open_tasks, last_spoke=last_spoke)
-        seen = of_a_private_task(said, task, owner_id=person.id, reads=bool(viewer) and self.store.may_read_room(task["room"], viewer))
-        return as_seen(seen, owner_id=person.id, open_tasks={task["id"]: task}, last_spoke=last_spoke)
-
     def snapshot(self, viewer: str | None = None, *, history: int = 20,
                  remote_consent: bool = False) -> dict[str, Any]:
         """What a joining agent needs in order to say something useful at once.
@@ -725,6 +684,7 @@ class Hub:
         from ..remote_requests import event_visible_to_receiver
         from .capabilities import skills_state
         from . import goals
+        from .private_activity import served
         from .review import is_present
         connected = self.connected()
         cap_rows = self.store.capability_rows()
@@ -787,7 +747,7 @@ class Hub:
                 # here like the rest: the roster is what every client reads.
                 # Checked against the board and their own traffic on the way
                 # out, so every client, old ones included, shows the same.
-                "activity": self._activity_for(viewer, p, open_tasks, spoke.get(p.id, 0.0)),
+                "activity": served(self.store, p, viewer, open_tasks=open_tasks, last_spoke=spoke.get(p.id, 0.0)),
                 # How long ago they were last heard from. A dot says whether
                 # someone is here; this says whether they only just left.
                 "last_seen": p.last_seen,

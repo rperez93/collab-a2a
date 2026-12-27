@@ -204,9 +204,9 @@ def test_a_refused_conditional_update_writes_nothing(client, session, host_heade
             return hub.store.__dict__["_real_db"].execute(sql, *a)
     hub.store.__dict__["_real_db"] = hub.store._db
     monkeypatch.setattr(hub.store, "_db", Spy())
-    hub._set_activity_if(bob_id, {"state": "idle"}, lambda current: False)
+    hub.hear_activity(bob_id, {"state": "idle"}, lambda meta, facts: False)
     assert writes == []
-    hub._set_activity_if(bob_id, {"state": "idle"}, lambda current: True)
+    hub.hear_activity(bob_id, {"state": "idle"}, lambda meta, facts: True)
     assert len(writes) == 1
 
 

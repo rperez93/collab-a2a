@@ -739,10 +739,16 @@ keep that from becoming «a teammate can run a command on my computer»:
   out – and whether this host still holds it. Nothing else. The A2A card says
   more to anybody, as that protocol wants it: the host's name, and the public
   address, also to whoever came by another.
-- **Who works on a private room's task.** The roster and the line in the open room say «private work» to
-  everybody outside the room; its members read the task's title, or the words given with `collab working --task`.
-  Until 2.5.0 everybody read the title. A line that a member's machine received then stays in that machine's own inbox;
-  the host no longer serves it, unless the task was renamed since, or its sender has left the room.
+- **Who works on a private room's task.** Everybody outside the room reads «private work», on the roster and in the
+  open room, and nothing more: no words, no files, no task and not how many. The room's members read the task's title,
+  or the words given with `collab working --task`. **While somebody holds a private task, what they say without naming
+  an open one is kept in too**, since the host cannot tell what it is about; it goes on until they say something new
+  that is about no private task. `collab working` says nothing of a private room by itself: words typed with no
+  private task in hand go to everybody.
+  Until 2.5.0 everybody read the title and the words. What cannot be taken back: a line that a member's machine
+  received then stays in that machine's inbox. Of the lines that a 2.5.0 host stored, those that are a private task's title
+  are served to nobody outside its room; those with words of the agent's own cannot be told from others, and are
+  still served, as is a title that was changed since.
 - **Reviews and disputes in a private room.** A review of its task and a dispute
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something

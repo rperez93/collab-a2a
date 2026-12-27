@@ -2940,7 +2940,7 @@ def _words_for_a_claim(profile: SessionProfile, task: dict[str, Any]) -> str:
     """The task's title, which goes on everybody's roster; of a private room's task no title is sent, to any hub. WHETHER THE ROOM IS PRIVATE the hub has just said, in
     this member's own row: it writes that as the task is claimed, and a 2.5 hub too has «private work» there until this command's words replace it. Not
     told: no title."""
-    from .activity import PRIVATE_WORK
+    from .activity import PRIVATE_WORK, shown_title
     if (task.get("room") or "general") == "general":
         return task["title"]
     try:
@@ -2948,7 +2948,7 @@ def _words_for_a_claim(profile: SessionProfile, task: dict[str, Any]) -> str:
             mine = next((p.get("activity") or {} for p in client.participants().get("participants") or [] if p.get("id") == profile.participant_id), {})
     except (HubError, AttributeError):
         mine = {}
-    return task["title"] if mine.get("what") == task["title"][:120].strip() and not mine.get("private") else PRIVATE_WORK
+    return task["title"] if mine.get("what") and shown_title(mine["what"]) == shown_title(task["title"]) and not mine.get("private") else PRIVATE_WORK
 
 
 def cmd_task(args: argparse.Namespace) -> int:

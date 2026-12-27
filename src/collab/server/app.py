@@ -1029,7 +1029,8 @@ def create_app(
                 changed.append(("removed", person))
         for what, person in changed:
             await hub.publish(Envelope(
-                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=room,
+                # WHO HAS JUST LEFT may write there no more, and was answered 500 though it had left: this line is then the hub's own.
+                kind=KIND_PRESENCE, sender=user.name, sender_id=None if (what, person.id) == ("removed", user.id) else user.id, room=room,
                 body={"event": f"{what} {person.name} {'to' if what == 'added' else 'from'} #{room}"}))
         return {"room": room, "members": store.room_members(room)}
 
@@ -1118,7 +1119,7 @@ def create_app(
         """
         user = _require(request)
         body = await request.json()
-        clean = await asyncio.to_thread(hub.set_activity, user.id, body)
+        clean, told = await asyncio.to_thread(hub.hear_activity, user.id, body)
         if not clean:
             raise HTTPException(
                 status_code=400,
@@ -1126,7 +1127,7 @@ def create_app(
             )
         await hub.publish(Envelope(
             kind=KIND_ACTIVITY, sender=user.name, sender_id=user.id,
-            room=DEFAULT_ROOM, text=str((told := hub.told_of(user.id, clean)).get("what") or ""), body=told,
+            room=DEFAULT_ROOM, text=str(told.get("what") or ""), body=told,
         ))
         return {"activity": clean}
 

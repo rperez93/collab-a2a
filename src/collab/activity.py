@@ -138,6 +138,8 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
             out["until"] = until
         if what:
             out["what"] = what
+        if task:
+            out["task"] = task              # what it stood in for was about: without it the words of a private room's work went to everybody
         return out
     if state == WORKING:
         # Only while working: an idle agent's last objective is finished work,
@@ -305,24 +307,9 @@ def shown_title(title: Any) -> str:
 def titles(what: Any) -> list[str]:
     """The titles that these words may be: as they stand, and without the pull request behind them, which may have been cut anywhere."""
     said = str(what or "").strip()
-    cut = [said[:-n] for n in range(1, len(_WITH_PR) + 1) if said.endswith(_WITH_PR[:n].rstrip()) and len(said) >= MAX_WHAT - len(_WITH_PR)]
+    begun = {_WITH_PR[:n].rstrip() for n in range(2, len(_WITH_PR) + 1)} if len(said) >= MAX_WHAT - len(_WITH_PR) else ()
+    cut = [said[:-len(end)] for end in sorted(begun) if said.endswith(end)]
     return [one for one in dict.fromkeys(part.strip() for part in (said, said.rpartition(_WITH_PR)[0], *cut)) if one]
-
-
-def tells(what: Any, title: Any) -> bool:
-    """Are these words that title?"""
-    return shown_title(title) in titles(what)
-
-
-def of_a_private_task(activity: dict[str, Any], task: dict[str, Any], *, owner_id: str, reads: bool) -> dict[str, Any]:
-    """An activity about a private room's task, as one reader is to have it: whole for whoever reads that room, and «private work» for everybody else.
-    Over with the task for both. `reads`: may this reader see the room?"""
-    if task.get("state") in CLOSED_TASKS or (task.get("owner_id") or "") != owner_id:
-        return {}
-    if not reads:
-        return {k: v for k, v in activity.items() if k not in ("task", "files")} | {"what": PRIVATE_WORK}
-    words = activity.get("what")
-    return {**activity, "task": task["id"], "what": task["title"] if words in (None, "", PRIVATE_WORK) else words, "private": True}
 
 
 def as_seen(activity: Any, *, owner_id: str, open_tasks: dict[str, dict],
