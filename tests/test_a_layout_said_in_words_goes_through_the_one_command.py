@@ -131,6 +131,15 @@ def test_behind_a_layout_for_this_session_theirs_is_not_on_the_screen(screen, co
     assert "NOT applied" in screen.run("hide tasks") and config.read_text() == theirs
 
 
+def test_an_undo_takes_back_what_this_dashboard_did_and_not_what_is_only_on_its_screen(screen, config, capsys):
+    """It said «layout restored for every terminal» of the last save of another dashboard, whose person had asked for nothing."""
+    assert say(capsys, "hide scene")[0] == 0
+    screen.paint()
+    theirs = config.read_text()
+    assert "NOT applied" in screen.run("undo") and config.read_text() == theirs
+    assert screen.run("reload").startswith("layout reloaded") and screen.run("undo") == "layout restored for every terminal", "asked for, it is done"
+
+
 def test_two_changes_with_no_frame_between_them_are_both_made(screen):
     assert screen.run("hide tasks") == screen.run("hide scene") == "layout saved for every terminal"
 

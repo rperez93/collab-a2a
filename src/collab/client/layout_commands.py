@@ -405,7 +405,8 @@ class Commands:
             pending, self.pending = self.pending, ()
             self.baseline, self.session = self.read(), None
             return self.execute(*pending)
-        if self.session is None and self.drawn is not None and repr(now := self.read()) == self.drawn():
+        # NOT AN UNDO, which would take back what somebody else did, and say «layout restored» as if it had been one's own.
+        if change.op != "undo" and self.session is None and self.drawn is not None and repr(now := self.read()) == self.drawn():
             # IT IS ON THE SCREEN ALREADY, whoever saved it, and the change is made on what is saved: nothing of theirs is lost.
             # Measured from this dashboard's own last change, a `collab layout` of the same person's agent, long since drawn, had
             # the next `:` line refused until a `:reload`. One that is not drawn yet is refused as ever: nobody has seen it.

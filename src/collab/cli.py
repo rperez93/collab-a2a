@@ -689,7 +689,9 @@ def _said_of_no_tunnel(args: argparse.Namespace, cfg: Any) -> list[str]:
     installed = ngrok_path() is not None
     if installed or not _a_person_at_the_plan(args):
         return tunnel_report(cfg, installed=installed)
-    return ["  " + dim("Public access: none, as the plan said – this machine has no ngrok. For an address that others can reach: "
+    # `collab start`, typed, shows no plan: there is none to speak of.
+    said = "none, as the plan said" if args.at_the_plan is True else "none"
+    return ["  " + dim(f"Public access: {said} – this machine has no ngrok. For an address that others can reach: "
                        "https://ngrok.com/download, then `collab` again")]
 
 

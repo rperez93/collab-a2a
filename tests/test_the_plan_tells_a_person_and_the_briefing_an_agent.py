@@ -85,8 +85,35 @@ def test_what_the_plan_said_of_public_access_is_no_warning_afterwards(monkeypatc
     [said] = cli._said_of_no_tunnel(person, cfg)
     assert "Public access: none, as the plan said" in said and "ngrok.com/download" in said and "[warn]" not in said
     assert "no public tunnel" in cli._said_of_no_tunnel(script, cfg)[0], "whoever saw no plan is told as ever"
+    typed = cli.build_parser().parse_args(["host"])
+    typed.at_the_plan = "typed"                             # `collab start`, by a person: it shows none
+    [said] = cli._said_of_no_tunnel(typed, cfg)
+    assert "Public access: none – this machine has no ngrok" in said and "plan" not in said
     monkeypatch.setattr(tunnel, "ngrok_path", lambda: "/usr/bin/ngrok")
     assert "no public tunnel" in cli._said_of_no_tunnel(person, cfg)[0], "and with an ngrok it is one that failed"
+
+
+@pytest.mark.parametrize("at, says", [(True, "as the plan said"), ("typed", "Public access: none – this"), (False, "no public tunnel")])
+def test_a_real_host_says_so_as_it_starts(tmp_path, at, says):
+    """The function above was right, and nothing held that `collab host` asked it."""
+    import os
+    import subprocess
+    import sys
+    code = ("import sys\nfrom collab import cli\nfrom collab.server import tunnel\ntunnel.ngrok_path = lambda: None\n"
+            "args = cli.build_parser().parse_args(['host', '--name', 'ann', '--no-daemon', '--no-update-check', '--keep'])\n"
+            f"args.at_the_plan = {at!r}\nsys.exit(cli.cmd_host(args))")
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("COLLAB_")}, "HOME": str(tmp_path), "COLLAB_HOME": str(tmp_path / ".collab"),
+           "COLLAB_CONFIG": str(tmp_path / "c.json"), "COLLAB_PEERS_DIR": str(tmp_path / "peers"), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_WORKER": "1", "NO_COLOR": "1"}
+
+    def run(*argv):
+        return subprocess.run([sys.executable, *argv], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+    try:
+        done = run("-c", code)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert says in done.stdout and ("no public tunnel" in done.stdout) is (at is False), done.stdout
+    finally:
+        run("-m", "collab.cli", "kill", "--yes")
 
 
 def test_the_host_is_told_the_same_as_ever_where_it_is_no_person_at_the_plan(monkeypatch, capsys):

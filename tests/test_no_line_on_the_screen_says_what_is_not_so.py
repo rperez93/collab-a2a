@@ -309,4 +309,21 @@ def test_the_filter_for_what_is_blocked_shows_a_blocked_goal_too():
     assert P.render("tasks", ctx("working"), 100, 5) == [("nothing blocked", "dim")] and tasks.title(ctx("working")) == "TASKS · blocked (0)"
     failed = {"id": "T_1", "state": "failed", "title": "CSV", "owner": "x"}
     both = P.render("tasks", ctx("blocked", [failed]), 100, 5)
-    assert [text.split()[1] for text, _ in both] == ["g_1", "failed"]
+    assert [text.split()[1] for text, _ in both] == ["failed", "g_1"]
+    [(line, tone)] = P.render("tasks", ctx("stopped"), 100, 5)
+    assert line.startswith("goal g_1 STOPPED") and tone == "warn" and tasks.title(ctx("stopped")) == "TASKS · blocked (1)"
+
+
+def test_of_what_is_blocked_the_failed_tasks_are_never_behind_the_count(tmp_path, monkeypatch):
+    """Five goals stood before them, and on six rows the tasks that had failed were «+N more», in the tone of what is well."""
+    from collab.client import panels as P
+    from collab.client.panels import tasks, work
+    goals = {f"g_{n}": work.Goal(f"g_{n}", stage="blocked", objective="x") for n in range(5)}
+    monkeypatch.setattr(work, "goals", lambda ctx: goals)
+    board = [{"id": "T_w", "state": "submitted", "title": "waits", "blocked": True, "blocked_by": ["T_1"]}, *({"id": f"T_{n}", "state": "failed", "title": "CSV"} for n in (1, 2))]
+    ctx = P.Context(snapshot={"participants": [], "tasks": board}, events=[], me_id="p", me_name="ann", blocked_only=True, now=2.0)
+    assert tasks.title(ctx) == "TASKS · blocked (8)"
+    drawn = [text.strip() for text, _ in P.render("tasks", ctx, 60, 6)]
+    assert sorted(one.split()[0] for one in drawn[:2]) == ["T_1", "T_2"] and drawn[2].startswith("goal g_0") and drawn[5] == "+3 more", drawn
+    whole = [text.split()[0] for text, _ in P.render("tasks", ctx, 60, 8)]
+    assert whole[2:] == ["goal"] * 5 + ["T_w"], "and what only waits comes last"

@@ -99,8 +99,12 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     from ...terminal_text import display_line
     from . import flow
     full = len(rows) + len(stuck) >= height
-    out: list[Line] = [*stuck]
-    for task in rows:
+    out: list[Line] = []
+    # WHAT FAILED FIRST, then the goals, then what only waits: five goals on six rows left «+N more» of the failed tasks.
+    behind = next((at for at, task in enumerate(rows) if state_of(task) not in BLOCKED_STATES), len(rows))
+    for at, task in enumerate(rows):
+        if at == behind:
+            out += stuck
         state = state_of(task)
         owner = str(task.get("owner") or "–")
         waiting = waits_for(task)
@@ -114,6 +118,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
             out.append((f"{head}  {_evidence(task, ctx)}", tone))
         else:
             out.append((head, tone))
+    if behind == len(rows):
+        out += stuck
     if len(out) > height:
         out = out[:height - 1] + [(f"  +{len(out) - height + 1} more", "dim")]
     return flow(out, width, height)
