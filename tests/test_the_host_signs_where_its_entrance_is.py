@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import threading
 import time
@@ -188,6 +189,36 @@ def test_nor_does_one_that_a_stranger_signed_with_a_key_of_its_own(both, member)
     with pytest.raises(REFUSED):
         _by_a_command(profile)
     assert host_term.entrance(profile.dir) == {} and behind.raw == [] and _carried(plain) == []
+
+
+@pytest.mark.parametrize("way", [_by_a_command, _by_the_status_line, _by_the_listener])
+def test_what_a_member_without_a_key_says_before_the_host_has_shown_that_it_knows_its_token(at, member, way):  # noqa: F811
+    """A number that is new each time, and a digest of the digest of its token: the same one each time, so that whoever reads along can tell it is the same member, and no more. It leads
+    back to neither the token nor the digest that the host's answer is keyed with."""
+    somebody = at("names no key")
+    profile = member(somebody.url, "")
+    for _ in range(2):
+        with pytest.raises((*REFUSED, light_http.LightError)):
+            way(profile)
+    said = b"\n".join(somebody.raw).decode()
+    asked = [dict(parse_qsl(line.split(" ")[1].partition("?")[2])) for line in said.splitlines() if "/identity?" in line]
+    assert asked and all(set(one) == {"nonce", "who"} and one["who"] == succession.who(HASH) for one in asked)
+    assert len({one["nonce"] for one in asked}) == len(asked)
+    assert TOKEN not in said and HASH not in said and "authorization" not in said.lower()
+
+
+@pytest.mark.parametrize("guess", ["the name it asked by", "another token", "an answer to another number", "the host's own answer, under another key"])
+def test_whoever_answers_in_the_hosts_place_gets_no_further_by_trying(guess):
+    """Each answer is one try at 256 bits, and what comes of it is that nothing is sent. Of the host's own answer nothing can be put under another key or another entrance."""
+    question = succession.Question(TOKEN)
+    asked = dict(parse_qsl(question.query[1:]))
+    keyed = {"the name it asked by": asked["who"], "another token": hashlib.sha256(b"another").hexdigest()}.get(guess, HASH)
+    said = succession.answer({**asked, "nonce": "0" * 32} if guess == "an answer to another number" else asked, session=MINE, term=1,
+                             key=KEY if guess.startswith("the host") else ANOTHER, token_hash=keyed)
+    if guess.startswith("the host"):
+        own = succession.answer(asked, session=MINE, term=1, key=ANOTHER)
+        said = {**own, "first": said["first"]}
+    assert question.believed(said, MINE, 1, 0) is None and question.entrance(said, MINE, 1, 0) is None
 
 
 async def test_one_unproved_answer_to_the_public_question_is_not_written_down(holder, monkeypatch):  # noqa: F811
