@@ -281,10 +281,13 @@ class Pty:
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
     def type(self, *what) -> None:
-        """Bytes, a time to wait, or a new size."""
+        """Bytes, a time to wait, or a new size. `late`: by how much the longest wait went over its time."""
+        self.late = 0.0
         for one in what:
             if isinstance(one, float):
+                began = time.monotonic()
                 time.sleep(one)
+                self.late = max(self.late, time.monotonic() - began - one)
             elif isinstance(one, tuple):
                 self.size(*one)
             else:
@@ -318,7 +321,8 @@ def screen(tmp_path):
     opened = []
 
     def start(frame=0.0):
-        opened.append(Pty(tmp_path, frame))
+        (tmp_path / str(len(opened))).mkdir()
+        opened.append(Pty(tmp_path / str(len(opened)), frame))
         return opened[-1]
     yield start
     for one in opened:
@@ -336,16 +340,25 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
     ended the viewer, and «stop it» at 12 ms a key started an agent (review, M1 and M2). The gaps are real, and nothing here
     tells the viewer what came together."""
     one = screen(frame)
+
+    def typed(line):
+        one.type("\x1b", .1, "\x1bOB", .3)                      # the notice of the one before goes
+        if line[0][0] != "\x1b":
+            one.until(lambda: one.last().get("notice") == "")
+        one.type(*line)
+        late = one.late
+        one.type(.2, "\r", .3)
+        return one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID, late
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
                  ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], slowly("quit it"), slowly("stop it"),
                  slowly("the faq"), ["q\x1b[Iuit what you do"], ["s\x1b[0mtop please"], ["m\x1b[31my words"], ["\x1b[31mmy words for the other window"], ["\x1bmy hello\rgo on\r"]):
-        one.type("\x1b", .1, "\x1bOB", .3)                      # the notice of the one before goes
-        if line[0][0] != "\x1b":
-            one.until(lambda: one.last().get("notice") == "")
-        one.type(*line, .2, "\r", .3)
-        assert one.did() == [] and one.proc.poll() is None, line
-        assert one.last()["text"] is None and one.last()["notice"] == SAID, (line, "and the Enter behind it leaves that standing")
+        for _ in range(5):
+            nothing, late = typed(line)
+            if nothing or late < .005:
+                break
+            one = screen(frame)             # THIS MACHINE WAS LATE WITH A KEY, and 25 ms apart they are a hand's: asked again
+        assert nothing, (line, late, one.did(), one.last(), "and the Enter behind it leaves the notice standing")
     one.type("j", .3)
     assert one.last()["notice"] == ""
 
