@@ -7,11 +7,11 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
+from . import own_python
 from . import proxy
 from .client import exclusive
 from .client.daemon_files import open_log
@@ -157,7 +157,7 @@ class SharedProxy:
         if self._alive(state) and not self._make_way(state):
             self.public_url = self._url(state)
             return self.public_url
-        command = [sys.executable, '-m', 'collab.proxy_main']
+        command, env = own_python.detached('-m', 'collab.proxy_main', env=proxy_env(os.environ))
         if self.domain:
             command.extend(['--domain', self.domain])
         child = self._child
@@ -165,7 +165,7 @@ class SharedProxy:
             with open_log(proxy.log_path()) as log:
                 child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
                                          stderr=log, start_new_session=True,
-                                         env=proxy_env(os.environ))
+                                         env=env)
             self._child = child
             threading.Thread(target=child.wait, daemon=True,
                              name='collab-proxy-reaper').start()

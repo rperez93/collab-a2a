@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import own_python
 from . import __version__
 from .config import collab_executable, global_config_path
 
@@ -364,7 +365,11 @@ def way_back(how: Install | None = None) -> str:
         return f"pipx install --force {spec}"
     if how.kind == "uv":
         return f"uv tool install --force {spec}"
-    return f"{shlex.quote(sys.executable)} -m pip install {spec}"
+    # `-P`, for whoever types it in a repository: `python -m pip` looks for its modules there first. Python 3.10 has no
+    # such word, so there it is typed in a folder that nobody else writes to.
+    if own_python.KNOWS_P:
+        return f"{shlex.quote(sys.executable)} -P -m pip install {spec}"
+    return f"(cd / && {shlex.quote(sys.executable)} -m pip install {spec})"
 
 
 def apply_update(*, across: bool = False, target: str = "") -> tuple[bool, str]:
@@ -389,8 +394,10 @@ def apply_update(*, across: bool = False, target: str = "") -> tuple[bool, str]:
             held = Path(scratch) / "constraint.txt"
             held.write_text(_within_major() + "\n")
             command, env = _package_step(how, across, held.as_uri())
-            done = subprocess.run(command, capture_output=True, text=True,
-                                  timeout=600, env=env)
+            # IN THAT FOLDER, which holds nothing else: `python -m pip` looks for its modules where it
+            # stands, and it stood where the person typed `collab update`.
+            done = subprocess.run(command, capture_output=True, text=True, cwd=scratch,
+                                  timeout=600, env=own_python.environment(env))
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"{how.describe()}: {exc}"
     if done.returncode != 0:
@@ -649,7 +656,7 @@ def _version_now() -> str:
             # and «3.0.0» are the same length.
             done = subprocess.run([sys.executable, "-c", "import collab; print(collab.__version__)"], cwd=elsewhere,
                                   capture_output=True, text=True, timeout=60,
-                                  env={**os.environ, "PYTHONPYCACHEPREFIX": elsewhere})
+                                  env=own_python.environment({**os.environ, "PYTHONPYCACHEPREFIX": elsewhere}))
         return done.stdout.strip() if done.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""

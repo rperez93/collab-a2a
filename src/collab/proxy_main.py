@@ -22,6 +22,7 @@ import sys
 import time
 from collections import OrderedDict
 
+from . import own_python
 from . import logcap, proxy
 from .client import exclusive
 from .client.daemon_files import capture_logging_into, setup_logging
@@ -367,4 +368,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     sys.exit(main())

@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import own_python
 from . import succession
 from .protocol import EXT_PREFIX
 
@@ -304,10 +305,11 @@ def spawn(profile: Any) -> int:
 
     from .client.daemon_files import open_log
     directory = Path(profile.dir) / "standby"
+    argv, env = own_python.detached("-m", "collab.standby_main", profile.session_id, env={**os.environ, "COLLAB_HOME": str(profile.home)})
     with open_log(directory / "serve.log") as log:
-        child = subprocess.Popen([sys.executable, "-m", "collab.standby_main", profile.session_id],
+        child = subprocess.Popen(argv,
                                  stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
-                                 env={**os.environ, "COLLAB_HOME": str(profile.home)})
+                                 env=env)
     return child.pid
 
 
@@ -574,4 +576,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

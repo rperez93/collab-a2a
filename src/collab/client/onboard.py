@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from .. import own_python
 from .. import owner as ownership
 from ..config import SessionProfile, check_session_id, resolve_name, repo_for_home
 from ..protocol import DEFAULT_ROOM
@@ -109,8 +110,10 @@ def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     if not directory.is_absolute() or not directory.is_dir():
         directory = repo_for_home(profile.home)
     _retire_status(profile)
+    # IN THE REPOSITORY, AND WITHOUT IT ON THE PATH (`own_python`): a `json.py` that lay there ran as the listener.
+    argv, env = own_python.detached("-m", "collab.daemon_main", profile.session_id, env=env, folder=directory)
     proc = subprocess.Popen(
-        [sys.executable, "-m", "collab.daemon_main", profile.session_id],
+        argv,
         stdout=log, stderr=log, stdin=subprocess.DEVNULL,
         start_new_session=True, env=env,
         cwd=str(directory) if directory.is_absolute() and directory.is_dir() else None,

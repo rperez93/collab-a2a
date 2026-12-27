@@ -45,11 +45,12 @@ import socket
 import stat
 import struct
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from .. import own_python
 
 PROTOCOL = 1
 
@@ -679,8 +680,9 @@ def spawn(session_id: str) -> int:
     log = open(directory / "station.log", "ab", buffering=0)
     try:
         os.chmod(directory / "station.log", 0o600)
+        argv, env = own_python.detached("-m", "collab.station_main", session_id, env=env, folder=directory)
         proc = subprocess.Popen(
-            [sys.executable, "-m", "collab.station_main", session_id],
+            argv,
             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
             start_new_session=True, env=env, cwd=str(directory))
     finally:

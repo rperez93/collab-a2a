@@ -23,10 +23,13 @@ An agent asks its person before it uses `--major`.
 Be on 2.5.1, installed as `collab-a2a<3`. It gets no further releases, so stay only as long as somebody you work with does:
 
 ```bash
-python -m pip install --upgrade 'collab-a2a<3'
+python -P -m pip install --upgrade 'collab-a2a<3'
 pipx install --force 'collab-a2a<3'
 uv tool install --force 'collab-a2a<3'
 ```
+
+The `-P` is for whoever types this in a repository: without it, Python looks there for
+its own modules first. Python 3.10 has no `-P`: leave it out, and type the line in another folder.
 
 A checkout stays with `git checkout v2.5.1 && ./install.sh`.
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import signal
 import sys
 
+from . import own_python
 from .logcap import collect
 
 
@@ -43,4 +44,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

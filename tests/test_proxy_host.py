@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import __version__, config, proxy, proxy_host
+from collab import __version__, config, own_python, proxy, proxy_host
 
 
 @pytest.mark.parametrize('mode,setting,expected', [
@@ -119,8 +119,9 @@ sys.exit(proxy_main.main(sys.argv[1:]))
     original = subprocess.Popen
     children = []
     def launch(command, **kw):
-        assert command[:3] == [sys.executable, '-m', 'collab.proxy_main']
-        child = original([sys.executable, '-c', provider, *command[3:]], **kw)
+        start, _ = own_python.detached('-m', 'collab.proxy_main', env={})
+        assert command[:len(start)] == start
+        child = original([sys.executable, '-c', provider, *command[len(start):]], **kw)
         children.append(child)
         return child
     monkeypatch.setattr(proxy_host.subprocess, 'Popen', launch)

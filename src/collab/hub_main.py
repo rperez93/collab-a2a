@@ -18,6 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
+from . import own_python
 from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
@@ -765,4 +766,5 @@ _STOP_WHY = "signal"
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

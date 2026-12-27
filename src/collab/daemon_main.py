@@ -9,7 +9,7 @@ import sys
 from . import first_start                                    # notes when this began, and imports nothing
 # FIRST OF ALL: whoever imports httpx first decides whether its command line comes with it, 4.9 MiB for good.
 from . import httpx_alone  # noqa: F401
-from . import logcap
+from . import logcap, own_python
 from .config import SessionProfile
 from .client.daemon import run_daemon
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
@@ -100,4 +100,5 @@ def main() -> int:
 if __name__ == "__main__":
     # HERE, not in `main`: it puts another program in the place of this one, and a test that calls `main` is none of ours to end.
     first_start.again()
+    own_python.restore()                                     # after it: the one it starts loads the same again
     raise SystemExit(main())

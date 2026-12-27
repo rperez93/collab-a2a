@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import own_python
 from . import (__version__, activity, lockfile, owner, peers, reboot, rules,
                update, wake)
 from . import batch as batch_progress, instant
@@ -4776,7 +4777,7 @@ def _self_argv() -> list[str]:
     """
     exe = Path(sys.argv[0]).resolve()
     if exe.suffix == ".py":
-        return [sys.executable, "-m", "collab.cli"]
+        return own_python.argv("-m", "collab.cli")
     return [str(exe)]
 
 
@@ -11223,4 +11224,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import own_python
 from ..team_settings import why_not_by_itself as why_not
 
 FILE = "auto-start.json"
@@ -790,7 +791,7 @@ def _jobs(row: dict[str, Any]) -> bool:
         if above == pid:
             with contextlib.suppress(OSError):
                 argv = [a.decode("utf-8", "replace") for a in Path(f"/proc/{one}/cmdline").read_bytes().split(b"\0") if a]
-                if not (any(Path(a).name == "collab" for a in argv[:2]) or argv[1:2] == ["-m"] and argv[2:3] and argv[2].startswith("collab")):
+                if not (any(Path(a).name == "collab" for a in argv[:2]) or own_python.module(argv).startswith("collab")):
                     return True
     return False
 

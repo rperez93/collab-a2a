@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import sys
 
+from . import own_python
+
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
@@ -23,4 +25,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     sys.exit(main())

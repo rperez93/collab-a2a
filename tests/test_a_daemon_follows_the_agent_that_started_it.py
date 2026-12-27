@@ -473,6 +473,8 @@ def test_only_a_real_daemon_counts_not_something_that_names_one(monkeypatch):
     project's own test harness. It is the same looseness that once made `grep
     claude` an agent."""
     assert owner._is_a_daemon(["/usr/bin/python3", "-m", "collab.daemon_main", "s"])
+    assert owner._is_a_daemon(["/usr/bin/python3", "-P", "-m", "collab.daemon_main", "s"])
+    assert not owner._is_a_daemon(["/usr/bin/python3", "-P", "-m", "pytest", "collab.daemon_main"])
     assert not owner._is_a_daemon(["/bin/bash", "-lc", "echo collab.daemon_main"])
     assert not owner._is_a_daemon(["grep", "collab.daemon_main", "notes.txt"])
     assert not owner._is_a_daemon(["python3"])

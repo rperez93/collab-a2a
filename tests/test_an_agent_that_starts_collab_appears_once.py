@@ -389,7 +389,7 @@ class World:
             except OSError:
                 continue
             if mark in env or mark in cmd:
-                found[int(entry)] = cmd.decode(errors="replace")[:200]
+                found[int(entry)] = cmd.decode(errors="replace")[:1000]     # on Python 3.10 a line of ours stands before the name
         return found
 
     def running(self, module: str) -> list[int]:
