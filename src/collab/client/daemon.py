@@ -81,6 +81,11 @@ SNAPSHOT_COALESCE = 0.1
 #: means «still true» rather than «last edited». Well inside activity.STALE_AFTER,
 #: so a missed one costs nothing.
 ACTIVITY_REFRESH = 300.0
+#: The board's answer about one task: a row with its proposals and its pull requests is some KiB, and a whole answer comes in well under a second.
+WHOSE_MOST, WHOSE_SECONDS = 1024 * 1024, 10.0
+#: What may leave a task with another owner, with none, or closed.
+MOVES_A_TASK = frozenset({"ownership", "claim", "accept", "release", "complete", "fail", "cancel", "verify"})
+CLOSED_TASKS = frozenset(f"TASK_STATE_{state}" for state in ("COMPLETED", "CANCELED", "FAILED", "REJECTED"))
 #: How often unchanged usage figures are re-sent when the file holding them
 #: has been rewritten since. A status line rewrites the file every refresh
 #: and a polled command every interval; when the numbers themselves stand
@@ -2695,6 +2700,76 @@ class Daemon:
         except httpx.HTTPError:
             pass
 
+    async def _renew_activity(self, client: httpx.AsyncClient) -> None:
+        """The beat's own turn at it: BEFORE WORDS ABOUT A TASK ARE SAID AGAIN the board is asked whose it is. Outside the lock that publishing takes: a wake
+        waits for that one, and a hub that never ends its answer held the wake up with it."""
+        from ..activity import read_local
+        mine, asked = read_local(self.profile), getattr(self, "_ask_whose_task", False)
+        self._ask_whose_task = False                    # BEFORE the question: what happens to the task from here on asks anew
+        if mine.get("task") and (asked or mine != self._last_activity or time.time() - self._activity_sent_at > ACTIVITY_REFRESH):
+            await self._heed_the_board(client, mine)
+        await self._report_activity(client)
+
+    async def _heed_the_board(self, client: httpx.AsyncClient, mine: dict[str, Any]) -> None:
+        """If this member had the task that its words are about and has it no more, its copy is set to idle.
+
+        Another member took it as it was handed on, the host freed it, somebody verified it: no command ran here, and this machine went on saying
+        «working on» it to everybody. THE BOARD IS ASKED and no event believed for it. An event only has it asked at once (`_note_our_task`):
+        those that were missed arrive in the order they were made, and an old release would end what was claimed again since. And who was away hears
+        nothing before the first renewal. NOT KNOWN IS NEVER «NO»: the words are said as they stand. Withheld, they had a member at work read as «last
+        said … not since» after a quarter of an hour, for a board that failed while all else answered. A task that was never ours is somebody's own
+        statement (`collab working --task`) and stays."""
+        from ..activity import IDLE, of_our_task, read_local, sanitise, write_local
+        has = await self._have_we(client, mine["task"])
+        if has is None or read_local(self.profile) != mine:
+            return                                      # or its agent has said something else by now
+        if has:
+            write_local(self.profile, mine, ours=mine["task"])
+        elif of_our_task(self.profile) == mine["task"]:
+            logger.info("the task that this agent said it works on is not its any more; shown as idle")
+            write_local(self.profile, sanitise({"state": IDLE}, previous=mine))
+
+    async def _have_we(self, client: httpx.AsyncClient, task: str) -> bool | None:
+        """Is this open task this member's? None where that is not known: no answer, one that cannot be read, a task that is not in it.
+
+        THAT ONE TASK is asked for: the list of the open ones may be cut, and one that is not in it would read as not ours. BOUNDED IN BYTES AND AS A
+        WHOLE (`WHOSE_MOST`, `WHOSE_SECONDS`): httpx's timeout is the time between two pieces. A hub that sent without end cost 1.9 GiB and most of a
+        core within 6.5 s, and one that sent a byte each half second was not over after 30."""
+        async def ask() -> Any:
+            async with client.stream("GET", f"{self.profile.url}{EXT_PREFIX}/tasks", params={"task": task}, timeout=WHOSE_SECONDS,
+                                     headers=request_headers(self.profile.token, {"Accept-Encoding": "identity"})) as answer:
+                if answer.status_code != 200 or answer.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                    return None
+                raw = bytearray()
+                async for piece in answer.aiter_raw():
+                    if len(raw) + len(piece) > WHOSE_MOST:
+                        return None
+                    raw.extend(piece)
+            return json.loads(bytes(raw))
+        try:
+            row = next(row for row in (await asyncio.wait_for(ask(), WHOSE_SECONDS))["tasks"] if row["id"] == task)
+            if row["state"] in CLOSED_TASKS:
+                return False
+            owner, name = row.get("owner_id"), row.get("owner")
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError, StopIteration, RecursionError) as exc:
+            logger.debug("whose task it is is not known (%s)", type(exc).__name__)
+            return None
+        if not owner and not name:
+            return False
+        if owner and self.profile.participant_id:
+            return owner == self.profile.participant_id
+        # WITHOUT AN ID ON ONE SIDE the name can say yes and not no: a profile has none until the roster could be read once, and its member was set to idle
+        # at its own work.
+        return True if name == self.profile.name else None
+
+    def _note_our_task(self, env: Envelope) -> None:
+        """The task that our words are about may have changed hands, or is over: the next beat asks. Not at a comment or a report: ten comments in 20 s made
+        seven lines to everybody. A FLAG OF ITS OWN, since the time of the last post is written as a post returns, and what was heard during it was lost."""
+        from ..activity import of_our_task
+        if (env.kind == KIND_TASK and isinstance(env.body, dict) and env.body.get("action") in MOVES_A_TASK and env.body.get("id")
+                and env.body["id"] == of_our_task(self.profile)):
+            self._ask_whose_task = True
+
     # --- waking the agent ------------------------------------------------------
 
     async def _finish_any_wake(self) -> None:
@@ -4694,7 +4769,7 @@ class Daemon:
                         from ..runtime_settings import get
                         self._schedule_refresh("participants", lambda: self._poll_snapshot(self._http),
                                                interval=get("participant_refresh_interval"))
-                        self._schedule_refresh("activity", lambda: self._report_activity(self._http))
+                        self._schedule_refresh("activity", lambda: self._renew_activity(self._http))
                         self._schedule_refresh("worker-stats", self._refresh_worker_stats_from_command)
                         from ..telemetry_setup import source
                         command, interval, _env = source(self.profile)
@@ -5842,6 +5917,7 @@ class Daemon:
                         self._schedule_refresh("conversation", self._tick_conversation)
                     self._note_any_learning(env)
                     self._note_task_boundary(env)
+                    self._note_our_task(env)
                     self._note_fresh_session(env)
                     self._heed_a_late_decline(env)
                     self.waker.note(env, own_name=self.profile.name)

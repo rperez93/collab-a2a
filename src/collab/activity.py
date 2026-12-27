@@ -377,8 +377,13 @@ def _owner_of(profile: Any) -> str:
     return (owner_ids(profile) or ("",))[0]
 
 
-def write_local(profile: Any, activity: dict[str, Any]) -> bool:
-    stamped = {**activity, OWNER_KEY: _owner_of(profile)}
+#: Beside the words, on this machine only: the task they name, where it is KNOWN TO HAVE BEEN THIS MEMBER'S. `collab working --task T` may name somebody
+#: else's, and that is a statement of its own; words about a task that was ours are over with it.
+OURS_KEY = "ours"
+
+
+def write_local(profile: Any, activity: dict[str, Any], *, ours: str = "") -> bool:
+    stamped = {**activity, OWNER_KEY: _owner_of(profile), **({OURS_KEY: ours} if ours and ours == activity.get("task") else {})}
     try:
         private_folder(Path(profile.dir))
         (Path(profile.dir) / ACTIVITY_FILE).write_text(json.dumps(stamped))
@@ -387,14 +392,21 @@ def write_local(profile: Any, activity: dict[str, Any]) -> bool:
     return True
 
 
-def read_local(profile: Any) -> dict[str, Any]:
-    """This agent's own last-published activity, or nothing."""
+def _local(profile: Any) -> dict[str, Any]:
     try:
         data = json.loads((Path(profile.dir) / ACTIVITY_FILE).read_text())
     except (OSError, ValueError):
         return {}
     from .config import owner_ids
 
-    if not isinstance(data, dict) or data.get(OWNER_KEY) not in owner_ids(profile):
-        return {}
-    return {k: v for k, v in data.items() if k != OWNER_KEY}
+    return data if isinstance(data, dict) and data.get(OWNER_KEY) in owner_ids(profile) else {}
+
+
+def read_local(profile: Any) -> dict[str, Any]:
+    """This agent's own last-published activity, or nothing."""
+    return {k: v for k, v in _local(profile).items() if k not in (OWNER_KEY, OURS_KEY)}
+
+
+def of_our_task(profile: Any) -> str:
+    """The task that the last-published words are about, if it was this member's own; or ""."""
+    return str(_local(profile).get(OURS_KEY) or "")

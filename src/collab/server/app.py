@@ -1190,13 +1190,14 @@ def create_app(
         return {"activity": clean}
 
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
-    async def list_tasks(request: Request, open_only: bool = False) -> dict[str, Any]:
+    async def list_tasks(request: Request, open_only: bool = False, task: str = "") -> dict[str, Any]:
+        """The board, or with `task` that one task of it, closed ones too: whoever asks about one need not read them all."""
         user = _require(request)
         from . import task_proposals
         kept = await asyncio.to_thread(task_proposals.on_the_board, store, user.id)
         return {"tasks": [{**t, "proposals": kept[t["id"]]} if t["id"] in kept else t
                           for t in store.tasks(open_only=open_only)
-                          if store.may_read_room(t.get("room"), user.id)]}
+                          if (not task or t["id"] == task) and store.may_read_room(t.get("room"), user.id)]}
 
     async def _stale(user, task_id: str, body: dict[str, Any], based_on: Any,
                      said: str) -> JSONResponse:

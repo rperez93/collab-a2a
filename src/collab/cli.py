@@ -3011,8 +3011,8 @@ def cmd_rooms(args: argparse.Namespace) -> int:
 
 def _publish_activity(profile: SessionProfile, state: str, *, what: str = "",
                       files: list[str] | None = None, task: str = "",
-                      quiet: bool = False) -> dict[str, Any]:
-    """Record what this agent is doing, locally and for everyone else.
+                      quiet: bool = False, ours: bool = False) -> dict[str, Any]:
+    """Record what this agent is doing, locally and for everyone else. `ours`: it has just claimed that task.
 
     Written to disk first and sent second, in that order and for the same
     reason the usage figures are: the daemon republishes the file after a
@@ -3030,14 +3030,14 @@ def _publish_activity(profile: SessionProfile, state: str, *, what: str = "",
     # the words are the same. The daemon's renewals never send it.
     payload = {"state": state, "what": what, "files": files, "task": task, "restate": True}
     stored = act.sanitise(payload, previous=act.read_local(profile))
-    act.write_local(profile, stored)
+    act.write_local(profile, stored, ours=task if ours else "")
     try:
         with _client(profile) as client:
             # `restate` on the wire: the local copy is already sanitised and
             # has lost it, and without it the hub kept the old stated_at
             # (lead review of #208). Renewals from the daemon never send it.
             stored = client.report_activity({**stored, "restate": True})
-            act.write_local(profile, stored)
+            act.write_local(profile, stored, ours=task if ours else "")
     except HubError as exc:
         if not quiet:
             warn(f"recorded here, but the hub did not take it: {exc}")
@@ -3210,6 +3210,8 @@ def cmd_task(args: argparse.Namespace) -> int:
     # completion under this agent's name.
     profile = (_require_profile(args) if args.action in ("list", "show")
                else _require_own_profile(args))
+    from . import activity as act
+    before = act.read_local(profile).get("task") if args.action in ("complete", "fail", "cancel", "release") else ""
     try:
         with _client(profile) as client:
             if args.action == "list":
@@ -3391,24 +3393,25 @@ def cmd_task(args: argparse.Namespace) -> int:
     # THE BOARD AND THE ROSTER MOVE TOGETHER. Claiming a task is already the
     # statement «I am doing this»; making the agent say it twice is how the two
     # drift apart, and the one that gets forgotten is always the second.
-    from . import activity as act
-
     if args.action == "claim":
         words = _words_for_a_claim(profile, task)
         _publish_activity(profile, act.WORKING, what=words,
-                          files=args.files or [], task=task["id"], quiet=True)
+                          files=args.files or [], task=task["id"], quiet=True, ours=True)
         print(dim(f"       everyone's roster now shows you on {task['id']}" if words != act.PRIVATE_WORK
                   else "       everyone's roster now shows you at private work, and its room's members what it is"))
         # TOLD, AND NOT REFUSED (ruled 2026-12-27): the board stays open in a pause, and who takes new work ought to know.
         if waits := _paused_since(profile):
             warn(f"{waits}: new work was asked to wait")
-    elif args.action in ("complete", "fail", "cancel"):
-        mine = act.read_local(profile)
-        if mine.get("task") == task["id"]:
+    elif args.action in ("complete", "fail", "cancel", "release"):
+        # `release` TOO: the hub showed the member idle, this machine still had «working» on it, and its listener said so again five minutes later. A
+        # handoff is over when the other side takes it, and then it is the listener that hears it (`Daemon._heed_the_board`).
+        # AS IT WAS BEFORE THE HUB WAS TOLD: its listener may hear of it first and have set the copy to idle, and then the lines below went unsaid.
+        now = act.read_local(profile)
+        if before == task["id"] and (now.get("task") == before or now.get("state") == act.IDLE):
             _publish_activity(profile, act.IDLE, quiet=True)
             print(dim("       and you are shown as idle again"))
             from .task_pickup import completion_offer
-            if completion_offer(profile.dir, task['id']):
+            if args.action != "release" and completion_offer(profile.dir, task['id']):
                 print(dim("       next: `collab task list --open`; inspect dependencies and"
                           " current ownership, then claim suitable work within the accepted"
                           " goal without waiting for the lead"))
