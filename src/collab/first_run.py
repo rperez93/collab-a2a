@@ -112,6 +112,7 @@ def notice(command: str, *, out: Any = None) -> bool:
     try:
         from . import __version__
         from .config import global_config_path
+        from .private_dirs import private_folder
         where = global_config_path().parent
         try:
             seen = json.loads((where / MARK).read_text(encoding="utf-8")).get("protocol")
@@ -121,7 +122,7 @@ def notice(command: str, *, out: Any = None) -> bool:
             return False
         due = _had_another_before(where)
         # MARKED FIRST. Where it cannot be, it is not said either: it would be said at every command.
-        where.mkdir(parents=True, exist_ok=True)
+        private_folder(where)                                 # often the first thing of collab's in there: under Ubuntu's umask the group could write to it
         (where / MARK).write_text(json.dumps({"protocol": PROTOCOL_MAJOR}) + "\n", encoding="utf-8")
         if due:
             print("\n".join(lines(__version__)), file=out or sys.stderr)

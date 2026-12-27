@@ -587,6 +587,23 @@ def test_the_status_lines_guard_opens_no_settings_folder_and_imports_nothing_for
     assert list(folder.iterdir()) and stat.S_IMODE(folder.stat().st_mode) == 0o700
 
 
+def test_the_mark_of_the_first_run_opens_no_settings_folder(tmp_path, monkeypatch):
+    """The first command after an update across a major leaves a mark beside the settings, and made that folder for it: 0775 under 0002."""
+    from collab import config, first_run
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("COLLAB_CONFIG", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.delenv("COLLAB_FIRST_RUN", raising=False)       # the suite has it off
+    where = config.global_config_path().parent
+    assert not where.exists() and where.is_relative_to(tmp_path), where
+    before = os.umask(0o002)
+    try:
+        first_run.notice("status")
+    finally:
+        os.umask(before)
+    assert (where / first_run.MARK).exists() and where.stat().st_mode & 0o777 == 0o700, oct(where.stat().st_mode)
+
+
 def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
     others = {"private_dirs.py": 6,
