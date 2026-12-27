@@ -649,7 +649,9 @@ class Conversation:
         return responder.Held(
             activity=mine.get("activity") or {}, stats=mine.get("stats") or {}, shares_stats=share_stats_enabled(),
             # THE COUNT ASKS NOBODY: for what is held it says «not known».
-            goals=listed, sender_reads_goals=event.sender_id in readers, tasks=snapshot.get("tasks"),
+            goals=listed, sender_reads_goals=event.sender_id in readers,
+            # NOT KNOWN where even this participant's own are too many for the roster: a list with some missing read as all of them.
+            tasks=None if snapshot.get("own_tasks_more") else snapshot.get("tasks"),
             decision_open=bool(store.pending()) if thanked else None,
             we_asked=self._we_asked(event) if thanked else None,
             answered=len(self._answered.get(event.sender_id, ())))

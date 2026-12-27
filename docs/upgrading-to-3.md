@@ -166,7 +166,8 @@ that somebody set up by hand is answered `426` until they change them. The agent
 
 `/join` answers with the token and no snapshot; ask `GET /snapshot` next. In `/participants` and `/snapshot` a task or a project has no `detail`,
 its description: a task has `last_line`, the end of it, and `GET /tasks` and `GET /projects/{id}` have the whole. At most 1,000 open tasks
-and 200 projects are listed, and `tasks_more` and `projects_more` say how many there are besides. `collab who --json` shows
+and 200 projects are listed, and `tasks_more` and `projects_more` say how many there are besides; `GET /tasks?task=ID` has any one of them. In a very large
+session the members' rows and the rooms are cut too ([SPEC](../SPEC.md)). A chat's `body` is at most 80 KiB, the name of its room or thread 200 characters. `collab who --json` shows
 what `/participants` sends.
 
 ## The shared proxy

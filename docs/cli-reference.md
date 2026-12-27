@@ -421,7 +421,8 @@ usage: collab task [-h] [--id ID] [--detail DETAIL] [--revision R]
                    [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
                    [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
                    [--files [PATH ...]] [--room ROOM] [--depends-on ID]
-                   [--open] [--json] [--session SESSION]
+                   [--open] [--limit N] [--after ID] [--json]
+                   [--session SESSION]
                    {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
@@ -461,6 +462,9 @@ options:
                         several. It shows as blocked until each is finished –
                         in a session with verification, until each is verified
   --open                list only open tasks
+  --limit N             with list: so many tasks at a time; with show: so many
+                        comments, from the first
+  --after ID            with list or show: go on behind this task or comment
   --json
   --session SESSION     act on this session id instead of the current one
 ```

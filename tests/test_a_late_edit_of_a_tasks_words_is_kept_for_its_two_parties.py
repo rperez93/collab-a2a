@@ -548,11 +548,14 @@ def run(client, team, monkeypatch, capsys):
         def __exit__(self, *_):
             return False
 
-        def tasks(self, open_only=False):
+        def tasks(self, open_only=False, **how):
             return client.get(TASKS, headers=_headers(self.who)).json()["tasks"]
 
-        def comments(self, *_):
-            return []
+        def task(self, task_id):
+            return next((t for t in self.tasks() if t["id"] == task_id), None)
+
+        def comment_page(self, *_, **how):
+            return {"comments": []}
 
         def task_prs(self, *_):
             return []

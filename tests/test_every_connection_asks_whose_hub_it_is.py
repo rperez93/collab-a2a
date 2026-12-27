@@ -131,7 +131,7 @@ def test_the_token_travels_on_the_connection_that_was_asked(chunked, path):
     with Server(chunked=chunked) as there, HubClient(there.url(path), "tok", session=OURS) as hub:
         hub.tasks(), hub.tasks()
         assert there.connections == 1
-        assert [p for _, p, _ in there.seen] == [path + PREFIX + p for p in ("/health", "/compatibility", "/identity", "/tasks?open_only=false", "/tasks?open_only=false")]
+        assert [p for _, p, _ in there.seen] == [path + PREFIX + p for p in ("/health", "/compatibility", "/identity", "/tasks?open_only=false&limit=500", "/tasks?open_only=false&limit=500")]
 
 
 @pytest.mark.parametrize("session", ["s_theirs", "", None, 3])

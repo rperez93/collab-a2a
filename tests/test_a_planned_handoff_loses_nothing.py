@@ -578,6 +578,38 @@ def test_a_new_hub_that_dies_on_its_way_up_is_started_again(world, monkeypatch):
     assert takeover.start(world.bob) and not takeover.pending(world.here)
 
 
+def test_what_an_older_host_stored_without_a_limit_does_not_strand_the_new_ones_members(world, monkeypatch):
+    """A standby's copy is the older host's file, page by page, and holds what that one took: a colour, a task's room and what lies beside a
+    message's words, of any size. The new host serves it, and nobody could have read who is here."""
+    world.standby(serve=False)
+    assert world.say("cal", "the words themselves")
+    huge = "x" * 1_200_000
+    store = world.store
+    store.upsert_task("T_1", title="a task", state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="cal")
+    with store._lock:
+        db = store._db
+        seq, payload = db.execute("SELECT seq, payload FROM events WHERE kind='chat' ORDER BY seq DESC LIMIT 1").fetchone()
+        db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps({**json.loads(payload), "body": {"k": huge}, "stats": {"k": huge}}), seq))
+        db.execute("UPDATE tasks SET room=?", (huge,))
+        meta = json.loads(db.execute("SELECT meta FROM participants WHERE id=?", (world.ids["cal"],)).fetchone()[0] or "{}")
+        db.execute("UPDATE participants SET meta=? WHERE id=?", (json.dumps({**meta, "color": huge, "machine_id": huge}), world.ids["cal"]))
+        db.commit()
+    _freeze(world, monkeypatch)
+    assert takeover.attempt(world.bob, CHOSEN)
+    copied = sqlite3.connect(world.bob.dir / "hub.db")
+    assert copied.execute("SELECT max(length(payload)) FROM events").fetchone()[0] > 2_000_000, "the copy has it as it was"
+    copied.close()
+    assert takeover.start(world.bob)
+    new = HubConfig.load("s_test", world.bob.home).local_url
+    for path in ("/participants", "/snapshot", "/history"):
+        answer = _until(lambda path=path: world.ask("cal", "GET", path, base=new))
+        assert answer.status_code == 200 and len(answer.content) < 60_000, f"{path}: {len(answer.content)} bytes"
+        if path != "/participants":
+            assert "the words themselves" in answer.text
+        if path != "/history":
+            assert [t["id"] for t in answer.json()["tasks"]] == ["T_1"]
+
+
 def test_a_grant_left_beside_a_hub_that_serves_goes_and_takes_nothing_with_it(world, monkeypatch):
     """The process that starts the hub dies between its serving and the grant's going. The next to come by lets the
     grant go – and did away with a standby which the new host had enrolled meanwhile."""

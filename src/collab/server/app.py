@@ -81,7 +81,7 @@ from ..protocol import ORCHESTRATION_VERSIONS
 from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
-from .hub import Hub
+from .hub import MEMBERS_MOST, Hub
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
@@ -437,6 +437,19 @@ def _free_id(store: Store, wanted: str) -> None:
             f"{wanted} is an id of another kind; propose without an id to get a fresh one"))
 
 
+def _a_page(rows: list[dict[str, Any]], limit: int, after: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`limit` of the rows behind the one with the id `after`, and `{"next": id}` where there are more; all of them where no page is asked for.
+    One that is not there any more, or never was, is told as such: from the start again, a reader would go round for ever."""
+    if after:
+        at = next((n for n, row in enumerate(rows) if row["id"] == after), None)
+        if at is None:
+            raise HTTPException(status_code=404, detail=f"there is no {clip(after, MAX_NAME)!r} on this list to go on from; start again without `after`")
+        rows = rows[at + 1:]
+    if limit <= 0 or len(rows) <= limit:
+        return rows, {}
+    return rows[:limit], {"next": rows[limit - 1]["id"]}
+
+
 def create_app(
     *,
     store: Store,
@@ -775,6 +788,11 @@ def create_app(
             raise HTTPException(
                 status_code=409,
                 detail="that name reads the same as one already in this session; choose another")
+        # AS MANY AS EVERYBODY'S ROSTER HAS ROOM FOR. Whoever comes back is one of them.
+        if not store.name_taken(requested) and len(await asyncio.to_thread(store.participants)) >= MEMBERS_MOST:
+            raise HTTPException(status_code=409, detail=(
+                f"this session has {MEMBERS_MOST:,} members, those who are away among them, and takes no more; its host can remove one "
+                "who will not come back (`collab kick NAME`)"))
         from . import launch_invites
         entry = None
         if (bound := await asyncio.to_thread(launch_invites.found, store, code)) is not None:
@@ -1198,14 +1216,21 @@ def create_app(
         return {"activity": clean}
 
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
-    async def list_tasks(request: Request, open_only: bool = False, task: str = "") -> dict[str, Any]:
-        """The board, or with `task` that one task of it, closed ones too: whoever asks about one need not read them all."""
+    async def list_tasks(request: Request, open_only: bool = False, task: str = "", limit: int = 0, after: str = "",
+                         brief: bool = False) -> dict[str, Any]:
+        """The board. `task`: that one task of it, closed ones too, or none. `limit`, `after`: so many behind the task `after`, in the order they were made, and in
+        `next` what to ask with for those behind them. `brief`: as the roster has them, with the last line and not the description.
+
+        A LIST WITHOUT A PAGE HAS NO LIMIT, AND ITS READER HAS ONE: with 4,300 long tasks nobody could look at one of them any more."""
         user = _require(request)
         from . import task_proposals
+        from .hub import _on_the_board
         kept = await asyncio.to_thread(task_proposals.on_the_board, store, user.id)
+        found = [t for t in store.tasks(open_only=open_only)
+                 if (not task or t["id"] == task) and store.may_read_room(t.get("room"), user.id)]
+        found, further = _a_page(found, limit, after)
         return {"tasks": [{**t, "proposals": kept[t["id"]]} if t["id"] in kept else t
-                          for t in store.tasks(open_only=open_only)
-                          if (not task or t["id"] == task) and store.may_read_room(t.get("room"), user.id)]}
+                          for t in (map(_on_the_board, found) if brief else found)], **further}
 
     async def _stale(user, task_id: str, body: dict[str, Any], based_on: Any,
                      said: str) -> JSONResponse:
@@ -1929,15 +1954,20 @@ def create_app(
     # --- extension: comments and the pull requests a task produced -----------------
 
     @app.get(f"{EXT_PREFIX}/comments", tags=["collab"])
-    async def list_comments(request: Request, subject: str,
-                            id: str) -> dict[str, Any]:
+    async def list_comments(request: Request, subject: str, id: str, limit: int = 0, after: str = "",
+                            last: int = 0) -> dict[str, Any]:
+        """What was said about it, oldest first. `limit` and `after` as for tasks; `last`: the last so many, with how many were `earlier`."""
         user = _require(request)
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
                                 detail="subject is 'project' or 'task'")
         if subject == "task" and not store.may_read_room(_task_room(store, id), user.id):
             return {"comments": []}      # what a task with no comments looks like
-        return {"comments": store.comments(subject, id)}
+        said = store.comments(subject, id)
+        if last > 0:
+            return {"comments": said[-last:], "earlier": max(0, len(said) - last)}
+        page, further = _a_page(said, limit, after)
+        return {"comments": page, **further}
 
     @app.post(f"{EXT_PREFIX}/comments", tags=["collab"])
     async def add_comment(request: Request) -> dict[str, Any]:

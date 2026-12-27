@@ -2743,23 +2743,16 @@ class Daemon:
         THAT ONE TASK is asked for: the list of the open ones may be cut, and one that is not in it would read as not ours. BOUNDED IN BYTES AND AS A
         WHOLE (`WHOSE_MOST`, `WHOSE_SECONDS`): httpx's timeout is the time between two pieces. A hub that sent without end cost 1.9 GiB and most of a
         core within 6.5 s, and one that sent a byte each half second was not over after 30."""
-        async def ask() -> Any:
-            async with client.stream("GET", f"{self.profile.url}{EXT_PREFIX}/tasks", params={"task": task}, timeout=WHOSE_SECONDS,
-                                     headers=request_headers(self.profile.token, {"Accept-Encoding": "identity"})) as answer:
-                if answer.status_code != 200 or answer.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
-                    return None
-                raw = bytearray()
-                async for piece in answer.aiter_raw():
-                    if len(raw) + len(piece) > WHOSE_MOST:
-                        return None
-                    raw.extend(piece)
-            return json.loads(bytes(raw))
         try:
-            row = next(row for row in (await asyncio.wait_for(ask(), WHOSE_SECONDS))["tasks"] if row["id"] == task)
+            answer = await bounded_answer.ask(client, "GET", f"{self.profile.url}{EXT_PREFIX}/tasks", params={"task": task}, maximum=WHOSE_MOST,
+                                              headers=request_headers(self.profile.token), within=WHOSE_SECONDS, timeout=WHOSE_SECONDS)
+            if answer.status_code != 200:
+                return None
+            row = next(row for row in answer.json()["tasks"] if row["id"] == task)
             if row["state"] in CLOSED_TASKS:
                 return False
             owner, name = row.get("owner_id"), row.get("owner")
-        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError, StopIteration, RecursionError) as exc:
+        except (httpx.HTTPError, bounded_answer.Over, ValueError, KeyError, TypeError, AttributeError, StopIteration, RecursionError) as exc:
             logger.debug("whose task it is is not known (%s)", type(exc).__name__)
             return None
         if not owner and not name:

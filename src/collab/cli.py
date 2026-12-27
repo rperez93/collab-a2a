@@ -575,7 +575,9 @@ def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | Non
     names = {p["id"]: scrub(str(p.get("name") or "")) for p in people if isinstance(p.get("id"), str)}
     others = [p for p in people if p.get("name") != me]
     heading("Who's here")
-    if not others:
+    if not snapshot:
+        print(dim("  not known: it could not be read just now"))
+    elif not others:
         print(dim("  nobody else yet — you'll be notified the moment someone joins"))
     for p in people:
         # Every field on a participant's row — name, focus, repo, branch — was
@@ -3263,7 +3265,25 @@ def _paused_since(profile: SessionProfile | None, snapshot: Any = None) -> str:
             + (f" («{why}»)" if why else ""))
 
 
+#: Comments that `task show` has without being asked for more. 200 of 8,000 characters of four bytes are 6.4 MB.
+COMMENTS_SHOWN = 200
+
+
+def _how_many(value: str) -> int:
+    if not value.isascii() or not value.isdigit() or not 0 < int(value[:9]) <= 5000:
+        raise argparse.ArgumentTypeError("a number from 1 to 5000")
+    return int(value)
+
+
+def _further(after: str, args: argparse.Namespace) -> None:
+    """Behind one part of a list: what to type for the next. Beside JSON on standard error, which is no part of it."""
+    if after:
+        again = f"collab task {args.action}" + (" --open" if args.open else "") + (" --json" if args.json else "") + (f" --id {said(args.id)}" if args.action == "show" else "")
+        print(dim(f"  there is more: `{again} --limit {args.limit or 200} --after {said(after)}`"), file=sys.stderr if args.json else sys.stdout)
+
+
 def cmd_task(args: argparse.Namespace) -> int:
+    limit, after = getattr(args, "limit", None) or 0, getattr(args, "after", None) or ""
     if args.action != "pr" and any(getattr(args, field, None) for field in
             ("reviewed_sha", "tested_sha", "head_sha", "check_head")):
         fail("commit evidence flags belong to task pr")
@@ -3284,9 +3304,16 @@ def cmd_task(args: argparse.Namespace) -> int:
     try:
         with _client(profile) as client:
             if args.action == "list":
-                tasks = client.tasks(open_only=args.open)
+                further = ""
+                if limit or after:
+                    page = client.task_page(args.open, brief=not args.json, limit=limit or 200, after=after)
+                    tasks, further = page["tasks"], str(page.get("next") or "")
+                else:
+                    # WITHOUT THE DESCRIPTIONS where they are not printed: 4,300 long ones were more than anybody reads at once.
+                    tasks = client.tasks(args.open, brief=not args.json)
                 if args.json:
                     print(json.dumps(tasks, indent=2))
+                    _further(further, args)
                     return 0
                 if not tasks:
                     # ALL OF THEM ARE DONE is not «no tasks yet», which had somebody propose anew what was finished.
@@ -3300,20 +3327,30 @@ def cmd_task(args: argparse.Namespace) -> int:
                           f"[{short_state(t['state'])}]  {owner}"
                           + (f"  {dim(waits)}" if waits else ""))
                     _task_review_warning(t)
+                _further(further, args)
                 return 0
             if args.action == "show":
                 if not args.id:
                     fail("say which task: `collab task show --id T_xxx`")
                     return 1
-                found = [t for t in client.tasks() if t["id"] == args.id]
-                if not found:
+                found = client.task(args.id)
+                if found is None:
                     fail(f"no such task {args.id!r}")
                     return 1
+                # THE LAST OF WHAT WAS SAID, and how much there is before it: 4,300 comments on one task kept it from being shown at all.
+                paged = bool(limit or after)
+                said_of = (client.comment_page("task", args.id, limit=limit or COMMENTS_SHOWN, after=after) if paged
+                           else client.comment_page("task", args.id, last=COMMENTS_SHOWN))
                 # FETCHED HERE AND NOT INSIDE THE RENDERER, so that the one
                 # caller which already holds them does not ask twice.
-                return _describe_task(found[0], as_json=args.json,
-                                      comments=client.comments("task", args.id),
-                                      prs=client.task_prs(args.id))
+                if said_of.get("earlier"):
+                    found = {**found, "comments_earlier": said_of["earlier"]}
+                told = _describe_task(found, as_json=args.json, comments=said_of["comments"], prs=client.task_prs(args.id))
+                if type(earlier := said_of.get("earlier")) is int and earlier > 0:
+                    print(dim(f"  the last {COMMENTS_SHOWN} comments; {earlier:,} before them: `collab task show --id {said(args.id)} --limit {COMMENTS_SHOWN}`"
+                              " begins with the first"), file=sys.stderr if args.json else sys.stdout)
+                _further(str(said_of.get("next") or ""), args)
+                return told
 
             if args.action == "comment":
                 if not args.id or not args.title:
@@ -3501,7 +3538,7 @@ def _verify_task(client: HubClient, args: argparse.Namespace) -> int:
         fail("say which task and what you found: "
              "`collab task verify --id T_xxx --result verified|rejected [--note …]`")
         return 2
-    task = next((one for one in client.tasks() if one.get("id") == args.id), None)
+    task = client.task(args.id)
     if task is None:
         fail(f"no such task {args.id}")
         return 1
@@ -10960,6 +10997,8 @@ def build_parser() -> argparse.ArgumentParser:
                         " It shows as blocked until each is finished – in a session"
                         " with verification, until each is verified")
     t.add_argument("--open", action="store_true", help="list only open tasks")
+    t.add_argument("--limit", type=_how_many, metavar="N", help="with list: so many tasks at a time; with show: so many comments, from the first")
+    t.add_argument("--after", metavar="ID", help="with list or show: go on behind this task or comment")
     t.add_argument("--json", action="store_true")
     add_session_flag(t)
     t.set_defaults(func=cmd_task)

@@ -51,10 +51,11 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
 FEED_GRACE_SECONDS = 30.0
 
 
-#: WHAT A SNAPSHOT LISTS OF THE BOARD AT THE MOST, the last changed first, and how many more there are is said beside it. Nobody sets how many
-#: tasks a session may have, and a client reads the roster to 2 MiB (`hub_client.ROSTER_MOST`): without a ceiling here a session with a large
-#: board had no roster at all. MEASURED with 50 members, every field of theirs at its limit in characters of four bytes: 0.58 MB, and with both
-#: lists full 1.82 MB; the snapshot, with its 20 messages, 2.47 MB. The bytes are for the tasks: 1,000 with titles of 200 such characters are 0.95 MB, and one with 20 pull requests can be 40 KB.
+#: WHAT A SNAPSHOT LISTS OF THE BOARD AT THE MOST, the reader's own and then the last changed first, and how many more there are is said beside
+#: it. Nobody sets how many tasks a session may have, and a client reads the roster to 2 MiB (`hub_client.ROSTER_MOST`): without a ceiling here a
+#: session with a large board had no roster at all. The bytes are for the tasks: 1,000 with titles of 200 characters of four bytes are 0.95 MB, and
+#: one with 20 pull requests can be 40 KB. MEASURED with a session's 1,000 members under names of 64 such characters, every list full and 1,000
+#: rooms: 1.94 MB; the snapshot, with its 20 messages, 2.59 MB.
 TASKS_LISTED, PROJECTS_LISTED, TASKS_BYTES = 1_000, 200, 1024 * 1024
 #: Characters of a task's last line in a snapshot: what the TASKS panel draws of it (`client/panels/tasks.py`).
 LAST_LINE = 60
@@ -64,19 +65,82 @@ def _bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def _listed(rows: list[dict[str, Any]], most: int, room: int = 0) -> tuple[list[dict[str, Any]], int]:
-    """The rows that a snapshot has, in the order they came in, and how many it has not. The last changed stay. `room`: the bytes for them,
-    where they were found to be too many (`Hub._board_fits`); weighed one by one here."""
+def _listed(rows: list[dict[str, Any]], most: int, room: int = 0, whose: str | None = None) -> tuple[list[dict[str, Any]], int]:
+    """The rows that a snapshot has, in the order they came in, and how many it has not. The last changed stay, and BEFORE THEM THOSE OF `whose`,
+    who reads it: with its own old task not on the list, a listener said to whoever asked that it held none. `room`: the bytes for them,
+    where they were found to be too many (`Hub._board_fits`); weighed one by one here, and one that does not fit is PASSED OVER: the list ended
+    at it, and one task of a megabyte, changed last, was an empty board for everybody."""
     if len(rows) <= most and not room:
         return rows, 0
     kept: set[int] = set()
-    for at in sorted(range(len(rows)), key=lambda n: -(rows[n].get("updated_at") or 0))[:most]:
+    for at in sorted(range(len(rows)), key=lambda n: (not whose or rows[n].get("owner_id") != whose, -(rows[n].get("updated_at") or 0))):
+        if len(kept) >= most:
+            break
         if room:
-            room -= _bytes(rows[at]) + 1
-            if room <= 0:
-                break
+            if (size := _bytes(rows[at]) + 1) >= room:
+                continue
+            room -= size
         kept.add(at)
     return [row for at, row in enumerate(rows) if at in kept], len(rows) - len(kept)
+
+
+#: THE MEMBERS' SHARE OF THE ROSTER, AND THE ROOMS'. With the 1 MiB of the tasks and some 200 KB for the projects they leave a tenth of a
+#: client's 2 MiB for the goal, the batch and what is kept aside. A member with every field full, in characters of four bytes, is 25 KB, so
+#: 26 of them are the share; an ordinary one is 1.1 KB. Cut to who and whether they are there (`_people_within`) one is under 700 bytes.
+PEOPLE_BYTES, ROOMS_BYTES = 640 * 1024, 64 * 1024
+#: Members of one session, those away among them: as many as the share has room for when they are cut. A join past it is refused with the reason.
+MEMBERS_MOST = 1_000
+#: What is left of a member's own words where there is no room for all of them.
+SHORT = 80
+
+
+def _cut_member(row: dict[str, Any], how: int) -> dict[str, Any]:
+    """1: without what its worker and its machine cost. 2: and its words at `SHORT`. 3: neither figures nor words, and nothing of who it is less."""
+    row = {**row, "stats": {} if how > 2 else {k: v for k, v in row["stats"].items() if k not in ("worker", "subagents", "resources")}}
+    if how > 1:
+        most, activity = (0 if how > 2 else SHORT), row["activity"]
+        row.update({word: str(row[word] or "")[:most] for word in ("focus", "repo", "branch")})
+        row["activity"] = {} if how > 2 else {
+            **{k: v for k, v in activity.items() if k != "files"}, **({"what": str(activity.get("what") or "")[:most]} if activity else {})}
+    return row
+
+
+def _people_within(people: list[dict[str, Any]], viewer: str | None) -> tuple[list[dict[str, Any]], int]:
+    """The members' rows within `PEOPLE_BYTES`, and how much was cut of them (`_cut_member`; 0: nothing). NOBODY IS LEFT OUT: one who is not
+    listed cannot be written to. All alike, or it would be told of one that it says nothing and of the next what it says; the reader's own row
+    stays whole, from which its listener answers for it."""
+    if len(people) <= PEOPLE_BYTES // 32_768:
+        return people, 0                    # not weighed where they cannot be too large
+    for how in range(4):
+        rows = people if not how else [row if row["id"] == viewer else _cut_member(row, how) for row in people]
+        if how == 3 or _bytes(rows) <= PEOPLE_BYTES:
+            return rows, how
+    raise AssertionError("the last is returned")
+
+
+def _rooms_within(names: list[str], private: set[str]) -> tuple[list[str], int]:
+    """The rooms' names within `ROOMS_BYTES`, in the order they were made, and how many more there are. FIRST the open room, those that only
+    their members see, and then the newest: nobody limits how many a session has, and 9,000 were a roster that no client reads."""
+    if len(names) <= ROOMS_BYTES // 512:
+        return names, 0
+    room, kept = ROOMS_BYTES, set()
+    for name in sorted(reversed(names), key=lambda name: (name != DEFAULT_ROOM, name not in private)):
+        if (size := _bytes(name) + 1) <= room:
+            room -= size
+            kept.add(name)
+    return [name for name in names if name in kept], len(names) - len(kept)
+
+
+#: Of what is left of a batch, so many are named in a snapshot.
+HOLDING_LISTED = 50
+
+
+def _batch_shown(figures: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The batch's figures as everybody is sent them. WITH THE FIRST of who holds what, and how many more: all of them were in there, under their
+    titles, beside the list of tasks that has a limit; a batch of a few thousand was a roster that no client reads. `GET /batch` has them all."""
+    if figures is None or len(figures["holding"]) <= HOLDING_LISTED:
+        return figures
+    return {**figures, "holding": figures["holding"][:HOLDING_LISTED], "holding_more": len(figures["holding"]) - HOLDING_LISTED}
 
 
 def _on_the_board(task: dict[str, Any]) -> dict[str, Any]:
@@ -549,7 +613,7 @@ class Hub:
         # Every path in — /stats and a message's stats — is cleaned of what
         # names the machine before anything is folded into the roster.
         stats = public_stats(stats)
-        from ..stats import QUOTA_FIELDS, sanitise
+        from ..stats import QUOTA_FIELDS, sanitise, without_old_extras
 
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
@@ -652,7 +716,7 @@ class Hub:
                 merged.update(model_summary(dict(meta.get("stats") or {}), merged,
                                             merged["reported_at"]))
             if merged:
-                meta["stats"] = merged
+                meta["stats"] = without_old_extras(merged, incoming)
             # Only the id: the hostname and the account an older client sends
             # beside its figures are never written here. (Removing what an
             # older hub stored is `update_identity`'s, on every /stats post.)
@@ -814,8 +878,11 @@ class Hub:
                 "joined_at": p.joined_at,
             })
         viewer_person = self.store.participant_by_id(viewer) if viewer else None
+        people, people_cut = _people_within(people, viewer)
+        rooms, rooms_more = _rooms_within(self.store.rooms(viewer or ""), set(self.store.private_rooms()))
         rows = [_on_the_board(task) for task in open_list]
-        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open) else TASKS_BYTES)
+        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open) else TASKS_BYTES, viewer)
+        mine = [sum(1 for one in some if viewer and one.get("owner_id") == viewer) for some in (rows, tasks)]
         # THOSE THAT THE LISTED TASKS NAME COME FIRST: the title behind a task's project id is what they are here for.
         named = {task.get("project") for task in tasks}
         every = [{k: v for k, v in one.items() if k != "detail"} for one in self.store.projects(include_archived=True)]
@@ -831,12 +898,16 @@ class Hub:
             "you_id": viewer,
             # THE READER'S OWN, as GET /rooms has them: a private room's name is
             # its members' too (review R14-9).
-            "rooms": self.store.rooms(viewer or "") or [DEFAULT_ROOM],
+            "rooms": rooms or [DEFAULT_ROOM],
+            **({"rooms_more": rooms_more} if rooms_more else {}),
             "participants": people,
+            **({"participants_cut": people_cut} if people_cut else {}),
             # WITHOUT THEIR DESCRIPTIONS. Everybody is sent this every few seconds, and it was as large as the board: 12 MB for 500 tasks with
             # long ones, of which a reader drew the last line. Whoever wants one reads the task (`GET /tasks`).
             "tasks": tasks,
             "tasks_more": tasks_more,
+            # THE READER'S OWN COME FIRST, so this is there only where even those are too many: whoever says what it holds then says «not known».
+            **({"own_tasks_more": mine[0] - mine[1]} if mine[0] > mine[1] else {}),
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
             # without this the title behind that id existed nowhere in the
             # payload every client renders from — so the level above the board
@@ -853,7 +924,7 @@ class Hub:
             # Counted here rather than fetched separately, so the figure a
             # client's status line draws and the roster it draws it beside came
             # out of one read of the board and cannot disagree.
-            "batch": self.batch_figures(),
+            "batch": _batch_shown(self.batch_figures()),
             # THE SAME ROAD, for the same reason. Counted here, once, and
             # carried on the snapshot rather than fetched separately, so every
             # participant's viewer draws one number that came out of one read

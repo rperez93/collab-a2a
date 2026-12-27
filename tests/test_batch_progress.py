@@ -195,7 +195,7 @@ def test_the_task_board_scrubs_what_it_prints(client, session, host_headers,
             "detail": HOSTILE, "updated_at": time.time()}
 
     class _Board(_FakeHub):
-        def tasks(self, open_only=False):
+        def tasks(self, open_only=False, **how):
             return [task]
 
     monkeypatch.setattr(cli, "_client", lambda p: _Board())

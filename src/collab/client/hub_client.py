@@ -43,6 +43,8 @@ ANSWER_MOST, WHOLE_MOST = 8 * _MIB, 32 * _MIB
 ANSWER_WITHIN = 60.0
 #: Seconds for a whole file, there or back: 10 MiB at 6 KiB a second.
 FILE_WITHIN = 1800.0
+#: Rows asked for at a time of a list that has no limit. 500 with 8,000 characters of four bytes each are 16 MiB, half of `WHOLE_MOST`.
+PAGE = 500
 
 
 class HubError(RuntimeError):
@@ -211,6 +213,10 @@ def _loaded(data: Any) -> Any:
         return json.loads(data)
     except (ValueError, UnicodeError, RecursionError):
         return None
+
+
+def _part(limit: int, after: str) -> dict[str, Any]:
+    return {**({"limit": limit} if limit > 0 else {}), **({"after": after} if after else {})}
 
 
 def _with_status(error: HubError, response: Any) -> HubError:
@@ -1148,10 +1154,39 @@ class HubClient:
 
     # --- tasks ----------------------------------------------------------------
 
-    def tasks(self, open_only: bool = False) -> list[dict[str, Any]]:
-        return self._request(
-            "GET", f"{EXT_PREFIX}/tasks", maximum=WHOLE_MOST, params={"open_only": str(open_only).lower()}
-        )["tasks"]
+    def tasks(self, open_only: bool = False, *, brief: bool = False) -> list[dict[str, Any]]:
+        """All of them, read page by page. `brief`: without their descriptions."""
+        return self._pages(lambda after: self.task_page(open_only, brief=brief, limit=PAGE, after=after), "tasks",
+                           "read it in parts: `collab task list --json --limit 200`, and on from there with `--after ID`")
+
+    def task_page(self, open_only: bool = False, *, brief: bool = False, limit: int = 0, after: str = "") -> dict[str, Any]:
+        """`{"tasks", "next"?}`: so many behind the task `after`, in the order they were made; `next` is what to go on from."""
+        return self._request("GET", f"{EXT_PREFIX}/tasks", maximum=WHOLE_MOST, params={
+            "open_only": str(open_only).lower(), **({"brief": "true"} if brief else {}), **_part(limit, after)})
+
+    def task(self, task_id: str) -> dict[str, Any] | None:
+        """That one, open or not; None where there is none for this reader. THE ONE TO ASK whether a task is still somebody's: the roster has
+        not all of a large board."""
+        if not task_id:
+            return None                                     # asked for nothing, the hub gives the whole board
+        rows = self._request("GET", f"{EXT_PREFIX}/tasks", params={"task": task_id})["tasks"]
+        return next((row for row in rows if isinstance(row, dict) and row.get("id") == task_id), None)
+
+    def _pages(self, page: Callable[[str], dict[str, Any]], what: str, instead: str) -> list[dict[str, Any]]:
+        """A whole list by its pages. BOUNDED ALTOGETHER, as one answer was, and in time: a host that always names a next page never ends."""
+        rows, size, after, until = [], 0, "", time.monotonic() + ANSWER_WITHIN * 2
+        while True:
+            part = page(after)
+            found = part.get(what)
+            if not isinstance(found, list):
+                raise MalformedAnswer(f"the hub's answer has no {what}")
+            rows += found
+            size += sum(len(str(row)) for row in found)
+            after = part.get("next")
+            if not after or not isinstance(after, str) or not found:
+                return rows
+            if size > WHOLE_MOST or time.monotonic() > until:
+                raise TooLarge(f"the {what} are too many to read at once ({len(rows):,} so far); {instead}")
 
     def task_action(self, action: str, *, task_id: str | None = None, title: str = "",
                     detail: str | None = None, room: str | None = None,
@@ -1239,9 +1274,13 @@ class HubClient:
     # --- comments, and the pull requests a task produced ------------------------
 
     def comments(self, subject: str, subject_id: str) -> list[dict[str, Any]]:
-        return self._request("GET", f"{EXT_PREFIX}/comments", maximum=WHOLE_MOST,
-                             params={"subject": subject,
-                                     "id": subject_id})["comments"]
+        return self._pages(lambda after: self.comment_page(subject, subject_id, limit=PAGE, after=after), "comments",
+                           f"read them in parts: `collab {subject} show --id {subject_id} --limit 200`, and on from there with `--after ID`")
+
+    def comment_page(self, subject: str, subject_id: str, *, limit: int = 0, after: str = "", last: int = 0) -> dict[str, Any]:
+        """`{"comments", "next"?}`, oldest first; with `last`, the last so many and how many were `earlier`."""
+        return self._request("GET", f"{EXT_PREFIX}/comments", maximum=WHOLE_MOST, params={
+            "subject": subject, "id": subject_id, **({"last": last} if last else {}), **_part(limit, after)})
 
     def add_comment(self, subject: str, subject_id: str, text: str) -> dict[str, Any]:
         return self._request("POST", f"{EXT_PREFIX}/comments",

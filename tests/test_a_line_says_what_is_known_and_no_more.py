@@ -428,20 +428,19 @@ def test_talk_about_her_task_has_nobody_ask_and_nothing_said(at_work, monkeypatc
 
 def test_what_is_heard_while_the_words_are_being_posted_is_asked_after(at_work, monkeypatch):
     """The post that returned wrote down when it was sent, over the mark that the event had made: bob had the task, and she was at work on it for five minutes."""
-    import httpx
-
     from collab import activity
+    from collab.client import daemon
     _task_of(at_work)
-    real, once = httpx.AsyncClient.post, []
+    real, once = daemon._tell, []
 
-    async def post(self, url, **kw):
+    async def tell(*args, **kw):
         if not once:
             once.append(1)
             at_work.bob.task_action("claim", task_id=at_work.task)
             for event in at_work.store.history(limit=10, viewer=at_work.profile.participant_id):
                 at_work.listener._note_our_task(event)
-        return await real(self, url, **kw)
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+        return await real(*args, **kw)
+    monkeypatch.setattr(daemon, "_tell", tell)
     at_work.later()
     at_work.beat()
     at_work.beat()

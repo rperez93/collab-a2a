@@ -260,7 +260,9 @@ Claiming is the mechanism that prevents duplicated work: the hub refuses a
 second claim and names the current owner.
 A finished task cannot be reclaimed; propose a new one instead.
 List tasks with `collab task list`, and add `--open` for only the unfinished
-ones.
+ones. A long list comes in parts with `--limit N`, and what it prints at its end
+goes on from there (`--after ID`). `collab task show` has the last 200 comments
+and says how many there are before them.
 
 Record the exact commits covered by review and tests, then observe the PR head:
 

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from .private_dirs import private_folder
+from .protocol import one_line
 
 WORKING = "working"
 IDLE = "idle"
@@ -84,7 +85,7 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
     if state not in STATES:
         return {}
 
-    what = str(reported.get("what") or "").strip()[:MAX_WHAT]
+    what = one_line(str(reported.get("what") or "")[:4 * MAX_WHAT])[:MAX_WHAT]
     files: list[str] = []
     raw = reported.get("files")
     if isinstance(raw, str):
@@ -92,7 +93,7 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
     if isinstance(raw, (list, tuple)):
         for item in raw[:MAX_FILES]:
             if isinstance(item, (str, int, float)):
-                cleaned = _shareable(str(item).strip())[:MAX_FILE]
+                cleaned = _shareable(one_line(str(item)[:4 * MAX_FILE]))[:MAX_FILE]
                 if cleaned:
                     files.append(cleaned)
 

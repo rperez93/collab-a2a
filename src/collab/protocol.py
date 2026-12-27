@@ -575,6 +575,11 @@ _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
 _FILE_URL = re.compile(r"\bfile:\S*", re.IGNORECASE)
 
 
+def one_line(text: str) -> str:
+    """A member's few words on everybody's roster: no control character, which JSON writes in six bytes, and line breaks as spaces."""
+    return scrub(" ".join(text.split()))
+
+
 def scrub_free_text(text: str) -> str:
     """Free text as a peer may see it: the words kept, a URL's user and token
     («://user:token@») and any `file:` URL taken out (review of #178)."""
@@ -762,9 +767,9 @@ def bounded_meta(raw: Any) -> dict[str, Any]:
         elif isinstance(value, str) and key in FREE_TEXT_KEYS:
             # The participant's own words, kept — a leading «/» is ordinary
             # prose — but never a credential or a local file's address.
-            out[key[:MAX_META_VALUE]] = scrub_free_text(value)[:MAX_META_VALUE]
+            out[key[:MAX_META_VALUE]] = one_line(scrub_free_text(value[:4 * MAX_META_VALUE]))[:MAX_META_VALUE]
         elif isinstance(value, str) and not exposes_the_machine(value):
-            out[key[:MAX_META_VALUE]] = value[:MAX_META_VALUE]
+            out[key[:MAX_META_VALUE]] = one_line(value[:4 * MAX_META_VALUE])[:MAX_META_VALUE]
         # A dict or a list is dropped on purpose: stats and activity reach the
         # roster through their own sanitised endpoints, never through hello.
     return out
