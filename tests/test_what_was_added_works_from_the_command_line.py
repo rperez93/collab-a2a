@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from collab.wake import RETRY_PAUSE
 from test_an_agent_that_starts_collab_appears_once import _add_slots, _home_of, _world, agent_programs  # noqa: E402  (the M1 harness)
 
 pytestmark = pytest.mark.skipif(
@@ -352,8 +353,15 @@ def test_9_a_brief_given_with_bring_to_reaches_that_agent_once(world):
         last = json.loads((wake / "state.json").read_text()).get("delivered_at") or time.time()
     except FileNotFoundError:
         last = time.time()
-    bound = max(0.0, last + config["min_gap"] + config["settle"] - time.time()) + 20
-    world.wait(lambda: delivered in world.stub_logs().get(builder, ""), "the brief in the builder's pane", bound)
+    # AND ONE TRY THAT COMES TO NOTHING: a prompt that is not free, or a pane that does not answer in time beside other
+    # programs, is tried again after `RETRY_PAUSE`, 120 s. Without it one such try was past the bound of 129 s, whatever
+    # came after; seen once, in a run of 46 minutes. What the waker says of itself goes into the message: that run left nothing.
+    bound = max(0.0, last + config["min_gap"] + config["settle"] - time.time()) + RETRY_PAUSE + 30
+    try:
+        world.wait(lambda: delivered in world.stub_logs().get(builder, ""), "the brief in the builder's pane", bound)
+    except AssertionError as late:
+        said = {f.name: f.read_text(errors="replace")[-600:] for f in (wake / "state.json", wake / "in-the-way.json", wake.parent / "daemon.log") if f.exists()}
+        raise AssertionError(f"{late}\n{json.dumps(said, indent=1)}") from None
     assert world.stub_logs()[builder].count(delivered) == 1, world.stub_logs()[builder][-3000:]
     assert brief not in world.stub_logs().get(helper, "")
 
