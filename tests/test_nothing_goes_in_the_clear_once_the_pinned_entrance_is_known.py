@@ -302,6 +302,20 @@ def test_the_command_joins_by_it_and_keeps_the_certificate(live_server, entrance
     assert asyncio.run(routes.select(profile)) == where
 
 
+def test_whoever_is_there_a_moment_after_the_certificate_was_looked_at_is_judged_by_it_too(door, monkeypatch, entrance, certificates):  # noqa: F811
+    """It is looked at on a connection of its own, and the invite goes on the next one."""
+    somebody = door("host", key="")
+    where, pem = entrance(somebody.url, certificates[1][0]), certificates[0][1]
+    monkeypatch.setattr(routes, "fetch_pinned", lambda address, pin: pem)
+    assert _typed(somebody, "another", link=f"{where}#{INVITE}.{routes.pin_of(pem)}") == 1
+    assert somebody.raw == []
+
+
+def test_that_the_entrance_is_shut_is_said_at_once(tmp_path):
+    """The host's machine is there and one port of it is not: that is no link that comes back by itself in a minute, as a rule."""
+    assert away.noted(tmp_path, gone=0.1, since=time.time(), ever=True, seq=0, how="entrance") is not None
+
+
 @pytest.mark.parametrize("who, let_in", [("host", True), ("names no key", False), ("names the key, which anybody can read", False), ("signs with a key of its own", False)])
 def test_a_link_with_another_certificate_does_not_get_the_saved_token_from_one_without_the_key(door, monkeypatch, entrance, certificates, who, let_in):  # noqa: F811
     """At the very address of ours: the host that made a new certificate shows the key it is known by, and whoever wrote such a link for themselves cannot."""
