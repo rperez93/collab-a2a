@@ -229,10 +229,27 @@ ONE_FILE = {"requestBody": {"required": True, "content": {"multipart/form-data":
     "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
 
 
-async def _said(request: Request) -> Any:
+async def _object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="the request is a JSON object")
+    return body
+
+
+def _of_the_kind(body: dict[str, Any], kind: type, what: str, *fields: str) -> None:
+    """400 for a field of another type, which was a fault of ours in the log and a 500 for whoever had written it."""
+    for field in fields:
+        if body.get(field) is not None and not isinstance(body[field], kind):
+            raise HTTPException(status_code=400, detail=f"«{field}» is {what}")
+
+
+async def _said(request: Request) -> dict[str, Any]:
     """What a member asks for, as JSON that can be written again. REFUSED where it cannot, and not cleaned: of a change to the board every
     word counts, and a revision that went missing would be taken for none given."""
-    body = await request.json()
+    body = await _object(request)
     if not is_sound(body):
         raise HTTPException(status_code=400, detail="the request has a number that is not finite, or half a character, in it; nothing was done")
     return body
@@ -945,11 +962,13 @@ def create_app(
     async def post_message(request: Request) -> dict[str, Any]:
         """Convenience path — the same fan-out A2A SendMessage performs."""
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         # A missing kind is chat — that is what every client here sends. Any
         # OTHER kind is refused, and by name, so the client can see which of
         # its assumptions the hub did not share. See protocol.CLIENT_KINDS for
         # what a client could do with the kinds the hub stamps itself.
+        _of_the_kind(body, dict, "a map", "body", "stats")
+        _of_the_kind(body, str, "a text", "to", "room", "thread")
         kind = str(body.get("kind") or KIND_CHAT)
         if reason := client_kind_refusal(kind):
             raise HTTPException(status_code=400, detail=reason)
@@ -1035,6 +1054,7 @@ def create_app(
         # because a member who thinks they invited somebody they did not is
         # how a conversation ends up with the wrong audience.
         members = [user.id]
+        _of_the_kind(body, list, "a list of names", "members")
         for who in body.get("members") or []:
             pid = str(who) if store.participant_by_id(str(who)) else store.resolve_name(str(who))
             person = store.participant_by_id(pid) if pid else None
@@ -1137,11 +1157,12 @@ def create_app(
         usage simply reports the machine it is on.
         """
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         # Merge: a partial report — one figure an agent happens to know right
         # now — must not erase the rest of what it told us. The one exception
         # is a `quotas` map, which replaces the quota it describes, empty or
         # not. See `Hub.merge_stats`.
+        _of_the_kind(body, dict, "a map", "stats")
         await asyncio.to_thread(hub.merge_stats, user.id, dict(body.get("stats") or {}))
         changed = await asyncio.to_thread(hub.update_identity, user.id, body)
         person = store.participant_by_id(user.id)
@@ -1202,7 +1223,7 @@ def create_app(
         by the time it is read.
         """
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         clean, told = await asyncio.to_thread(hub.hear_activity, user.id, body)
         if not clean:
             raise HTTPException(
@@ -2082,6 +2103,8 @@ def create_app(
             number = int(number) if number is not None else None
         except (TypeError, ValueError):
             number = None
+        if number is not None and not 0 <= number < 2 ** 63:
+            raise HTTPException(status_code=400, detail="«number» is a pull request's number")
 
         try:
             record = await asyncio.to_thread(
