@@ -93,6 +93,19 @@ def test_what_needs_somebody_has_a_row_and_is_loud(env, line):
     assert said(env) == [line] and told.loud(line)
 
 
+def test_one_pause_is_one_row_and_so_is_its_lifting():
+    """«PAUSED the session: …» and «paused new work: …» stood one under the other for the same act."""
+    def everybody(what, revision, seq):
+        return Envelope(seq=seq, ts=TS, kind="presence", sender="ann", sender_id="p_me", body={"event": what, "policy_revision": revision})
+    acts = [op("assignments.pause", {"reason": "release"}, outcome={"result": "paused", "policy_revision": 3}),
+            everybody("paused new work: “release”", 3, 2),
+            op("assignments.resume", outcome={"result": "resumed", "policy_revision": 4}, seq=3),
+            everybody("resumed new work", 4, 4)]
+    assert said(*acts) == ["PAUSED the session: no new goal, launch or wake: “release”", "lifted the pause"]
+    assert said(acts[1], acts[3]) == [None, None], "the hub's line alone keeps its row: a pause is never on no screen"
+    assert said(acts[0], everybody("paused new work: “another”", 7, 5))[1:] == [None], "nor is another pause taken for this one"
+
+
 @pytest.mark.parametrize("state", ["failed", "uncertain", "unavailable", "needs_local_action"])
 @pytest.mark.parametrize("asked,kind,who", [(START, "launch.status", "claude-1"), (WAKE, "wake.status", "codex-1"), (None, "launch.status", "an agent")])
 def test_a_launch_that_did_not_go_as_it_should_is_always_a_row(state, asked, kind, who):

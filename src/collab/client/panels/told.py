@@ -52,8 +52,14 @@ class Teller:
                           if isinstance(p, dict) and p.get("id") == ctx.me_id), None)
         #: Whom a launch or a wake was for, by its operation: its outcome names the operation alone.
         self.meant: dict[str, str] = {}
+        #: The policy revisions that a pause or its lifting made, of those whose operation is here to be said.
+        self.pauses: set[int] = set()
         for env in visible(ctx):
             op = env.body.get("op") if env.kind == "op" and isinstance(env.body, dict) else None
+            if isinstance(op, dict) and op.get("kind") in ("assignments.pause", "assignments.resume"):
+                done = env.body.get("outcome")
+                if isinstance(done, dict) and type(done.get("policy_revision")) is int:
+                    self.pauses.add(done["policy_revision"])
             if isinstance(op, dict) and op.get("kind") in ("launch.request", "wake.request") and isinstance(op.get("op_id"), str):
                 body = op.get("body") if isinstance(op.get("body"), dict) else {}
                 target = op.get("target") if isinstance(op.get("target"), dict) else {}
@@ -90,6 +96,10 @@ class Teller:
             return "joined" + (f" from {self.word(repo)}" if repo and repo != self.repo else "") + (f": {focus}" if focus else "")
         if env.kind == "task":
             return self.task(env.body)
+        if env.kind == "presence" and type(env.body.get("policy_revision")) is int and env.body["policy_revision"] in self.pauses:
+            # ONE ACT, ONE ROW. The hub says a pause twice, as the operation and, for whoever reads no operations, as a line to
+            # everybody. The operation's row stays: it says what stops, and is loud. Alone, the hub's line has its row.
+            return SKIP
         if env.kind != "op":
             return None
         op = env.body.get("op") if isinstance(env.body.get("op"), dict) else {}
