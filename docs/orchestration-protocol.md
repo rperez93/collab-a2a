@@ -585,7 +585,7 @@ A `launch.request` aimed at another machine names that machine (`target.machine`
 **Choosing who carries it out.** The hub picks the executor inside the commit. It is the one participant on that machine that is:
 - not revoked;
 - here, by the same rule as for a tie-breaker: its feed is open or closed less than 30 seconds ago, and only where the hub has seen no feed of it, its capabilities came within the last 15 minutes;
-- carrying `station: {"remote_launch": "ask" | "allow"}` in its capability document. The daemon that runs the machine's station publishes that only once the machine's owner has turned remote launches on; a missing field means deny.
+- carrying `station: {"remote_launch": "ask" | "allow"}` in its capability document. The daemon that runs the machine's station publishes that only once the machine's owner has turned remote launches on; a missing field means deny. The hub serves it to whoever may ask for a launch under the session's policy, and to nobody else.
 - the one whose enrolled key was the first to claim that machine's id. An id is what each member says of itself, so another that names the same one is refused when it tries to open it (`machine_claimed`, and the session is told), and is not chosen.
 
 If nobody qualifies, the request is refused `no_executor`. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
