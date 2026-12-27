@@ -20,8 +20,8 @@ writing to the one file. That works because every writer opens these files with
 offset zero, rather than at the old offset with a hole of zeros in front of it.
 
 THE PRICE is what a writer appends between the last read of the copy and the
-truncate. The copy is repeated until what arrived during the previous round is
-under `LATE_ENOUGH`, so the window is one small read and a `truncate` call.
+truncate. The copy is repeated until nothing arrived during the previous round,
+so the window is one look at the size and a `truncate` call.
 Measured by the adversarial review against a sequence-numbered writer: no line
 lost in 40 trims at a line a millisecond; under an unthrottled writer — a
 fault, writing as fast as the disk allows — lines are lost at every trim, and
@@ -86,11 +86,11 @@ CHECK_FASTEST = 0.1
 #: Half, so a writer that speeds up between two passes still fits.
 HEADROOM_SHARE = 0.5
 
-#: A trim keeps re-reading what arrived during its own copy until a round
-#: brings in less than this. WHEN A ROUND DOES, the bytes lost to the truncate
-#: are what a writer appends between that last read and the truncate — one
-#: `fstat` and a syscall apart, a line or so (one line in three runs of the
-#: slow-fsync test). WHEN THE ROUNDS RUN OUT instead — a writer appending
+#: A trim keeps re-reading what arrived during its own copy, this much at the
+#: most in a round, until a round finds nothing new. WHEN ONE DOES, the bytes
+#: lost to the truncate are what a writer appends between that last look and the
+#: truncate — a median of 17 us, against 37 where a small round was the last
+#: one: a line or so. WHEN THE ROUNDS RUN OUT instead — a writer appending
 #: LATE_ENOUGH or more in each of `LATE_ROUNDS` rounds — everything past the
 #: fifth round is lost: a probe measured 72 KB against this 64 KiB. That is
 #: the bound's price: a writer faster than the copy cannot keep a trim running
@@ -219,6 +219,12 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                     # follower first sees the file shrink. AND BEFORE THE LATE
                     # ROUNDS: a file written and renamed stood in the gap that
                     # must hold nothing slow (2026-12-27).
+                    # NOT RENAMED AFTER THE TRUNCATE, which would need no putting back: a trimmer killed in between would lose
+                    # up to 1,000 lines for a follower with nothing said. As it is, two rare things are said wrongly, and heal
+                    # at the next trim. Where the put-back below fails as well, a follower shows lines twice (1,203 of 2,503,
+                    # forced) and says «earlier lines lost»; on a disk that was really full it succeeded, since the spare gives
+                    # its room back first. And so does a trimmer killed between this record and the truncate, a median of
+                    # 45 us: 14 and 7 of 1,000 killed at random.
                     was = _read_rotation(path)
                     _write_start(path, start, mode)
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
@@ -229,10 +235,7 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                         now = os.fstat(fh.fileno()).st_size
                         if now - done <= 0:
                             break
-                        small = now - done < LATE_ENOUGH
                         done = _copy(fh, out, min(now, done + LATE_ENOUGH))
-                        if small:
-                            break
                     out.flush()
                 copied_ok = True
             except OSError:
