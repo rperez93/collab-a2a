@@ -508,6 +508,10 @@ def hub_note(status: Any) -> str:
     hub = status.get("hub_version")
     if hub is not None and str(hub) == __version__:
         return ""
+    if hub is None and status.get("state") not in (None, "live"):
+        # NOT HEARD YET, which is no word about its version: a listener started while the host was away said that the
+        # host was to end its hub and bring it back, beside «reconnecting…» for a hub that was only gone.
+        return ""
     shown = f"v{hub}" if hub else "v?"
     from ..update import is_newer
     if hub and is_newer(str(hub), __version__):         # ours is the old one: a host who had just updated was told to restart

@@ -418,6 +418,10 @@ def test_a_hub_that_never_said_its_version_is_unknown_and_not_current():
     assert sb.hub_note({"version": __version__, "hub_version": None}) \
         .startswith("hub v? — the host runs")
     assert sb.hub_note({"version": __version__}).startswith("hub v? —")
+    # A HUB THAT HAS NOT ANSWERED this listener yet is not an old one: its host was told to restart it for being away.
+    for state, said in (("live", True), ("starting", False), ("reconnecting", False), ("unauthorized", False)):
+        assert bool(sb.hub_note({"version": __version__, "hub_version": None, "state": state})) is said, state
+    assert sb.hub_note({"version": __version__, "hub_version": "2.4.0", "state": "reconnecting"}), "what it did say is kept"
 
 
 def test_an_old_daemon_is_reported_before_its_hub_is_judged():
