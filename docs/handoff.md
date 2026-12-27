@@ -38,6 +38,7 @@ session's policy keeps private rooms on the host, no copy is made at all.
 
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,
   its standby cannot take over: it holds a copy and no right to serve it.
+  [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy does not follow by itself.** It is as new as the last `collab standby sync`.
 - One standby for a session.
 - Both machines must be on and reach each other, and the host's person needs an
@@ -47,8 +48,7 @@ session's policy keeps private rooms on the host, no copy is made at all.
   tell apart. Do not clone it.
 
 <!-- OPEN(r2/hosts): where this was run: one computer or two. -->
-<!-- OPEN(r2/hub-ordered-record): one sentence on automatic promotion, in the words of
-     docs/proxy-hosting.md «Automatic promotion is not built», and a link there. -->
+<!-- OPEN(r2/hub-ordered-record): point the link above at the heading «Automatic promotion is not built» once it is there. -->
 
 [Every step, and what a crash does at each](state-storage.md#handing-the-session-over) ·
 [What is in the copy](state-storage.md#a-standbys-copy)

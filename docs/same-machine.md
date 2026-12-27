@@ -113,7 +113,7 @@ Which command connects you depends only on what you have in hand:
 $ collab discover
 collab on workshop (ann)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/ann/work/api             <- the checkout it runs in
+      repo   /home/ann/work/api                  <- the checkout it runs in
       hub    http://127.0.0.1:50331              <- where it is listening
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
