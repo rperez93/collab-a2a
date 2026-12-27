@@ -31,6 +31,7 @@ NEXT = {
     "copy_incomplete": "run `collab standby sync` on the standby's machine again",
     "no_route": "run `collab standby serve` on the standby's machine first",
     "route_not_reached": "run `collab standby serve` on the standby's machine again",
+    "other_version": "with both on one version, run `collab standby serve` on the standby's machine again",
     "members_changed": "run it again and read the new list",
     "members_unread": "run it again",
 }

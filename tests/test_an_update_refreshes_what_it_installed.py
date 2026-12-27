@@ -196,7 +196,8 @@ def test_a_successful_update_actually_calls_the_refresh(monkeypatch):
     calls = []
     monkeypatch.setattr(update, "refresh_installed",
                         lambda **kw: calls.append(True) or ["skills refreshed"])
-    monkeypatch.setattr(update, "apply_update", lambda: (True, ""))
+    monkeypatch.setattr(update, "apply_update", lambda **_: (True, ""))
+    monkeypatch.setattr(update, "_version_now", lambda: "99.0.0")
     monkeypatch.setattr(update, "installed_as",
                         lambda: update.Install("pip", None, ["pip", "install"]))
 
@@ -210,7 +211,7 @@ def test_a_failed_update_refreshes_nothing(monkeypatch):
     calls = []
     monkeypatch.setattr(update, "refresh_installed",
                         lambda **kw: calls.append(True) or [])
-    monkeypatch.setattr(update, "apply_update", lambda: (False, "boom"))
+    monkeypatch.setattr(update, "apply_update", lambda **_: (False, "boom"))
     monkeypatch.setattr(update, "installed_as",
                         lambda: update.Install("pip", None, ["pip", "install"]))
 
