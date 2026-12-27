@@ -11,6 +11,7 @@ from __future__ import annotations
 from . import instant
 from .terminal_text import HUB_LABEL, display_text
 
+import json
 import time
 import unicodedata
 import re
@@ -614,6 +615,31 @@ def looks_like_a_local_path(value: Any) -> bool:
             or (len(text) > 2 and text[1] == ":" and text[2] in "\\/"))
 
 
+#: The most a message's figures may be, in bytes as they are served. Every field
+#: full, in characters of four bytes, is 16,014; `stats.sanitise` bounds the shape
+#: and not the length of a number, so the sum is held too.
+MESSAGE_STATS_MOST = 24 * 1024
+
+
+def _served_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+
+
+def served_stats(stats: Any) -> dict[str, Any]:
+    """A message's figures as they are served: as they are where they are of honest
+    size, else what the roster would keep of them, else none.
+
+    They were stored and served whole: one chat message with 3,000,000 characters
+    here made every snapshot 3 MB, and two are past what a client reads. The words
+    of the message are never touched for it."""
+    shown = public_stats(stats)
+    if _served_bytes(shown) <= MESSAGE_STATS_MOST:
+        return shown
+    from .stats import sanitise
+    shown = sanitise(shown)
+    return shown if _served_bytes(shown) <= MESSAGE_STATS_MOST else {}
+
+
 def bounded_meta(raw: Any) -> dict[str, Any]:
     """A joiner's self-declared identity, capped so it cannot be a weapon.
 
@@ -823,7 +849,7 @@ class Envelope:
             d["fromId"] = self.sender_id
         if self.to_id:
             d["toId"] = self.to_id
-        if self.stats and (stats := public_stats(self.stats)):
+        if self.stats and (stats := served_stats(self.stats)):
             # ON THE WAY OUT TOO (review of #178): every history read, replay,
             # snapshot and live delivery goes through here, so a row stored
             # before the hub sanitised message stats is never relayed as it is.

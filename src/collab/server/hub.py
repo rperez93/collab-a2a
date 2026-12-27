@@ -196,7 +196,11 @@ class Hub:
             # was folded in from the raw figures, and a canonical field such as
             # `model` kept a path or a token URL there although the event's own
             # stats were clean.
-            env.stats = public_stats(env.stats)
+            # AND HELD TO THE ROSTER'S OWN SHAPE: every reader of the snapshot,
+            # the history and the feed is sent them. Their size is `Envelope.to_dict`'s,
+            # by which they are stored and served alike.
+            from ..stats import sanitise
+            env.stats = sanitise(public_stats(env.stats))
         if env.stats and env.sender_id:
             # Usage rides along with ordinary traffic; fold it into the sender's
             # profile so the next roster everyone reads is already current.
