@@ -469,37 +469,37 @@
       ],
       "largest_retained_growth_after_warmup": [
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/client/inbox.py:178",
+          "location": "src/collab/client/inbox.py:178",
           "bytes": -3584,
           "count": -31
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/server/store.py:569",
+          "location": "src/collab/server/store.py:569",
           "bytes": -3168,
           "count": -30
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/server/store.py:559",
+          "location": "src/collab/server/store.py:559",
           "bytes": -2400,
           "count": -30
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/server/store.py:576",
+          "location": "src/collab/server/store.py:576",
           "bytes": -2400,
           "count": -30
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/client/inbox.py:166",
+          "location": "src/collab/client/inbox.py:166",
           "bytes": -2264,
           "count": -28
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/src/collab/client/inbox.py:172",
+          "location": "src/collab/client/inbox.py:172",
           "bytes": -2040,
           "count": -30
         },
         {
-          "location": "/home/perez/Pycharm/collab/.claude/worktrees/automatic-telemetry/benchmarks/runtime.py:87",
+          "location": "benchmarks/runtime.py:87",
           "bytes": 1392,
           "count": 6
         },

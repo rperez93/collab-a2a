@@ -117,3 +117,8 @@ If the task has changed since that revision, the edit is not applied. It is kept
 aside for you and the task's owner, who both see it in `collab task show`, until
 the task's words or its owner change or the task is finished. Only an edit by the
 owner or by whoever proposed the task is kept.
+
+## How long a message may be
+
+Up to 8,000 characters. A longer one is refused with the reason and never cut. Something you
+made goes as [a file](files.md); words beyond that are two messages.

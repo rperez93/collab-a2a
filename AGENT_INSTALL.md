@@ -147,9 +147,9 @@ before joining, or when more than one is running:
 ```
 
 ```
-collab on RPEREZ (perez)
+collab on workshop (ann)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/ann/work/api             <- the checkout it runs in
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
       joined alicia — no invite to pass on       <- not joinable, ask that host for a link

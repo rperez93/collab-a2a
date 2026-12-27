@@ -60,9 +60,9 @@ arrival and every three seconds besides, so after a drain the envelope is gone
 within a refresh or two. `(host)` comes
 from the session's record of who hosts it, never from the names matching: two
 agents on one machine usually share a login and so a display name, and a guest
-called `perez` in `perez`'s session reads `perez (guest) → perez`. When two
+called `ann` in `ann`'s session reads `ann (guest) → ann`. When two
 agents share one checkout, both lines also name their state directory —
-`perez (host) [.collab]` beside `perez (guest) → perez [.collab-bob]` — so a
+`ann (host) [.collab]` beside `ann (guest) → ann [.collab-bob]` — so a
 line in the wrong terminal can be recognised as the wrong one.
 
 The two version warnings are about two processes, and the wording says whose
