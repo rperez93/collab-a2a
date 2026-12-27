@@ -217,8 +217,9 @@ def run(args: Any, profile: Any) -> int:
     except OpRefused as exc:
         return _refuse(explained(exc.code, exc.detail), as_json, fail, code=exc.code)
     except HubError as exc:
-        return _refuse(f"no answer from the hub: {exc}" + ("" if action == "list" else "; nothing was sent"),
-                       as_json, fail, code="no_answer")
+        from .client.intake import unsent
+        said = f"no answer from the hub: {exc}"
+        return _refuse(said if action == "list" else unsent(said), as_json, fail, code="no_answer")
     return _submit(profile, op, ok, fail, as_json=as_json, explained=explained,
                    said=lambda _op_, done: _recorded(done, names))
 

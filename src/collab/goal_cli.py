@@ -318,8 +318,9 @@ def run(args: Any, profile: Any) -> int:
         return _refuse(_explained(exc.code, exc.detail, getattr(args, "goal_id", "")),
                        as_json, fail, code=exc.code)
     except HubError as exc:
-        sent = "" if action == "show" else "; nothing was sent"
-        return _refuse(f"no answer from the hub: {exc}{sent}", as_json, fail, code="no_answer")
+        from .client.intake import unsent
+        said = f"no answer from the hub: {exc}"
+        return _refuse(said if action == "show" else unsent(said), as_json, fail, code="no_answer")
     from .names import label
     paused = _pause_line(snapshot, names)
     for note in notes:

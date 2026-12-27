@@ -259,7 +259,8 @@ def _post(client, path: str, body: dict) -> dict:
         # message leaves; a failure in it is therefore «not sent».
         headers = client._headers({"Accept-Encoding": "identity"})
     except HubError as exc:
-        raise _Refused(f"{exc}; nothing was sent") from exc
+        from .intake import unsent
+        raise _Refused(unsent(str(exc))) from exc
     deadline = time.monotonic() + SEND_SECONDS
     try:
         with client._client.stream("POST", f"{client.base_url}{path}", json=body,
