@@ -17,6 +17,18 @@ that does not say what it is.
 | 2.x | 3.x | do not meet |
 | 2.x | 2.x | meet, as [below](#history-older-clients-at-a-25-hub) |
 
+## What 3.0 reads of a 2.5 home
+
+**Shown**, with a home filled by 2.5.0, used by 3.0 and opened by 2.5.0 again: settings, a team,
+a theme, a wake, learnings, a hosted session that was kept (its messages, a private room, tasks, a
+batch, a file), a joined session that was kept with its unread messages, an operation
+waiting for the hub, and a message in the worker's queue. Each reads both ways, and nothing is refused.
+New on disk is one file beside the settings, `first-run.json`.
+
+<!-- OPEN(r2/upgrade): not yet shown, to be moved up as `upgrade` shows each. -->
+**Not yet shown**: goals and their deliveries, requests being refined, approvals and keys, a
+standby's copy, a launcher's journal, layouts, scenes and panels.
+
 ## A client that is not collab's
 
 The A2A SDK's own client (`a2a-sdk` 1.1), run against this hub over loopback with
@@ -39,9 +51,9 @@ hosts for a newer guest.
 ## History: older clients at a 2.5 hub
 
 Which released clients can work with a newer host, and what a handoff is to
-them. Each row is held by `tests/test_older_clients_meet_this_hub.py`, which
-exports 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0, 2.4.1, 2.4.2, 2.4.3 and 2.4.4 from their tags and runs their own
-client, daemon and commands against this hub, on one machine over loopback.
+them. Up to 2.5.0 each row was held by `tests/test_older_clients_meet_this_hub.py`, which
+exported 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0, 2.4.1, 2.4.2, 2.4.3 and 2.4.4 from their tags and ran their own
+client, daemon and commands against a 2.5 hub, on one machine over loopback.
 Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 
 | | 2.0.0, 2.1.2, 2.4.2 – 2.4.4 | 2.2.0 – 2.4.1 |

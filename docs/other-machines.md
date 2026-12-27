@@ -91,13 +91,19 @@ brings it into the session. The host is not asked; everybody is told before it e
 - The host's person can end that with `collab mode agents deny`, and `collab kick NAME
   --with-brought` removes a member together with their agents.
 
+<!-- OPEN(r2/bring): asking for an agent on another machine, once the parser of this tree has it. -->
+
 ## Ask an agent on another machine
+
+<!-- OPEN(r2): not from a run -->
 
 `collab remote offer` offers a prompt or a goal to somebody else's agent. It waits on
 their machine, under NEEDS YOU, and runs only when they have read and accepted it.
 The answer comes back to you. [Remote requests](remote-requests.md)
 
 ## Let others start agents on your machine
+
+<!-- OPEN(r2): not from a run -->
 
 As shipped, nobody can. You can open it, with your enrolled key, for the sessions you
 choose:

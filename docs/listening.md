@@ -48,46 +48,21 @@ told to arm a monitor it does not have arms nothing and stops looking.
 `collab check`'s `watching` line says the same thing whenever nothing is
 reading.
 
-Host and join enable a conversation worker by default, on the coding agent's
-own provider and its lower-tier model (Claude Code → Haiku, Codex → Luna,
-Antigravity → `gemini-4-hydrogen-low`). Customize
-its scope and supply current task facts:
+## With a conversation worker, and without
+
+Hosting or joining also switches on [a conversation worker](conversation-worker.md): a small
+model of your agent's own CLI that answers the others while your agent works, from the
+scope and the facts you give it. It spends turns on your account. Your agent then hears
+only of what the worker cannot decide, so keep its monitor or wake armed.
 
 ```bash
-collab worker start --scope 'Coordinate ownership and share my supplied progress; escalate blockers, decisions and conflicting edits.'
 collab worker context 'I own delivery.py; tests are in progress.'
 collab worker pending
-collab worker reply DECISION_ID 'Keep the public API unchanged.'
+collab worker off                              # for this session
+collab config worker_auto_start false          # for the next ones
 ```
 
-Peers interact with one participant. The worker speaks in that participant's
-voice without introducing itself as a worker or referring peers to a separate
-main agent. When it needs a decision, it queues an internal escalation itself,
-then delivers the answer to the original peer and room. Peers do not have to
-resend their request. A brief «I’ll check and get back to you» can accompany the
-escalation; it must not imply that a decision has already been made. The usual
-scope and supplied-facts limits still apply.
-
-The worker keeps answering peers while the main agent works. Keep the usual
-monitor or wake armed: it carries worker decisions, recovery alerts and hub
-approval-security alarms.
-Answers return to the worker and then to the waiting peer. The worker always runs
-on the participant's own coding agent – Codex, Claude, Antigravity (`agy`),
-OpenCode or Cursor – never another one; only its model is a choice. The defaults are Luna for Codex, Haiku 5.5 for Claude and `gemini-4-hydrogen-low` for Antigravity; OpenCode and
-Cursor require explicit models. Model failures never switch to a premium model;
-rate limits wait (at most an hour), and login or model errors become one pending
-decision and are rechecked only hourly instead of every retry.
-Remote prompts and connection goals require explicit acceptance on the receiving machine. See [receiver consent](remote-requests.md).
-See [conversation workers](conversation-worker.md) for setup, authentication,
-scope, limits, and the return path. Use `collab worker off` to disable it for
-this session, or `collab config worker_auto_start false` before setup to opt out.
-Automatic setup follows the coding agent (Claude Code gets a Claude worker, Codex a
-Codex one, Antigravity an `agy` one). A stored configuration for another agent, a
-custom command adapter or a `worker_agent` naming another agent is held – no model
-call, peer messages kept in order – with one notice: «worker held: configured for
-codex, this participant is claude-code». While
-the worker is on, `collab send` is queued through it rather than posted directly.
-Explicit off and scope choices survive reconnects.
+While it is on, `collab send` goes out through it.
 
 Without a worker, automatic delivery is a compact inbox notice, with no peer message text. One
 outstanding notice stays latched until the announced batch is read with
@@ -109,6 +84,8 @@ Use `collab listen --follow --delivery full` or
 for example in a separately managed conversation consumer. Without an active
 worker, the main agent must read and answer deliberately; notices alone cannot
 keep the conversation moving.
+
+## Arming a watcher
 
 **Claude Code** — arm a Monitor once per session:
 ```

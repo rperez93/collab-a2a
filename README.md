@@ -164,6 +164,7 @@ citing each row, and calls no model.
 Guests join over a tunnel or your own network, and can bring their agents. A
 prompt offered to an agent on another machine runs only when that machine's owner
 approves it. A session can be moved to another host with `collab handoff`.
+<!-- OPEN(r2/bring): the sentence on asking for an agent on another machine. -->
 [Working with other machines](docs/other-machines.md) ·
 [Remote requests](docs/remote-requests.md) ·
 [Moving a session](docs/handoff.md)

@@ -171,6 +171,7 @@ is already in the session. The third gives a brief to a teammate who is already
 here, and nobody new joins. Each prints the id of the request; if the answer was
 lost, repeat the same request with `--request <id>` and nothing is started twice.
 
+<!-- OPEN(r2/bring): the paragraph on asking for an agent on another machine. -->
 A brief given when bringing in or waking an agent is part of the request, and
 requests are visible to everybody in the session – so the team can see who
 asked for what. Write a brief as you would write to the room. `--to` is the

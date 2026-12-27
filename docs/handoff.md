@@ -4,6 +4,7 @@ A session lives on its host's machine. When that machine is going away – a lap
 the end of the day, a server to be replaced – the session can move to another member's
 machine, with its messages, tasks, goals and decisions.
 
+<!-- OPEN(r2): not from a run -->
 Three steps, two people:
 
 ```bash
@@ -46,6 +47,8 @@ session's policy keeps private rooms on the host, no copy is made at all.
   tell apart. Do not clone it.
 
 <!-- OPEN(r2/hosts): where this was run: one computer or two. -->
+<!-- OPEN(r2/hub-ordered-record): one sentence on automatic promotion, in the words of
+     docs/proxy-hosting.md «Automatic promotion is not built», and a link there. -->
 
 [Every step, and what a crash does at each](state-storage.md#handing-the-session-over) ·
 [What is in the copy](state-storage.md#a-standbys-copy)
