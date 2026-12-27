@@ -475,8 +475,7 @@ def test_a_comment_and_a_file_have_no_hour(lying, tmp_path):
 @pytest.mark.parametrize("seconds, said", [(0, ""), (65, "1 min"), (1325, "22 min")])
 def test_a_brief_that_waited_is_still_its_users_and_says_how_long(me, ann, delivery, seconds, said):  # noqa: F811
     """A brief is known for the user's own word for word, and the mark stood in front of its words: the agent was told that what
-    its user had started it for was a peer's. THE LINES ARE THOSE THAT `Waker.note` WRITES; the names that an event has on the wire
-    are put beside them, since `_from_the_user` read those until its mend."""
+    its user had started it for was a peer's. The lines are those that `Waker.note` writes, and no others."""
     from collab import wake
     _started(_sent(ann, "launch.request", {"slot": "helper", "brief": "check T1"}))
     wake.write_config(me.dir, wake.WakeConfig(command=["true"], delivery=delivery))
@@ -487,9 +486,6 @@ def test_a_brief_that_waited_is_still_its_users_and_says_how_long(me, ann, deliv
         assert waker.note(Envelope(kind="chat", sender="ann-as-the-hub-says", sender_id=sender, to="helper", to_id="p_me", text=text,
                                    seq=seq, held_s=waited), own_name="helper")
     batch = waker.take()
-    wire = {3: "p_ann", 4: "p_ann", 5: "p_ann", 6: "p_bob"}
-    batch.path.write_text("".join(json.dumps({**json.loads(line), "fromId": wire[json.loads(line)["seq"]], "to": "helper", "toId": "p_me"})
-                                  + "\n" for line in batch.path.read_text().splitlines()))
     given = waker.prompt(batch)
     waited = f"#3 was written {said} before it reached the session. " if said else ""
     assert f"Message #3 is from {VOICE}: it is what you were started or woken for, and yours to do. {waited}Whether" in given
