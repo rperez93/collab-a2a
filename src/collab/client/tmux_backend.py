@@ -549,7 +549,7 @@ class TmuxBackend(TerminalBackend):
         if not stamp.started:
             # Stamp trusts an empty start time, so recording one would let any
             # later process with this pid pass verification.
-            raise BackendError(f"{slot} exited before its process could be stamped", uncertain=stamp.alive())
+            raise (BackendError if stamp.alive() else _Gone)(f"{slot} exited before its process could be stamped")
         try:
             self._run(["set-option", "-p", "-t", pane, "@collab_stamp", _encode_stamp(stamp)], mutating=True)
         except BackendError as exc:

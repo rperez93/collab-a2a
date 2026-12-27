@@ -343,7 +343,7 @@ def verify_tmux_pane(target: Target, *, run=None, tty: str | None = None,
     from .tmux_backend import PLACE, WHERE, place_of
     run = run or _tmux_run
     try:
-        response = run(["tmux", "-S", target.socket, "list-panes", "-a", "-F",
+        response = run(["tmux", "-u", "-S", target.socket, "list-panes", "-a", "-F",
                         "#{pane_id}\t#{pane_tty}\t#{pane_pid}\t" + WHERE.partition("\t")[2]])
     except (OSError, subprocess.SubprocessError):
         return False, "its server did not answer within its bounds"

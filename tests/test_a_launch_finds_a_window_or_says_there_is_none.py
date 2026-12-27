@@ -345,6 +345,23 @@ def test_a_program_that_ends_at_once_is_known_to_have_ended(given, monkeypatch, 
     assert result["state"] == "failed" and len(stopped) == 1 and began.read_text() == "x\n"
 
 
+@pytest.mark.parametrize("ends_at", ["stamp_for", "_encode_stamp"], ids=["before its stamp is read", "before it is written down"])
+def test_nor_is_one_opened_again_that_ends_between_the_looks_at_it(given, monkeypatch, ends_at):
+    """It was there at the first look and gone at the next. Taken for «nobody knows», its program was started once more."""
+    from collab.client import tmux_backend
+    monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: True)
+    opened, look, placed = [], getattr(tmux_backend, ends_at), TmuxBackend._placeholder
+
+    def after_its_end(about):
+        given.tmux("kill-pane", "-t", opened[-1])
+        time.sleep(0.3)
+        return look(about)
+    monkeypatch.setattr(TmuxBackend, "_placeholder", lambda self, slot: opened.append((made := placed(self, slot))[0]) or made)
+    monkeypatch.setattr(tmux_backend, ends_at, after_its_end)
+    _, result = _ask(given.station)
+    assert result["state"] == "failed" and len(opened) == 1, (result, opened)
+
+
 def _proved(tmux, pane, monkeypatch, made_in=""):
     """What `collab remote-launch allow` typed in that pane hands over: the verifier's own answer, asked of this tmux."""
     from collab.client import terminal_context
