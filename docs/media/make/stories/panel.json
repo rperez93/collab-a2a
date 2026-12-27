@@ -81,7 +81,7 @@
    "pause": 0.5
   },
   {
-   "see": "attempts [1-9]"
+   "see": "[1-9] model calls?|attempts [1-9]"
   },
   {
    "pause": 1
