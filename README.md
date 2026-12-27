@@ -492,6 +492,12 @@ here yet is said at the end.
   Each answer says that the listener gave it. `collab config
   orchestration_daemon_answers off` gives them to the worker again. See
   [the conversation worker](docs/conversation-worker.md).
+- **The dashboard says what was said and done.** CONVERSATION holds the
+  messages and, in words, what was done: «set a goal for codex-1: “…”»,
+  «verified the goal». Every recorded step, with its id, is under key `4`. TEAM
+  shows an agent's own word for what it is doing or, where it gave none, its last
+  one about its goal and when. What needs you stands on top with the command that
+  answers it, and `a` answers a question about your own request right there.
 - **Panels of your own on the dashboard.** A panel is a script in one folder of
   yours, written by you or by your agent: it gets the session on standard input
   and prints lines, tables or gauges. `collab panel new NAME` writes one to change,

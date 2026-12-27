@@ -45,7 +45,9 @@ but stored outside the checkout under `$XDG_STATE_HOME/collab`, defaulting to
 A bare `collab` in a person's terminal opens the dashboard. NEEDS YOU lists what
 waits for that person – a question about a request they made, a remote offer to
 approve, a goal that may not have arrived – each with the command that answers
-it. TEAM shows who reviews whom, and HEALTH the open issues. «Nobody reviews» and
+it. A question about their own request they can also answer there with key `a`; the
+answer is theirs to give, never yours. CONVERSATION says what was done in words, and
+key `4` has every recorded step with its id. TEAM shows who reviews whom, and HEALTH the open issues. «Nobody reviews» and
 «reviews: nobody is assigned any» mean that nobody is looking, not that all is
 well: say it that way if you are asked.
 
