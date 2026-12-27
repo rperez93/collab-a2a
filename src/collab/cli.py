@@ -2809,6 +2809,10 @@ def cmd_recv(args: argparse.Namespace) -> int:
         except HubError as exc:
             fail(str(exc))
             return 1
+    if is_running(profile) is None:
+        # NOTHING ARRIVES HERE, and that read like a quiet conversation. ON STDERR, so that `--json` stays one event a line, AND THE STATUS STAYS 0: what is
+        # in the inbox is read all the same, and an agent's loop on `recv --wait` or a hook must not end over it. `collab check` is what fails.
+        print(dim("the listener is not running, and nothing arrives here until it does: `collab daemon start`"), file=sys.stderr)
     inbox = Inbox(profile.dir)
     # Say that somebody is reading, even though nothing is holding a stream:
     # polling is the documented fallback, and it used to leave `collab status`

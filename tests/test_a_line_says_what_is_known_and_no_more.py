@@ -49,3 +49,14 @@ def test_with_the_host_away_nobody_says_that_a_name_is_not_there(ann, capsys, wh
     ann.url = "http://127.0.0.1:9"
     status, *said = _runs(capsys, *words, "bob")
     assert status == 1 and "cannot look up bob (" in "".join(said) and "nobody here is called" not in "".join(said)
+
+
+# -- a listener that is stopped ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("words", [("recv", "--notice"), ("recv",), ("recv", "--json")])
+def test_reading_with_the_listener_stopped_says_so_and_ends_well(ann, capsys, monkeypatch, words):
+    """IT PRINTED NOTHING, as in a quiet conversation, and nobody looked for the listener. Not on the output, which a program reads, and with status 0: a
+    hook or a loop on it does not end over this."""
+    assert _runs(capsys, *words) == (0, "", "the listener is not running, and nothing arrives here until it does: `collab daemon start`\n")
+    monkeypatch.setattr(cli, "is_running", lambda profile: 4711)
+    assert _runs(capsys, *words) == (0, "", "")
