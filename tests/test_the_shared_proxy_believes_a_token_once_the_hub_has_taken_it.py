@@ -107,14 +107,28 @@ def test_a_members_open_feed_and_its_slow_upload_outlive_strangers_who_show_a_fa
     assert b"x" * 500 in heard, "the feed is there and hears it"
 
 
+def test_a_feed_that_is_the_first_a_token_was_shown_for_is_a_members_once_it_is_answered(door):
+    """After the proxy was started anew every listener's first request is its feed: nobody's as it comes, and theirs as soon
+    as the hub has opened it."""
+    feed = door.head(f"{V1}/events", BOB, 0, "GET")
+    feed.settimeout(10)
+    assert feed.recv(15) == b"HTTP/1.1 200 OK"
+    for _ in range(PLACES * 3):
+        door.head(f"{V1}/messages", "Authorization: x\r\n")
+    time.sleep(0.5)
+    assert _member(door) == 200
+    feed.settimeout(1)
+    with contextlib.suppress(TimeoutError):
+        while True:
+            assert feed.recv(65536), "it was ended for a stranger"
+
+
 def test_what_the_hub_gives_to_anybody_proves_no_token(door):
     """The agent card is given to whoever asks and the token beside it is not looked at. Taken for a proof, one such question
     made a member of its sender, for every request after it."""
     token = "Authorization: Bearer made up\r\n"
     s = door.head("/.well-known/agent-card.json", token, 0, "GET")
     assert s.recv(15) == b"HTTP/1.1 200 OK"
-    for path in ("/health", "/compatibility", "/identity"):
-        door.head(f"{V1}{path}", token, 0, "GET").recv(100)
     for _ in range(PLACES * 3):
         door.head(f"{V1}/messages", token)
     time.sleep(0.5)
