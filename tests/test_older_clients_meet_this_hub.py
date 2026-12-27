@@ -205,7 +205,9 @@ def test_a_handoff_loses_it_nothing_and_it_follows_only_an_address_that_moves(wo
     time.sleep(2)
     assert old("'at the new host' in L.heard()") is False
 
-    old("__import__('shutil').copytree('state', 'unseen')")                  # as it is before it hears from the new host
+    # As it is before it hears from the new host. Its listener goes on writing: a `status.tmp` that was there when the
+    # folder was listed is renamed before it is copied, and the copy failed for a file that is nobody's state yet.
+    old("__import__('shutil').copytree('state', 'unseen', ignore=__import__('shutil').ignore_patterns('*.tmp')) and None")
 
     # THE SAME ADDRESS AT THE NEW HOST – a reserved domain – and it is there by itself, with its token and its log.
     old.door.moves(world.new)
