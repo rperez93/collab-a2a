@@ -9,8 +9,8 @@ RUN sed -i -E 's/\b(old)?stable/bookworm/g' $(find /etc/apt -name '*.list' -o -n
 RUN python3 -m venv /opt/py && /opt/py/bin/pip install --no-cache-dir "cryptography>=46" "a2a-sdk[fastapi]>=1.1.2,<1.2" \
     "uvicorn>=0.30" "httpx>=0.28.1" "httpx-sse>=0.4" "packaging>=23" "Pillow>=12.1.1" "python-multipart>=0.0.18" "websockets>=14"
 # WHAT DRAWS A CLIP, from its cast. The recorder left frames out where the machine was busy: a minute came out as twenty seconds.
-RUN /opt/py/bin/python -c "import urllib.request as u; u.urlretrieve('https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl', '/usr/local/bin/agg')" \
-    && echo "ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390  /usr/local/bin/agg" | sha256sum -c && chmod 755 /usr/local/bin/agg
+RUN /opt/py/bin/python -c "import urllib.request as u; u.urlretrieve('https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl', '/usr/bin/agg')" \
+    && echo "ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390  /usr/bin/agg" | sha256sum -c && chmod 755 /usr/bin/agg
 RUN useradd -u 1977 -m -s /bin/bash demo && mkdir /out && chown demo /out
 COPY world/ /opt/world/
 RUN chmod -R a+rX /opt/world && chmod a+x /opt/world/bin/*
