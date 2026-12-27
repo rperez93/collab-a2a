@@ -30,13 +30,27 @@
    "picture": "dashboard"
   },
   {
-   "key": "C-b"
+   "pause": 1
   },
   {
-   "key": "1"
+   "tmux": [
+    "select-window",
+    "-t",
+    "work:1"
+   ]
   },
   {
    "pause": 4
+  },
+  {
+   "tmux": [
+    "select-window",
+    "-t",
+    "work:2"
+   ]
+  },
+  {
+   "pause": 3
   }
  ],
  "claude-1": {

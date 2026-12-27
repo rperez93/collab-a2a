@@ -22,13 +22,48 @@ FONT, CELL, MARGIN = 28, (16.86, 33.78), (88, 40)
 LEAD = 4.0          # seconds from the first key until the story starts
 
 
+def cast(whole: Path, to: Path, after: float, seconds: float) -> None:
+    """The same clip as text, which a terminal plays (`asciinema play`): what came before it is drawn at once, as its first picture."""
+    said, *events = map(json.loads, whole.read_text().splitlines())
+    before = "".join(text for at, kind, text in events if at < after and kind == "o")
+    shown = [[round(at - after, 3), kind, text] for at, kind, text in events if after <= at < after + seconds and kind == "o"]
+    first = {key: said[key] for key in ("version", "width", "height")}
+    to.write_text("\n".join(json.dumps(one, ensure_ascii=False) for one in (first, [0, "o", before], *shown)) + "\n")
+
+
+def head(name: str, columns: int, rows: int) -> list[str]:
+    return [f"Output {name}.gif", "Set Shell bash", 'Set FontFamily "DejaVu Sans Mono"', f"Set FontSize {FONT}",
+            f"Set Width {int(columns * CELL[0]) + MARGIN[0]}", f"Set Height {int(rows * CELL[1]) + MARGIN[1]}",
+            "Set Padding 20", 'Set Theme "Catppuccin Mocha"', "Set TypingSpeed 5ms"]
+
+
+def drawn(name: str) -> None:
+    """A story that was recorded elsewhere as text, `NAME.cast`, with `marks.json` (`handoff.py`): its pictures and its clip, from the same screen as
+    the others'. A picture is all that the terminal had been told by then, so none falls between two seconds."""
+    first, *events = map(json.loads, Path(f"{name}.cast").read_text().splitlines())
+    marks = json.loads(Path("marks.json").read_text())
+    clip = marks.pop("clip")
+    tape = [*head("none", first["width"], first["height"]), "Hide"]
+    for picture, at in marks.items():
+        Path(f"{picture}.txt").write_text("".join(text for when, _, text in events if when <= at))
+        tape += [f'Type "clear; cat {picture}.txt; read"', "Enter", "Sleep 2s", "Show", f"Screenshot {picture}.png", "Sleep 500ms", "Hide", "Enter", 'Type "reset"', "Enter", "Sleep 1s"]
+    Path("it.tape").write_text("\n".join(tape) + "\n")
+    subprocess.run(["vhs", "it.tape"], capture_output=True, text=True, check=True)
+    Path("none.gif").unlink()
+    Path(f"{name}.cast").write_text("\n".join(json.dumps(one, ensure_ascii=False) for one in (first, *(e for e in events if e[0] <= clip))) + "\n")
+    tape = [*head(name, first["width"], first["height"]), "Hide", f'Type "clear; asciinema play {name}.cast; read"', "Enter", "Sleep 1500ms", "Show", f"Sleep {clip:.0f}s"]
+    Path("it.tape").write_text("\n".join(tape) + "\n")
+    subprocess.run(["vhs", "it.tape"], capture_output=True, text=True, check=True)
+    print(f"{name}: {clip:.0f} s; pictures {marks}")
+
+
 def main(name: str) -> None:
+    if not Path(f"/make/stories/{name}.json").exists():
+        return drawn(name)
     story = json.loads(Path(f"/make/stories/{name}.json").read_text())
     columns, rows = story.get("columns", 120), story.get("rows", 40) + 1        # one for tmux's bar
-    tape = [f"Output {name}.gif", "Set Shell bash", 'Set FontFamily "DejaVu Sans Mono"', f"Set FontSize {FONT}",
-            f"Set Width {int(columns * CELL[0]) + MARGIN[0]}", f"Set Height {int(rows * CELL[1]) + MARGIN[1]}",
-            "Set Padding 20", 'Set Theme "Catppuccin Mocha"', "Set TypingSpeed 5ms",
-            "Hide", f'Type "play {name}"', "Enter", f"Sleep {LEAD}s",
+    tape = [*head(name, columns, rows),
+            "Hide", f'Type "asciinema rec -q -c \'play {name}\' ~/whole.cast"', "Enter", f"Sleep {LEAD}s",
             'Type "stty size > ~/size; collab name ann; person; clear"', "Enter", f"Sleep {story['hide']}s", "Show"]
     for shot in range(story["show"]):
         tape += ["Sleep 1s", f"Screenshot shot-{shot:03d}.png"]
@@ -42,6 +77,8 @@ def main(name: str) -> None:
     size = (Path.home() / "size").read_text().split()
     if size != [str(rows - 1), str(columns)]:
         raise SystemExit(f"the terminal was {size}, not {rows - 1} by {columns}")
+    if not (Path.home() / "marks.json").exists():
+        raise SystemExit("the person's part had not ended when the recording did: the last of the shot-*.png shows what was waited for")
     marks = json.loads((Path.home() / "marks.json").read_text())
     for picture, at in marks["pictures"].items():
         shot = round(at - story["hide"] + 1.5)
@@ -54,7 +91,9 @@ def main(name: str) -> None:
         shutil.copy(taken, f"{picture}.png")
     if marks["ended"] > story["hide"] + story["show"]:
         raise SystemExit(f"the story ended {marks['ended']:.0f} s in, after the clip")
-    if not story.get("clip", True):
+    if story.get("clip", True):
+        cast(Path.home() / "whole.cast", Path(f"{name}.cast"), LEAD + story["hide"], min(story["show"], marks["ended"] - story["hide"] + 2))
+    else:
         Path(f"{name}.gif").unlink()
     print(f"{name}: ended {marks['ended']:.0f} s in; pictures {marks['pictures']}")
 

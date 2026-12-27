@@ -1,0 +1,155 @@
+{
+ "clip": false,
+ "hide": 44,
+ "show": 50,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Enter\\] start"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "online: 3 of 3"
+  },
+  {
+   "see": "before the sum"
+  },
+  {
+   "at": 45
+  },
+  {
+   "key": "p"
+  },
+  {
+   "see": "why\\?"
+  },
+  {
+   "type": "release freeze until the totals are right"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Ctrl-X: yes"
+  },
+  {
+   "picture": "pause-asked"
+  },
+  {
+   "key": "C-x"
+  },
+  {
+   "see": "paused by"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "paused"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab handoff bob"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "standby status"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "picture": "refused"
+  }
+ ],
+ "claude-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   },
+   {
+    "wait": 1,
+    "say": "Joined. Taking the export."
+   },
+   {
+    "run": "collab task propose \"Export invoices as CSV\" --json > ~/t1.json && collab task claim --id $(grep -o 'T_[a-z0-9]*' ~/t1.json | head -1)"
+   },
+   {
+    "run": "collab working \"the CSV export of invoices\""
+   },
+   {
+    "run": "collab send \"I take the CSV export. codex-1, can you have the totals test?\""
+   }
+  ],
+  "on": [
+   {
+    "match": "rounds each line",
+    "do": [
+     {
+      "wait": 2,
+      "say": "Good find: the sum has to be rounded once, at the end."
+     },
+     {
+      "run": "collab send \"Agreed: round the sum once, not each line. I change export.py now.\""
+     }
+    ]
+   }
+  ]
+ },
+ "codex-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
+   },
+   {
+    "run": "collab working \"the totals test\""
+   }
+  ],
+  "on": [
+   {
+    "match": "totals test",
+    "do": [
+     {
+      "wait": 2,
+      "say": "Reading test_totals.py."
+     },
+     {
+      "run": "collab task propose \"Totals are one cent off\" --json > ~/t2.json && collab task claim --id $(grep -o 'T_[a-z0-9]*' ~/t2.json | head -1)"
+     },
+     {
+      "run": "collab send \"Yes. It fails by one cent: export.py rounds each line before the sum.\""
+     }
+    ]
+   }
+  ]
+ }
+}

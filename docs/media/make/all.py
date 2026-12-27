@@ -30,7 +30,7 @@ def made() -> dict[str, list[str]]:
     for path in sorted((HERE / "stories").glob("*.json")):
         text = path.read_text()
         files = [f"{one}.png" for one in re.findall(r'"picture"\s*:\s*"([^"]+)"', text)]
-        found[path.stem] = files + ([f"{path.stem}.gif"] if json.loads(text).get("clip", True) else [])
+        found[path.stem] = files + ([f"{path.stem}.gif", f"{path.stem}.cast"] if json.loads(text).get("clip", True) else [])
     return found
 
 
@@ -51,14 +51,23 @@ def main() -> int:
     ask.add_argument("--src", required=True, type=Path)
     ask.add_argument("--head", required=True)
     ask.add_argument("--into", type=Path, default=Path("/mnt/wsl/external/workspace/docker/tmp"))
+    ask.add_argument("--hosts", type=Path, help="benchmarks/hosts of that tree: with it the handoff between three machines is made too")
     ask.add_argument("--dry-run", action="store_true", help="say what would be made, and of what; starts nothing")
     args = ask.parse_args()
     stories, pages = made(), shown()
+    if args.hosts:
+        stories["handoff"] = ["handoff.png", "handoff-back.png", "handoff.gif", "handoff.cast"]
     by_file = {name: story for story, names in stories.items() for name in names}
 
     tree = args.src.resolve().parent
     at = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     changed = subprocess.run(["git", "-C", str(tree), "status", "--porcelain", "--", "src"], capture_output=True, text=True).stdout.strip()
+    # ONE CHANGE IS LET BE: the number of the release that it will be, which is set on the day and stands on the first screens.
+    lines = subprocess.run(["git", "-C", str(tree), "diff", "-U0", "HEAD", "--", "src"], capture_output=True, text=True).stdout
+    said = [line for line in lines.splitlines() if re.match(r"[-+](?![-+])", line)]
+    if changed == "M src/collab/__init__.py" and len(said) == 2 and all(re.fullmatch(r'[-+]__version__ = "[\d.]+"', line) for line in said):
+        changed = ""
+        print(f"it calls itself {said[1].split(chr(34))[1]}")
     if len(args.head) < 7 or not at.startswith(args.head) or changed:
         print(f"refused: {tree} is at {at[:8] or 'no commit'}{' with changes in src/' if changed else ''}, and {args.head} was asked for")
         return 2
@@ -73,7 +82,7 @@ def main() -> int:
         out.mkdir(parents=True, exist_ok=True)
         with (out / f"{story}.txt").open("w") as log:
             done = subprocess.run(["sh", str(HERE / "make.sh"), str(out), story], stdout=log, stderr=subprocess.STDOUT,
-                                  env={**os.environ, "COLLAB_SRC": str(args.src.resolve())})
+                                  env={**os.environ, "COLLAB_SRC": str(args.src.resolve()), **({"COLLAB_HOSTS": str(args.hosts.resolve())} if args.hosts else {})})
         lacks = [name for name in names if not (out / name).is_file() or not (out / name).stat().st_size]
         if done.returncode or lacks:
             failed.append(story)

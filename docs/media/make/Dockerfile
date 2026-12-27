@@ -4,7 +4,7 @@
 FROM ghcr.io/charmbracelet/vhs@sha256:e88ed3faa06183a197fd44ded83e706098d9e4038b72da94bcdb9cb9b67e3527
 # The image says `stable`, which was bookworm when it was built and is not now.
 RUN sed -i -E 's/\b(old)?stable/bookworm/g' $(find /etc/apt -name '*.list' -o -name '*.sources'); \
-    apt-get update && apt-get install -y --no-install-recommends tmux git python3-venv python3-pip procps \
+    apt-get update && apt-get install -y --no-install-recommends asciinema tmux git python3-venv python3-pip procps \
     && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/py && /opt/py/bin/pip install --no-cache-dir "cryptography>=46" "a2a-sdk[fastapi]>=1.1.2,<1.2" \
     "uvicorn>=0.30" "httpx>=0.28.1" "httpx-sse>=0.4" "packaging>=23" "Pillow>=12.1.1" "python-multipart>=0.0.18" "websockets>=14"

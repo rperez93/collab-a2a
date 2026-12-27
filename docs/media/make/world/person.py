@@ -7,6 +7,8 @@ does, and types what it finds there or what a command answers.
   {"ask": "cmd", "for": "…"}  wait until a command's output matches, off screen; its groups are kept the same way
   {"type": "…"}  {"key": "Enter"}  {"pause": 1.5}
   {"at": 28}                  not before this many seconds: the start that the clip leaves out
+  {"tmux": ["…"]}             a command of tmux's own, off screen: a second pane, say
+  {"in": "work:0.1"}          the pane that this step and those after it are typed into and read from
   {"picture": "name"}         this is one of the story's pictures; hold still for it
 """
 import json
@@ -18,7 +20,7 @@ import time
 from pathlib import Path
 
 TMUX = ["tmux", "-L", "demo"]
-PANE = "work:0"
+PANE = "work:0.0"
 CAUGHT: dict[str, str] = {}
 
 
@@ -39,6 +41,7 @@ def until(read, pattern: str, seconds: float = 120) -> None:
 
 def main() -> None:
     home = tmux("display-message", "-p", "-t", PANE, "#{pane_pid}").strip()
+    pane = PANE
     env = {**os.environ, "TMUX_PANE": tmux("display-message", "-p", "-t", PANE, "#{pane_id}").strip(),
            "TMUX": tmux("display-message", "-p", "#{socket_path},#{pid},0").strip()}
     assert home, "the first window is not there"
@@ -46,8 +49,11 @@ def main() -> None:
     for step in json.loads((Path.home() / "story.json").read_text()).get("person", []):
         for name, value in CAUGHT.items():
             step = {k: v.replace("{%s}" % name, value) if isinstance(v, str) else v for k, v in step.items()}
+        if "tmux" in step:
+            tmux(*step["tmux"])
+        pane = step.get("in", pane)
         if "see" in step:
-            until(lambda: tmux("capture-pane", "-p", "-J", "-t", PANE), step["see"])
+            until(lambda: tmux("capture-pane", "-p", "-J", "-t", pane), step["see"])
         if "ask" in step:
             until(lambda: subprocess.run(step["ask"], shell=True, env=env, capture_output=True, text=True).stdout,
                   step["for"])
@@ -59,10 +65,10 @@ def main() -> None:
         if "pause" in step:
             time.sleep(step["pause"])
         for letter in step.get("type", ""):
-            tmux("send-keys", "-t", PANE, "-l", letter)
+            tmux("send-keys", "-t", pane, "-l", letter)
             time.sleep(0.04)
         if "key" in step:
-            tmux("send-keys", "-t", PANE, step["key"])
+            tmux("send-keys", "-t", pane, step["key"])
     (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "ended": time.monotonic() - began}))
 
 
