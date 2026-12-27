@@ -282,3 +282,15 @@ def test_checks_that_are_no_list_take_no_frame_with_them(tmp_path, checks, state
     viewer = T.Tui(model, view="dashboard")
     viewer.dash.local_machine = HERE
     assert "GOAL g_1 r1" in _paint(viewer, 80, 24, now=NOW)
+
+
+def test_an_issue_stands_under_the_count_of_issues_also_where_the_panel_is_short_of_rows():
+    """What is wrong went first by its colour alone: «goal g_1 holder_blocked» was left behind, under «standby»."""
+    from collab.client import panels as P
+    issues = {"open": 1, "issues": [{"subject_kind": "goal", "subject": "g_1", "condition": "holder_blocked", "state": "open"}]}
+    ctx = P.Context(snapshot={"participants": [], "host": "ann", "paused": None}, events=[], me_id="p_1", me_name="ann", daemon_state="live", reviews=issues, now=2.0)
+    whole = [text for text, _ in P.render("health", ctx, 60, 40)]
+    at = whole.index("open issues: 1")
+    assert whole[at + 1].startswith("  goal g_1 holder_blocked") and at > 0
+    short = [text for text, _ in P.render("health", ctx, 60, len(whole) - 1)]
+    assert short[0] == "open issues: 1" and short[1] == whole[at + 1], short

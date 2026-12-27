@@ -309,7 +309,15 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     much more there is. In order, four rows of a panel showed that the daemon was live and not that a launch could not be checked."""
     lines = said(ctx)
     if len(lines) > height:
-        lines = sorted(lines, key=lambda line: line[1] not in ("bad", "warn"))
+        # WITH WHAT STANDS UNDER IT: «  goal g_1 holder_blocked» is of «open issues: 1», and stood by itself under «standby».
+        blocks: list[list[Line]] = []
+        for line in lines:
+            if blocks and line[0].startswith("  "):
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        blocks.sort(key=lambda block: all(tone not in ("bad", "warn") for _, tone in block))
+        lines = [line for block in blocks for line in block]
     if len(lines) > height > 1:
         left = lines[height - 1:]
         wrong = sum(tone in ("bad", "warn") for _, tone in left)
