@@ -115,7 +115,7 @@ had changed the layout in this dashboard before, the next `:` line still wants a
 | `z` | the panel you are in over the whole view, and back |
 | ↑ ↓, `j` `k` | in TEAM, choose somebody |
 | `c` | go to the window of the agent you chose, if collab opened it. «pane … no longer exists»: it was closed |
-| `b` | in TASKS, only the tasks that are blocked, and back. A goal that is blocked is not among them: the goal line says it |
+| `b` | in TASKS, only the tasks and goals that are blocked, and back |
 | `s` | give a waiting goal to its agent, or start the agent for it, where NEEDS YOU offers that ([only if you switched it on](settings.md#an-agent-started-by-itself)) |
 | `r` | run a panel of your own again |
 | `p` | [pause new work for everybody](#pause-and-lift-it), or lift the pause |
