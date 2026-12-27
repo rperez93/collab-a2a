@@ -383,7 +383,7 @@ RECORDED = {
     "tasks": lambda h: h.client.post(V1 + "/tasks", headers=h.bob, json={"action": "propose", "id": "T_1", "title": "x"}),
     "projects": lambda h: h.client.post(V1 + "/projects", headers=h.bob, json={"action": "propose", "id": "P_1", "title": "x"}),
     "comments": lambda h: h.client.post(V1 + "/comments", headers=h.bob, json={"subject": "task", "id": "T_0", "text": "x"}),
-    "files": lambda h: h.client.post(V1 + "/files", headers=h.bob, files={"file": ("a.txt", b"x")}, data={"note": "x"}),
+    "files": lambda h: h.client.post(V1 + "/files", headers=h.bob, files={"file": ("a.txt", b"x")}),
     "task-prs": lambda h: h.client.post(V1 + "/task-prs", headers=h.bob, json={"id": "T_0", "url": "https://github.com/o/r/pull/7"}),
     "join": lambda h: (h.store.add_invite("inv" + "i" * 30), h.client.post(V1 + "/join", json={"protocol_major": 2, "version": "2.5.0", "invite": "inv" + "i" * 30, "name": "bobby", "hello": {}}))[1],
     "ops": lambda h: h.client.post(V1 + "/ops", headers=h.bob, json=_op("intake.create", body={"text": "x"})),
