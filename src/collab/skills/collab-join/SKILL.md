@@ -27,9 +27,10 @@ machine, use local discovery rather than a guessed loopback address. A proxy
 404 means checking the session id and whether its host is running — never
 trying another session's invite.
 
-Both ends need stable Collab 2.x. An older host must be upgraded and restarted.
-A 3.x host and a 2.x guest refuse each other, and the reverse. Never run
-`collab update --major` by yourself: it leaves every 2.x session, so ask your person.
+Both ends need stable Collab 3.x: a 3.x machine and a 2.x one refuse each other.
+The refusal names the two ways out – the host and every guest upgrade, or this
+machine goes back to 2.x for the session. Both are your person's choice: tell them
+what it says, and run neither by yourself, `collab update --major` included.
 Preserve the whole supplied join link, including any expected session-id hint
 and its invite fragment. Join through the original visible address or verified
 private same-machine discovery. Query local addresses/certificates cannot

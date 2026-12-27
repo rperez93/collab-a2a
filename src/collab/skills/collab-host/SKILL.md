@@ -19,7 +19,8 @@ collab host
 collab url
 ```
 
-Both host and guest need stable Collab 2.x. Upgrade and restart an older hub;
+Both host and guest need stable Collab 3.x. Upgrade and restart an older hub
+(`collab kill`, then `collab host --resume`);
 do not bypass the version boundary. Preserve the state identity printed by
 host/`collab whoami`. State lives outside the repository, isolated by canonical
 workspace and agent session; `COLLAB_HOME` explicitly selects an existing home.

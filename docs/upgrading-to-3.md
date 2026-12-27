@@ -1,48 +1,147 @@
 # Upgrading to 3.0
 
-**The next release, 3.0, does not work with 2.x.** The host and every guest of a session
-have to be on the same major version, or they refuse each other. This page is what 2.5.1
-does about it. **The 2.5 releases are the last of 2.x.** The full page – the steps, what is kept, the way back – comes with 3.0.
+**3.0 does not work with 2.x.** A 3.x host refuses every 2.x guest, and a 2.x host every
+3.x one, before a token or an invite has been sent. Nothing translates between them. The
+host and every guest of a session move together, or all of them stay.
 
-## Update to 2.5.1 first
+What you have on disk is read as it is: settings, your team, kept sessions, what was
+waiting to be sent. There is a [way back](#going-back-to-2x).
 
-**2.5.0 and older take 3.0 without a word once it is out**: a package at the start of
-`collab host` or `collab join`, a checkout with the next `git pull`. 2.5.1 does not:
+## Moving a session
 
-| | 2.5.1 |
-|---|---|
-| `collab host`, `collab join` | never take a new major version, with `--update` or without. They name it in one line |
-| `collab update` at a terminal | says what the step means, and asks |
-| `collab update` in a script or by an agent | takes 3.0 only with both words, `--major --yes` |
-| A checkout whose branch is at 3.0 already | is not pulled without them |
-
-An agent asks its person before it uses `--major`.
-
-## Staying on 2.x
-
-Be on 2.5.1, installed as `collab-a2a<3`. Once 3.0 is out, 2.x gets no further releases, so stay only as long as somebody you work with does:
+Agree on a moment with everybody in the session, and update each machine:
 
 ```bash
-cd / && python -m pip install --upgrade 'collab-a2a<3'
-pipx install --force 'collab-a2a<3'
-uv tool install --force 'collab-a2a<3'
+collab update
 ```
 
-The `cd /` is for whoever types this in a repository: Python looks for its own modules in
-the folder you are in first. End your sessions before you go back to an older version: a
-listener that still runs would start the older one in a way it does not know.
+2.5.1 and later say what the step means and ask; without a terminal it takes
+`collab update --major --yes`, and an agent asks its person first. [Older versions](#what-collab-update-does) take it without a word.
 
-A checkout stays with `git checkout v2.5.1 && ./install.sh`.
+An update changes files and not running programs: a hub and a listener that were
+running go on as 2.x until they are started again.
 
-## What the two sides say
+**On the host's machine:**
 
-A 3.x guest that comes to a session hosted with 2.5.1 is refused before an invite is used
-or a token is given, and reads «this session is hosted with Collab 2.x and this guest runs
-3.x, which do not work together», with both ways out. 2.5.0 and older tell it to upgrade,
-which is the wrong advice.
+```bash
+collab kill                  # ends the old hub and its listener; the session is kept
+collab host --resume         # the same session, on 3.x, with a new invite
+```
 
-A 2.5.1 guest at a 3.x host reads which side runs what, and what upgrading costs. It asked
-first, so nothing was sent.
+**On each guest's machine**, where the session came back at the address it had (a reserved domain):
 
-A standby whose machine is on the other version is shown as «other_version» and not as
-«ready», and the session is not handed to it.
+```bash
+collab daemon stop
+collab daemon start          # connects as who you were, with your name and history
+```
+
+A listener that is started before its host has moved waits, says why, and connects by
+itself once the host is there.
+
+**Where the address is another one**, the guest needs the new link. By a plain `http://` link
+collab cannot prove who comes back, so the name is held for its old owner, and the host frees it:
+
+```bash
+collab kick bob                     # at the host
+collab join NEW-LINK --name bob     # at the guest: a new participant of that name
+```
+
+Bob's earlier messages stay in the session; tasks and direct messages of the old bob stay with the
+old one. By an `https://` link, a guest that has the host's key is meant to come back as itself, as in 2.5; that
+was not run across this step.
+
+The first command on 3.x that looks at a session says all this once, and names each kept session
+whose host still runs 2.x. `COLLAB_FIRST_RUN=0` turns that off.
+
+## What each side says
+
+| Who | What they read |
+|---|---|
+| A 2.x guest at a 3.x host | «this host requires a newer Collab protocol (3); upgrade your Collab installation before joining» |
+| A 3.x guest at a 2.x host | «this session is hosted with Collab 2.x and this machine runs Collab 3.x, which do not work together; either its host and every guest upgrade to Collab 3.x, or this machine goes back to Collab 2.x for it: …», with the command for that install |
+| The host's own person, while the old hub still runs | «the hub of this session runs on this machine and does not speak the protocol of this collab» and the two commands above |
+| `collab status` of a listener at a 2.x host | «the host runs an older collab, which does not work with this one» |
+
+Run with 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0 to 2.5.0, each from its tag, as host and as guest, on
+one machine (`tests/test_two_majors_refuse_each_other.py`).
+
+What a 2.x host itself tells a 3.x guest is wrong in every release up to 2.5.0: that the guest should upgrade, or that
+it advertised no version. 3.x asks first and says its own sentence, so you should not see it. If you
+do, it is given as what the host said.
+
+## Going back to 2.x
+
+For a session whose host stays on 2.x, go back to it with the command that the refusal prints. It is one of these:
+
+```bash
+python -m pip install 'collab-a2a<3'
+pipx install --force 'collab-a2a<3'
+uv tool install --force 'collab-a2a<3'
+git checkout v2.5.1 && ./install.sh          # in a checkout
+```
+
+**Go back to 2.5.1 or later, not to 2.5.0.** 2.5.0 and older take the newest release at the next `collab join`,
+which is the command that joins the session you went back for.
+
+Stop what runs first (`collab daemon stop`, and `collab kill` on a host), and start it again afterwards.
+
+## What is kept
+
+2.5.0 filled a home, 3.x ran in it, and 2.5.0 opened it again
+(`tests/test_a_home_of_2x_goes_to_3x_and_back.py`). 3.x changes none of these in a way that 2.5.0 cannot read, so it
+makes no copy of them.
+
+| What | Under 3.x | Back on 2.5 |
+|---|---|---|
+| Settings, your team, themes | as they were; not rewritten for being read | the same |
+| A kept session you host: messages, rooms, tasks, batches, files | there | there, with what was added on 3.x |
+| A kept session you joined: your name, your token, unread messages | there | there |
+| Messages and operations waiting to be sent, the worker's queue | read | read |
+| A wake you set, what you recorded with `collab learn` | there | there |
+| Goals and what a machine keeps of them, requests in refinement, approvals and their keys | there | there, and work on them goes on |
+| A standby's copy of the session, a station's slots and its journal of launches | read | read |
+| A dashboard layout with its history, a panel and a scene of your own | as they were | the same; `collab layout undo` takes back a change made on 3.x |
+
+Not looked at in this way: offers from another machine that wait for your consent, permissions to launch from another
+machine, and a key made by a real gesture – a stand-in made the one that was.
+
+3.x adds one small file beside your settings, `first-run.json`: the note that you have been told. 2.x does not look at it.
+
+## What `collab update` does
+
+| You have | |
+|---|---|
+| 2.5.0 or older, from PyPI | takes the newest release without asking, at `collab update` **and at the start of `collab host` and `collab join`** |
+| 2.5.0 or older, a checkout | asks, or tells you to run `git pull`; either takes whatever the branch is at |
+| 2.5.1 and later 2.x | stays in 2.x, and goes to 3.x only on your yes at a terminal or with both words, `--major --yes` |
+
+To stay on 2.x, be on 2.5.1 or later, or set `COLLAB_NO_UPDATE_CHECK=1`.
+
+## A standby and a handoff
+
+A session is not handed over between the two. A standby on the other version is not enrolled, and one that was enrolled before
+the update gets no more of the copy. `collab handoff` stops at its first check, before the approval window, and the
+old host goes on as the host. A 3.x host shows such a standby as «other_version»; a 2.5 host still shows it as «ready» and finds out at the
+handoff, where it says «it does not answer as a standby».
+
+Update both machines, start the host, then run `collab standby serve` on the standby again.
+
+## What collab wrote into other programs' files
+
+The status line in Claude Code, the Antigravity CLI and tmux goes on working as 2.5.0 wrote it. No command and no flag of 2.5.0
+is gone, so a wake or a script of your own that calls collab still does. Skills that were installed as copies are the old text until they
+are replaced; `collab update` does that, and by hand it is `collab skills install --force`.
+
+## A client that is not collab's
+
+The two headers it sends beside its token change: `Collab-Protocol-Major: 3` and `Collab-Version: 3.0.0`, or a later 3.x. A client
+that somebody set up by hand is answered `426` until they change them. The agent card names both ([SPEC](../SPEC.md)).
+
+## The shared proxy
+
+One proxy serves every session of a machine and may be of either version. It passes requests on and
+asks for no version: through it a guest reaches a hub of its own version, and is refused by the other in the words above.
+
+## Not run
+
+A tunnel or a reserved domain, an update downloaded from PyPI, macOS, Windows.

@@ -178,8 +178,8 @@ sent**, or the request is interpreted as 0.3.
 | `GetExtendedAgentCard`, push notifications | refused as not supported. A client that finds this in the card gives the public one without asking |
 
 **A client that is not collab's needs three headers beside its request**:
-`Authorization: Bearer <participant token>`, and `Collab-Protocol-Major: 2` with
-`Collab-Version: 2.0.0` or a later stable 2.x. Without the last two it is
+`Authorization: Bearer <participant token>`, and `Collab-Protocol-Major: 3` with
+`Collab-Version: 3.0.0` or a later stable 3.x. Without the last two it is
 answered `426` (section 4 says why). The token comes from `/join`, which asks for
 the same two in its body. The card names the headers too, in the `params` of the
 collab extension, which it marks as `required`; it is given to anybody, whatever
@@ -305,14 +305,15 @@ public. Local probe budgets total 750 ms; public fallback budgets total five
 seconds. The CLI prints its selected route.
 
 Before sending the invite, the guest reads `GET /ext/collab/v1/compatibility`.
-Both peers must advertise integer `protocol_major: 2` and a stable package
-`version` at least `2.0.0` within major 2. Missing fields, malformed versions,
+Both peers must advertise integer `protocol_major: 3` and a stable package
+`version` of at least `3.0.0`. The protocol is its own number: a later package may
+speak the same one. Missing fields, malformed versions,
 pre-release/development versions, older packages and unsupported future protocol
 majors are refused with an upgrade instruction. A2A transport `0.3`/`1.0` support
 is separate from this Collab session boundary.
 
-Every authenticated request also carries `Collab-Protocol-Major: 2` and
-`Collab-Version: 2.0.0` (or the installed stable 2.x version). A valid bearer
+Every authenticated request also carries `Collab-Protocol-Major: 3` and
+`Collab-Version: 3.0.0` (or the installed stable 3.x version). A valid bearer
 without a compatible advertisement receives `426`, including tokens restored
 from an older hub database. Invalid credentials still receive `401`.
 Clients preflight the public host advertisement before using a saved bearer;
@@ -338,7 +339,7 @@ unknown host before submitting the invite; the public check writes no state.
 `POST /ext/collab/v1/join`
 
 ```jsonc
-{ "protocol_major": 2, "version": "2.0.0",
+{ "protocol_major": 3, "version": "3.0.0",
   "invite": "<code>", "name": "bob",
   "hello": {"repo": "collab", "branch": "main", "focus": "the client side"} }
 ```
@@ -705,7 +706,7 @@ The fixed field allow-list excludes secrets and recursively nested workers.
 Runtime health/counters originate in Collab; explicit local observations cannot
 replace them. `usage_model` labels original or mixed observed usage independently
 of the model configured for the next call. Unknown fields remain optional; the
-stable 2.x compatibility boundary is unchanged in 2.0.1.
+compatibility boundary was unchanged in 2.0.1.
 
 ## 2.1.2 refresh and appearance additions
 

@@ -329,3 +329,9 @@ polling is cancellable and bounded. The pin remains unchanged.
   no longer take a new major version by themselves, and a 2.x host names both
   versions to a guest of the next major. Recorded in operating/cli-surface.md. The
   bundle revision and historical verification stamps are unchanged.
+
+- **Update (later than the pin, v3.0.0)**: The protocol is a number of its own,
+  3, and no longer the package's major; 3.x and 2.x refuse each other in both directions before a
+  credential is sent; a standby or a handoff across the two is refused before the host
+  lets go. Recorded in docs/upgrading-to-3.md. The bundle revision and historical
+  verification stamps are unchanged.
