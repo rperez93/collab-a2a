@@ -4859,10 +4859,12 @@ class Daemon:
             await _on_its_own_thread(functools.partial(standby.keep_up_apart, self.profile))
         except Exception as exc:                              # noqa: BLE001
             fault = str(getattr(exc, "code", "") or type(exc).__name__)
+            # Why it could not even start, which no code says and nothing else will.
+            why = f": {getattr(exc, 'detail', '')}" if fault == "round_failed" else ""
         if fault != self._standby_fault:                      # said when it changes, not each minute
             self._standby_fault = fault
             if fault:
-                logger.warning("this machine's copy of the session is not being kept up (%s)", fault)
+                logger.warning("this machine's copy of the session is not being kept up (%s)%s", fault, why)
             else:
                 logger.info("this machine's copy of the session is being kept up again")
 

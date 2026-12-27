@@ -2,8 +2,8 @@
 
 A LISTENER ASKS ONCE A MINUTE WHETHER A ROUND IS DUE and made it itself up to 2.5.0. That loaded what a copy is sealed with, for good: 7.5 MiB of
 `cryptography`, and the rounds left another 3.6 behind in the heaps of its threads. The listener of a machine that keeps a session's copy went from
-49.4 MiB to 61.2 within five minutes, and is held to 57.2 (60,000,000 bytes). Here the round has it, 38 MiB while it lasts and nothing after; starting
-costs 0.15 s of processor time, at most once a minute, and only while the host has something new.
+49.4 MiB to 61.2 within five minutes, and is held to 57.2 (60,000,000 bytes). Here the round has it, 40 MiB while it lasts and nothing after; starting
+costs 0.13 s of processor time, at most once a minute: while the host has something new or there is no whole copy yet, and every six hours.
 
 NOT BY PYTHON'S OWN OPENSSL, as a host's signature is checked (`ed25519_check`): that is one question about public bytes, and this a protocol with
 secrets.
@@ -26,16 +26,20 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 #: The one line it answers with. A refusal's sentence is under a kilobyte.
 MOST = 8 * 1024
+#: What it may write on its error channel, and what is kept of that: its end, where a traceback has its reason. One that writes more is ended: read and thrown
+#: away it would cost the listener a core for as long as it goes on.
+MOST_ERRORS, KEPT_ERRORS = 256 * 1024, 2 * 1024
 #: Beyond the round's own seconds, for its start and for a file that is being put on the disk.
 GRACE = 30.0
 #: What it is given of the environment: where Python and collab find their files, and how this machine reaches the network. A listener has whatever its
-#: agent had, keys of other services among it, and none of that is a round's business.
-KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR", "SYSTEMROOT", "PYTHONPATH", "PYTHONHOME", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX",
+#: agent had, keys of other services among it, and none of that is a round's business. WITH WHAT SOME INSTALLATIONS CANNOT START WITHOUT: a Python whose
+#: libraries or packages lie where only a variable says, starts as the listener does or not at all.
+KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE",
+        "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "OPENSSL_CONF", "OPENSSL_MODULES",
         "VIRTUAL_ENV", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
@@ -59,44 +63,54 @@ def apart(profile: Any, *, seconds: float = 600.0) -> dict[str, Any]:
     system ties the round to."""
     from .server.replica import ReplicaError
     until = time.monotonic() + seconds + GRACE
-    env = {k: os.environ[k] for k in KEPT if k in os.environ}
-    where = Path(profile.dir) / "standby"
-    one = subprocess.Popen([sys.executable, "-m", "collab.standby_round", profile.session_id, f"{seconds:g}", str(os.getpid())], cwd=where,
-                           env={**env, "COLLAB_HOME": str(profile.home)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           start_new_session=True)
+    # IN THE LISTENER'S OWN FOLDER, though the round needs none: a home, a settings file or a PYTHONPATH may be written from there, and was looked for from the
+    # copy's folder instead. The copy then stood still for good, and only the log said so.
+    one = subprocess.Popen([sys.executable, "-m", "collab.standby_round", profile.session_id, f"{seconds:g}", str(os.getpid())],
+                           env={**{k: os.environ[k] for k in KEPT if k in os.environ}, "COLLAB_HOME": str(profile.home)},
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     _running.add(one)
-    said, why = b"", ""
+    said, errors, complained, why = b"", b"", 0, ""
     try:
-        with one.stdout:
-            while not why:
-                left = until - time.monotonic()
-                if left <= 0:
+        with one.stdout as out, one.stderr as err:
+            open_ = [out, err]
+            while not why and out in open_:
+                if (left := until - time.monotonic()) <= 0:
                     why = "too_slow"
-                elif select.select([one.stdout], [], [], min(left, 1.0))[0]:
-                    more = os.read(one.stdout.fileno(), 4096)
-                    if not more:
-                        break
-                    said += more
-                    if len(said) > MOST:
-                        why = "round_failed"
-        if not why:
-            one.wait(max(0.1, min(5.0, until - time.monotonic())))
-    except subprocess.TimeoutExpired:
-        why = "round_failed"                                 # it has nothing left to say, and does not go
+                    break
+                for pipe in select.select(open_, [], [], min(left, 1.0))[0]:
+                    if not (more := os.read(pipe.fileno(), 4096)):
+                        open_.remove(pipe)
+                    elif pipe is out:
+                        said += more
+                    else:
+                        errors, complained = (errors + more)[-KEPT_ERRORS:], complained + len(more)
+                if len(said) > MOST or complained > MOST_ERRORS:
+                    why = "round_failed"
+            # ITS ANSWER HAS ENDED, AND SO HAS IT, or it should have. The group is ended here and not after it was waited for: its number is its own until then.
+            _end(one)
+            while err in open_ and complained <= MOST_ERRORS and select.select([err], [], [], 0)[0] and (more := os.read(err.fileno(), 4096)):
+                errors, complained = (errors + more)[-KEPT_ERRORS:], complained + len(more)
     finally:
-        _end(one)                                            # and whatever it left in its group
+        _end(one)
         with contextlib.suppress(subprocess.TimeoutExpired):
             one.wait(5.0)
         _running.discard(one)
     try:
         answer = json.loads(said) if not why else None
-    except ValueError:
+    except (ValueError, RecursionError):
         answer = None
     if not isinstance(answer, dict):
-        raise ReplicaError(why or "round_failed", f"the round ended without an answer (exit {one.returncode})")
+        raise ReplicaError(why or "round_failed", f"the round ended without an answer (exit {one.returncode}){_last_words(errors)}")
     if answer.get("code"):
         raise ReplicaError(str(answer["code"])[:60], str(answer.get("detail") or "")[:600])
     return answer
+
+
+def _last_words(errors: bytes) -> str:
+    """The last two lines of what it complained of, for the listener's log: scrubbed as everything that is kept there."""
+    from .diagnostics import _safe
+    lines = [line.strip() for line in errors.decode("utf-8", "replace").splitlines() if line.strip()][-2:]
+    return ": " + " / ".join(str(_safe(line))[:200] for line in lines) if lines else ""
 
 
 # --- inside it ------------------------------------------------------------------------------

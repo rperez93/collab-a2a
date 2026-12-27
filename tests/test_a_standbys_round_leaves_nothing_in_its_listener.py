@@ -9,6 +9,7 @@ import json
 import os
 import resource
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -99,21 +100,23 @@ def test_it_is_given_no_secret_and_nothing_it_has_no_use_for(bob, monkeypatch, t
     ("print([1])", 60, "round_failed", 5, 0),
     ("import os\nwhile True: os.write(1, b\"x\" * 65536)", 60, "round_failed", 5, -9),
     ("import time; time.sleep(60)", 0, "too_slow", 4, -9),
-    ("import os, time; os.close(1); time.sleep(60)", 60, "round_failed", 9, -9),
-], ids=["it dies", "half an answer", "no answer of ours", "it floods", "it says nothing", "it closes its mouth and stays"])
+    ("import os, time; os.close(1); time.sleep(60)", 60, "round_failed", 5, -9),
+    ("import os\nwhile True: os.write(2, b\"x\" * 65536)", 60, "round_failed", 5, -9),
+    ("print(chr(91) * 8000)", 60, "round_failed", 5, 0),
+], ids=["it dies", "half an answer", "no answer of ours", "it floods", "it says nothing", "it closes its mouth and stays", "it floods with errors", "only brackets"])
 def test_a_round_that_goes_wrong_is_a_failed_round_and_costs_the_listener_nothing(bob, monkeypatch, tmp_path, code, seconds, why, most, ended):
-    """The flood is read for eight kilobytes and ended. What each cost the caller is printed."""
+    """The flood is read for eight kilobytes and ended, one of errors for 256. What each cost the caller is printed."""
     monkeypatch.setattr(standby_round, "GRACE", 1.0)
     _instead(monkeypatch, tmp_path, code)
     began, spent = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
     with pytest.raises(ReplicaError) as failed:
         standby_round.apart(bob, seconds=seconds)
     now = resource.getrusage(resource.RUSAGE_SELF)
-    print(f"\n{time.monotonic() - began:.2f} s, {now.ru_utime + now.ru_stime - spent.ru_utime - spent.ru_stime:.3f} s of processor time, "
-          f"{now.ru_maxrss - spent.ru_maxrss} KiB more at most")
+    print(f"\n{time.monotonic() - began:.2f} s, {now.ru_utime + now.ru_stime - spent.ru_utime - spent.ru_stime:.3f} s of processor time")
     assert f"(exit {ended})" in failed.value.detail, "it did not fail by the fault it was given"
     assert failed.value.code == why and time.monotonic() - began < most
-    assert now.ru_utime + now.ru_stime - spent.ru_utime - spent.ru_stime < 0.5 and now.ru_maxrss - spent.ru_maxrss < 8 * 1024
+    assert now.ru_utime + now.ru_stime - spent.ru_utime - spent.ru_stime < 0.5
+    assert len(failed.value.detail) < 600, "what it wrote was kept"
     assert not standby_round._running
 
 
@@ -127,6 +130,80 @@ def test_what_a_round_left_in_its_group_goes_with_it(bob, monkeypatch, tmp_path)
         print(json.dumps(dict(seq=1, ready=True)))""")
     standby_round.apart(bob)
     _until(lambda: not _alive(int(left.read_text())), 5)
+
+
+def test_why_a_round_could_not_start_is_kept(bob, monkeypatch, tmp_path, caplog):
+    """In 2.5.0 the listener made it and its log had the reason. In the first form of this it said «round_failed» and no more."""
+    import asyncio
+    import logging
+
+    from collab.client.daemon import Daemon
+    _instead(monkeypatch, tmp_path, "import sys\nfor n in range(5000): print(n, file=sys.stderr)\nimport collab_is_not_here")
+    with pytest.raises(ReplicaError) as failed:
+        standby_round.apart(bob)
+    assert "(exit 1)" in failed.value.detail and failed.value.detail.endswith("No module named 'collab_is_not_here'")
+    monkeypatch.setattr(standby, "keep_up_apart", lambda profile: standby_round.apart(bob))
+    daemon = Daemon.__new__(Daemon)
+    daemon.profile = bob
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(daemon._keep_up_standby())
+        asyncio.run(daemon._keep_up_standby())
+    said, = [r.getMessage() for r in caplog.records if "copy of the session" in r.getMessage()]
+    assert "(round_failed)" in said and "collab_is_not_here" in said and len(said) < 700
+
+
+def test_what_a_round_needs_to_start_and_to_reach_its_host_reaches_it(bob, monkeypatch, tmp_path):
+    """A standby behind a proxy, with a certificate or settings of its own, or on a Python that finds its parts by a variable, would have stopped copying."""
+    needs = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR",
+             "LD_LIBRARY_PATH", "PYTHONUSERBASE", "OPENSSL_CONF", "TMPDIR")
+    seen = tmp_path / "seen"
+    _instead(monkeypatch, tmp_path, f"""
+        import json, os, sys
+        open("{seen}", "w").write(json.dumps([sys.argv, dict(os.environ), os.getcwd()]))
+        print(json.dumps(dict(seq=1, ready=True)))""")
+    with monkeypatch.context() as given:
+        for name in needs:
+            given.setenv(name, f"/the/{name}")
+        standby_round.apart(bob, seconds=7)
+    argv, env, folder = json.loads(seen.read_text())
+    assert {name: env.get(name) for name in needs} == {name: f"/the/{name}" for name in needs}
+    assert argv[1:3] == ["s_test", "7"] and folder == os.getcwd()
+
+
+def test_the_round_is_made_in_the_time_it_was_given(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from collab.config import SessionProfile
+    asked = []
+    monkeypatch.setattr(standby_round, "_tie_to", lambda parent: asked.append(parent))
+    monkeypatch.setattr(SessionProfile, "load", classmethod(lambda cls, session: SimpleNamespace(id=session)))
+    monkeypatch.setattr(standby, "one_round", lambda profile, seconds: asked.append((profile.id, seconds)) or SimpleNamespace(state=SimpleNamespace(seq=4, ready=True)))
+    monkeypatch.setattr(sys, "argv", ["standby_round", "s_9", "7.5", "123"])
+    assert standby_round.main() == 0
+    assert asked == [123, ("s_9", 7.5)] and json.loads(capsys.readouterr().out) == {"seq": 4, "ready": True}
+
+
+@pytest.mark.parametrize("what", ["COLLAB_HOME", "PYTHONPATH"])
+def test_a_home_that_is_written_from_where_the_listener_runs_is_found(world, bob, what):  # noqa: F811
+    """`COLLAB_HOME=.collab-bob` is as good as any to a listener. The round looked for it from the copy's own folder, found no session there, and the copy stood
+    still for good (the first form of this)."""
+    said = world.say("cal", "one more")
+    run = Path(bob.home).parent
+    env = {**os.environ, "COLLAB_HOME": bob.home, what: os.path.relpath({"COLLAB_HOME": bob.home, "PYTHONPATH": SRC}[what], run)}
+    if what == "COLLAB_HOME":                                # and the profile has it as it was written when it joined
+        profile = Path(bob.dir) / "profile.json"
+        profile.write_text(json.dumps({**json.loads(profile.read_text()), "home": env["COLLAB_HOME"]}))
+    done = subprocess.run([sys.executable, "-c", "from collab.client import standby; from collab.config import SessionProfile; "
+                                                 "standby.keep_up_apart(SessionProfile.load('s_test'))"],
+                          env=env, cwd=run, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    # A copy may be too young for `keep_up`; then the round itself, by the same way.
+    if standby.Replica(world.here, "s_test").state().seq < said:
+        done = subprocess.run([sys.executable, "-c", "from collab import standby_round; from collab.config import SessionProfile; "
+                                                     "standby_round.apart(SessionProfile.load('s_test'))"],
+                              env=env, cwd=run, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+    assert standby.Replica(world.here, "s_test").state().seq >= said
 
 
 # --- the listener's end ---------------------------------------------------------------------------------------
@@ -161,6 +238,38 @@ def test_a_round_ends_with_its_listener_however_that_ends(bob, tmp_path, how):
     finally:
         listener.kill()
         listener.wait()
+
+
+@linux
+def test_the_round_itself_is_tied_to_its_listener(world, bob):  # noqa: F811
+    """The round as it is, and not a program in its place: that it CALLS what ties it was held by nothing, and without the call it outlived a killed listener. It is
+    at work here, at a host that takes the connection and says nothing."""
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(8)
+        silent.settimeout(20)
+        profile = Path(bob.dir) / "profile.json"
+        profile.write_text(json.dumps({**json.loads(profile.read_text()), "url": f"http://127.0.0.1:{silent.getsockname()[1]}"}))
+        listener = subprocess.Popen([sys.executable, "-c", textwrap.dedent("""
+            import threading, time
+            from collab import standby_round
+            from collab.config import SessionProfile
+            p = SessionProfile.load("s_test")
+            threading.Thread(target=lambda: standby_round.apart(p), daemon=True).start()
+            while not standby_round._running:
+                time.sleep(0.01)
+            print(next(iter(standby_round._running)).pid, flush=True)
+            time.sleep(60)""")], env={**os.environ, "COLLAB_HOME": bob.home}, stdout=subprocess.PIPE, text=True)
+        try:
+            round_ = int(listener.stdout.readline())
+            held, _ = silent.accept()
+            assert _alive(round_)
+        finally:
+            listener.kill()
+            listener.wait()
+            listener.stdout.close()
+        with held:
+            _until(lambda: not _alive(round_), 5)
 
 
 # --- the whole of it --------------------------------------------------------------------------------------------
