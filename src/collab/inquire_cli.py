@@ -64,7 +64,11 @@ def run(args: Any, profile: Any) -> int:
     try:
         with _client(profile) as client:
             if args.to:
-                target_id = client.resolve_recipient(args.to)
+                try:
+                    target_id = client.resolve_recipient(args.to)
+                except HubError as exc:
+                    from .client.intake import whom
+                    return refused(whom(args.to, exc))
                 if target_id == getattr(profile, "participant_id", ""):
                     return refused("that is you")
             elif args.room not in client.rooms():

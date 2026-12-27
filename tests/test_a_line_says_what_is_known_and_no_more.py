@@ -1,0 +1,51 @@
+"""Small lines that said more than was known, or something that was not so. Each was read in a session of its own, on 2026-12-27."""
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from collab import cli
+from collab.client.daemon_files import DaemonPaths
+from collab.config import SessionProfile
+
+
+@pytest.fixture
+def ann(live_server, tmp_path, monkeypatch):
+    """A member with a profile of her own, as `collab join` leaves it; no listener runs. `bob` is there too."""
+    store = live_server["store"]
+    for name in ("ann", "bob"):
+        store.add_participant(name, f"{name}-token", meta={"orchestration": 1})
+    me = next(p for p in store.participants() if p.name == "ann")
+    profile = SessionProfile(session_id="s_test", url=live_server["base"], name="ann", host_name="alice", token="ann-token",
+                             home=str(tmp_path / "ann"), participant_id=me.id)
+    profile.save(make_current=False)
+    for asks in ("_require_profile", "_require_own_profile"):
+        monkeypatch.setattr(cli, asks, lambda args, _p=profile: _p)
+    monkeypatch.setattr(cli, "_to_here", lambda *a: None)
+    return profile
+
+
+def _runs(capsys, *words):
+    args = cli.build_parser().parse_args(list(words))
+    status = args.func(args)
+    out = capsys.readouterr()
+    return status, out.out, out.err
+
+
+# -- who is there -----------------------------------------------------------------------------------------------
+
+#: Those that ask the hub who has the name, up to the name.
+NAMING = {"intake": ("intake", "new", "x", "--to"), "bring": ("bring", "x", "--to"), "inquire": ("inquire", "presence", "--to")}
+
+
+@pytest.mark.parametrize("which", sorted(NAMING))
+def test_with_the_host_away_nobody_says_that_a_name_is_not_there(ann, capsys, which):
+    """«nobody here is called bob» OF SOMEBODY WHO WAS: the roster had not been read. With the host there it is so, and says what to type."""
+    words = NAMING[which]
+    status, *said = _runs(capsys, *words, "zoe")
+    assert status == 1 and "nobody here is called zoe: `collab who` names those who are; nothing was sent or queued" in "".join(said)
+    ann.url = "http://127.0.0.1:9"
+    status, *said = _runs(capsys, *words, "bob")
+    assert status == 1 and "cannot look up bob (" in "".join(said) and "nobody here is called" not in "".join(said)

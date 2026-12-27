@@ -158,19 +158,15 @@ def _quoted(text: Any) -> str:
 
 def _participant(profile: Any, name: str) -> str:
     from .client import intake, orchestrator_name
-    from .client.hub_client import HubClient, HubError, NoSuchMember
+    from .client.hub_client import HubClient, HubError
     from .routes import options
     name = orchestrator_name.meant_here(profile, name)
     try:
         with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                        state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             return hub.resolve_recipient(name)
-    except NoSuchMember as exc:
-        raise intake.IntakeError(f"nobody here is called {name} ({exc})") from None
     except HubError as exc:
-        # NOBODY WAS LOOKED UP. With the hub out of reach this too said that nobody has that name, and whoever had typed it
-        # right went looking for the fault in the name.
-        raise intake.IntakeError(intake.unsent(f"cannot look up {name} ({exc})")) from None
+        raise intake.IntakeError(intake.whom(name, exc)) from None
 
 
 def _list(found: dict[str, Any], ok, dim) -> int:

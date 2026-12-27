@@ -1318,9 +1318,15 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
         # however often it is sent (the delivery key it already honours for
         # worker replies); unkeyed, every retry was the same brief again.
         op_id = request_id or schema.new_op_id()
+        from .client.hub_client import HubError
+        from .client.intake import whom
         try:
             with _hub(profile) as client:
-                target = client.resolve_recipient(name)
+                try:
+                    target = client.resolve_recipient(name)
+                except HubError as error:
+                    out(f"collab: {whom(name, error)[:500]}")
+                    return 1
                 if to:
                     from .protocol import Envelope
                     client.send(Envelope(kind="chat", text=brief, to=name, to_id=target,

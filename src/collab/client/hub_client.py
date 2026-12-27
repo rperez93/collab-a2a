@@ -589,7 +589,7 @@ class HubClient:
             raise HubError("cannot establish the intended recipient identity; nothing queued")
         found = [row.get("id") for row in rows if isinstance(row, dict) and row.get("name") == name]
         if not found:
-            raise NoSuchMember("cannot establish the intended recipient identity; nothing queued")
+            raise NoSuchMember(f"nobody here is called {name}: `collab who` names those who are; nothing was sent or queued")
         if (len(found) != 1 or not isinstance(found[0], str) or not found[0]
                 or len(found[0]) > 128 or "\0" in found[0]):
             raise HubError("cannot establish the intended recipient identity; nothing queued")

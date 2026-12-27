@@ -215,6 +215,14 @@ def unsent(said: str) -> str:
     return said if any(ending in said.lower() for ending in UNSENT) else f"{said}; nothing was sent"
 
 
+def whom(name: str, exc: Exception) -> str:
+    """Why a name could not be made into somebody: THE ONE SENTENCE FOR EVERY COMMAND that asks the hub for a name (`HubClient.resolve_recipient`). Only
+    where the list was read does nobody have it: with the hub out of reach nobody was looked up, and whoever had typed the name right went looking for
+    the fault in it."""
+    from .hub_client import NoSuchMember
+    return str(exc) if isinstance(exc, NoSuchMember) else unsent(f"cannot look up {name} ({exc})")
+
+
 def _current(profile: Any, intake_id: str, *, to_send: bool = True) -> dict[str, Any]:
     """The hub's whole record of an intake this participant is a party to. `to_send`: it is read for a step that sends."""
     from ..routes import options
