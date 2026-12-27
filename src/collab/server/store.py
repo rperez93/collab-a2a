@@ -532,6 +532,11 @@ class Store:
         self._task_rows: dict[tuple, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
         self._db = sqlite3.connect(self.path, check_same_thread=False) if record is None else record.connect(self.path)
         self._db.row_factory = sqlite3.Row
+        # A FILE THAT IS BEING MADE IS MADE IN NINE COMMITS. Each table, column and trigger had one of its own, 286 of them with 552
+        # calls to fsync, and `collab host` stood still for them, once for each session: 1.4 s on an ordinary disk, 14 s on
+        # a slow one (2026-12-27), behind a screen that said «nothing has started». ONLY OF A NEW FILE. One that has tables may be another
+        # host's, whose fence refuses part of what follows and must keep the columns it was given before that; and somebody may be writing to it.
+        new = record is None and self._db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
         with self._lock:
             # Goals (S2.3) keep their schema beside the code that writes them;
             # imported here, at first use, because that module imports this one.
@@ -558,11 +563,11 @@ class Store:
             if (reports := self._columns("goal_reports")) and "held_s" not in reports:
                 for column in ("held_s", "held_least"):
                     self._db.execute(f"ALTER TABLE goal_reports ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
+            self._db.executescript(("BEGIN IMMEDIATE;" if new else "") + SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
-                                   + THREADS_SCHEMA + EXCERPTS_SCHEMA)
+                                   + THREADS_SCHEMA + EXCERPTS_SCHEMA + (";COMMIT;" if new else ""))
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):
@@ -604,18 +609,26 @@ class Store:
             # nothing changed, instead of failing to open a session that can
             # still be read.
             try:
+                if new:
+                    self._db.execute("BEGIN IMMEDIATE")
                 self._migrate_and_backfill()
+                if new:
+                    self._db.commit()
             except sqlite3.IntegrityError as exc:
                 from . import authority
                 if not authority.refused(exc):
                     raise
                 self._db.rollback()
+            except BaseException:
+                if new:                 # held open, it kept everybody else out of the file
+                    self._db.rollback()
+                raise
             # The row that says which term this file is and whether it may be
             # written, and the triggers that hold every table to it. LAST, so
             # every table made above is covered; `fence()` covers the ones
             # other modules make after the store is open.
             from . import authority
-            authority.install(self._db)
+            authority.install(self._db, new=new)
             self._db.commit()
             #: The file's term, kept for readers that must not wait on the
             #: lock (`GET /identity`). Set here and in `move_authority`, the

@@ -180,15 +180,20 @@ def unfenced(db: sqlite3.Connection) -> list[str]:
             if any(f"fence_{verb.lower()}_{table}" not in have for verb in _VERBS)]
 
 
-def install(db: sqlite3.Connection) -> None:
+def install(db: sqlite3.Connection, *, new: bool = False) -> None:
     """The row, its own guards and the fence. A file from before this gets
-    term 1, `active` – what it always was."""
+    term 1, `active` – what it always was. `new`: nobody else has the file yet, and the fence, three triggers for each
+    table, goes in with one commit and not with some two hundred (`Store.__init__`)."""
     db.executescript(SCHEMA)
     if "grant_json" not in {row[1] for row in db.execute("PRAGMA table_info(authority)")}:
         # A file from before a grant was kept whole. Not a write to the row,
         # so its guards and the fence have no say in it.
         db.execute("ALTER TABLE authority ADD COLUMN grant_json TEXT NOT NULL DEFAULT ''")
+    if new:
+        db.execute("BEGIN IMMEDIATE")
     fence(db)
+    if new:
+        db.commit()
 
 
 def read(db: sqlite3.Connection) -> dict[str, Any]:
