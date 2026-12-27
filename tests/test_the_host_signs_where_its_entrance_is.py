@@ -452,6 +452,81 @@ def test_the_status_says_that_the_network_reads_along(member, monkeypatch, capsy
     assert cli.main(["status"]) == 0 and "crosses your network unencrypted" not in capsys.readouterr().out
 
 
+# -- a host that does not stop ---------------------------------------------------------------------------
+
+class Endless:
+    """`how`: a body without an end, interim answers without one, a byte at a time, or silence. `took` counts what it got rid of."""
+
+    def __init__(self, how):
+        import socket
+        self.how, self.took, self.alive = how, 0, True
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.listener.settimeout(0.1)
+        self.threads = []
+        self._start(self._serve)
+
+    def _start(self, what, *args):
+        self.threads.append(threading.Thread(target=what, args=args, daemon=True))
+        self.threads[-1].start()
+
+    def _serve(self):
+        while self.alive:
+            with contextlib.suppress(TimeoutError):
+                conn, _ = self.listener.accept()
+                conn.settimeout(5)
+                self._start(self._one, conn)
+
+    def _one(self, conn):
+        head = b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\n\r\n"
+        with conn, contextlib.suppress(OSError):
+            if self.how != "a TLS hello, a byte at a time":
+                conn.recv(65536)
+            if self.how == "a body":
+                conn.sendall(head)
+            elif self.how == "a byte at a time":
+                conn.sendall(head + b'{"')
+            elif self.how == "a TLS hello, a byte at a time":
+                conn.sendall(b"\x16\x03\x03\x3f\xff")       # a record of 16 KiB, and then its bytes
+            while self.alive:
+                if self.how == "silence":
+                    time.sleep(0.05)
+                    continue
+                if "a byte" in self.how:
+                    time.sleep(0.05)
+                self.took += conn.send(b"x" * 65536 if self.how == "a body" else b"HTTP/1.1 103 X\r\n\r\n" * 500 if self.how == "interim answers" else b"x")
+
+    def close(self):
+        self.alive = False
+        for thread in self.threads:
+            thread.join(6)
+        self.listener.close()
+
+
+@pytest.mark.parametrize("read, how, seconds", [
+    (read, how, seconds) for read, seconds in (("the signed word", 3.5), ("which version it says", 4.5)) for how in ("a body", "interim answers", "a byte at a time", "silence")
+] + [("the certificate", how, 1.6) for how in ("a body", "silence", "a TLS hello, a byte at a time")])
+def test_each_question_of_ours_to_somebody_not_yet_known_ends(member, read, how, seconds):  # noqa: F811
+    """Bytes, whole time and silence, each: the three reads that came with the signed word and the pinned link go to whoever answers."""
+    import resource
+    somebody = Endless(how)
+    profile = member(somebody.url)
+    before, began = resource.getrusage(resource.RUSAGE_SELF).ru_utime, time.monotonic()
+    try:
+        if read == "the signed word":
+            assert asyncio.run(routes._signs_an_entrance(profile, somebody.url)) is False
+        elif read == "which version it says":
+            assert light_http.says_older(somebody.url) == ""
+        else:
+            with pytest.raises(ValueError, match="nothing was sent"):
+                routes.fetch_pinned(somebody.url.replace("http", "https"), "A" * 43, timeout=1.0)
+        took = time.monotonic() - began
+        assert took < seconds and somebody.took < 6 * 1024 * 1024, (took, somebody.took)      # what the system's own buffers hold is in it
+        assert resource.getrusage(resource.RUSAGE_SELF).ru_utime - before < 1.0
+    finally:
+        somebody.close()
+
+
 # -- the host --------------------------------------------------------------------------------------------
 
 def _signed_word(port):
