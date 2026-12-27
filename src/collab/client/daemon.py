@@ -4843,19 +4843,20 @@ class Daemon:
 
     def _beat_standby(self) -> None:
         """Only where a key was ever offered from here. Asked by a `stat`, before
-        `standby` is imported: it brings the cryptography and the hub's side of a
-        copy with it, and nearly no daemon is a standby."""
+        `standby` is imported: it brings the hub's side of a copy with it, and
+        nearly no daemon is a standby."""
         if (Path(self.profile.dir) / "standby" / "key.json").exists():
             self._schedule_refresh("standby", self._keep_up_standby, interval=self.STANDBY_EVERY)
 
     async def _keep_up_standby(self) -> None:
-        """One round if one is due. ON ITS OWN THREAD: it may take ten minutes, a
-        stop does not wait for it, and one cut off anywhere leaves the copy that
-        was there, and what had arrived for the next round."""
+        """One round if one is due, in a process of its own (`standby_round`). THE WAIT FOR IT
+        ON A THREAD OF ITS OWN: it may take ten minutes, a stop does not wait for it but ends
+        it, and one cut off anywhere leaves the copy that was there, and what had
+        arrived for the next round."""
         from . import standby
         fault = ""
         try:
-            await _on_its_own_thread(functools.partial(standby.keep_up, self.profile))
+            await _on_its_own_thread(functools.partial(standby.keep_up_apart, self.profile))
         except Exception as exc:                              # noqa: BLE001
             fault = str(getattr(exc, "code", "") or type(exc).__name__)
         if fault != self._standby_fault:                      # said when it changes, not each minute

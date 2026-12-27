@@ -641,9 +641,15 @@ def _status(profile: Any, seconds: float) -> dict[str, Any]:
     return said if isinstance(said, dict) else {}
 
 
-def keep_up(profile: Any, *, seconds: float = 600.0,
-            now: Callable[[], float] = time.time) -> Round | None:
-    """One round if one is due; None, cheaply, if not. What a daemon calls.
+def keep_up_apart(profile: Any) -> Any:
+    """`keep_up` as a listener calls it: the question here, and the round, if one is due, in a process that ends with it. Made here it left 12 MiB in the
+    listener for good (`collab.standby_round`)."""
+    from ..standby_round import apart
+    return keep_up(profile, made=apart)
+
+
+def keep_up(profile: Any, *, seconds: float = 600.0, now: Callable[[], float] = time.time, made: Callable[..., Any] | None = None) -> Any:
+    """One round if one is due; None, cheaply, if not. `made`: by what, `one_round` where nothing is said.
 
     Safe to call every minute: this machine never having offered costs one
     `stat`; too soon after the last round, one small file read; nothing new on
@@ -679,7 +685,7 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
         return None
     if age is not None and found.get("behind") == 0 and age < REFRESH:
         return None
-    return one_round(profile, seconds=seconds)
+    return (made or one_round)(profile, seconds=seconds)
 
 
 def one_round(profile: Any, *, seconds: float = 600.0, locked: bool = False) -> Round:

@@ -48,7 +48,7 @@ def test_a_daemon_that_is_no_standby_never_loads_what_one_needs(tmp_path):
 def test_a_standbys_daemon_asks_and_one_that_is_none_does_not(world, monkeypatch):
     from collab.client import standby
     asked = []
-    monkeypatch.setattr(standby, "keep_up", lambda profile: asked.append(profile.dir))
+    monkeypatch.setattr(standby, "keep_up_apart", lambda profile: asked.append(profile.dir))
 
     def meanwhile(daemon):
         time.sleep(1.5)
@@ -63,7 +63,7 @@ def test_a_standbys_daemon_asks_and_one_that_is_none_does_not(world, monkeypatch
 def test_a_round_under_way_does_not_hold_up_a_stop_nor_start_a_second(world, monkeypatch):
     from collab.client import standby
     begun, go = [], threading.Event()
-    monkeypatch.setattr(standby, "keep_up", lambda profile: begun.append(1) or go.wait(30))
+    monkeypatch.setattr(standby, "keep_up_apart", lambda profile: begun.append(1) or go.wait(30))
     stopped = []
 
     def meanwhile(daemon):
@@ -93,7 +93,7 @@ def test_a_lasting_fault_is_said_once_and_its_end(world, monkeypatch, caplog):
         if not well:
             raise ReplicaError("unreachable", "no answer")
 
-    monkeypatch.setattr(standby, "keep_up", keep_up)
+    monkeypatch.setattr(standby, "keep_up_apart", keep_up)
 
     def meanwhile(daemon):
         _offered(world)

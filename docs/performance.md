@@ -334,12 +334,15 @@ was 48.5 to 48.9 MiB there, 200 seconds after the handoff, against 56.3 to 56.6.
 What is believed is the same: 9,590 inputs, forged ones and keys made to deceive among them, had one answer from both
 (`benchmarks/ed25519_paths.py`). Eight listeners at work after a handoff, over hours, were not measured with this.
 
-**Two listeners it does not reach.** One runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
+**One listener it does not reach** runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
 `uv tool install` may bring it. Those of Homebrew, Debian, Ubuntu and pyenv can be asked, and answered rightly where they were; of Alpine's it was only seen
 that the functions are there. Not tried: a whole listener on a real uv Python or with musl, macOS, Windows, a system held to FIPS, and other libraries in OpenSSL's
-place (LibreSSL, BoringSSL, AWS-LC, OpenSSL 1.1.1). What does not answer rightly about a known signature is not used there. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`. The other is
-the listener of the machine that keeps the session's copy (`collab standby`): it loads the hub's side of a copy, and stood at 62 to 63 MiB
-from the moment it became the standby, before any handoff (one session of eight, 2.5.0).
+place (LibreSSL, BoringSSL, AWS-LC, OpenSSL 1.1.1). What does not answer rightly about a known signature is not used there. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`.
+
+**The listener of the machine that keeps the session's copy** (`collab standby`) stays under it as well. In 2.5.0 it made the rounds of the copy itself, which left
+`cryptography` and the heaps of its threads behind: 49.4 MiB before it became the standby, 61.2 five minutes later. A round is a process of its own now, which
+ends with it (`collab.standby_round`): 46.4 before and 48.7 after two rounds. That process holds about 38 MiB for as long as a round lasts, which is in no
+listener's 60 MB and is said here for that reason; starting it costs some 0.15 s of processor time, at most once a minute and only while the host has something new.
 
 **A listener's first start** from files that are not compiled yet, after an install or a pull, left it larger for as
 long as it ran: 63.8 MiB after two minutes, 61.7 behind a `collab host`, which compiles a part before, and both are over
