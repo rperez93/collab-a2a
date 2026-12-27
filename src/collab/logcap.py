@@ -190,7 +190,7 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 os.unlink(rotated(path))
             except FileNotFoundError:
                 pass
-            copied_ok = False
+            copied_ok, was = False, None
             try:
                 with open(spare, "wb") as out:
                     start = _tail_start(fh, size, keep)
@@ -209,6 +209,16 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                     # late bytes are in the page cache, which is all a log needs.
                     out.flush()
                     os.fsync(out.fileno())
+                    # WHERE `.1` BEGAN in the live file's bytes, for a follower
+                    # that was part-way through them (Follower): the unread part
+                    # is found by POSITION. Found by the last line printed, a log
+                    # of identical lines lost every unread copy but the last.
+                    # Written before the truncate, so it is there when the
+                    # follower first sees the file shrink. AND BEFORE THE LATE
+                    # ROUNDS: a file written and renamed stood in the gap that
+                    # must hold nothing slow (2026-12-27).
+                    was = _read_rotation(path)
+                    _write_start(path, start)
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
                     # LATE_ENOUGH to the copy, so `.1` is never more than a
                     # generation and 320 KiB — the figure the budget is
@@ -225,16 +235,10 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 copied_ok = True
             except OSError:
                 _discard(spare)
+                if was is not None:                 # nothing was rotated, and no follower is to look for it
+                    _put_rotation(path, *was)
                 if not sacrifice:
                     return False
-            if copied_ok:
-                # WHERE `.1` BEGAN in the live file's bytes, for a follower
-                # that was part-way through them (Follower): the unread part
-                # is found by POSITION. Found by the last line printed, a log
-                # of identical lines lost every unread copy but the last.
-                # Written before the truncate, so it is there when the
-                # follower first sees the file shrink.
-                _write_start(path, start)
             os.truncate(path, 0)
             if copied_ok:
                 os.replace(spare, rotated(path))
@@ -257,9 +261,16 @@ def _write_start(path: Path, start: int) -> None:
     trim lock, which every caller holds, so two trims never take one number.
     """
     seq, _start = _read_rotation(path)
+    _put_rotation(path, (seq or 0) + 1, int(start))
+
+
+def _put_rotation(path: Path, seq: int | None, start: int | None) -> None:
+    if seq is None or start is None:
+        _discard(_start_path(path))                 # there was none, or one from before rotations were counted
+        return
     tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
     try:
-        tmp.write_text(f"{(seq or 0) + 1} {int(start)}")
+        tmp.write_text(f"{seq} {start}")
         os.replace(tmp, _start_path(path))
     except OSError:
         _discard(tmp)
