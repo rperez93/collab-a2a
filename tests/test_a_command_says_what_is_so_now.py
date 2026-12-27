@@ -168,6 +168,15 @@ def test_whoami_calls_an_agents_own_folder_its_own(monkeypatch, capsys, tmp_path
         assert ("the repo's shared directory" in capsys.readouterr().out) is says, home
 
 
+def test_the_list_under_whoami_calls_that_folder_the_same(monkeypatch, capsys, tmp_path):
+    """Its last line said once more that the folder is shared, right under the mended one."""
+    for home, shared in ((tmp_path / "repositories/r1/agents/a1/.collab", False), (tmp_path / "repo/.collab", True)):
+        monkeypatch.setattr(cli, "_agent_homes", lambda home=home: [home])
+        assert cli._agent_list() == 0
+        said = capsys.readouterr().out
+        assert ("shared state" in said) is shared and ("its own already" in said) is not shared and "collab agent create" in said, said
+
+
 @pytest.mark.parametrize("layer,says", [("agent", "this agent"), ("kind", "the settings of this kind of agent"), ("machine", "the settings of this machine")])
 def test_whoami_says_whose_colour_it_is(monkeypatch, capsys, layer, says):
     from collab import config

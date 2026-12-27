@@ -7489,7 +7489,9 @@ def _agent_list() -> int:
         heading("agents in this repo")
         print(dim("  none yet — collab agent create <name>"))
         if homes:
-            print(dim(f"  ({homes[0].name} is the shared state, not an agent)"))
+            own = homes[0].parent.parent.name == "agents"       # a folder of its own, as `cmd_whoami` tells it
+            print(dim("  (this one's state is its own already; a name is for an agent you mean to come back to)" if own
+                      else f"  ({homes[0].name} is the shared state, not an agent)"))
         return 0
     heading(f"agents in this repo ({len(homes)})")
     current = collab_home()
