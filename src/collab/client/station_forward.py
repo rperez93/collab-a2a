@@ -246,6 +246,11 @@ def _away(profile, env) -> None:
             _update(profile, lambda d: d["away"].setdefault(op["op_id"], {"op": op}))
     elif op.get("kind") == "launch.status" and issuer != profile.participant_id:
         of, state = said.get("of"), said.get("state")
+        if isinstance(of, str) and (state in ENDED or state == "uncertain" and not issuer):
+            from .operations import Outbox
+            # `uncertain` only by the hub's own word, which it gives once the request is over: the station's may be settled yet.
+            with contextlib.suppress(sqlite3.Error, OSError):
+                Outbox(profile.dir).ended_away(of, said)
         if of not in _load(profile)["away"] or state not in ENDED:
             return
         joined = state == "joined" and said.get("detail") != ALREADY_RUNNING and isinstance(said.get("participant"), str)

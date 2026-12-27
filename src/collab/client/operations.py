@@ -357,6 +357,37 @@ class Outbox:
                               " deferred_until=0, finished_at=0, background=0, told=0 WHERE op_id=? AND state=?",
                               (now, op_id, FORMER_HOST)).rowcount == 1
 
+    #: Launches asked of another machine whose end nobody has seen yet (`bring_on`): the asker's word for whose machine it is,
+    #: and how it ended once this participant's listener has read that.
+    _AWAY = ("CREATE TABLE IF NOT EXISTS launches_away (op_id TEXT PRIMARY KEY, name TEXT NOT NULL, at REAL NOT NULL,"
+             " said TEXT NOT NULL DEFAULT '', said_at REAL NOT NULL DEFAULT 0)")
+    #: Seconds in which a command that still watches says the end itself and takes the row away: it looks once a second.
+    AWAY_LEFT = 6.0
+
+    def tell_of(self, op_id: str, name: str, *, now: float | None = None) -> None:
+        """Have its end told where the asker next looks. SET BEFORE THE WAIT and taken back by whoever says the end: a command
+        that was killed – an agent's tool has its own limit – had told nobody anything."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("DELETE FROM launches_away WHERE at<?", (now - KEEP_FINISHED,))
+            db.execute("INSERT OR REPLACE INTO launches_away (op_id, name, at) VALUES (?,?,?)", (op_id, name, now))
+
+    def ended_away(self, op_id: str, said: dict[str, Any], *, now: float | None = None) -> None:
+        """The listener read how one ended. Nothing for a launch that nobody waits to hear of."""
+        now = time.time() if now is None else now
+        if not self.path.exists():
+            return
+        kept = {k: str(said[k])[:200] for k in ("state", "class", "detail") if said.get(k)}
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("UPDATE launches_away SET said=?, said_at=? WHERE op_id=? AND said=''", (json.dumps(kept), now, op_id))
+
+    def told_away(self, op_id: str) -> None:
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("DELETE FROM launches_away WHERE op_id=?", (op_id,))
+
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
@@ -370,6 +401,9 @@ class Outbox:
                               " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
             others = db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall() if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone() else []
+            away = db.execute("SELECT op_id, name, said, said_at FROM launches_away WHERE said<>'' AND said_at<? ORDER BY said_at",
+                              (time.time() - self.AWAY_LEFT,)).fetchall() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='launches_away'").fetchone() else []
         out, former = [], []
         for op_id, text, state, answer, at in rows:
             kind, said = "", {}
@@ -384,12 +418,17 @@ class Outbox:
             these = former[i:i + IN_ONE_LINE]
             out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
         return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": json.loads(text), "at": at}
-                      for which, text, at in others]
+                      for which, text, at in others] + [
+            {"op_id": f"away_{op_id}", "kind": "launch.request", "state": "ended", "answer": {}, "at": at,
+             "away": {"op_id": op_id, "name": name, **json.loads(text)}} for op_id, name, text, at in away]
 
     def told(self, op_id: str) -> None:
         with self._db() as db:
             if op_id.startswith("others_"):
                 db.execute("UPDATE former_host_others SET told=1 WHERE id=?", (op_id,))
+                return
+            if op_id.startswith("away_"):
+                db.execute("DELETE FROM launches_away WHERE op_id=?", (op_id[len("away_"):],))
                 return
             db.executemany("UPDATE ops SET told=1 WHERE op_id=?", [(one,) for one in op_id.split()])
 
@@ -645,6 +684,13 @@ def describe_untold(row: dict[str, Any]) -> str:
     answer = row.get("answer") or {}
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
+    if away := row.get("away"):
+        state, name = str(away.get("state")), scrub(str(away.get("name")))
+        how = "has joined" if state == "joined" else " – ".join(
+            ["ended without starting" if state != "uncertain" else "may or may not have started",
+             *(scrub(str(away[k])) for k in ("state", "class", "detail") if away.get(k))])
+        return (f"Collab request: the agent you asked for on {name}'s machine {how}. Nothing was started here in its place. "
+                f"`collab bring --on {name} --request {scrub(str(away['op_id']))}` shows it")
     if others := row.get("others"):
         from .former_host import KINDS
         # OURS, WORD FOR WORD: what is put in are names from our own list, numbers and two times (`former_host.counted`).

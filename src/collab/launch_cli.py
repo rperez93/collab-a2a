@@ -1239,6 +1239,12 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
     from . import cli, orchestration_schema as schema, runtime_settings
 
     wake, to, on = getattr(args, "wake", "") or "", getattr(args, "to", "") or "", getattr(args, "on", None)
+    if back := getattr(args, "take_back", "") or "":
+        if on is not None or wake or to or any(getattr(args, k, None) for k in ("text", "slot", "agent", "request")):
+            out("collab: --take-back goes alone, with the id of a request you made with --on")
+            return 2
+        from . import bring_on
+        return bring_on.take_back(cli._require_own_profile(args), back, out=out)
     if on is not None and (wake or to or not on.strip()):
         # AN EMPTY NAME IS NOT «HERE»: `--on "$WHO"` with nothing in it would
         # have started the agent on this machine and these accounts.

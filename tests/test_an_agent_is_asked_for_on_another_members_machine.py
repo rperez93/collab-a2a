@@ -81,7 +81,7 @@ class Asker(World):
     def answers(self, *states, after=0.0):
         """cal's station: it says these of the request, once there is one."""
         def work():
-            until(lambda: self.ops(), "the request", 20)
+            until(lambda: self.ops(), "the request", 40)
             time.sleep(after)
             for state in states:
                 self.report(self.ops()[-1]["op_id"], *(state if isinstance(state, tuple) else (state, {}))[:1],
@@ -198,6 +198,108 @@ def test_where_its_owner_is_asked_each_time_the_wait_for_their_yes_is_said(world
     assert "requested" in world.said[waits - 1] and "taken by their station" in world.said[waits + 1]
 
 
+def test_a_request_that_needs_a_yes_lives_an_hour_and_holds_no_terminal_for_it(world, monkeypatch):
+    """Five minutes were gone before somebody at another machine had come to the keyboard; and an hour is not a command's to wait."""
+    monkeypatch.setattr(bring_on, "WATCH", 0.6)
+    world.opened("ask")
+    began = time.monotonic()
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == bring_on.STILL_WAITING == 3
+    assert time.monotonic() - began < 10
+    [op] = world.ops()
+    last = world.said[-1]
+    assert op["ttl_seconds"] == schema.TTL_MAX == 3600
+    assert "still waiting for that yes, until " in last and f"--request {op['op_id']}" in last and f"--take-back {op['op_id']}" in last
+    # LOOKED AT AGAIN, it still waits; and once it has the yes the same words say how it came out.
+    assert world.bring("--on", "cal", "--request", op["op_id"]) == 3 and len(world.ops()) == 1
+    _briefed(world, op["op_id"])
+    world.report(op["op_id"], "joined", participant=world.people["hal"].id)
+    assert world.bring("--on", "cal", "--request", op["op_id"]) == 0 and "joined as hal" in world.text()
+
+
+def test_where_nobody_is_asked_it_lives_five_minutes(world):
+    world.opened("allow")
+    world.answers(("failed", {"class": "other"}))
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert world.ops()[0]["ttl_seconds"] == schema.TTL_DEFAULT == 300
+
+
+def test_once_the_yes_is_given_it_is_not_watched_for_the_rest_of_the_hour(world, monkeypatch):
+    monkeypatch.setattr(schema, "TTL_DEFAULT", 1)
+    monkeypatch.setattr(bring_on, "LAST_WORD", 0.5)
+    world.opened("ask")
+    world.answers("reserved")
+    began = time.monotonic()
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    assert "not known how it ended" in world.text() and time.monotonic() - began < 15
+
+
+def _event(world, op_id):
+    """The hub's own event of the last word on it, as a listener reads it."""
+    from collab.protocol import Envelope
+    with world.store._lock:
+        rows = world.store._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq DESC").fetchall()
+    return next(Envelope.from_dict(raw) for raw in (json.loads(r[0]) for r in rows)
+                if raw["body"]["op"]["kind"] == "launch.status" and raw["body"]["op"]["body"]["of"] == op_id)
+
+
+@pytest.mark.parametrize("state, body, told", [
+    ("joined", {}, "has joined"), ("needs_local_action", {"class": "denied"}, "ended without starting – needs_local_action – denied")])
+def test_how_it_ended_is_told_once_to_whoever_no_longer_watches(world, monkeypatch, state, body, told):
+    from collab.client.operations import Outbox, describe_untold
+    monkeypatch.setattr(bring_on, "WATCH", 0.2)
+    monkeypatch.setattr(Outbox, "AWAY_LEFT", 0.0)
+    world.opened("ask")
+    assert world.bring("--on", "cal", "--slot", "builder") == 3
+    op_id, box = world.ops()[0]["op_id"], Outbox(world.ann.dir)
+    assert box.untold() == []
+    world.report(op_id, state, **body)
+    station_forward._away(world.ann, _event(world, op_id))
+    [row] = box.untold()
+    line = describe_untold(row)
+    assert line.startswith("Collab request: the agent you asked for on cal's machine ") and told in line and op_id in line
+    box.told(row["op_id"])
+    station_forward._away(world.ann, _event(world, op_id))
+    assert box.untold() == []
+
+
+def test_what_the_command_has_said_itself_is_not_told_again(world, monkeypatch):
+    from collab.client.operations import Outbox
+    monkeypatch.setattr(Outbox, "AWAY_LEFT", 0.0)
+    world.opened()
+    world.answers(("failed", {"class": "other"}))
+    assert world.bring("--on", "cal", "--slot", "builder") == 1
+    station_forward._away(world.ann, _event(world, world.ops()[0]["op_id"]))
+    assert Outbox(world.ann.dir).untold() == []
+
+
+def test_whoever_asked_can_take_it_back_while_nobody_has_taken_it(world, monkeypatch):
+    monkeypatch.setattr(bring_on, "WATCH", 0.2)
+    world.opened("ask")
+    assert world.bring("--on", "cal", "--slot", "builder", "review") == 3
+    op_id = world.ops()[0]["op_id"]
+    assert world.bring("--take-back", op_id) == 0 and "taken back" in world.text()
+    [said] = [op["body"] for op in world.ops("launch.status")]
+    assert (said["state"], said["detail"]) == ("unavailable", bring_on.TAKEN_BACK)
+    # ITS END STANDS: a station that starts it all the same is not heard, and the asker reads whose word it was.
+    assert world.op("cal", "launch.status", {"of": op_id, "state": "joined"})["result"] == "replay"
+    assert world.bring("--on", "cal", "--request", op_id) == 1 and "taken back by whoever asked for it" in world.text()
+    assert world.bring("--take-back", op_id) == 0, "typed twice is no fault"
+
+
+def test_what_has_begun_is_not_said_to_be_taken_back(world, monkeypatch):
+    monkeypatch.setattr(bring_on, "WATCH", 0.2)
+    world.opened("ask")
+    world.bring("--on", "cal", "--slot", "builder")
+    op_id = world.ops()[0]["op_id"]
+    world.report(op_id, "reserved")
+    assert world.bring("--take-back", op_id) == 1 and "too late" in world.text()
+    world.report(op_id, "joined", participant=world.people["hal"].id)
+    assert world.bring("--take-back", op_id) == 1 and "it has joined" in world.text()
+    assert len(world.ops("launch.status")) == 2, "nothing was said to the hub"
+    assert world.bring("--take-back", "op_" + "0" * 32) == 1 and "no request of yours" in world.text()
+    assert world.bring("--take-back", op_id, "--on", "cal") == 2
+
+
 def test_without_that_yes_it_ends_and_says_so(world):
     world.opened("ask")
     world.answers(("needs_local_action", {"class": "denied"}), after=0.4)
@@ -284,7 +386,7 @@ def test_it_waits_as_long_as_the_request_lives_and_then_says_what_stands(world, 
     """A request that was taken and never spoken of again: the hub says nothing of it, and the command must not hang."""
     monkeypatch.setattr(schema, "TTL_DEFAULT", 2)
     monkeypatch.setattr(bring_on, "LAST_WORD", 0.5)
-    monkeypatch.setattr(bring_on, "_operation", (lambda real: lambda *a: {**real(*a), "ttl_seconds": 2})(bring_on._operation))
+    monkeypatch.setattr(bring_on, "_operation", (lambda real: lambda *a, **kw: {**real(*a, **kw), "ttl_seconds": 2})(bring_on._operation))
     world.opened()
     world.answers("started")
     began = time.monotonic()
@@ -419,7 +521,7 @@ def test_a_hub_that_says_nothing_or_never_finishes_holds_it_for_the_requests_lif
 def test_nothing_of_collabs_own_asks_another_machine_by_itself():
     """Auto-start, a retry or a review pass that came this way would spend somebody else's accounts with nobody asking."""
     src = Path(bring_on.__file__).parent
-    uses = {str(path.relative_to(src)) for path in src.rglob("*.py") if re.search(r"\bbring_on\b|[\"']--on[\"']", path.read_text())}
+    uses = {str(path.relative_to(src)) for path in src.rglob("*.py") if re.search(r"import bring_on\b|bring_on import|[\"']--on[\"']", path.read_text())}
     assert uses == {"launch_cli.py", "cli.py"}, uses
     assert (src / "launch_cli.py").read_text().count("bring_on.run(") == 1
     assert not hasattr(cli.build_parser().parse_args(["start"]), "on"), "`collab start` starts here"

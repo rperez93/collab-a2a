@@ -18,6 +18,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from test_a_guests_own_machine_brings_its_agent_in import two  # noqa: F401 – fixture
 from test_an_agent_that_starts_collab_appears_once import pytestmark  # noqa: F401
 from test_another_agent_is_woken_to_review_and_only_daemons_launch import Asker, _open, _started
@@ -49,7 +51,10 @@ with sqlite3.connect(database, timeout=10) as db:
     db.execute("UPDATE approval_keys SET created_at=created_at-700, usable_at=usable_at-700")
 typed("ask")
 print("OPENED", flush=True)
-sys.stdin.readline()
+said = sys.stdin.readline().split()
+if said[0] == "late":
+    args = cli.build_parser().parse_args(["remote-launch", "approve", said[1]])
+    raise SystemExit(0 if args.func(args) == 1 and len(hello.windows) == 1 else 9)
 typed("approve", remote_launch.asking(profile)[0]["op_id"])
 """
 
@@ -111,7 +116,8 @@ def test_it_starts_there_once_and_nothing_starts_here_whatever_the_other_machine
     assert _briefs(ann, words) == [("ann", "second")]
 
 
-def test_where_gus_is_asked_each_time_ann_sees_that_it_waits_and_with_his_yes_it_goes_on(two):  # noqa: F811
+@pytest.mark.parametrize("taken_back", [False, True], ids=["yes", "taken back, then yes"])
+def test_where_gus_is_asked_each_time_it_waits_for_him_and_starts_only_what_is_still_wanted(two, taken_back):  # noqa: F811
     host, guest = two
     ann, lines = Asker(host, guest), []
     env = {**guest.env, "COLLAB_HOME": str(guest.home), "PYTHONPATH": os.environ["PYTHONPATH"]}
@@ -136,17 +142,22 @@ def test_where_gus_is_asked_each_time_ann_sees_that_it_waits_and_with_his_yes_it
                         assert line, lines
                     assert "collab remote-launch approve op_" in line and _started(guest) == _started(host) == []
                     guest.wait(lambda: "approve op_" in guest.collab("remote-launch", home=guest.home).stdout, "the request in gus's list", 60)
-                    gus.stdin.write("yes\n")
+                    if taken_back:
+                        op_id = re.search(r"approve (op_\w+)", line).group(1)
+                        done = _typed(host, "bring", "--take-back", op_id)
+                        assert done.returncode == 0 and "taken back" in done.stdout, done.stdout
+                    gus.stdin.write(f"late {op_id}\n" if taken_back else "yes\n")
                     gus.stdin.flush()
                     rest = asked.stdout.read()
-                    assert asked.wait(timeout=120) == 0, rest
+                    assert asked.wait(timeout=120) == int(taken_back), rest
                 finally:
                     asked.kill()
-            assert _states(rest)[-2:] == ["joined", "the brief handed over"], rest
+            assert "taken back" in rest if taken_back else _states(rest)[-2:] == ["joined", "the brief handed over"], rest
             assert gus.wait(timeout=60) == 0, gus.stdout.read()
+            time.sleep(10 if taken_back else 0)             # his listener looks every few seconds: a start would come in that time
         finally:
             gus.kill()
-    assert len(_started(guest)) == 1 and _started(host) == []
+    assert len(_started(guest)) == int(not taken_back) and _started(host) == []
 
 
 def _probe(world):

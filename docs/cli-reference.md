@@ -114,7 +114,8 @@ options:
 ## bring
 
 ```text
-usage: collab bring [-h] [--wake NAME] [--to NAME] [--on NAME] [--slot SLOT]
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--on NAME]
+                    [--take-back OP_ID] [--slot SLOT]
                     [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
                     [--request OP_ID] [--session SESSION]
                     [text ...]
@@ -129,7 +130,10 @@ options:
   --on NAME             ask for the new agent on the machine of this member,
                         if its owner lets others: it starts there, from their
                         settings and on their accounts, and nothing starts
-                        here
+                        here. Leaves by 0 when it has joined, 3 while that
+                        owner's yes is still waited for, 1 for any other end
+  --take-back OP_ID     end a request made with --on that still waits there: a
+                        yes that comes later starts nothing
   --slot SLOT           which team slot the new agent fills
   --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
                         which kind of agent to start when no slot is named

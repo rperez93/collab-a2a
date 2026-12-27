@@ -100,11 +100,32 @@ def _asked_for(row: dict[str, Any]) -> str:
 #: What `off` does not do, said to whoever turns it off.
 BEGUN = ". One that is being started already is not stopped: close its window for that"
 
+#: Characters of the brief that are shown: what is wanted, in a line or three. The whole is in the conversation.
+BRIEF_SHOWN = 300
+
 NEXT = {
     "no_approval_surface": "",
     "another_machine": "run it on that machine, once its listener has joined",
     "not_waiting": "`collab remote-launch` lists the requests that wait",
 }
+
+
+def _age(asked_at: Any) -> str:
+    """How long ago, by this machine's clock; a request lives an hour at most."""
+    minutes = int((time.time() - asked_at) // 60) if type(asked_at) in (int, float) else -1
+    return "" if minutes < 0 else "asked just now" if minutes < 1 else f"asked {minutes} min ago"
+
+
+def _words(profile: Any, row: dict[str, Any]) -> str:
+    """The brief, read from the inbox to be shown and kept nowhere: the queue and the station never have it."""
+    from .client.inbox import Inbox
+    try:
+        inbox = Inbox(profile.dir)
+        found = inbox.after(int(row["seq"]) - 1, 1)
+        said = found[0].body["op"]["body"].get("brief") if found and found[0].body["op"]["op_id"] == row["op_id"] else ""
+    except Exception:                                         # noqa: BLE001 – it is shown where it can be read
+        return ""
+    return " ".join(said.split())[:BRIEF_SHOWN] if isinstance(said, str) else ""
 
 
 def _slot_of(payload: dict[str, Any]) -> str:
@@ -173,9 +194,11 @@ def run(args: Any, profile: Any) -> int:
         if now["mode"] != "off" and now["participant"] != profile.participant_id:
             print(c.dim(scrub(f"  carried out by {names.get(now['participant']) or now['participant']}, not by this participant")))
         for row in found:
-            print(scrub(f"  {names.get(row['issuer']) or row['issuer']} asks for {_asked_for(row)}, "
+            print(scrub(f"  {names.get(row['issuer']) or row['issuer']} asks for {_asked_for(row)}, {_age(row['asked_at'])}, "
                         f"{max(0, int((row['expires_at'] - time.time()) // 60))} min left  ·  "
                         f"collab remote-launch approve {row['op_id']}"))
+            if words := _words(profile, row):
+                print(c.dim(scrub(f"    their words for it, which nobody has checked: «{words}»")))
         return 0
     if action == "off":
         # THE FILE FIRST: from here on nothing starts, whatever becomes of the rest.
@@ -211,6 +234,10 @@ def run(args: Any, profile: Any) -> int:
         with c._client(profile) as hub:
             if action == "approve":
                 op, digest = row["op"], schema.digest(row["op"])
+                about = next(r for r in found if r["op_id"] == args.op)
+                say(_age(about["asked_at"]))
+                if words := _words(profile, about):
+                    say(f"their words for it, which nobody has checked: «{words}»")
                 # WHAT IT STARTS IS THE HUB'S TO SAY, from the request it recorded, and it is held here to the
                 # one queued on this machine: neither side can put other words before the person.
                 _granted(hub, profile, {"machine": peers.machine_id(), "op_id": op["op_id"], "digest": digest}, say,

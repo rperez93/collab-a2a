@@ -43,6 +43,8 @@ MODES = ("off", "ask", "allow")
 KEPT = 200
 PAGE = 200
 
+OVER = "whoever asked for it took it back, or it has ended"
+
 #: Seconds a request that may start waits for a station here. One that is just starting answers well
 #: within it; where none runs, whoever asked heard nothing until the request ended, five minutes by default.
 NO_STATION = 30.0
@@ -203,6 +205,10 @@ def admits(session_id: str, op: dict[str, Any], shown: dict[str, Any] | None) ->
     if _believed(found, shown) == "off":
         return ("this machine's setting says so, but no approval by its owner's enrolled key stands for it: "
                 "`collab remote-launch ask` or `allow` asks for one")
+    if op["op_id"] in (shown.get("over") or ()):
+        # A YES MAY COME AN HOUR AFTER IT WAS ASKED FOR, and whoever asked may have changed their mind. Read with the
+        # owner's record, as it starts: what the queue here has heard of may be behind.
+        return OVER
     if found["mode"] == "allow":
         return ""
     digest = schema.digest(op)
@@ -241,10 +247,23 @@ def note(profile: Any, inbox: Any) -> None:
                 if for_us(profile, env) and (op := _asked(profile, env)) and op["op_id"] not in rows:
                     rows[op["op_id"]] = {"op": op, "issuer": str(env.body.get("issuer") or ""), "seq": at,
                                          "until": station_forward.expires_at(env, op), "state": "waiting"}
+                elif (of := _taken_back(profile, env)) in rows:
+                    rows[of]["state"] = "done"              # nobody is asked for a yes to it any more
         over = sorted(rows, key=lambda k: (rows[k]["state"] == "waiting", rows[k]["seq"]))
         for op_id in over[:max(0, len(over) - KEPT)]:
             del rows[op_id]
         data.update(seq=at, rows=rows)
+
+
+def _taken_back(profile: Any, env: Any) -> str:
+    """The launch this event ends by the word of whoever ASKED for it, or by the hub's; "" for any other event. The hub
+    takes a status from nobody but the two parties, so one that is not ours is the asker's."""
+    body = env.body if isinstance(env.body, dict) else {}
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    said = op.get("body") if isinstance(op.get("body"), dict) else {}
+    ends = op.get("kind") == "launch.status" and body.get("issuer") != profile.participant_id and said.get("state") in (
+        "failed", "unavailable", "needs_local_action")
+    return said["of"] if ends and isinstance(said.get("of"), str) else ""
 
 
 def _asked(profile: Any, env: Any) -> dict[str, Any] | None:
@@ -282,7 +301,8 @@ def asking(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
     if found["mode"] != "ask" or found["participant"] != profile.participant_id:
         return []
     return [{"op_id": r["op"]["op_id"], "issuer": r["issuer"], "slot": r["op"]["body"].get("slot", ""),
-             "agent_kind": r["op"]["body"].get("agent_kind", ""), "expires_at": r["until"]}
+             "agent_kind": r["op"]["body"].get("agent_kind", ""), "expires_at": r["until"],
+             "asked_at": r["until"] - r["op"]["ttl_seconds"], "seq": r["seq"]}
             for r in waiting(profile) if r["until"] > now
             and found["approved"].get(r["op"]["op_id"]) != schema.digest(r["op"])]
 

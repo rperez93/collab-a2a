@@ -825,3 +825,90 @@ def test_the_pages_say_who_can_read_that_a_machine_takes_launches():
     told = " ".join((docs / "security.md").read_text().split()), " ".join((docs / "remote-requests.md").read_text().split())
     assert "whoever may ask for a launch can read whether your machine takes them" in told[0]
     assert "It does not hide whether a machine is open from whoever may ask" in told[1]
+
+
+def _ann_ends(world, op_id):
+    with HubClient(world.live["base"], "ann-token") as client:
+        client.submit_op({"op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_test",
+                          "body": {"of": op_id, "state": "unavailable", "detail": "taken back by whoever asked for it"}})
+
+
+def test_whoever_is_asked_for_a_yes_sees_how_old_the_request_is_and_what_it_is_for(world, monkeypatch, capsys):
+    """An hour is long enough for a request to be about something that is over (Q13)."""
+    hello = _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder", "brief": "look at\nthe reports"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        real = time.time
+        with monkeypatch.context() as later:
+            # 42 minutes on, for the command and the panel; the hub and the approval keep their own clock.
+            later.setattr(remote_launch_cli, "time", SimpleNamespace(time=lambda: real() + 42 * 60))
+            capsys.readouterr()
+            assert _run("show", world.profile) == 0
+            said = capsys.readouterr().out
+            assert "asked 42 min ago" in said and "17 min left" in said and "«look at the reports»" in said
+            assert _run("approve", world.profile, op) == 0
+        said = capsys.readouterr().out
+        assert "asked 42 min ago" in said and said.index("«look at the reports»") < said.index("approval window is open")
+        from collab.client.panels import Context, needs_you
+        lines = needs_you.launches(Context(snapshot={"participants": []}, events=[], me_id="p", me_name="cal", now=1e9 + 42 * 60,
+                                           status={"remote_launches": [{"op_id": op, "issuer": "x", "slot": "builder", "asked_at": 1e9,
+                                                                        "expires_at": 1e9 + 3600}]}))
+        assert "here, 42 min ago · collab remote-launch approve" in lines[0]
+    world.run(meanwhile)
+    assert "asked_at" in json.dumps(hello.windows[-1], default=str)
+
+
+def test_a_yes_that_comes_after_it_was_taken_back_is_refused_and_starts_nothing(world, monkeypatch, capsys):
+    hello = _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        found = next(r["op"] for r in remote.waiting(world.profile))
+        _ann_ends(world, op)
+        until(lambda: not remote.asking(world.profile), "it gone from what waits", 20)
+        assert _run("approve", world.profile, op) == 1 and hello.windows == []
+        with HubClient(world.live["base"], "cal-token") as client, pytest.raises(OpRefused) as no:
+            client.remote_launch("prepare", {"machine": peers.machine_id(), "op_id": op, "digest": schema.digest(found)})
+        assert no.value.code == "not_waiting"
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+@pytest.mark.parametrize("mode", ["ask", "allow"])
+def test_the_station_itself_starts_nothing_that_was_taken_back(world, mode):
+    """THE LAST WORD, as it starts: here the yes is on record and the queue has not heard of the end."""
+    _set(world, mode)
+    with HubClient(world.live["base"], "cal-token") as client:
+        client.put_capabilities({"rev": 1, "cli": "codex", "station": {"remote_launch": mode}})
+    op_id = world.ask({"slot": "builder"}, ttl_seconds=3600)
+    with world.store._lock:
+        raw = world.store._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq DESC LIMIT 1").fetchone()[0]
+    op = schema.validate(json.loads(raw)["body"]["op"])
+    remote.approve("s_test", op_id, schema.digest(op))
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO remote_launch_yes VALUES (?,?,?,?)", (op_id, world.people["cal"].id, schema.digest(op), time.time()))
+        world.store._db.commit()
+    assert remote.admits("s_test", op, remote.proof("s_test")) == "", "until then it may start"
+    _ann_ends(world, op_id)
+    said = _hand(world.station, op)
+    assert (said["state"], said["detail"]) == ("needs_local_action", remote.OVER) and world.opened() == []
+
+
+def test_a_yes_that_comes_while_the_session_is_paused_starts_nothing(world, monkeypatch):
+    _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        world.op("ann", "assignments.pause", {"reason": "stop"})
+        assert _run("approve", world.profile, op) == 0
+        until(lambda: world.states(op), "its end", 30)
+        assert world.states(op)[-1] in ("failed", "needs_local_action")
+    world.run(meanwhile)
+    assert world.opened() == []

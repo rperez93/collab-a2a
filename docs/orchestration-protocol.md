@@ -604,7 +604,7 @@ An agent that the host's own machine started has `launched: {op, by, on, host: t
 
 **The brief** is not carried out with the launch. The executor drops it, and the issuer's own daemon sends it to the new participant once the executor has reported `joined`. A `joined` with the detail `already running` started nobody, and gets no brief.
 
-**Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`.
+**Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`. That is how whoever asked takes a request back (`collab bring --take-back`): `GET /ext/collab/v1/remote-launch` names to the executor, in `over`, the launches given to it that ended before their time, and its station starts none of them.
 
 **When nobody reports.** A launch given to another member that ends with no word of it is ended by the hub, 10 to 20 seconds after its lifetime: a `launch.status` from `collab`, with an empty `issuer`, `class: timeout` and the state `unavailable` – or `uncertain`, if the executor had asked for an invite for the agent, which may then have been started. It says nothing of a launch that somebody has reported on, however long ago, nor of one that the issuer's own machine carries out.
 

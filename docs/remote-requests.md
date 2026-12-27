@@ -202,6 +202,7 @@ for a NEW one, on the machine another member is on.
 collab bring --on NAME --slot SLOT "Review the open pull requests"
 collab bring --on NAME --agent codex "Review the open pull requests"
 collab bring --on NAME --request OP          # how it stands; starts nothing twice
+collab bring --take-back OP                  # no longer wanted; a yes that comes later starts nothing
 ```
 
 NAME is a member, never an address or a machine's id. `--slot` and `--agent`
@@ -233,9 +234,26 @@ is sent, and another which way that machine is open, where you may read that. Th
 
 **Nothing starts on your machine instead**, whatever the answer. The command
 waits as long as the request lives, five minutes, and up to 25 seconds more for
-the word of how it ended; with `ask`, that is how long their person has.
-Stopping the command does not stop the request. Any end but `joined` leaves by a
-status that is not 0.
+the word of how it ended.
+
+**Where their person is asked (`ask`), the request lives an hour.** The command
+watches for one minute and then ends with the request still open; it says until
+when that person can say yes. `--request OP` looks again. How it came out is told
+once, as a line that begins «Collab request:», on `collab listen` or by your
+agent's wake. `--take-back OP` ends the request while their station has not
+taken it. Whoever is asked sees how long ago you asked, beside your brief. A yes
+starts nothing that you have taken back, nor while the session is paused, nor
+when its policy has changed since: that machine's station asks again as it
+starts.
+
+Stopping the command does not stop the request. It leaves by:
+
+| Status | Meaning |
+|---|---|
+| 0 | the agent has joined |
+| 1 | any other end, or nothing was sent |
+| 2 | the command was written wrongly |
+| 3 | their person's yes is still waited for |
 
 The brief is part of the request, and everybody in the session can read it.
 

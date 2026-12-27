@@ -17,7 +17,8 @@ machine's owner can type to see which; it does not pick one.
 
 THE WAIT is for something this machine does not control – a hub, and through it another person – so it has four bounds:
 2 MiB and 15 seconds on one answer (`HubClient._bounded_request`), a page a second and so many pages to catch up
-(`EVERY`, `CATCH_UP`), and the request's own lifetime on the whole, by a clock of ours.
+(`EVERY`, `CATCH_UP`), and the request's own lifetime on the whole, by a clock of ours – or `WATCH`, where a person has to say yes first: then the
+command ends with the request still open, and this participant's listener tells how it came out (`Outbox.tell_of`).
 """
 from __future__ import annotations
 
@@ -37,6 +38,17 @@ CATCH_UP, AT_ONCE = 50, 0.05
 LAST_WORD = 25.0
 #: For this participant's listener to hand the brief over, once the agent has joined. It hears of it on its feed.
 BRIEF_WITHIN = 15.0
+
+#: WHERE A PERSON IS ASKED FOR A YES the request lives the contract's whole hour (`TTL_MAX`): five minutes are time for a
+#: program, not for somebody who has to come to a keyboard (Q13). With `allow` nobody has to, and it stays the five minutes.
+#: NO TERMINAL IS HELD FOR AN HOUR. A minute is watched: somebody who sits there answers in it, somebody who does not will
+#: not in two either, and it is half of the two minutes after which an agent's own tool cuts a command off.
+WATCH = 60.0
+#: How the command leaves: `joined` alone is 0; every other end is 1, and a wrong use 2.
+STILL_WAITING = 3
+#: What the asker says to end a request of their own (`take_back`). The contract has no operation for it and needs none:
+#: whoever asked may report how it ended, and the first ending stands.
+TAKEN_BACK = "taken back by whoever asked for it"
 
 ENDS = ("joined", "failed", "unavailable", "needs_local_action")
 SAID = {"reserved": "taken by their station", "started": "started there", "failed": "failed there",
@@ -130,7 +142,7 @@ def _kept(profile: Any, op_id: str) -> dict[str, Any] | None:
     return None if row is None or row["op"].get("unreadable") else row["op"]
 
 
-def _operation(profile: Any, name: str, machine: str, body: dict[str, str], request_id: str) -> dict[str, Any]:
+def _operation(profile: Any, name: str, machine: str, body: dict[str, str], request_id: str, asks: bool = False) -> dict[str, Any]:
     from . import orchestration_schema as schema
     from .launch_cli import _with_policy
     kept = _kept(profile, request_id)
@@ -146,7 +158,8 @@ def _operation(profile: Any, name: str, machine: str, body: dict[str, str], requ
         # THEIR slots are not known here, and the one free slot of our own team says nothing of them.
         raise NotSent(f"say which: --agent KIND, or --slot SLOT as {name}'s machine calls it")
     op = _with_policy(profile, {"op_id": request_id or schema.new_op_id(), "kind": "launch.request",
-                                "session": profile.session_id, "target": {"machine": machine}, "body": body})
+                                "session": profile.session_id, "target": {"machine": machine}, "body": body,
+                                **({"ttl_seconds": schema.TTL_MAX} if asks else {})})
     try:
         schema.validate(op)
     except schema.Invalid as invalid:
@@ -184,17 +197,22 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
                 raise NotSent(f"{name} is not here now, and only their machine could start it")
             if not isinstance(machine, str) or not machine:
                 raise NotSent(f"{name}'s collab names no machine, so none can be asked")
-            op = _operation(profile, name, machine, body, request_id)
+            # WHICH WAY IT IS OPEN, where the hub tells the asker: it tells whoever may ask. No word of it otherwise, and
+            # never «closed»: the request is the question, and the hub's answer to it the refusal. Of whoever on that
+            # machine says so: the one who opened it need not be the one that was named.
+            mode = next((how for row in found["rows"] if row.get("machine_id") == machine and (how := _open_to_us(hub, row)[0])), "")
+            op = _operation(profile, name, machine, body, request_id, asks=mode == "ask")
             what = op["body"].get("slot")
             what = f"slot {what}" if what else f"an agent of the kind {op['body'].get('agent_kind')}"
             say(f"asking {name}'s machine for {what}{', with your brief' if op['body'].get('brief') else ''}: their station "
                 "starts it, from their settings and on their accounts. Nothing starts on this machine")
-            # WHICH WAY IT IS OPEN, where the hub tells the asker: it tells whoever may ask. No word of it otherwise, and
-            # never «closed»: the request is the question, and the hub's answer to it the refusal.
-            if (mode := _open_to_us(hub, rows[0])[0]) in OPEN:
+            if mode in OPEN:
                 say(f"  {OPEN[mode]}")
+            from .client.operations import Outbox
             answer: dict[str, Any] = {}
             state, said = launch_cli.request(profile, op, heard=answer)
+            if state != "refused":
+                Outbox(profile.dir).tell_of(op["op_id"], name)
             if state != "requested":
                 say(f"  {said}")
                 if state == "refused" and answer.get("code") != "op_id_reused":     # that id's own request may have started one
@@ -212,6 +230,63 @@ def run(profile: Any, name: str, *, brief: str = "", slot: str = "", agent: str 
 
 def _ask(name: str, op: dict[str, Any]) -> str:
     return f"`collab bring --on {name} --request {op['op_id']}` asks how it stands and starts nothing twice"
+
+
+def take_back(profile: Any, op_id: str, *, out: Callable[[str], None] | None = None) -> int:
+    """End a request of one's own that waits on another machine. Nothing is started by it, and a yes that comes later
+    starts nothing (`client/remote_launch.admits`)."""
+    from . import launch_cli, orchestration_schema as schema
+    from .client.hub_client import HubError, OpRefused
+    from .client.operations import Outbox
+    from .protocol import scrub
+    say = lambda text: (out or print)(scrub(text))            # noqa: E731
+    op = _kept(profile, op_id)
+    if op is None or op.get("kind") != "launch.request" or not (op.get("target") or {}).get("machine"):
+        say(f"collab: {op_id} is no request of yours to another machine that is known here; nothing was changed")
+        return 1
+    row = Outbox(profile.dir).get(op_id) or {}
+    seq = ((row.get("answer") or {}).get("operation") or {}).get("seq")
+    if row.get("state") != "recorded" or type(seq) is not int:
+        say(f"collab: the hub has not taken {op_id} yet, or refused it, so there is nothing to take back; "
+            "`collab status` says what is still queued")
+        return 1
+    try:
+        with launch_cli._hub(profile) as hub:
+            watch = _Watch(profile, hub, op, {"seq": seq}, "", [], lambda text: None)
+            for _ in range(CATCH_UP):
+                more, ended = watch._look()
+                if ended is not None or not more:
+                    break
+            if watch.silent:
+                raise HubError("the hub does not answer")
+            if ended is None and watch.state:
+                say(f"collab: too late to take back: it is «{SAID.get(watch.state, 'not known')}». An agent may be there; "
+                    "that machine's owner closes it")
+                return 1
+            if ended is None:
+                try:
+                    hub.submit_op({"op_id": schema.new_op_id(), "kind": "launch.status", "session": profile.session_id,
+                                   "body": {"of": op_id, "state": "unavailable", "detail": TAKEN_BACK}})
+                except OpRefused as no:
+                    if no.code != "expired":
+                        raise
+                # WHAT STANDS, and not what was sent: their station may have taken it in the same moment, and the first ending is the one.
+                for _ in range(CATCH_UP):
+                    more, ended = watch._look()
+                    if ended is not None or not more:
+                        break
+    except (HubError, OSError) as error:
+        say(f"collab: not known to be taken back ({str(error)[:200]}); type it again")
+        return 1
+    if ended is None:
+        say(f"collab: {op_id} was over already; nothing was changed")
+        return 1
+    if ended[1].get("detail") == TAKEN_BACK:
+        Outbox(profile.dir).told_away(op_id)
+        say(f"taken back: {op_id}. A yes that comes now starts nothing")
+        return 0
+    say(f"collab: too late to take back: {'it has joined' if ended[1]['state'] == 'joined' else SAID[ended[1]['state']]}")
+    return 1
 
 
 def _who_may(answer: dict[str, Any], found: dict[str, Any]) -> str:
@@ -236,6 +311,7 @@ class _Watch:
         self.over = time.monotonic() + self.ttl      # the end of its life: brought forward once the hub's stamps are known
         self.offset = 0.0                   # the hub's clock less ours
         self.state, self.asks, self.asked_at, self.silent = "", False, "", False
+        self.leave = time.monotonic() + WATCH       # only where a person is asked, and only until they have answered
 
     def line(self, at: Any, text: str) -> None:
         self.say(f"  {_clock(at)}  {text}")
@@ -254,8 +330,12 @@ class _Watch:
                                                      f"{self.op['op_id']}`, typed there by that machine's owner")
             if time.monotonic() >= self.over + LAST_WORD or (self.state == "uncertain" and time.monotonic() >= self.over):
                 return self._not_known()
+            if self.asks and not self.state and not more and time.monotonic() >= self.leave and time.monotonic() < self.over:
+                return self._still_waiting()
             quick -= more
             time.sleep(AT_ONCE if more and quick > 0 else EVERY)
+        from .client.operations import Outbox
+        Outbox(self.profile.dir).told_away(self.op["op_id"])            # said here, and so by nobody else
         return self._joined(*ended) if ended[1]["state"] == "joined" else self._ended(*ended)
 
     def _their_mode(self) -> None:
@@ -302,6 +382,10 @@ class _Watch:
             if state in ENDS:
                 return at, said
             if state != self.state and state in ("reserved", "started", "uncertain"):
+                if not self.state and self.asks:
+                    # THE YES IS GIVEN: what is left takes as long as any launch, and not the rest of the hour.
+                    from . import orchestration_schema as schema
+                    self.over = min(self.over, time.monotonic() + schema.TTL_DEFAULT)
                 self.state = state
                 self.line(at, SAID.get(state) or f"not known: {self._reason(said)}. An agent may have been started there")
         return None
@@ -350,9 +434,18 @@ class _Watch:
 
     def _ended(self, at: Any, said: dict[str, Any]) -> int:
         kind = said.get("class")
+        if said.get("detail") == TAKEN_BACK:
+            self.line(at, f"{TAKEN_BACK}; nothing was started")
+            return 1
         self.line(at, f"{SAID[said['state']]}: {self._reason(said)}")
         self.say(f"  nothing was started here. {CHANGE.get(kind if isinstance(kind, str) else '', LOOK)}")
         return 1
+
+    def _still_waiting(self) -> int:
+        self.say(f"  still waiting for that yes, until {_clock(_seconds(self.asked_at) + self.ttl)[:5]}; this command waits no longer, and the "
+                 f"request does. You are told how it ends on `collab listen`, or by your wake. {_ask(self.name, self.op)}; "
+                 f"`collab bring --take-back {self.op['op_id']}` takes it back")
+        return STILL_WAITING
 
     def _not_known(self) -> int:
         last = {"": "requested", "uncertain": "not known"}.get(self.state) or SAID[self.state]
@@ -361,4 +454,4 @@ class _Watch:
         return 1
 
 
-__all__ = ["NotSent", "run"]
+__all__ = ["NotSent", "STILL_WAITING", "run", "take_back"]

@@ -314,7 +314,7 @@ def reviews(ctx: Context) -> list[str]:
 
 def launches(ctx: Context) -> list[str]:
     """Launches asked for from other machines that wait for this machine's owner (`status.json` →
-    `remote_launches`): who, a slot or a kind, and the command. The brief is not here at all."""
+    `remote_launches`): who, a slot or a kind, how long ago, and the command. The brief is not here at all."""
     from ...protocol import scrub
     rows = (ctx.status or {}).get("remote_launches")
     out = []
@@ -325,7 +325,9 @@ def launches(ctx: Context) -> list[str]:
         if type(until) in (int, float) and until <= ctx.now:
             continue
         op, what = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["op_id"], row.get("slot") or row.get("agent_kind")))
-        out.append(f"{_name(ctx, row.get('issuer'))} asks to start {what} here · collab remote-launch approve {op}")
+        asked = row.get("asked_at")
+        ago = f", {int((ctx.now - asked) // 60)} min ago" if type(asked) in (int, float) and ctx.now - asked >= 60 else ""
+        out.append(f"{_name(ctx, row.get('issuer'))} asks to start {what} here{ago} · collab remote-launch approve {op}")
     return out
 
 
