@@ -235,6 +235,26 @@ def test_a_store_of_learnings_that_a_team_shares_stays_shared(person):
     assert made and all(m & 0o070 == 0o070 for m in made.values()) and stat.S_IMODE(team.stat().st_mode) == 0o2775
 
 
+def test_a_folder_missing_above_ours_is_made_as_its_person_would_have_it(tmp_path, monkeypatch):
+    """`COLLAB_HOME=~/projects/new/.collab` before `~/projects/new` is there: the project is theirs to share, also below a config FILE in the home and below
+    a folder that is called .collab-demo."""
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "collab.json"))
+    (tmp_path / ".collab-demo").mkdir()
+    old = os.umask(0o022)
+    try:
+        for project in (tmp_path / "projects" / "new", tmp_path / ".collab-demo" / "team" / "new"):
+            private_dirs.private_folder(project / ".collab" / "sessions" / "s_0123abcd")
+            assert [stat.S_IMODE(p.stat().st_mode) for p in (project.parent, project)] == [0o755, 0o755]
+            assert [stat.S_IMODE(p.stat().st_mode) for p in (project / ".collab", project / ".collab" / "sessions")] == [0o700, 0o700]
+        plain = tmp_path / "notes" / "of" / "mine"
+        private_dirs.folder_a_person_named(plain)
+        assert stat.S_IMODE(plain.stat().st_mode) == 0o755
+        private_dirs.private_folder(tmp_path / "themes" / "mine")
+        assert [stat.S_IMODE(p.stat().st_mode) for p in (tmp_path / "themes", tmp_path / "themes" / "mine")] == [0o700, 0o700]
+    finally:
+        os.umask(old)
+
+
 def test_the_rule_is_a_list_and_asked_by_the_one_that_changes(tmp_path, monkeypatch):
     """No caller has to remember it: `tighten` refuses whatever is not on it."""
     monkeypatch.setenv("COLLAB_STATE_DIR", str(tmp_path))
