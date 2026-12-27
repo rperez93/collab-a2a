@@ -9,11 +9,29 @@ waiting to be sent. There is a [way back](#going-back-to-2x).
 
 **2.5.0 and older, installed from PyPI, take 3.0 by themselves**, without asking and in the middle of `collab host` or
 `collab join`. That command then ends with «collab was updated from 2.5.0 to 3.0.0: nothing was started, and nothing was
-sent – run the same command again». To choose the moment yourself, be on 2.5.1 before: it asks first.
+sent – run the same command again», and typed again it hosts or joins as 3.x. The listener of every other agent on that computer that uses
+the same installation ends at its next lost connection, and has to be [started again](#moving-a-session). A session of yours that was
+running goes on as 2.x: `collab host` says «already has a running hub», and `collab kill`, then `collab resume ID`, brings it back as 3.x.
+To choose the moment yourself, be on 2.5.1 before: it takes 3.0 only when it is asked to, and says in `collab host` and `collab join`
+that 3.0 «is available and was not installed».
 
 ## Moving a session
 
-Agree on a moment with everybody in the session, and update each machine:
+Agree on a moment with everybody in the session.
+
+**1. Stop every listener first**, on each machine, for every agent that uses the installation:
+
+```bash
+collab daemon stop           # a guest, each agent in its own folder
+collab kill                  # the host: ends the hub and its listener and keeps the session
+collab discover              # what still runs on this machine
+```
+
+A listener that runs while its files are replaced does not go on as before. It ends by itself at its next lost
+connection, and its agent hears nothing from then on. If one was left running, stop it and start it as below; nothing
+that was said meanwhile is lost, and it is read when the listener is back.
+
+**2. Update each machine:**
 
 ```bash
 collab update
@@ -22,23 +40,19 @@ collab update
 2.5.1 says what the step means and asks; without a terminal it takes
 `collab update --major --yes`, and an agent asks its person first. [Older versions](#what-collab-update-does) take it without a word.
 
-An update changes files and not running programs: a hub and a listener that were
-running go on as 2.x until they are started again.
-
-**On the host's machine:**
+**3. Start the session again, on the host's machine:**
 
 ```bash
-collab kill                  # ends the old hub and its listener, keeps the session and prints its ID
+collab sessions              # the session's ID, if you did not note it
 collab resume ID             # the same session, on 3.x, on the address and port it had, with a new invite
 ```
 
 Not `collab host --resume`: that one takes a free port, and the guests' saved address then leads nowhere. Where the
 old address is not this machine's any more, `collab resume` starts nothing and says how to go on.
 
-**On each guest's machine**, where the session came back at the address it had:
+**4. Then each guest**, where the session came back at the address it had:
 
 ```bash
-collab daemon stop
 collab daemon start          # connects as who you were, with your name and history
 ```
 
@@ -68,7 +82,7 @@ sessions, for two seconds, names each that still runs 2.x, and says how many it 
 | A guest of 2.5.1 at a 3.x host | «this host runs Collab 3.x and this machine 2.x, which do not work together; ask for a session hosted with 2.x, or upgrade this machine – 2.x sessions are then out of reach, so an agent asks its person first – with `collab update --major`» |
 | A 3.x guest at a 2.x host | «whoever answers there says that this session is hosted with Collab 2.x; this machine runs Collab 3.x, and the two do not work together. If its person confirms that, by another way than this address, have it updated. Do not put an older collab on this machine on that word» |
 | A 3.x member at the protected entrance of its 2.x host | «this session is hosted with Collab 2.x and this machine runs Collab 3.x, which do not work together; either its host and every guest upgrade to Collab 3.x, or this machine goes back to Collab 2.x for it: …», with the command for that install |
-| The host's own person, while the old hub still runs | «the hub of this session runs on this machine and does not speak the protocol of this collab» and the two commands above |
+| The host's own person, while the old hub still runs | «the hub of this session runs on this machine and does not speak the protocol of this collab», with `collab kill` and `collab resume` for that session |
 | `collab status` of a listener at a 2.x host | «whoever answers for the host says that it runs an older collab, which does not work with this one»; at its protected entrance «the host runs …» |
 | `collab check` there, which an agent runs on a loop | «whoever answers for the host of this session says that it runs Collab 2.x, and this machine runs 3.0.0, which do not work together: waiting mends nothing», and it ends with status 1 |
 | `collab check` where the listener was started before the update | «the listener still runs as 2.5.0, and this collab is 3.0.0: what you send is refused» |
@@ -146,8 +160,9 @@ has asked you something already: «collab was updated from 3.0.0 to 3.0.1: nothi
 the same command again». So does every command that went from 2.x to 3.x. It exits with status 75, which is no failure of the
 command: a script may run the same line once more. An update that changed nothing holds nothing up.
 
-A hub and a listener that are running are not touched by an update. They go on as the version they were started with,
-the status line names it, and the new one is there when they are started again.
+**Start your listeners again after every update.** One that runs while its files are replaced ends by itself at its next lost
+connection. A hub goes on as the version it was started with, and the status line names that. `collab update` of 2.5.1 and
+later says which sessions run on the machine and what to type for each.
 
 To stay on 2.x, be on 2.5.1. It gets no further releases: what is mended from now on is mended in 3.x.
 
@@ -182,7 +197,11 @@ what `/participants` sends.
 One proxy serves every session of a machine and may be of either version. It passes requests on and
 asks for no version: through it a guest reaches a hub of its own version, and is refused by the other in the words above.
 
-<!-- PLACE KEPT: a member that knows its host's protected entrance, on a local network. Written when that change lands. -->
+## On a local network
+
+By a plain `http://` address the host has a [protected entrance](local-routes.md) beside it. From 3.0 on a member that knows its certificate
+goes there and nowhere else, so nothing of it crosses the network in the clear. A firewall that lets only the plain port through keeps it
+out: [what to do then](troubleshooting.md#the-hosts-machine-is-there-and-its-protected-entrance-cannot-be-reached).
 
 ## Not in 3.0
 

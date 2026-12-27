@@ -458,10 +458,10 @@ def test_a_host_that_pulled_its_checkout_ends_there_also_where_the_installer_fai
     checkout.branch_goes_to(WITHIN)
     releases.latest = WITHIN
     argv = ("host", "--no-tunnel", "--name", "ann", "--update")
-    code, out = checkout.run(*argv)
-    assert (code, checkout.head()) == (75, checkout.there()) and f"to {WITHIN}: {AGAIN}" in out, out
-    _nothing_done(checkout, out)
-    try:
+    try:                                    # from the first command on: where that one hosts after all, its hub outlived the test
+        code, out = checkout.run(*argv)
+        assert (code, checkout.head()) == (75, checkout.there()) and f"to {WITHIN}: {AGAIN}" in out, out
+        _nothing_done(checkout, out)
         code, out = checkout.run(*argv, "--no-daemon")
         assert code == 0 and "starting as" in out and AGAIN not in out, out
     finally:
