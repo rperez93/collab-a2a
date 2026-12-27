@@ -112,12 +112,15 @@ def test_the_status_line_says_it_beside_the_number(here, quiet, words):
     assert words in line and ("not heard from" in line) is bool(quiet), line
 
 
-def test_a_resumed_sessions_report_names_it_with_the_others_to_look_after(tmp_path):
+def test_a_resumed_sessions_report_names_it_apart_from_those_who_are_offline(tmp_path):
     directory = tmp_path / "s"
     directory.mkdir()
     (directory / "snapshot.json").write_text(json.dumps(_roster()))
     facts = resume_report.build(directory)
-    assert facts["offline"] == ["dan", "cal (not heard from)"]
+    assert (facts["offline"], facts["not_heard_from"]) == (["dan"], ["cal"])
+    assert "offline: dan · not heard from: cal · " in resume_report.line(facts)
+    (directory / "snapshot.json").write_text(json.dumps({**_roster(), "participants": _roster()["participants"][:2]}))
+    assert "heard" not in resume_report.line(resume_report.build(directory))
 
 
 async def test_the_hubs_clock_goes_on_through_a_roster_that_did_not_change(tmp_path, monkeypatch):
