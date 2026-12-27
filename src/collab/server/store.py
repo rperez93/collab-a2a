@@ -2124,8 +2124,13 @@ class Store:
                         of_title.setdefault(title, set()).add(row["room"])
                     if row["owner_id"] and row["state"] not in CLOSED_TASKS:
                         held.setdefault(row["owner_id"], set()).add(row["room"])
-                kept = self._private_tasks_kept = (stamp, by_id, {k: frozenset(v) for k, v in of_title.items()}, {k: frozenset(v) for k, v in held.items()})
+                kept = self._private_tasks_kept = (stamp, by_id, {k: frozenset(v) for k, v in of_title.items()}, {k: frozenset(v) for k, v in held.items()},
+                                                   frozenset(row["room"] for row in by_id.values()))
             return kept[1], kept[2], kept[3]
+
+    def rooms_with_private_tasks(self) -> frozenset[str]:
+        self.private_tasks()                # refresh what is kept if it is stale
+        return self._private_tasks_kept[4]
 
     def private_rooms(self) -> dict[str, dict[str, int]]:
         """Every private room → {member id: since_seq}, from a cache.

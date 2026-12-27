@@ -745,10 +745,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   an open one is kept in too**, since the host cannot tell what it is about; it goes on until they say something new
   that is about no private task. `collab working` says nothing of a private room by itself: words typed with no
   private task in hand go to everybody.
-  Until 2.5.0 everybody read the title and the words. What cannot be taken back: a line that a member's machine
-  received then stays in that machine's inbox. Of the lines that a 2.5.0 host stored, those that are a private task's title
-  are served to nobody outside its room; those with words of the agent's own cannot be told from others, and are
-  still served, as is a title that was changed since.
+  Until 2.5.0 everybody read the title and the words. A line about somebody's work that a 2.5.0 host stored without a
+  task is served only to whoever reads every private room with a task in it, and a member who was in such a room
+  reads as «private work» to others until they say something new. What cannot be taken back: what a member's
+  machine received then stays in that machine's inbox.
 - **Reviews and disputes in a private room.** A review of its task and a dispute
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something

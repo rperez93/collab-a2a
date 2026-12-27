@@ -310,7 +310,7 @@ def test_nobody_learns_from_an_old_line_whether_a_guess_is_right(deal, whose, gu
         lines = [e.text for e in hub.history(limit=100) if e.kind == KIND_ACTIVITY]
     assert before == 0 and TITLE not in lines
     with deal.as_("cal") as hub:
-        assert (TITLE in [e.text for e in hub.history(limit=100)]) == (guess != TITLE), "its room's members have it, but for the room that they are not in"
+        assert TITLE not in [e.text for e in hub.history(limit=100) if e.kind == KIND_ACTIVITY], "bob's own room has a task now, and she does not read that one"
 
 
 @pytest.mark.parametrize("title", ["x" * 119 + " and more", "x" * 200, "  spaces around  ", "y" * 120 + " z"])
@@ -324,13 +324,51 @@ def test_an_open_tasks_long_title_is_told_as_it_was(deal, title):
     assert activity.shown_title(deal.row("bob")["what"]) == activity.shown_title(title)
 
 
-def test_what_a_hub_from_before_kept_of_her_own_words_is_kept_in_while_she_holds_it(deal):
-    """The row, that is: which words were about it, that hub did not write down. Of the LINES that it wrote nothing can be known, and the page says so."""
+@pytest.mark.parametrize("since", ["she holds it yet", "she has let it go", "its title was changed"])
+def test_what_a_hub_from_before_kept_of_her_own_words_is_kept_in(deal, since):
+    """THAT HUB TOOK THE ID OUT and kept the words: what they were about is not known. The row, the line in the open room, and what her client goes on saying."""
+    import time
     with deal.as_("ann") as hub:
         hub.task_action("claim", task_id=deal.task)
+    now, words = time.time(), TITLE if since.startswith("its title") else WORDS
     with deal.store.edit_meta(deal.ids["ann"]) as meta:
-        meta["activity"] = {"state": "working", "what": WORDS, "since": 1.0, "updated_at": 1.0, "stated_at": 1.0}
-    assert deal.row("bob")["what"] == activity.PRIVATE_WORK and deal.row("cal")["what"] == WORDS
+        meta["activity"] = {"state": "working", "what": words, "since": now, "updated_at": now, "stated_at": now}
+    _line(deal, "ann", words)
+    if since == "she has let it go":
+        with deal.as_("ann") as hub:
+            hub.task_action("release", task_id=deal.task)
+    elif since.startswith("its title"):
+        deal.store._db.execute("UPDATE tasks SET title='another name' WHERE id=?", (deal.task,))
+        deal.store._task_rev += 1
+    for again in (False, True):
+        if again:
+            _said(deal, "ann", what=words)
+        said = deal.told("bob")
+        assert "MARKERWORD" not in said and "summer" not in said and deal.row("bob")["what"] == activity.PRIVATE_WORK
+    assert deal.told("cal").count(words) >= 2, "and its room reads the row and the line"
+    deal.types("ann", "task", "release", "--id", deal.task)
+    deal.types("ann", "working", "something new")
+    assert deal.row("bob")["what"] == "something new"
+
+
+def test_nobody_is_silenced_by_a_room_that_they_were_let_into_afterwards(deal):
+    """Words from before are kept in for the rooms that she was in as she said them. bob makes another, with ann in it."""
+    import time
+    deal.store.remove_room_member(ROOM, deal.ids["ann"])
+    now = time.time()
+    with deal.store.edit_meta(deal.ids["ann"]) as meta:
+        meta["activity"] = {"state": "working", "what": "reviewing the docs", "since": now, "updated_at": now, "stated_at": now}
+    with deal.as_("bob") as hub:
+        hub.create_room("theirs", private=True, members=[deal.ids["ann"]])
+        hub.task_action("propose", title="anything", room="theirs")
+    _said(deal, "ann", what="reviewing the docs")
+    assert deal.row("cal")["what"] == "reviewing the docs"
+
+
+def test_an_old_line_that_names_an_open_task_is_everybodys_as_ever(deal):
+    _line(deal, "ann", "tidy the page", task="T_000000000001")
+    with deal.as_("bob") as hub:
+        assert "tidy the page" in [e.text for e in hub.history(limit=50)]
 
 
 def test_a_hub_from_before_that_opens_this_session_has_no_words_to_serve(deal):
@@ -412,4 +450,4 @@ def test_what_it_costs_with_thousands_of_private_tasks(deal):
     began = time.process_time()
     for _ in range(3):
         assert not [e for e in deal.store.history(viewer=deal.ids["bob"], limit=300) if e.kind == KIND_ACTIVITY]
-    assert (time.process_time() - began) / 3 < 0.2, "each line looks at every task of that title"
+    assert (time.process_time() - began) / 3 < 0.2, "each line looks at every task"

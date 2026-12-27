@@ -15,8 +15,11 @@ WHOSE WORDS ARE ABOUT A PRIVATE ROOM is told by what their sender HOLDS and not 
 Matched by a task's title, whoever was in a room with somebody could hide what that one said to everybody, by proposing a private task of those words;
 could try titles and see which is one; and an open task was taken for a private one of the same name.
 
-BY TITLE ONLY WHAT WAS STORED BEFORE THIS, by a hub that kept no more than the words: hidden from whoever cannot read SOME room with a private task of
-exactly that title, over or not. So nobody makes a hidden line visible by what they propose. Words of the agent's own that a 2.5 hub stored cannot be known.
+WHAT WAS STORED BEFORE THIS has the words and no id: that hub took the id out. What they were about is not known, so it is not guessed either.
+* A LINE in the open room, «[working] …» of some day, goes to whoever reads every private room that has a task, and to nobody else. A guess proposed as a
+  task shows nobody whether it was right, and no words are compared.
+* THE ROW may be about any private room with a task that its member was in as it was said, or holds a task in, or whose task has that very title. It is
+  «private work» until its agent says something new.
 """
 from __future__ import annotations
 
@@ -43,7 +46,8 @@ def about(store: Any, sender: str, reported: Mapping[str, Any]) -> dict[str, Any
     tasks, rooms_of_title, held = store.private_tasks()
     named = str(reported.get("task") or "")
     task = tasks.get(named)
-    return {"task": task, "open": bool(named) and task is None and store.get_task(named) is not None, "held": held.get(sender, frozenset()),
+    since = {room: at for room in store.rooms_with_private_tasks() if (at := store.member_since(room, sender)) is not None}
+    return {"in_since": since, "task": task, "open": bool(named) and task is None and store.get_task(named) is not None, "held": held.get(sender, frozenset()),
             "reads": task is not None and store.may_read_room(task["room"], sender), "titles": rooms_of_title}
 
 
@@ -53,9 +57,17 @@ def _before(meta: Mapping[str, Any], facts: Mapping[str, Any]) -> tuple[frozense
     kept = kept_in(meta)
     if kept is not None:
         return frozenset(kept["rooms"]), kept["said"] or row
+    return _from_before(row, facts["titles"], facts["held"], facts["in_since"]), row
+
+
+def _from_before(row: Mapping[str, Any], rooms_of_title: Mapping[str, Any], held: frozenset[str], since: Mapping[str, float]) -> frozenset[str]:
+    """The rooms that a row of an earlier hub's may be about."""
     if row.get("task") or not row.get("what"):
-        return frozenset(), row
-    return frozenset().union(*(facts["titles"].get(title, ()) for title in titles(row["what"]))), row
+        return frozenset()
+    stated = row.get("stated_at") or row.get("updated_at") or 0
+    # AS IT WAS SAID: let into a room afterwards, nobody is silenced by that.
+    then = {room for room, at in since.items() if isinstance(stated, (int, float)) and at <= stated}
+    return held.union(then, *(rooms_of_title.get(title, ()) for title in titles(row["what"])))
 
 
 def kept_in(meta: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -113,10 +125,8 @@ def served(store: Any, person: Any, viewer: str | None, *, open_tasks: Mapping[s
         return as_seen(said, owner_id=person.id, open_tasks=dict(board), last_spoke=last_spoke)
     kept = kept_in(person.meta)
     if kept is None:
-        if row.get("task") or not row.get("what"):
-            return seen(row, open_tasks)
-        _, rooms_of_title, held = store.private_tasks()
-        rooms = held.get(person.id, frozenset()).union(*(rooms_of_title.get(title, ()) for title in titles(row["what"])))
+        facts = about(store, person.id, {})
+        rooms = _from_before(row, facts["titles"], facts["held"], facts["in_since"])
         return seen(row if _reads(store, viewer, rooms) else outside(row), open_tasks)
     if not kept["rooms"]:
         return seen(row, open_tasks)
@@ -137,11 +147,9 @@ def _reads(store: Any, viewer: str | None, rooms: Any) -> bool:
 
 
 def line_is_open(store: Any, body: Any, viewer: str | None) -> bool:
-    """May this reader have a line of an activity in the open room? One made by this rule has nothing in it."""
-    if not isinstance(body, dict) or body.get(TOLD) or not body.get("what"):
-        return True
-    _, rooms_of_title, _ = store.private_tasks()
-    return all(_reads(store, viewer, rooms_of_title.get(title, ())) for title in titles(body["what"]))
+    """May this reader have a line of an activity in the open room? One made by this rule has nothing in it, and one that names a task named an open one."""
+    return (not isinstance(body, dict) or bool(body.get(TOLD)) or not body.get("what") or bool(body.get("task"))
+            or _reads(store, viewer, store.rooms_with_private_tasks()))
 
 
 __all__ = ["KEPT", "TOLD", "about", "is_on", "keep", "kept_in", "line_is_open", "outside", "served"]
