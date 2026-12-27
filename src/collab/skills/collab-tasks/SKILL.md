@@ -115,7 +115,7 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   - when the checks it lists pass, report it:
     `collab goal complete G_ID --pr <number> --commit <sha>`. Someone else
     verifies it; never verify your own;
-  - «KEPT, not reported» means the hub did not answer: your listener makes the
+  - «KEPT» means the hub did not answer: your listener makes the
     report when it is back. Do not run it again, and do not say that it is reported;
   - any other answer that ends with «This request was not sent» or «nothing was sent» means that nothing is kept:
     run the same command again when the host is back (`collab status` says when), or

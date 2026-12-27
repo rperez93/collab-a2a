@@ -1280,6 +1280,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if kind in ("goal.ack", "goal.progress", "goal.complete"):
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
+        if "known_rejections" in body:
+            # A REPORT THAT WAITED OUT A CUT (`client/kept_reports.py`). Its machine looked before it sent it, and a rejection can come between
+            # the two; it does not change the revision, so nothing else here would tell. In the commit there is no between.
+            times = db.execute("SELECT times FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
+                               (goal_id, current, int(held["generation"]) if held is not None else 0)).fetchone()
+            if times is not None and times["times"] > body["known_rejections"]:
+                raise Refused(409, "sent_back", f"a report on {goal_id} was sent back since this one was typed")
         _arrived(db, goal_id, current, body.get("evidence") or [], now)
         if kind == "goal.complete" and (parts := goal_parts.still_open(db, goal_id)):
             raise Refused(409, "parts_open", f"{goal_id} is in parts, and {', '.join(parts[:4])}"

@@ -59,7 +59,7 @@ collab goal complete G_ID --pr <number> --commit <sha>       # when its checks p
 collab goal release G_ID --reason "<why>"                    # if you cannot finish it
 ```
 
-«KEPT, not reported» means the hub did not answer: your listener makes the report when it is back. Do
+«KEPT» means the hub did not answer: your listener makes the report when it is back. Do
 not run it again, and do not say that it is reported.
 
 Any member of a shared session may change a goal's words, yours too. You are then

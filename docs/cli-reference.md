@@ -786,8 +786,8 @@ options:
 ## goal complete
 
 ```text
-usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--revision N]
-                            [--json] [--session SESSION]
+usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--take-back]
+                            [--revision N] [--json] [--session SESSION]
                             ID
 
 positional arguments:
@@ -798,6 +798,8 @@ options:
   --pr NUMBER        a pull request: its number (a URL is reduced to it);
                      repeatable
   --commit SHA       a commit's sha; repeatable
+  --take-back        a report kept here while the hub did not answer is not to
+                     be made after all
   --revision N       the revision the work is for, where the goal's words
                      changed while you worked
   --json             print the answer as JSON

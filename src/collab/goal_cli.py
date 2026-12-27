@@ -105,6 +105,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                           help="a pull request: its number (a URL is reduced to it); repeatable")
     complete.add_argument("--commit", action="append", default=[], metavar="SHA",
                           help="a commit's sha; repeatable")
+    complete.add_argument("--take-back", action="store_true",
+                          help="a report kept here while the hub did not answer is not to be made after all")
     complete.add_argument("--revision", type=int, default=None, metavar="N",
                           help="the revision the work is for, where the goal's words changed while you worked")
     release = g_sub.add_parser("release", help="the goal's holder: let it go, so it can be"
@@ -260,6 +262,15 @@ def run(args: Any, profile: Any) -> int:
     notes: list[str] = []
     if action in ("retype", "received"):
         return _decide_delivery(args, profile, action, as_json, ok, fail)
+    if action == "complete" and getattr(args, "take_back", False):
+        from .client.kept_reports import take_back
+        done, said = take_back(profile, args.goal_id)
+        if as_json:
+            import json
+            print(json.dumps({"state": "taken_back" if done else "not_kept", "goal_id": args.goal_id, "detail": said}))
+        else:
+            (ok if done else fail)(said)
+        return 0 if done else 1
     try:
         with _client(profile) as hub:
             snapshot = _snapshot(hub)
@@ -332,7 +343,7 @@ def run(args: Any, profile: Any) -> int:
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
-    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
+    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused, known=getattr(args, "known_rejections", 0),
                      said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
                      + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
                                                   *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
@@ -448,6 +459,8 @@ def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str
     """The holder's progress, complete or release, on the revision the hub holds."""
     goal = hub.goal(args.goal_id)
     me = getattr(profile, "participant_id", "")
+    # BEFORE THE REPORT IS TRIED: a rejection heard while its answer was lost is one that whoever typed it had not read.
+    args.known_rejections = (goal.get("sent_back") or {}).get("times") or 0
     if goal.get("holder") != me and not goal.get("your_generations"):
         holder = goal.get("holder") or ""
         raise _Said(f"you do not hold {goal['id']} – {names.get(holder, holder) or 'nobody'} "
@@ -492,13 +505,17 @@ def _keep_report(args: Any, profile: Any, as_json: bool, fail) -> int:
         else:
             kind, body = "goal.complete", {"goal_id": goal, "revision": revision, "evidence": _evidence(args, goal, notes)}
         validate({**_op(kind, body), "session": profile.session_id})
-        kept_reports.keep(profile, kind, body)
+        with kept_reports.alone(profile, kept_reports.BESIDE):
+            kept_reports.keep(profile, kind, body)
     except _Said as said:
         return _refuse(str(said), as_json, fail, code="refused_here")
     except Invalid as bad:
         return _refuse(f"not sent: {bad}", as_json, fail, code="invalid")
     except kept_reports.Full as full:
         return _refuse(f"no answer from the hub; nothing was sent, and nothing is kept: {full}", as_json, fail, code="outbox_full")
+    from .client.daemon_files import is_running
+    if not is_running(profile):
+        notes.append("NO LISTENER RUNS HERE, and nothing makes it until one does: `collab daemon start`")
     if as_json:
         import json
         print(json.dumps({"state": "kept", "goal_id": goal, "revision": revision}))
@@ -786,7 +803,15 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "", said: Any = None, explained: Any = None) -> int:
+            paused: str = "", said: Any = None, explained: Any = None, known: int = 0) -> int:
+    """`_submitted`; a goal's report not beside the listener's try to make an older one (`kept_reports.alone`)."""
+    import contextlib
+    from .client import kept_reports
+    with kept_reports.alone(profile, kept_reports.BESIDE) if op["kind"] in kept_reports.KINDS else contextlib.nullcontext():
+        return _submitted(profile, op, ok, fail, as_json=as_json, paused=paused, said=said, explained=explained, known=known)
+
+
+def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, paused: str, said: Any, explained: Any, known: int) -> int:
     """Through the outbox. Exit 0 only for an answer the hub recorded.
 
     `said(op, outcome)` and `explained(code, detail)` word the answer for a
@@ -839,7 +864,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
                 print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
                           "and will not be sent"))
     outcome = _send_from_outbox(profile, box, op["op_id"])
-    kept = _settle_kept(profile, op, outcome)
+    kept = _settle_kept(profile, op, outcome, known)
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
         # RECORDED IS NOT APPLIED (review C16): a cancel, a revise or a set
@@ -867,13 +892,16 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             fail(f"refused by the hub ({explained(code, detail)})   {tag}")
         return 1
     if as_json:
-        print(json.dumps({"state": "queued", "op_id": op["op_id"]}))
+        print(json.dumps({"state": "queued", "op_id": op["op_id"], **({"kept": True} if kept else {})}))
+    elif kept:
+        fail(f"KEPT, not known to be reported: the hub did not answer. Whoever gave you {goal} may not know of it yet. The listener here asks the hub when "
+             f"it answers, and makes the report if it is not there; you are told if it could not be made. `collab status` shows it until then   {tag}")
     else:
-        fail(f"not answered yet: it stays {'here until the hub answers' if kept else 'queued on this machine'} and is sent again   {tag}")
+        fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
     return 1
 
 
-def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any]) -> bool:
+def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any], known: int) -> bool:
     """A goal's report went to the outbox. ANSWERED, an earlier one that is kept here is over. NOT ANSWERED, this one is kept too: the outbox
     gives it five minutes, and its agent may be gone by then. Never in the way of the answer to the person."""
     from .client import kept_reports
@@ -881,7 +909,7 @@ def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any]) -> b
         return False
     try:
         if outcome["state"] == "queued":
-            kept_reports.keep(profile, op["kind"], op["body"], op_id=op["op_id"])
+            kept_reports.keep(profile, op["kind"], op["body"], known=known, op_id=op["op_id"])
             return True
         if outcome["state"] == "recorded":
             kept_reports.drop(profile, op["body"]["goal_id"], op["kind"])

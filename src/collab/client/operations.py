@@ -346,8 +346,9 @@ class Outbox:
         with self._db() as db:
             self._prune(db, now)
             return [r[0] for r in db.execute(
-                "SELECT op_id FROM ops WHERE state='queued' AND (next_at<=? OR (? AND deferred_until<=?)) AND lease_until<=? "
-                "ORDER BY queued_at LIMIT ?", (now, back, now, now, limit))]
+                "SELECT op_id FROM ops WHERE state='queued' AND (next_at<=? OR (? AND deferred_until<=?)) AND lease_until<=?"
+                # A KEPT REPORT IS LOOKED AT BEFORE EACH TRY, by whoever keeps it (`kept_reports.make`), and never just sent again.
+                f"{_not_kept(db)} ORDER BY queued_at LIMIT ?", (now, back, now, now, limit))]
 
     def settle(self, op_id: str, state: str, answer: dict[str, Any], *,
                now: float | None = None, background: bool = False, host: Any = None) -> None:

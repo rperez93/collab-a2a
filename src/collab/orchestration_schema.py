@@ -395,7 +395,10 @@ REVISION = integer(0, 2**31 - 1)
 
 #: HOW LONG A REPORT WAITED on its sender's machine before it was made (`held.py`), a length and not a time of day; `held_least`: that
 #: is a minimum. The sender's word, for whoever gives the goal and whoever verifies it.
-HELD: dict[str, Check] = {"held_s": integer(0, HELD_MAX), "held_least": flag}
+HELD: dict[str, Check] = {"held_s": integer(0, HELD_MAX), "held_least": flag,
+                          # HOW OFTEN reports on this revision had been sent back, as far as its agent knew when it typed this one. The hub refuses it
+                          # (`sent_back`) where there were more: nobody reports over a rejection that they have not read.
+                          "known_rejections": integer(0, 2**31 - 1)}
 GENERATION = integer(0, 2**31 - 1)
 
 #: Where an operation is aimed. `thread` is the SCOPED HANDLE the receiving

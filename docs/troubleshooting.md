@@ -493,12 +493,14 @@ answer tells you which it was.
 **«no answer from the hub …; nothing was sent»** is the other case: the command could not read what it needed, so
 there is no request and nothing waits. Run it again when the hub is back.
 
-## A goal's report said «KEPT, not reported»
+## A goal's report said «KEPT»
 
 The hub did not answer, and the report is on your machine. Whoever gave you the goal does not know of it yet.
 Your listener makes it when the hub is back, however long that takes; `collab status` shows it as `report kept`
 until then. You need not run the command again. If the goal was changed, cancelled, given away or sent back
-meanwhile, the report is not made, and you are told which it was and what to run.
+meanwhile, the report is not made, and you are told which it was and what to run. If the work is not done after
+all, `collab goal complete ID --take-back` takes the report back. Where the command says that no listener runs,
+start one with `collab daemon start`: nothing else makes the report.
 
 ## A request said «not queued: … already waiting to reach the hub»
 

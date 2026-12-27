@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab import goal_cli, orchestration_schema as schema, protocol, wake
-from collab.client import followup_notices, goal_delivery, kept_reports, operations
+from collab.client import followup_notices, goal_delivery, hub_client, kept_reports, operations
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from older import Older
@@ -73,6 +73,14 @@ def _aged(cut, seconds):
             kept = json.loads(kept)
             kept.update(at=kept["at"] - seconds, wall=kept["wall"] - seconds)
             db.execute("UPDATE kept_reports SET kept=?, at=at-? WHERE goal_id=?", (json.dumps(kept), seconds, goal))
+
+
+def _heard(cut):
+    """The rejection is with this machine, and its line waits to be shown."""
+    def there():
+        file = cut.profile.dir / followup_notices.FILE
+        return any(r["kind"] == followup_notices.SENT_BACK and "allowed" in r and r.get("whose") != "" for r in json.loads(file.read_text())["rows"].values())
+    cut.world.run(lambda daemon: until(there, "the rejection heard"))
 
 
 def _verify(cut, result, note="the totals moved"):
@@ -200,10 +208,11 @@ def test_one_that_runs_out_in_the_outbox_is_not_over_and_not_told_as_not_run(cut
     monkeypatch.setattr(hub_client.HubClient, "submit_op", gone)
     assert cut.run("complete") == 1
     assert kept_reports.make(cut.profile, back=True) == 0 and cut.box.figures()["queued"] == 1
+    assert cut.box.due(back=True) == [], "sent again with no look at the goal"
     with cut.box._db() as db:
         db.execute("UPDATE ops SET queued_at=queued_at-400, next_at=0")
-    (op_id,) = cut.box.due()
-    assert operations.send(cut.box, op_id, None, background=True)["state"] == "expired"
+        (op_id,) = [r[0] for r in db.execute("SELECT op_id FROM kept_reports")]
+    assert operations.send(cut.box, op_id, None, background=True)["state"] == "expired"     # as an older collab here would
     assert cut.box.untold() == [] and cut.box.figures()["not_run"] == [] and len(cut.waits()) == 1
     monkeypatch.setattr(hub_client.HubClient, "submit_op", real)
     cut.look()
@@ -225,7 +234,8 @@ def test_the_same_commit_reported_after_a_rejection_that_its_agent_knew_is_made(
     """The other side of it: the check was wrong, or the pull request has the same number after the mend."""
     assert cut.run("complete") == 0
     _verify(cut, "rejected")
-    cut.world.run(lambda daemon: until(lambda: kept_reports._rejections(cut.profile, cut.id, 1) == 1, "the rejection heard"))
+    _heard(cut)
+    assert "rejected your report" in cut.line() and kept_reports.rejections(cut.profile, cut.id, 1) == 1
     cut.away()
     assert cut.run("complete") == 1
     cut.back()
@@ -295,6 +305,300 @@ def test_a_goal_that_is_not_known_here_or_whose_revision_is_not_is_refused(cut, 
     capsys.readouterr()
     assert cut.run("complete", revision=2) == 1
     assert "nothing here shows that you hold" in " ".join(capsys.readouterr()) and cut.waits() == []
+
+
+def _no_answer(monkeypatch, recorded, *, then=lambda: None):
+    """Every operation is lost from here on: before the hub had it, or after. Returns what puts it right."""
+    real = hub_client.HubClient.submit_op
+
+    def lost(self, op):
+        if not recorded:
+            raise hub_client.NotSent("cannot reach the hub")
+        real(self, op)
+        then()
+        raise hub_client.HubError("the connection was lost")
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", lost)
+    return lambda: monkeypatch.setattr(hub_client.HubClient, "submit_op", real)
+
+
+@pytest.mark.parametrize("tries", [1, 3])
+def test_progress_that_was_recorded_and_whose_answer_was_lost_is_there_once(cut, monkeypatch, tries):
+    """IT HAS NO EVIDENCE TO KNOW IT BY: a second «blocked» was written under a second id. The hub knows the id of the first."""
+    mend = _no_answer(monkeypatch, True)
+    assert cut.run("progress", stage="blocked", note="no key") == 1
+    for _ in range(tries - 1):
+        _aged(cut, 400)
+        cut.look()
+    mend()
+    cut.look()
+    cut.look()
+    assert len(cut.events("goal.progress")) == 1 and cut.waits() == [] and cut.line() == "" and cut.box.untold() == []
+
+
+@pytest.mark.parametrize("first", ["progress", "complete"])
+def test_an_older_report_never_lands_over_a_newer_one(cut, monkeypatch, first):
+    """The listener's one try found the link gone, and its entry waited in the outbox. The agent reported and was answered; then the old one
+    went: a finished goal was «blocked», or the verifier read the old evidence as the latest."""
+    cut.away()
+    assert cut.run(first, stage="blocked", commit=["aaaaaa1"]) == 1
+    cut.back()
+    mend = _no_answer(monkeypatch, False)
+    assert cut.look() == 0
+    mend()
+    assert cut.run("complete", commit=["bbbbbb2"]) == 0
+    before = cut.goal()
+    cut.look()
+    cut.look()
+    after = cut.goal()
+    assert (after["stage"], after["report"]) == (before["stage"], before["report"]) and after["report"]["evidence"][0]["id"] == "bbbbbb2"
+    assert len(cut.events("goal.complete")) == 1 and cut.events("goal.progress") == [] and cut.waits() == [] and cut.box.figures()["queued"] == 0
+
+
+def test_typed_again_the_first_ones_entry_is_not_sent_and_not_told(cut, monkeypatch):
+    """The agent was told «expired before it was ever sent and was not run» of a report that was about to be made."""
+    mend = _no_answer(monkeypatch, False)
+    assert cut.run("complete", commit=["aaaaaa1"]) == 1
+    cut.away()
+    assert cut.run("complete", commit=["bbbbbb2"]) == 1
+    assert cut.box.due(back=True) == [] and cut.box.untold() == [] and cut.box.figures()["queued"] == 0
+    mend()
+    cut.back()
+    cut.look()
+    assert [e["id"] for e in cut.goal()["report"]["evidence"]] == ["bbbbbb2"] and len(cut.events("goal.complete")) == 1
+
+
+def test_a_command_and_the_listener_do_not_report_beside_each_other(cut):
+    """While somebody reports on this machine the listener leaves it for the next look."""
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+    with kept_reports.alone(cut.profile, 0) as mine:
+        assert mine and kept_reports.make(cut.profile, back=True) == 0
+    assert cut.events("goal.complete") == [] and kept_reports.make(cut.profile, back=True) == 1
+
+
+def test_a_rejection_that_came_before_the_lost_answer_was_given_up_is_not_known(cut, monkeypatch):
+    """THE COUNT IS TAKEN BEFORE THE TRY. Taken after, the rejection of this very report was among those its agent knew of, and the refused
+    work was reported anew."""
+    mend = _no_answer(monkeypatch, True, then=lambda: (mend(), _verify(cut, "rejected"), _heard(cut)))
+    assert cut.run("complete") == 1
+    cut.look()
+    cut.look()
+    assert cut.goal()["state"] == "active" and len(cut.events("goal.complete")) == 1 and cut.waits() == []
+
+
+def test_a_rejection_that_this_machine_has_and_its_agent_has_not_been_shown_is_not_known(cut):
+    """Other evidence, typed in the cut by an agent whose line still waits."""
+    assert cut.run("complete", commit=["aaaaaa1"]) == 0
+    _verify(cut, "rejected")
+    _heard(cut)
+    cut.away()
+    assert cut.run("complete", commit=["bbbbbb2"]) == 1
+    cut.back()
+    cut.look()
+    assert cut.goal()["state"] == "active" and "rejected your report" in cut.line() and "sent back meanwhile" in cut.line()
+
+
+def _between(monkeypatch, does):
+    """Something happens after the listener's look and before its sending."""
+    real = kept_reports._under
+
+    def under(box, row, op_id):
+        monkeypatch.setattr(kept_reports, "_under", real)
+        does()
+        return real(box, row, op_id)
+    monkeypatch.setattr(kept_reports, "_under", under)
+
+
+@pytest.mark.parametrize("link", ["holds", "goes"])
+def test_a_rejection_between_the_look_and_the_sending_stops_it(cut, monkeypatch, link):
+    """IT DOES NOT CHANGE THE REVISION, so nothing else at the hub would tell. With the link gone in between, the next try looks again."""
+    assert cut.run("complete", commit=["aaaaaa1"]) == 0
+    cut.away()
+    assert cut.run("complete", commit=["bbbbbb2"]) == 1
+    cut.back()
+    if link == "goes":
+        mend = _no_answer(monkeypatch, False)
+        cut.look()
+        mend()
+        _verify(cut, "rejected")
+    else:
+        _between(monkeypatch, lambda: _verify(cut, "rejected"))
+    cut.look()
+    assert cut.goal()["state"] == "active" and len(cut.events("goal.complete")) == 1 and cut.waits() == []
+    assert "sent back meanwhile" in cut.line()
+
+
+@pytest.mark.parametrize("does, says", [
+    (_revised, "was changed meanwhile"), (_given_away, "is not yours any more"),
+    (lambda cut: cut.world.op("hal", "goal.cancel", {"goal_id": cut.id}, expected_revision=1), "was cancelled meanwhile")], ids=["changed", "given away", "cancelled"])
+def test_what_the_hub_refuses_after_the_look_is_told_too(cut, monkeypatch, does, says):
+    """Its report was dropped and its agent told NOTHING, or a bare code. A former holder's is even answered, as late evidence."""
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+    _between(monkeypatch, lambda: does(cut))
+    cut.look()
+    line = cut.line()
+    assert "NOT made" in line and says in line and cut.waits() == [] and cut.goal()["state"] != "reported" and cut.line() == ""
+
+
+def test_the_whole_with_parts_open_is_told_what_to_do(cut):
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.world.op("cal", "goal.split", {"goal_id": cut.id, "parts": [
+        {"part": p, "objective": p, "acceptance": ["x"], "to": cut.profile.participant_id} for p in "ab"]}, expected_revision=1)
+    cut.back()
+    cut.look()
+    line = cut.line()
+    assert ("Report the whole again when they are" in line or "was changed meanwhile" in line) and cut.waits() == []
+
+
+def test_a_goal_that_the_hub_does_not_know_is_told(cut, monkeypatch):
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+
+    def unknown(self, goal_id):
+        raise hub_client.OpRefused(404, "unknown_goal", "no such goal")
+    monkeypatch.setattr(hub_client.HubClient, "goal", unknown)
+    cut.look()
+    assert "the hub refuses it (unknown_goal)" in cut.line() and cut.waits() == []
+
+
+def test_progress_on_a_goal_that_was_reported_since_is_not_made(cut):
+    """Said from another machine of this participant, or by an older collab: «blocked» would stand over a finished report."""
+    cut.away()
+    assert cut.run("progress", stage="blocked") == 1
+    cut.world.op("cal", "goal.complete", {"goal_id": cut.id, "revision": 1, "evidence": [{"id": SHA, "kind": "commit", "sha": SHA}]})
+    before = cut.goal()["stage"]
+    cut.back()
+    cut.look()
+    assert cut.goal()["stage"] == before and cut.events("goal.progress") == [] and "something later was reported" in cut.line()
+
+
+def test_one_verified_meanwhile_is_told_that_it_is_over(cut):
+    cut.away()
+    assert cut.run("complete", commit=["aaaaaa1"]) == 1
+    cut.world.op("cal", "goal.complete", {"goal_id": cut.id, "revision": 1, "evidence": [{"id": SHA, "kind": "commit", "sha": SHA}]})
+    _verify(cut, "verified")
+    cut.back()
+    cut.look()
+    assert "is verified and over" in cut.line() and cut.goal()["state"] == "verified"
+
+
+def test_a_goal_its_holder_let_go_is_not_reported(cut):
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.world.op("cal", "goal.release", {"goal_id": cut.id, "revision": 1})
+    cut.back()
+    cut.look()
+    assert "is not yours any more" in cut.line() and cut.goal()["late_results"] == 0
+
+
+def test_its_line_waits_longer_than_a_day_and_none_is_lost_among_many(cut, monkeypatch):
+    """An agent back after a weekend; and more of them than the questions that are kept."""
+    row = {"goal_id": "g_0", "kind": "goal.complete", "body": {"revision": 1}, "at": 1.0}
+    for n in range(followup_notices.KEPT + 60):
+        followup_notices.report_not_made(cut.profile, {**row, "goal_id": f"g_{n}"}, "cancelled", None, "")
+    real = time.time
+    monkeypatch.setattr(followup_notices, "time", SimpleNamespace(time=lambda: real() + 3 * 86_400))
+    inbox = Inbox(cut.profile.dir)
+    assert followup_notices.note(cut.profile, inbox) is True
+    said = {cut.line().split("goal ")[1].split(" ")[0] for _ in range(followup_notices.KEPT + 60)}
+    assert len(said) == followup_notices.KEPT + 60 and cut.line() == ""
+
+
+def test_after_two_months_it_is_made_and_says_at_least_how_old_it_is(cut):
+    """The hub believes no wait over thirty days. The report was dropped for it, with «the hub refuses it», which the hub had never seen."""
+    cut.away()
+    assert cut.run("complete") == 1
+    _aged(cut, 61 * 86_400)
+    cut.back()
+    cut.look()
+    report = cut.goal()["report"]
+    assert report["held_s"] == 30 * 86_400 and report["held_least"] is True and cut.line() == ""
+
+
+def test_one_that_cannot_be_read_does_not_hold_up_the_others(cut):
+    cut.away()
+    assert cut.run("complete") == 1
+    with cut.box._db() as db:
+        db.execute("INSERT INTO kept_reports (goal_id, kind, body, kept, at) VALUES ('g_bad','goal.complete','{','{}',1)")
+    assert [w["goal_id"] for w in cut.waits()] == [cut.id]
+    cut.back()
+    cut.look()
+    assert cut.goal()["state"] == "reported"
+
+
+def test_whoever_was_removed_from_the_session_reads_that_it_cannot_be_made(cut):
+    """`collab status` went on saying that it is sent when the hub answers. A hub that answers so may take a new token: it stays."""
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.world.store.revoke(cut.profile.participant_id)
+    cut.back()
+    kept_reports.make(cut.profile, back=True)
+    (waits,) = cut.waits()
+    assert "it cannot be now" in kept_reports.line(waits) and "removed from the session" in kept_reports.line(waits)
+
+
+def test_a_hub_that_asks_to_wait_is_not_asked_before(cut, monkeypatch):
+    cut.away()
+    assert cut.run("complete") == 1
+    cut.back()
+    asked, real = [], hub_client.HubClient.goal
+    monkeypatch.setattr(hub_client.HubClient, "goal", lambda self, goal: asked.append(1) or real(self, goal))
+    real_op = hub_client.HubClient.submit_op
+
+    def later(self, op):
+        raise hub_client.OpDeferred(60)
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", later)
+    now = time.time()
+    kept_reports.make(cut.profile, back=True, now=now)
+    kept_reports.make(cut.profile, back=True, now=now + 30)
+    assert len(asked) == 1
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", real_op)
+    assert kept_reports.make(cut.profile, now=now + 61) == 1 and cut.goal()["state"] == "reported"
+
+
+def test_while_the_hub_is_away_it_is_not_asked_at_every_look(cut):
+    cut.away()
+    assert cut.run("complete") == 1
+    _aged(cut, 600)
+    kept_reports.make(cut.profile, back=True)
+    with cut.box._db() as db:
+        (next_at,) = db.execute("SELECT next_at FROM kept_reports").fetchone()
+    assert 50 < next_at - time.time() <= kept_reports.PAUSE
+
+
+def test_its_agent_can_take_it_back(cut, capsys):
+    """The work is not done after all. Progress does not take a finished report's place, so this is the one way."""
+    take = SimpleNamespace(goal_action="complete", goal_id=cut.id, take_back=True, json=False)
+    assert goal_cli.run(take, cut.profile) == 1
+    cut.away()
+    assert cut.run("complete") == 1
+    assert goal_cli.run(take, cut.profile) == 0 and "never sent" in capsys.readouterr().out
+    cut.back()
+    cut.look()
+    assert cut.waits() == [] and cut.goal()["state"] == "active"
+
+
+def test_the_first_word_is_the_same_where_only_the_report_got_no_answer(cut, monkeypatch, capsys):
+    _no_answer(monkeypatch, True)
+    assert cut.run("complete") == 1
+    said = " ".join(capsys.readouterr())
+    assert "KEPT, not known to be reported" in said and "may not know of it yet" in said
+    assert "sent with no answer" in kept_reports.line(cut.waits()[0])
+
+
+def test_a_turn_that_verifies_is_given_how_old_the_report_is():
+    from collab.client import turn
+    from collab.client.turn import Case
+    import inspect
+    found = SimpleNamespace(subject="g_1", condition="report_unverified", evidence_revision=3)
+    goal = {"revision": 1, "state": "reported", "objective": "o", "report": {"evidence": [], "held_s": 660}}
+    fields = {name: () for name in inspect.signature(Case).parameters} | {"goal": goal, "finding": found, "why": ""}
+    assert turn._said(SimpleNamespace(**fields))["report_waited_s"] == 660
 
 
 def test_as_many_are_kept_as_there_is_room_for_and_the_next_is_told_so(tmp_path):

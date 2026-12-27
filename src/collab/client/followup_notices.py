@@ -392,7 +392,9 @@ def note(profile: Any, inbox: Any) -> bool:
             else:
                 del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
-        over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown") or (
+        over = sorted((k for k, r in data["rows"].items() if r.get("shown") or r.get("kind") != NOT_MADE),
+                      # A report that was not made is never among them until it is shown: there are 512 at the most, each its agent's only word of it.
+                      key=lambda k: (not data["rows"][k].get("shown") or (
             data["rows"][k].get("kind") == DISPUTE and not data["rows"][k].get("over")), _at(data["rows"][k])))
         for key in over[:max(0, len(over) - KEPT)]:
             del data["rows"][key]
@@ -512,23 +514,40 @@ def report_not_made(profile: Any, kept: dict[str, Any], why: str, stands: Any, c
         data["rows"][f"{NOT_MADE}:{kept['goal_id']}:{int(kept['at'])}"] = {
             "kind": NOT_MADE, "subject": str(kept["goal_id"]), "condition": why, "evidence": int(kept["at"]), "seq": 0, "at": now,
             "revision": int(body["revision"]), "stands": stands if type(stands) is int else None, "done": kept["kind"] == "goal.complete",
-            "stage": str(body.get("stage") or ""), "code": code if followup._ID.match(code) else ""}
+            "stage": str(body.get("stage") or ""), "sent": bool(kept.get("sent")), "code": code if followup._ID.match(code) else ""}
+
+
+def unread_rejections(profile: Any, inbox: Any, goal: str, revision: int) -> int:
+    """How many rejections on this revision this machine has, and its agent has not been shown. ONE THAT CAME A MOMENT AGO has no row yet:
+    everything past the last operation looked at is unread too."""
+    if not _path(profile).exists():
+        return 0                            # no listener has run here, and none has heard of any
+    with _rows(profile) as data:
+        seq = data["seq"] if data["seq"] is not None else 0
+        waits = sum(r.get("kind") == SENT_BACK and r.get("subject") == goal and r.get("revision") == revision and not r.get("shown")
+                    for r in data["rows"].values())
+    return waits + sum(_rejects(env) and _goal_op(env)[1] == goal and (env.body["op"].get("body") or {}).get("revision") == revision
+                       for env in _ops_after(inbox, seq))
 
 
 def _not_made_line(row: dict[str, Any]) -> str:
     goal, done, stands = row["subject"], row.get("done"), row.get("stands")
-    again = f"`collab goal complete {goal} --revision {stands}` with your evidence" if done else f"`collab goal progress {goal}`"
+    number = stands if stands else "N"
+    again = f"`collab goal complete {goal} --revision {number}` with your evidence" if done else f"`collab goal progress {goal}`"
     look = f"`collab goal show {goal}`"
-    why = {"changed": f"the goal was changed meanwhile and is at revision {stands}. Read {look}; if what you did is what it asks for now, report again: {again}",
+    open_parts = "it is in parts, and not all of them are verified yet. Report the whole again when they are" if row.get("code") == "parts_open" else ""
+    why = {"changed": f"the goal was changed meanwhile{f' and is at revision {stands}' if stands else ''}. Read {look}; if what you did is what it asks for now, report again: {again}",
            "cancelled": "the goal was cancelled meanwhile. Change nothing more for it. What you did stays as it is",
            "verified": f"the goal is verified and over. {look} says on whose report",
            "not_yours": f"the goal is not yours any more. Change nothing more for it, and tell whoever has it what you did: {look} says who that is",
            "sent_back": f"a report on it was sent back meanwhile, and you had not read why. Read {look} and what its verifier says, and report again when that is settled",
            "later": "something later was reported on it by then, and stands. Nothing is asked of you",
-           "refused": f"the hub refuses it{' (' + row['code'] + ')' if row.get('code') else ''}. {look} says how the goal stands"}
+           "refused": open_parts or f"the hub refuses it{' (' + row['code'] + ')' if row.get('code') else ''}. {look} says how the goal stands"}
     said = "is done" if done else f"is «{row.get('stage')}»"
-    return (f"Collab check: your report that goal {goal} {said} (revision {row['revision']}), which you typed while the hub did not answer, was NOT "
-            f"made: {why.get(row['condition'], look + ' says how the goal stands')}.")
+    # ONE THAT WAS SENT may have arrived before this happened: «not made» would be more than is known.
+    fate = "was sent with no answer, and is NOT made again" if row.get("sent") else "was NOT made"
+    return (f"Collab check: your report that goal {goal} {said} (revision {row['revision']}), which you typed while the hub did not answer, {fate}: "
+            f"{why.get(row['condition'], look + ' says how the goal stands')}.")
 
 
 def give_back(profile: Any, key: str) -> None:
