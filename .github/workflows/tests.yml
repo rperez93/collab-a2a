@@ -1,0 +1,116 @@
+# The whole suite, on every Python the package says it runs on. A full run by hand is one machine, one Python and one
+# set of installed programs; a test that leans on any of the three passes there and nowhere else.
+
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request ends the run of the older one.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Python ${{ matrix.python }}, shard ${{ matrix.shard }} of 6
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      # One Python's failure says nothing about the others: let each finish.
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+        shard: [1, 2, 3, 4, 5, 6]
+
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: 6
+      # A runner's step has none, and curses and tmux ask for it.
+      TERM: xterm-256color
+      # Nothing a test starts may ask for a tunnel or a worker here.
+      COLLAB_NO_WORKER: "1"
+
+    steps:
+      # The full history with its tags: tests/test_older_clients_meet_this_hub.py unpacks released versions from them, and
+      # skips each one it does not find.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      # What the suite skips without. Only tmux and a formatted `less` are regularly missing from the image; the rest is
+      # named so that an image that drops one is mended here and not by a quiet skip.
+      - name: Install what the tests need from the system
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends tmux less openssl procps bsdutils util-linux iproute2
+          # Ubuntu 24.04 refuses an ordinary user a namespace of their own; two tests take one.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Install the project
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]'
+          python -m pip check
+
+      - name: Choose this shard's files
+        run: |
+          python - <<'PY'
+          import os, pathlib, sys
+
+          # They drive a coding agent's own command line, and a runner has none.
+          NEEDS_AN_AGENT = {
+              "test_every_model_turn_has_an_outcome_record.py",
+              "test_one_operation_is_one_thread_of_records.py",
+              "test_pr127_generation_probe.py",
+              "test_worker_own_context.py",
+          }
+          files = sorted(pathlib.Path("tests").rglob("test_*.py"))
+          if gone := NEEDS_AN_AGENT - {f.name for f in files}:
+              sys.exit(f"left out by name and not there any more: {sorted(gone)}")
+          files = [f for f in files if f.name not in NEEDS_AN_AGENT]
+          # Dealt out like cards: neighbours by name are often one subject, and equally slow.
+          mine = files[int(os.environ["SHARD"]) - 1::int(os.environ["SHARDS"])]
+          # An empty list would make pytest run everything.
+          if not mine:
+              sys.exit("no files for this shard")
+          pathlib.Path(os.environ["RUNNER_TEMP"], "files.txt").write_text("".join(f"{f}\n" for f in mine))
+          print(f"{len(mine)} of {len(files)} files")
+          PY
+
+      - name: Run them
+        timeout-minutes: 50
+        # `bash` by name runs with `pipefail`, so the step fails with pytest and not with tee.
+        shell: bash
+        # A test that hangs is named by its stack after five minutes, long before the step is cut off.
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/files.txt"
+          python -m pytest -p no:cacheprovider -q -rfEs --durations=15 -o faulthandler_timeout=300 "${files[@]}" 2>&1 \
+            | tee "$RUNNER_TEMP/suite.txt"
+
+      - name: Say how it went
+        if: always()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/suite.txt"
+          {
+            echo "### Python ${{ matrix.python }}, shard $SHARD of $SHARDS"
+            echo '```text'
+            if [ -f "$log" ]; then
+              grep -aE '^(FAILED|ERROR) ' "$log" | cut -c1-300 | head -100 || true
+              grep -aE '(passed|failed|error|skipped|no tests ran).* in [0-9.]+s' "$log" | tail -1 \
+                || echo "pytest did not reach its last line; the last of what it wrote:"$'\n'"$(tail -5 "$log" | cut -c1-300)"
+            else
+              echo "pytest was never started"
+            fi
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
