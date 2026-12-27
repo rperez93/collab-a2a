@@ -55,6 +55,15 @@ jobs:
           sudo apt-get install -q -y --no-install-recommends tmux less openssl procps bsdutils util-linux iproute2
           # Ubuntu 24.04 refuses an ordinary user a namespace of their own; two tests take one.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Newer images have one program for all of coreutils, which goes by the name it was started under. A test copies `sleep`
+          # to other names to have a program called so; GNU's own can be copied.
+          if command -v gnusleep; then
+            mkdir -p "$RUNNER_TEMP/gnu"
+            ln -s "$(command -v gnusleep)" "$RUNNER_TEMP/gnu/sleep"
+            echo "$RUNNER_TEMP/gnu" >> "$GITHUB_PATH"
+          fi
+          sleep --version | head -1
+          tmux -V
 
       - name: Install the project
         run: |
