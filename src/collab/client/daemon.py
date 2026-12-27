@@ -802,6 +802,15 @@ class Daemon:
             self._goal_notes = set()
         self._goal_notes.add(task)
         task.add_done_callback(self._goal_notes.discard)
+        task.add_done_callback(self._goal_task_ended)
+
+    @staticmethod
+    def _goal_task_ended(task: asyncio.Task) -> None:
+        """NOBODY WAITS FOR THESE, so what one ended in was said by asyncio alone, on a logger of its own, and only when the task was collected.
+        The one after it does not ask (`note`: «its fault is its own»)."""
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error("a goal event could not be noted (%s)", type(exc).__name__)
+            _log_crash("noting a goal event", exc)      # where, and never the exception's own words
 
     def _note_goal_once(self, env: Envelope, outcome: Any = None):
         """`_note_goal_in_store` under the goal cursor: an event at or below it
