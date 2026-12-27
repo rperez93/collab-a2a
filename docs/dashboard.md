@@ -36,7 +36,7 @@ until it has. [All the lines there can be](#every-line-of-needs-you) are listed 
 
 **Type the commands it names in the terminal of the dashboard, after `q`.** Closing it stops nothing, and `collab` brings it
 back. A terminal is a member of its own to collab: in another window the same command says «no active collab session», unless you
-first `export COLLAB_HOME=…` there with the `home` that `collab discover --json` prints for the member you are.
+first `export COLLAB_HOME=…` there, with the folder that `collab whoami` prints as «state» in the dashboard's own terminal.
 
 «nothing waiting» means nothing that your own daemon reported. Requests to run a skill
 are not shown there yet: `collab skills requests` lists them.

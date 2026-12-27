@@ -1,4 +1,47 @@
-# Reading the live participant panel
+# Following the conversation: `collab watch`
+
+```bash
+collab watch                      # everybody above, the conversation below
+collab watch --tmux               # the same, in a new pane beside you
+collab watch --no-follow --limit 30   # print the last 30 and end; for an agent or a script
+collab watch --demo               # a made-up session, to try the keys
+```
+
+It shows the whole conversation, with every recorded step, and goes back to its beginning; [the dashboard](dashboard.md)
+shows what matters now and what waits for you. Both can be open, and closing either stops nothing. Type it in the terminal in
+which you started or joined: in another one collab takes you for somebody else.
+
+## Its keys
+
+Keys go to the pane that has the focus, which its heading shows with «Tab: switch». It opens with the conversation focused.
+
+| Key | Does |
+|---|---|
+| Tab, or `1` and `2` | participants, conversation |
+| `m` | write, as [on the dashboard](dashboard.md#write-to-the-team) |
+| ↑ ↓, `j` `k`, PgUp, PgDn, the wheel | scroll; ↑ ↓ choose somebody while the participants have the focus |
+| `g`, End or `G` | in the conversation: the beginning, and back to the newest, which it then follows |
+| Enter, → ← | with the participants focused: open and close the details of the one chosen |
+| `v` | with the participants focused: everybody's details |
+| `f` | with the participants focused: which figures – `saved`, `usage`, `identity` |
+| `+` `-` | more or less room for the participants, kept as `watch_roster_size`. They never take more rows than they fill, so with the details closed you may see no change |
+| `q` | close |
+
+The keys that arrange, pause, ask or answer (`:` `p` `?` `a`) are the dashboard's and do nothing here.
+
+## When something is wrong
+
+| On the screen | It means | Do |
+|---|---|---|
+| nothing happens on `v` or `f` | the conversation has the focus | `1` first |
+| «older above» in the conversation's heading, and nothing new comes | you have scrolled up | End |
+| `reconnecting`, `offline` at the top | the host, or your listener, is away | [as on the dashboard](dashboard.md#when-something-is-wrong) |
+| `× offline` beside somebody | their listener is not connected | they see why with `collab check` |
+| «unknown» for a model, a context, a quota | nobody reported it; it is not zero | [how an agent reports it](usage.md) |
+| «no active collab session» | another terminal, or another folder, than the one you joined in | go there, or `collab discover` |
+| `--tmux` opens nothing | the pane that you stand in could not be told for sure | split by hand and type `collab watch` there |
+
+## Reading the participants
 
 ![Compact participants above the conversation in the current viewer](../assets/participant-panel.png)
 
@@ -14,16 +57,9 @@ A known positive worker decision count adds one warning row beneath the
 heading, even when metric fields are filtered. Missing counts never imply
 zero. An absent status timestamp says «age unknown» or «undated»; offline or
 stale observations say «last». Token/cost timestamps cannot freshen the count.
-Up/Down (or J/K) selects participants. Right opens, Left closes, and Enter/Space
-or clicking a header toggles details. Page Up/Down, j/k and the mouse wheel scroll
-long details. In the combined view, Tab or Shift+Tab changes panes; `1` focuses Participants
-and `2` focuses Conversation. Separate terminal panes use the terminal's own
-pane-switching keys. End/G in the conversation resumes live following.
-
-## The dashboard
-
-It has [a page of its own](dashboard.md). What follows is the two-pane viewer of
-`collab watch`.
+With the participants focused, `J` and `K` select as Down and Up do, Space toggles as Enter does, and so does a click on a
+header. Page Up/Down, j/k and the mouse wheel scroll long details. Separate terminal panes use the terminal's own
+pane-switching keys.
 
 The legend reads «● working ○ idle ◌ unknown × offline»; the worker uses
 its own dot, with «off» when disabled. The legend abbreviates in narrow panes
@@ -105,7 +141,7 @@ characters are displayed as code points. A participant's name or «SECURITY:»
 prose cannot create a hub banner. The banner identifies a hub event – it does
 not establish that the hub's claims are true or that a human approved an action.
 
-In the combined view, `+` grows the roster and `-` shrinks it by five percentage
+In the combined view, `+` and `-` move the divider by five percentage
 points. Drag the `CONVERSATION` divider to preview the split; releasing saves
 `watch_roster_size`, the same setting edited by the CLI and settings TUI. Only
 the completed gesture writes configuration. In a tmux split, use tmux's native
@@ -127,8 +163,7 @@ them back. A record that is refused is named on screen with the node and the
 reason, and the viewer carries on with the watch settings. `collab config
 dashboard_layout --unset` returns to them.
 
-`v` toggles all participant details; `f` cycles the saved fields, usage fields,
-and identity fields. The matching `[v details]` and `[f saved]` controls on
+The matching `[v details]` and `[f saved]` controls on
 the participant heading also respond to clicks; narrow panes use `[v]` / `[f]`.
 The controls stay visible while scrolling. These choices affect only this viewer.
 
@@ -200,8 +235,7 @@ quota windows when present. Codex exec supplies worker token totals but no
 context-window measurement; an explicit worker quota source can report its
 account allowance independently. Missing measurements are never zero.
 
-In the combined viewer, Tab or Shift+Tab switches panes; `1` focuses
-Participants and `2` focuses Conversation without moving either scroll position.
+In the combined viewer, changing panes moves neither scroll position.
 The footer shows keys for the focused pane. Expanded participant details have
 left padding and pack short facts and their observation ages onto shared rows.
 
