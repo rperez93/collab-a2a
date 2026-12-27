@@ -139,8 +139,14 @@ def test_the_roster_says_it_too(profile, capsys, monkeypatch):
     monkeypatch.setattr(cli, "_client", lambda profile: nullcontext(SimpleNamespace(participants=lambda: {"participants": people})))
     assert cli.cmd_who(Namespace(json=False)) == 0
     assert "does not hold for bob (unsupported by their CLI)" in capsys.readouterr().out
-    cli._bounds_that_do_not_hold(profile, {"participants": [people[2]]})
-    assert capsys.readouterr().out == "", "nobody published one: no bound is stated, as far as is known here"
+    # OF ONE THAT PUBLISHED NOTHING, the session's policy says whether there is a bound at all: `collab mode` named it, and this did not.
+    from collab.client import station_forward
+    for policy, said in (({"revision": 1, "doc": {"limits": LIMITS}}, "is not known to hold for dan"), ({"revision": 1, "doc": {}}, ""),
+                         ({"legacy": True}, ""), ({"unreadable": "no answer"}, "")):
+        monkeypatch.setattr(station_forward, "session_policy", lambda p, policy=policy: policy)
+        cli._bounds_that_do_not_hold(profile, {"participants": [people[2]]})
+        out = capsys.readouterr().out
+        assert said in out and bool(out) is bool(said), (policy, out)
 
 
 @pytest.mark.parametrize("native, answer", [(False, "unsupported"), (True, None), (None, None)])

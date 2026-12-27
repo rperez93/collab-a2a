@@ -2874,15 +2874,23 @@ def _bounds_that_do_not_hold(profile: SessionProfile, snapshot: dict[str, Any]) 
     """Under the roster: whose agents a stated bound on sub-agents does not hold for (R3.10), as each published it."""
     from .client import capabilities
     from .names import label
-    from .client.own_agents import published
+    from .client.own_agents import published, stated
+    from .client.station_forward import session_policy
     cached = capabilities.cached(profile.dir)["participants"]
     found: dict[str, list[str]] = {}
     for p in snapshot.get("participants") or []:
         doc = (cached.get(p.get("id")) or {}).get("capabilities") if isinstance(p, dict) else None
         if isinstance(doc, dict):
             found.setdefault(published(doc), []).append(label(scrub(str(p.get("name") or ""))))
-    if found.keys() <= {""}:
-        return                              # nobody published one: there is none that anybody stated, or no build here that says
+    if found.keys() == {""}:
+        # NOBODY PUBLISHED A WORD OF IT: either the session has no such bound, or none here says. The policy knows which, and with one
+        # stated these are «not known», as `collab mode` has them; they were on no line here.
+        try:
+            limits = (session_policy(profile).get("doc") or {}).get("limits")
+        except Exception:  # noqa: BLE001 – a roster is shown whatever cannot be asked beside it
+            limits = None
+        if not stated(limits):
+            return
     for held, said in (("unsupported", "does not hold for {} (unsupported by their CLI)"),
                        ("not_applied", "does not hold for {} (not applied: started by their person, or before it was set)"),
                        ("applied", "was given to {} at the launch, by their own machine's word"), ("", "is not known to hold for {}")):
