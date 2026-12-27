@@ -242,7 +242,17 @@ def test_an_address_of_this_machines_own_is_not_the_network():
 @pytest.mark.parametrize("way", WAYS)
 def test_no_request_costs_the_host_more_than_one_proof(at, member, way):
     """A host answers sixty a minute to one address on 2.5.0, and to one member later. ONE FOR EACH CONNECTION: this one ends every connection
-    after its answer, so each request that is counted here had one of its own. By name, so that a later host counts it for the member."""
+    after its answer, so each request that is counted here had one of its own. By name, so that a later host counts it for the member.
+
+    MEASURED BETWEEN TWO HOSTS (benchmarks/hosts, `plain-only`), all members behind one address and at the plain port alone. Proofs in the busiest
+    minute, idle and with one command every two seconds among them all; and how many of those commands were refused for the number:
+
+        members                 1         4         8          12
+        a host of 2.5.0      8 / 37   27 / 58   65 / 89   100 / 112     refused  0 of 61   2 of 60   17 of 64   43 of 72
+        this one             8 / 37   26 / 57   52 / 83    78 / 109     refused  none
+
+    After a cut of a minute the last of them was back within 7 s in every case. Asked for twice, on the connection and by a request, and by nobody's
+    name, eight asked 187 in a minute of joining, and with a host of 2.5.0 not all were back in four."""
     host = at("host")
     way(member(host.url))
     lines = [raw.split(b"\r\n")[0].split(b" ")[1].decode() for raw in host.raw]
