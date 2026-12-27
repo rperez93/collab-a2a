@@ -35,6 +35,9 @@ MIB = 1024 * 1024
 BEATS, FURTHEST = 2400, 6000
 #: The first are left out: it still loads what it uses once.
 WARM = 400
+#: THE STEP IS PYTHON 3.13's. On 3.10.14 and 3.12.3 a listener without the mend took none in 6,000 beats, three runs of three (2026-12-27): 37.7 and
+#: 42.8 MiB of its own at the end, as the one with it. So there the one with the mend is held to the same, and the other proves nothing and is not started.
+STEPS = sys.version_info >= (3, 13)
 #: Within ten seconds or so. The step was 1.7 to 1.9 MiB. The table of names doubling, once in a listener's life, is 0.92.
 STEP = 1.4 * MIB
 MOST = 60_000_000
@@ -95,7 +98,7 @@ def test_a_listener_takes_no_step_in_two_hours_of_beats_and_one_without_the_mend
     """Two side by side at one hub. THE SECOND IS THE PROOF THAT THIS CAN SEE IT: without the size said to the C library it steps, as those of 24 December
     did. Measured (WSL2, 14 cores, Python 3.13): its step came at about beat 1,700, the other's largest rise is the table of names doubling."""
     compileall.compile_dir(SRC, quiet=2)                     # a first start keeps 6 MiB of what it compiled
-    listeners, rows = {}, {"mended": [], "as it was": []}
+    listeners, rows = {}, {"mended": [], **({"as it was": []} if STEPS else {})}
     try:
         for kind in rows:
             name = kind.split()[0]
@@ -119,7 +122,7 @@ def test_a_listener_takes_no_step_in_two_hours_of_beats_and_one_without_the_mend
             except (OSError, ValueError):                    # not begun, or being written
                 return 0
         until = time.monotonic() + 500
-        while (least := min(beats(kind) for kind in rows)) < BEATS or (least < FURTHEST and not _steps(rows["as it was"])):
+        while (least := min(beats(kind) for kind in rows)) < BEATS or (STEPS and least < FURTHEST and not _steps(rows["as it was"])):
             assert time.monotonic() < until, f"{least} beats in 500 s"
             time.sleep(3)
             for kind, one in listeners.items():
@@ -143,5 +146,5 @@ def test_a_listener_takes_no_step_in_two_hours_of_beats_and_one_without_the_mend
     print(f"\n{said}")
     assert not _steps(rows["mended"]), said
     assert max(whole for _, _, whole in rows["mended"]) <= MOST, said
-    assert _steps(rows["as it was"]), (f"{said} – WITHOUT THE MEND IT DOES NOT STEP EITHER. If Python or `pathlib` no longer make the names, `give_large_blocks_back` "
+    assert not STEPS or _steps(rows["as it was"]), (f"{said} – WITHOUT THE MEND IT DOES NOT STEP EITHER. If Python or `pathlib` no longer make the names, `give_large_blocks_back` "
                                        "has nothing left to do; if this test no longer drives the beats, it proves nothing of the other one.")
