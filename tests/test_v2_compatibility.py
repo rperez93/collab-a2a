@@ -102,3 +102,60 @@ def test_a_refused_rejoin_does_not_rotate_an_existing_participant_token(client, 
     })
     assert response.status_code == 426
     assert store.participant_for_token("old-token").id == original.id
+
+
+NEXT = compatibility.PROTOCOL_MAJOR + 1
+NEXT_GUEST = {'protocol_major': NEXT, 'version': f'{NEXT}.0.0'}
+
+
+def _true_of_both(reason):
+    """The three things that a newer guest has to read, and none of the two that it was told."""
+    assert f'hosted with Collab {NEXT - 1}.x' in reason and f'this guest runs {NEXT}.x' in reason
+    assert f'collab-a2a<{NEXT}' in reason and 'the host and every guest' in reason
+    assert 'your Collab installation' not in reason, 'the newer side was told to upgrade'
+    assert 'does not advertise' not in reason, 'it did'
+
+
+def test_a_newer_guest_is_told_at_the_join_which_side_is_which(client, session):
+    """2.5.0 said «this guest requires a newer Collab protocol (3); upgrade your Collab installation» –
+    to the guest, whose installation was the newer one."""
+    response = client.post(EXT_PREFIX + '/join', json={'invite': session['invite'], 'name': 'newer', **NEXT_GUEST})
+    assert response.status_code == 426 and 'token' not in response.json()
+    _true_of_both(response.json()['detail'])
+
+
+def test_a_newer_guest_with_a_saved_token_is_told_the_same_by_its_headers(client, session):
+    """The other path: a member of 2.x that went to 3.x and came back with what it had. 2.5.0 read any
+    major but its own as none, and said that the guest advertised no version."""
+    session['store'].add_participant('moved-on', 'kept-token', is_host=False, meta={})
+    before = session['store'].max_seq()
+    for route in ('/roster', '/history'):
+        response = client.get(EXT_PREFIX + route, headers={
+            'Authorization': 'Bearer kept-token', compatibility.PROTOCOL_HEADER: str(NEXT),
+            compatibility.VERSION_HEADER: f'{NEXT}.0.0'})
+        assert response.status_code == 426
+        _true_of_both(response.text)
+    assert session['store'].max_seq() == before
+
+
+@pytest.mark.parametrize('major', ['03', '+3', ' 3', '3 ', '٣', '3.0', '-3', '9999', '9' * 5000, '', 'x'])
+def test_a_header_that_is_no_plain_major_is_none(major):
+    """A stranger writes it and it goes into a sentence: `int` alone would take six of these."""
+    assert compatibility.header_advertisement({compatibility.PROTOCOL_HEADER: major})['protocol_major'] is None
+
+
+def test_a_guest_at_a_newer_host_is_told_what_the_step_costs_and_sends_nothing():
+    requests = []
+
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(NEXT_GUEST).encode()))
+    with HubClient('http://newer-host') as client:
+        client._client.close()
+        client._client = httpx.Client(transport=httpx.MockTransport(serve))
+        with pytest.raises(HubError) as refused:
+            client.join('must-not-leave', 'guest', {})
+    said = str(refused.value)
+    assert f'this host runs Collab {NEXT}.x and this machine {NEXT - 1}.x' in said
+    assert 'collab update --major' in said and 'no invite or bearer was submitted' in said
+    assert [r.method for r in requests] == ['GET'] and 'authorization' not in requests[0].headers

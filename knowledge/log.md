@@ -297,3 +297,8 @@ polling is cancellable and bounded. The pin remains unchanged.
   (#149, #200), the tmux pane and pending decisions (#115), proxy
   operation docs (#194, #199), and receiver consent for remote prompts and
   goals by strong approval (#213). The pin is unchanged.
+
+- **Update (later than the pin, v2.5.1)**: `collab update` and the start of a session
+  no longer take a new major version by themselves, and a 2.x host names both
+  versions to a guest of the next major. Recorded in operating/cli-surface.md. The
+  bundle revision and historical verification stamps are unchanged.

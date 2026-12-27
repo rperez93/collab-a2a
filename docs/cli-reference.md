@@ -168,6 +168,7 @@ options:
   --keep                leave it running when this agent quits
   --no-update-check     do not check for a newer collab first
   --update              install a newer collab without asking, if there is one
+                        (never a new major version)
   --fresh               start an empty session instead of resuming this repo's
                         last one
   --resume [SESSION_ID]
@@ -260,6 +261,7 @@ options:
   --keep             leave it running when this agent quits
   --no-update-check  do not check for a newer collab first
   --update           install a newer collab without asking, if there is one
+                     (never a new major version)
 ```
 
 ## send
@@ -1775,12 +1777,14 @@ options:
 ## update
 
 ```text
-usage: collab update [-h] [--check] [--yes]
+usage: collab update [-h] [--check] [--yes] [--major]
 
 options:
   -h, --help  show this help message and exit
   --check     only report, do not install
-  --yes, -y   do not ask
+  --yes, -y   do not ask (never enough for a new major version)
+  --major     go to a new major version too, which does not work with the one
+              you have
 ```
 
 ## watch

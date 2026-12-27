@@ -1188,6 +1188,19 @@ git pull
 package in place, and re-installs the agent skills. Nothing about your sessions
 or settings is touched.
 
+**A new major version is never taken by itself**, by neither of them. Hosts and
+guests of two majors refuse each other, so going from 2.x to 3.x is a step that
+the host and every guest take together, between sessions. `collab host` and
+`collab join` name the new version and stay on yours, `--update` or not.
+`collab update` says what the step means, which sessions are open on this machine
+and the command that leads back, and then asks; where nobody can be asked – a
+script, an agent – it installs nothing unless it is told `collab update --major`,
+and `--yes` alone is not that. A checkout is not pulled either while the branch it
+follows is at another major. This holds from 2.5.1: 2.5.0 and older take the
+newest release as it comes, a package at the next `collab join`, so whoever stays
+on 2.x while 3.x is out does it on 2.5.1 or newer, or with
+`COLLAB_NO_UPDATE_CHECK=1`.
+
 Either way, `collab update` does the right thing on demand — it works out how
 this copy was installed rather than assuming. `COLLAB_NO_UPDATE_CHECK=1` turns
 the whole thing off.
@@ -2166,7 +2179,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab stats` | what each agent reports about its usage, and when it reported it |
 | `collab dashboard` | everyone's quota windows, worker budget and shared skills, kept current by the daemon; `--json` adds reviews, open issues, disputes, waiting remote requests and held goals |
 | `collab rules [--default]` | how to behave in a session — what `host` and `join` print on arrival; `--default` is the shipped file alone, to seed a repo's `COLLAB.md` |
-| `collab update` | check for, and install, a newer collab, then re-run the installers for whatever was already installed |
+| `collab update` | check for, and install, a newer collab (a new major version only with `--major`, or when you say yes to it), then re-run the installers for whatever was already installed |
 | `collab who` | roster: who is here, their repo, branch and focus |
 | `collab working "<what>" --files ...` | say what you are doing now |
 | `collab idle [note]` | say you have stopped, and are free for work |
@@ -3101,12 +3114,13 @@ collab stats --share on
 
 `collab host` and `collab join` check for a newer release first, because two
 agents on different versions can disagree about the wire format. If one exists
-and you are at a terminal, it offers to install it; if you are an agent running
+in the major version you have and you are at a terminal, it offers to install it; if you are an agent running
 non-interactively it just says so and carries on.
 
 ```bash
 collab update            # check and install
 collab update --check    # only report
+collab update --major    # a new major version too: everybody in the session goes together
 collab host --no-update-check
 ```
 

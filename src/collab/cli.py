@@ -179,7 +179,11 @@ def _preflight_update(args: argparse.Namespace) -> None:
         info = update.check()
     except Exception:
         return
-    if info.available:
+    if info.available and update.crosses_major(info.latest, info.current):
+        # NEVER HERE, `--update` or not. Whoever starts or joins a session means the
+        # one they have, and the next major is refused by it.
+        print(f"  {update.held_back(info)}")
+    elif info.available:
         update.prompt_and_maybe_update(info, assume_yes=getattr(args, "update", False))
 
 
@@ -5104,9 +5108,11 @@ def cmd_update(args: argparse.Namespace) -> int:
         ok(f"collab {info.current} is the latest release")
         return 0
     if args.check:
-        print(f"  collab {info.latest} is available (you have {info.current})")
+        for line in (update.what_a_major_means(info) if update.crosses_major(info.latest, info.current)
+                     else [f"collab {info.latest} is available (you have {info.current})"]):
+            print(f"  {line}")
         return 0
-    return 0 if update.prompt_and_maybe_update(info, assume_yes=args.yes) else 1
+    return 0 if update.prompt_and_maybe_update(info, assume_yes=args.yes, across=args.major) else 1
 
 
 #: What `collab check` reports, and what each verdict means for the caller.
@@ -10190,7 +10196,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--no-update-check", action="store_true",
                    help="do not check for a newer collab first")
     h.add_argument("--update", action="store_true",
-                   help="install a newer collab without asking, if there is one")
+                   help="install a newer collab without asking, if there is one (never a new major version)")
     h.add_argument("--fresh", action="store_true",
                    help="start an empty session instead of resuming this repo's last one")
     h.add_argument("--resume", nargs="?", const=True, metavar="SESSION_ID",
@@ -10253,7 +10259,7 @@ def build_parser() -> argparse.ArgumentParser:
     j.add_argument("--no-update-check", action="store_true",
                    help="do not check for a newer collab first")
     j.add_argument("--update", action="store_true",
-                   help="install a newer collab without asking, if there is one")
+                   help="install a newer collab without asking, if there is one (never a new major version)")
     j.set_defaults(func=cmd_join)
 
     s = sub.add_parser("send", help="send a message")
@@ -10805,7 +10811,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     up = sub.add_parser("update", help="check for, and install, a newer collab")
     up.add_argument("--check", action="store_true", help="only report, do not install")
-    up.add_argument("--yes", "-y", action="store_true", help="do not ask")
+    up.add_argument("--yes", "-y", action="store_true",
+                    help="do not ask (never enough for a new major version)")
+    up.add_argument("--major", action="store_true",
+                    help="go to a new major version too, which does not work with the one you have")
     up.set_defaults(func=cmd_update)
 
     wa = sub.add_parser("watch", help="a readable live transcript of the conversation")

@@ -28,6 +28,8 @@ machine, use local discovery rather than a guessed loopback address. A proxy
 trying another session's invite.
 
 Both ends need stable Collab 2.x. An older host must be upgraded and restarted.
+A 3.x host and a 2.x guest refuse each other, and the reverse. Never run
+`collab update --major` by yourself: it leaves every 2.x session, so ask your person.
 Preserve the whole supplied join link, including any expected session-id hint
 and its invite fragment. Join through the original visible address or verified
 private same-machine discovery. Query local addresses/certificates cannot

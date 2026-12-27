@@ -28,8 +28,16 @@ def request_headers(token: str | None = None, extra: dict[str, str] | None = Non
 
 
 def header_advertisement(headers) -> dict[str, Any]:
+    """What a request says of its client.
+
+    ANOTHER MAJOR IS READ AS WHAT IT IS. Up to 2.5.0 anything but «2» became
+    None, and a 3.x guest was told that it «does not advertise a supported
+    stable version» and that 2.x is required on both sides. One to three plain
+    digits, no more: a stranger writes this, and it goes into a sentence.
+    """
+    import re
     major = headers.get(PROTOCOL_HEADER)
-    return {'protocol_major': int(major) if isinstance(major, str) and major == str(PROTOCOL_MAJOR) else None,
+    return {'protocol_major': int(major) if isinstance(major, str) and re.fullmatch('[1-9][0-9]{0,2}', major) else None,
             'version': headers.get(VERSION_HEADER)}
 
 
@@ -293,9 +301,19 @@ def incompatibility(peer: Any, *, role: str) -> str:
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
     # malformed handshake as authoritative. Only the documented integer fits.
-    if type(major) is int and major > PROTOCOL_MAJOR:
-        return (f'this {role} requires a newer Collab protocol ({major}); '
-                'upgrade your Collab installation before joining')
+    if type(major) is int and PROTOCOL_MAJOR < major < 1000:
+        # SAID TO THE SIDE THAT CAN ACT ON IT. A host said «this guest requires a
+        # newer protocol; upgrade your installation» – to the guest, the newer of
+        # the two. The major of the package is the protocol's, so both can be named
+        # without repeating anything else a stranger sent.
+        ours, theirs = f'{PROTOCOL_MAJOR}.x', f'{major}.x'
+        if role == 'guest':
+            return (f'this session is hosted with Collab {ours} and this guest runs {theirs}, which do not work '
+                    f"together; use {ours} for this session (the package is 'collab-a2a<{PROTOCOL_MAJOR + 1}'), or "
+                    f'upgrade the host and every guest to {theirs} together')
+        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; upgrade here '
+                f'with `collab update --major` – {ours} sessions are then out of reach – or ask for a session '
+                f'hosted with {ours}')
     if type(major) is int and major == PROTOCOL_MAJOR:
         from packaging.version import InvalidVersion, Version
         try:

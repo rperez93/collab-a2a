@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +61,23 @@ def _parse(version: str) -> tuple[int, ...]:
 
 def is_newer(candidate: str, current: str) -> bool:
     return _parse(candidate) > _parse(current)
+
+
+def major(version: str) -> int:
+    return _parse(version)[0]
+
+
+def crosses_major(candidate: str, current: str = __version__) -> bool:
+    """Would going to `candidate` leave everybody who stays on `current`?
+
+    A MAJOR IS NOT ONE MORE RELEASE. The package's major is the protocol's
+    (`compatibility.PROTOCOL_MAJOR`), and hosts and guests of two majors refuse
+    each other. Every 2.x up to 2.5.0 took the newest release as it came –
+    a package without a question, at the start of `collab host` or `collab
+    join` – so the first 3.x would have carried people out of the session
+    they were joining. From 2.5.1 on that step is taken only when asked for.
+    """
+    return major(candidate) > major(current)
 
 
 @dataclass
@@ -226,11 +246,64 @@ def _is_installed() -> bool:
         return False
 
 
-def apply_update() -> tuple[bool, str]:
-    """Upgrade by whichever route this collab arrived through."""
+def _within_major() -> str:
+    return f"{PACKAGE}<{major(__version__) + 1}"
+
+
+def _package_step(how: Install, across: bool, held: str) -> tuple[list[str], dict[str, str]]:
+    """The command that upgrades a package, and its environment.
+
+    THE LIST OF RELEASES AND THE INDEX ARE TWO PLACES. `check` asks GitHub, and
+    its answer is kept for six hours; pip, pipx and uv take the newest that
+    PyPI has at the moment. A person told «2.5.2 is available» could so be given
+    3.0.0. So the bound goes with the command, in the form each tool honours
+    (run against stand-in wheels, 2026-12-27): a specifier for pip and for
+    `uv tool upgrade`, which ignores UV_CONSTRAINT and does not keep the
+    specifier; a constraint file, `held`, for pipx, which takes no specifier
+    there and runs pip or uv underneath.
+
+    Across, uv needs `tool install --upgrade`: `tool upgrade` stays inside the
+    bound a person came back with (`way_back`), and says «Nothing to upgrade».
+    """
+    env = dict(os.environ)
+    if across:
+        command = (["uv", "tool", "install", "--upgrade", PACKAGE] if how.kind == "uv"
+                   else how.command)
+        return command, env
+    if how.kind == "pipx":
+        for name in ("PIP_CONSTRAINT", "UV_CONSTRAINT"):
+            env[name] = " ".join(filter(None, [env.get(name), held]))
+        return how.command, env
+    return [_within_major() if part == PACKAGE else part for part in how.command], env
+
+
+def way_back(how: Install | None = None) -> str:
+    """What puts this install on the newest release of the major it has now.
+
+    NOT «the version you had»: 2.5.0 and older take the newest release at the
+    next `collab join`, so whoever went back to one of them for a session would
+    be carried across again by the command that joins it.
+    """
+    how = how or installed_as()
+    if how.kind == "checkout":
+        return f"cd {shlex.quote(str(how.where))} && git checkout v{__version__} && ./install.sh"
+    spec = shlex.quote(_within_major())
+    if how.kind == "pipx":
+        return f"pipx install --force {spec}"
+    if how.kind == "uv":
+        return f"uv tool install --force {spec}"
+    return f"{shlex.quote(sys.executable)} -m pip install {spec}"
+
+
+def apply_update(*, across: bool = False) -> tuple[bool, str]:
+    """Upgrade by whichever route this collab arrived through.
+
+    `across`: somebody has been told what the next major means and asked for
+    it. Without it neither route leaves the major this collab is.
+    """
     how = installed_as()
     if how.kind == "checkout":
-        return _update_checkout(how.where)              # type: ignore[arg-type]
+        return _update_checkout(how.where, across=across)   # type: ignore[arg-type]
     if not how.can_apply:
         return False, (
             "collab is not running from a checkout or an installed package, so"
@@ -239,8 +312,12 @@ def apply_update() -> tuple[bool, str]:
             f"or from source: {REPO_URL}"
         )
     try:
-        done = subprocess.run(how.command, capture_output=True, text=True,
-                              timeout=600)
+        with tempfile.TemporaryDirectory(prefix="collab-update-") as scratch:
+            held = Path(scratch) / "constraint.txt"
+            held.write_text(_within_major() + "\n")
+            command, env = _package_step(how, across, str(held))
+            done = subprocess.run(command, capture_output=True, text=True,
+                                  timeout=600, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"{how.describe()}: {exc}"
     if done.returncode != 0:
@@ -251,10 +328,31 @@ def apply_update() -> tuple[bool, str]:
     return True, (done.stdout or "").strip()[-2000:]
 
 
-def _update_checkout(repo: Path) -> tuple[bool, str]:
-    try:
-        pull = subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"],
+def _update_checkout(repo: Path, *, across: bool = False) -> tuple[bool, str]:
+    """Bring the branch the checkout follows, once it is known which major it is.
+
+    A PULL TAKES THE BRANCH, NOT THE RELEASE: `main` is at 3.0 from the day that
+    is merged, whatever the newest release is. So the version is read from what
+    was fetched, before the working copy is touched, and the commit that was
+    read is the one that is taken.
+    """
+    def git(*argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(repo), *argv],
                               capture_output=True, text=True, timeout=120)
+    try:
+        for step in (("fetch",), ("rev-parse", "--verify", "@{upstream}^{commit}")):
+            done = git(*step)
+            if done.returncode != 0:
+                return False, (done.stderr or done.stdout).strip()
+        there = done.stdout.strip()
+        said = git("show", f"{there}:src/collab/__init__.py")
+        found = re.search(r"""^__version__ = ["']([^"']+)["']""", said.stdout, re.M)
+        if not across and (found is None or crosses_major(found[1])):
+            what = f"is at {found[1]}" if found else "does not say which version it is"
+            return False, (f"the branch this checkout follows {what}, and this is {__version__}: "
+                           "nothing was pulled\n"
+                           "`collab update --major` takes it, if everybody in your sessions goes too")
+        pull = git("merge", "--ff-only", there)
         if pull.returncode != 0:
             return False, (pull.stderr or pull.stdout).strip()
         install = subprocess.run([str(repo / "install.sh")], cwd=str(repo),
@@ -368,7 +466,79 @@ def _refreshable(exe: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False) -> bool:
+def _running_here() -> list[str]:
+    """The sessions somebody is in on this machine now, as `collab discover` has them."""
+    try:
+        from . import peers
+
+        return [f"{p.session_id} ({p.role}, as {p.name})" for p in peers.discover(prune=False)]
+    except Exception:                                         # noqa: BLE001
+        return []
+
+
+def what_a_major_means(info: UpdateInfo) -> list[str]:
+    """Said before anybody is asked, and to whoever is not."""
+    new, old = major(info.latest), major(info.current)
+    lines = [f"collab {info.latest} is available (you have {info.current})",
+             f"{new}.x does not work with {old}.x: a {new}.x host refuses every {old}.x guest, "
+             f"and a {old}.x host every {new}.x one.",
+             "The host and every guest of a session have to move together; "
+             f"while one of them stays on {old}.x, stay too."]
+    if here := _running_here():
+        lines.append(f"Running on this machine now: {', '.join(here[:5])}"
+                     + (f" and {len(here) - 5} more" if len(here) > 5 else "")
+                     + f". Once restarted, they meet only {new}.x.")
+    lines.append(f"To come back to {old}.x afterwards: {way_back()}")
+    return lines
+
+
+def held_back(info: UpdateInfo) -> str:
+    """One line, for the start of a session: a new major is never taken there."""
+    return (f"collab {info.latest} is available and was not installed: {major(info.latest)}.x does not "
+            f"work with {major(info.current)}.x. `collab update` says what the step means")
+
+
+def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
+    """The step to another major: told first, taken only when somebody says so.
+
+    AT A TERMINAL the question is the consent. Anywhere else – a script, an
+    agent – it is `--major`, and `--yes` alone is not: it is in scripts
+    written when an update was always one more 2.x. The flag with `--yes` asks
+    nobody.
+    """
+    for line in what_a_major_means(info):
+        print(f"  {line}")
+    here = sys.stdin.isatty() and sys.stdout.isatty()
+    if here and not (asked_for and assume_yes):
+        try:
+            answer = input(f"  go to {info.latest} now? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("  nothing was installed")
+            return False
+    elif not asked_for:
+        print("  Nothing was installed. When the whole session moves: `collab update --major`"
+              " (an agent asks its person first)")
+        return False
+    return _install(info, across=True)
+
+
+def _install(info: UpdateInfo, *, across: bool) -> bool:
+    print("  updating…")
+    ok, output = apply_update(across=True) if across else apply_update()
+    if not ok:
+        print(f"  update failed: {output}")
+        return False
+    print(f"  updated to {info.latest} — re-run your command to use it")
+    for note in refresh_installed():
+        print(f"  {note}")
+    return True
+
+
+def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False,
+                            across: bool = False) -> bool:
     """Offer the update when a human is there to answer. Returns True if applied.
 
     A non-interactive caller — which is most agents — is told and left alone
@@ -376,6 +546,8 @@ def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False) -> bo
     """
     if not info.available:
         return False
+    if crosses_major(info.latest, info.current):
+        return _go_across(info, assume_yes=assume_yes, asked_for=across)
 
     banner = (f"collab {info.latest} is available (you have {info.current})")
     how = installed_as()
@@ -422,12 +594,4 @@ def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False) -> bo
         if answer not in ("y", "yes"):
             return False
 
-    print("  updating…")
-    ok, output = apply_update()
-    if not ok:
-        print(f"  update failed: {output}")
-        return False
-    print(f"  updated to {info.latest} — re-run your command to use it")
-    for note in refresh_installed():
-        print(f"  {note}")
-    return True
+    return _install(info, across=across)
