@@ -245,3 +245,39 @@ def test_whoever_the_policy_refuses_and_whoever_asks_for_one_who_is_away_start_n
     done = _typed(host, *ask)
     assert done.returncode == 1 and "gus is not here now" in done.stdout and "Nothing was sent" in done.stdout, done.stdout
     assert _started(host) == _started(guest) == []
+
+
+@pytest.mark.parametrize("fault, klass", [("program", "missing_cli"), ("folder", "other")])
+def test_what_failed_on_gus_s_machine_is_told_as_a_class_and_names_nothing_of_it(two, fault, klass):  # noqa: F811
+    """His station says which program is missing and which folder is gone, to him. Neither the hub, nor ann, nor a third
+    member – the feed is every member's – is told more than the state and the class."""
+    host, guest = two
+    secret = guest.root / "SECRET-of-gus" / fault
+    argv = [str(secret)] if fault == "program" else [str(guest.stubs / "codex")]
+    guest.configure([{"slot": "second", "agent": "codex", "launch": "on_demand"}],
+                    {"codex": {"argv": argv, "unattended_start": True, **({"cwd": str(secret)} if fault == "folder" else {})}})
+    ann = Asker(host, guest)
+    third = host.root / "homes" / "zed"
+    link = next(x for x in host.collab("url", home=host.home).stdout.split() if x.startswith("http"))
+    assert host.collab("join", link, "--name", "zed", home=third).returncode == 0
+    try:
+        _open(guest, ann)
+        assert guest.shell("remote-launch", "allow", home=guest.home).returncode == 0
+        guest.wait(lambda: any(guest.station(sid) for sid in guest.sessions()), "gus's station", 30)
+        host.wait(lambda: "no_executor" not in _probe(host), "gus's machine on offer", 60)
+        done = _typed(host, "bring", "--on", "gus", "--slot", "second", "say when you are here")
+        assert done.returncode == 1 and f"({klass})" in done.stdout, done.stdout
+        with contextlib.closing(sqlite3.connect(f"file:{ann.hub}?mode=ro", uri=True, timeout=10)) as db:
+            events = [raw for raw, in db.execute("SELECT payload FROM events WHERE kind='op'")]
+        code = ("import json\nfrom collab import cli\np = cli._require_own_profile(cli.build_parser().parse_args(['who']))\n"
+                "with cli._client(p) as hub:\n    print(json.dumps(hub.ops_feed(0)))")
+        env = {**host.env, "COLLAB_HOME": str(third), "PYTHONPATH": os.environ["PYTHONPATH"]}
+        feed = subprocess.run([sys.executable, "-c", code], env=env, cwd=host.repo, capture_output=True, text=True, timeout=60).stdout
+        assert '"launch.status"' in feed, "zed reads the word on it"
+        for where in (done.stdout, "".join(events), feed):
+            assert "SECRET-of-gus" not in where and str(guest.root) not in where
+        ends = [op["body"] for raw in events if (op := json.loads(raw)["body"]["op"])["kind"] == "launch.status" and op["body"].get("class")]
+        assert ends and all(set(body) <= {"of", "state", "class"} for body in ends), ends
+        assert _started(host) == _started(guest) == []
+    finally:
+        host.collab("daemon", "stop", home=third)

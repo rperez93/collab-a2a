@@ -12,7 +12,7 @@ review pass – comes this way by itself. A launch on somebody else's machine sp
 for it or it is not made.
 
 WHAT IS SAID IS WHAT WAS HEARD. The states are the hub's record of the request, each with the hub's own time. An end is
-shown with the class and the words that came with it. Where one class stands for several causes, the line says what that
+shown with the class that came with it, and with the words where they are one of Collab's own sentences. Where one class stands for several causes, the line says what that
 machine's owner can type to see which; it does not pick one.
 
 THE WAIT is for something this machine does not control – a hub, and through it another person – so it has four bounds:
@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import time
 from typing import Any, Callable
+
+from .client.station_forward import TAKEN_BACK, sentence
 
 #: Seconds between two looks at the feed. A launch takes some ten seconds and a person's yes minutes; a look is one read
 #: by an index at the hub.
@@ -49,9 +51,7 @@ LATER = 15.0
 WATCH = 60.0
 #: How the command leaves: `joined` alone is 0; every other end is 1, and a wrong use 2.
 STILL_WAITING = 3
-#: What the asker says to end a request of their own (`take_back`). The contract has no operation for it and needs none:
-#: whoever asked may report how it ended, and the first ending stands.
-TAKEN_BACK = "taken back by whoever asked for it"
+#: `take_back` has no operation in the contract and needs none: whoever asked may report how it ended, and the first ending stands.
 
 ENDS = ("joined", "failed", "unavailable", "needs_local_action")
 SAID = {"reserved": "taken by their station", "started": "started there", "failed": "failed there",
@@ -488,12 +488,13 @@ class _Watch:
 
     @staticmethod
     def _reason(said: dict[str, Any]) -> str:
-        """The class in words and by its own name, and whatever words came with it. Nothing is added."""
+        """The class in words and by its own name, and the sentence that came with it if it is one of Collab's. A machine's
+        words of its own are not shown, and it is said that there were some."""
         kind = said.get("class") if isinstance(said.get("class"), str) else ""
-        detail = said.get("detail") if isinstance(said.get("detail"), str) else ""
+        detail = sentence(said) or ("it sent words of its own, which are not shown" if said.get("detail") else "")
         # «GAVE NO REASON» is what `other` means with nothing beside it; with words beside it, they are the reason.
         named = f"{WHY[kind]} ({kind})" if kind in WHY and not (kind == "other" and detail) else kind[:40]
-        return ": ".join(filter(None, [named, detail[:200]])) or "no reason was given"
+        return ": ".join(filter(None, [named, detail])) or "no reason was given"
 
     def _joined(self, at: Any, said: dict[str, Any]) -> int:
         from .client.hub_client import HubError

@@ -159,6 +159,7 @@ async def expire(hub: Any, store: Any, session_id: str, now: float) -> int:
     """Say of every such request how it ended, to whoever may read it. How many."""
     import asyncio
 
+    from ..client.station_forward import NO_WORD, NO_WORD_BEGUN
     from ..orchestration_schema import new_op_id
     from ..protocol import DEFAULT_ROOM, KIND_OP, Envelope
 
@@ -175,8 +176,7 @@ async def expire(hub: Any, store: Any, session_id: str, now: float) -> int:
         env = Envelope(kind=KIND_OP, sender="collab", room=room, body={"op": {
             "v": 1, "op_id": new_op_id(), "kind": "launch.status", "session": session_id, "body": {
                 "of": of, "state": state, "class": "timeout",
-                "detail": "it ended with no word from the machine it was given to"
-                          + ("; an agent may have been started there" if begun else "")}},
+                "detail": NO_WORD_BEGUN if begun else NO_WORD}},
             "issuer": "", "outcome": {"result": "advanced", "state": state}})
 
         def end(db: sqlite3.Connection, of: str = of, begun: bool = begun, state: str = state) -> None:

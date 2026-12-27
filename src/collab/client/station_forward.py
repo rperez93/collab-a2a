@@ -69,6 +69,30 @@ def _lock_for(key: str) -> threading.Lock:
 
 
 ALREADY_RUNNING = "already running"
+#: A machine that takes launches and has no window left to start one in.
+NO_WINDOW = "no window to start in on that machine; its owner opens one with `collab remote-launch allow`"
+#: What whoever asked says to end a request of their own (`bring_on.take_back`).
+TAKEN_BACK = "taken back by whoever asked for it"
+#: The hub's own, of a launch that nobody spoke of (`server/remote_launch.expire`).
+NO_WORD = "it ended with no word from the machine it was given to"
+NO_WORD_BEGUN = NO_WORD + "; an agent may have been started there"
+
+#: EVERY SENTENCE THAT MAY STAND BESIDE A STATE ON ITS WAY BETWEEN MACHINES. A station's own detail names programs, folders
+#: and panes, and stays where it is (`status_operation`). Held on the reading side as well: a machine that sends words of
+#: its own would have them shown to the asker, and typed into the asker's agent's window in Collab's voice.
+SENTENCES = {"already_running": ALREADY_RUNNING, "no_window": NO_WINDOW, "taken_back": TAKEN_BACK, "no_word": NO_WORD,
+             "no_word_begun": NO_WORD_BEGUN}
+
+
+def sentence_key(said: dict[str, Any]) -> str:
+    """Which of ours a status carries; "" for any other words. WHAT IS KEPT AND SHOWN IS TAKEN FROM THE LIST BY THIS, and is
+    never the text that came: one that only looks the same is another text."""
+    detail = said.get("detail")
+    return next((key for key, ours in SENTENCES.items() if ours == detail), "")
+
+
+def sentence(said: dict[str, Any]) -> str:
+    return SENTENCES.get(sentence_key(said), "")
 
 
 def status_op_id(request_op_id: str, state: str = "") -> str:
@@ -250,7 +274,7 @@ def _away(profile, env) -> None:
             from .operations import Outbox
             # `uncertain` only by the hub's own word, which it gives once the request is over: the station's may be settled yet.
             with contextlib.suppress(sqlite3.Error, OSError):
-                Outbox(profile.dir).ended_away(of, said)
+                Outbox(profile.dir).ended_away(of, {"state": state, "class": said.get("class"), "sentence": sentence_key(said)})
         if of not in _load(profile)["away"] or state not in ENDED:
             return
         joined = state == "joined" and said.get("detail") != ALREADY_RUNNING and isinstance(said.get("participant"), str)

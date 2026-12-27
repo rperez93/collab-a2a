@@ -403,7 +403,7 @@ class Outbox:
         now = time.time() if now is None else now
         if not self.path.exists():
             return
-        kept = {k: str(said[k])[:200] for k in ("state", "class", "detail") if said.get(k)}
+        kept = {k: str(said[k])[:200] for k in ("state", "class", "sentence") if said.get(k)}
         with self._db() as db:
             db.execute(self._AWAY)
             db.execute("UPDATE launches_away SET said=?, said_at=? WHERE op_id=? AND said=''", (json.dumps(kept), now, op_id))
@@ -710,10 +710,13 @@ def describe_untold(row: dict[str, Any]) -> str:
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
     if away := row.get("away"):
+        from .station_forward import SENTENCES
         state, name = str(away.get("state")), scrub(str(away.get("name")))
         how = "has joined" if state == "joined" else " – ".join(
             ["ended without starting" if state != "uncertain" else "may or may not have started",
-             *(scrub(str(away[k])) for k in ("state", "class", "detail") if away.get(k))])
+             *(scrub(str(away[k])) for k in ("state", "class") if away.get(k)),
+             # OUR OWN WORDS, by the key that was kept: this line is typed into an agent's window as Collab's.
+             *filter(None, [SENTENCES.get(str(away.get("sentence")))])])
         return (f"Collab request: the agent you asked for on {name}'s machine {how}. Nothing was started here in its place. "
                 f"`collab bring --on {name} --request {scrub(str(away['op_id']))}` shows it")
     if others := row.get("others"):
