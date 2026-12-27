@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import socket
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -40,6 +41,17 @@ def _ask_and_read_nothing(hub, count, path="/history?limit=500", said="Bearer bo
         s.connect(("127.0.0.1", hub.cfg.port))
         s.sendall(f"GET {V1}{path} HTTP/1.1\r\n{head}{extra}\r\n".encode())
         hub.sockets.append(s)
+
+
+@pytest.fixture(autouse=True)
+def _what_the_hub_holds_and_not_what_the_c_library_keeps(monkeypatch):
+    """ON PYTHON BEFORE 3.13 the C library keeps far more of what was given back, in arenas of the threads that made the answers.
+    On 3.12.3, on a machine with a load of 12 to 25, sixty unread answers were +214 to +629 MiB and sixty spellings +416 to
+    +643, most runs over the limits here, where 3.13.18 had +220 to +227; released 2.5.0 did the same as the tree. With two
+    arenas those of 3.12.3 were +153 to +224, in six runs. A hub that somebody runs there has no such limit: THAT MUCH IS WHAT IT MAY TAKE
+    THERE. What this file holds is that answers do not pile up, which is the same on each (2026-12-27)."""
+    if sys.version_info < (3, 13):
+        monkeypatch.setenv("MALLOC_ARENA_MAX", "2")
 
 
 @pytest.fixture()
