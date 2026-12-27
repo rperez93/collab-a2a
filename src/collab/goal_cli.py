@@ -53,7 +53,7 @@ RESULTS = ("verified", "rejected")
 
 #: Answers the hub RECORDED without applying: the edit was kept aside, or
 #: (`dispute.open`) the thread already waits on somebody else's question.
-NOT_APPLIED = ("conflict", "dispute", "already_open")
+NOT_APPLIED = ("conflict", "dispute", "already_open", "another_pause")
 
 #: `goal.progress` stages, as the contract's `choice` lists them
 #: (orchestration_schema `goal.progress`); a test validates each one.
@@ -251,11 +251,17 @@ def run_pause(args: Any, profile: Any) -> int:
     return pause(profile, args.pause_action, reason, ok, fail)
 
 
-def pause(profile: Any, action: str, reason: str, ok, fail, also: Any = None) -> int:
+def pause(profile: Any, action: str, reason: str, ok, fail, also: Any = None, *, only: float | None = None, heard: dict[str, Any] | None = None) -> int:
     """`action` is `pause` or `resume`. THE ONE WAY EITHER GOES, from the commands and from the dashboard's key `p` alike.
 
-    `also` is told what this withdrew; the dashboard gives its own, since a print goes across its screen."""
-    return _submit(profile, _op(f"assignments.{action}", {"reason": reason} if reason else {}), ok, fail, also=also)
+    `also` is told what this withdrew; the dashboard gives its own, since a print goes across its screen. `only`: lift the pause that was
+    made then, and no other. `heard` gets the hub's own answer, "op_id" with it, which is there where no answer came, too."""
+    body = {**({"reason": reason} if reason else {}), **({"pause_at_ms": round(only * 1000)} if only is not None else {})}
+    op = _op(f"assignments.{action}", body)
+    if heard is None:
+        return _submit(profile, op, ok, fail, also=also)
+    heard["op_id"] = op["op_id"]
+    return _submit(profile, op, ok, fail, also=also, said=lambda op, done: (heard.update(done), _said(op, done))[1])
 
 
 def run(args: Any, profile: Any) -> int:
@@ -934,6 +940,7 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
         return {"paused": f"the session is paused for everybody: {PAUSE_STOPS}, and work that is under way goes on",
                 "resumed": "goals, launches and wakes may start again",
                 "already_paused": "the session was already paused",
+                "another_pause": "not lifted: that pause is over, and the session was paused again since",
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
     if (op["kind"] == "goal.revise" and result == "committed" and "target" in op

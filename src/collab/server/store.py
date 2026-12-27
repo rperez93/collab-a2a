@@ -75,7 +75,7 @@ UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_ready", "already_reported", "replay", "coalesced",
                        "already_promised", "already_assigned", "already_resolved",
                        "already_reserved", "already_settled", "already_released",
-                       "already_open"})
+                       "already_open", "another_pause"})
 
 
 class OperationExpired(Exception):

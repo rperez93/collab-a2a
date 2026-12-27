@@ -41,6 +41,10 @@ def copy(**more):
     (copy(state="empty", copied_at=None, behind=None), "standby: friday · no copy has arrived there yet", "warn"),
     (copy(state="excluded"), "standby: friday is sent nothing: this session's policy keeps private rooms on the host", "warn"),
     (copy(state="removed"), "standby: friday has left the session, and nobody else keeps a copy", "warn"),
+    (copy(state="other_version"), "standby: friday cannot take over: its collab is of another version than the host's", "warn"),
+    (copy(state="resting”; all is well"), "standby: friday · the hub calls it “resting'; all is well”, which this build does not know", "warn"),
+    (copy(state=None), "standby: friday · the hub does not say whether it can take over", "warn"),
+    (copy(state=["ready"]), "standby: friday · the hub does not say whether it can take over", "warn"),
     (copy(participant="p_me"), "standby: ann (this machine) · its copy is 3 min old, nothing has happened since", "text"),
     (copy(participant="p_gone"), "standby: somebody who left · its copy is 3 min old, nothing has happened since", "text"),
     ({"asked": True}, "standby: none · only the host holds this session", "dim")])
@@ -122,3 +126,43 @@ def test_a_hub_is_asked_once_a_minute_and_one_without_the_route_never_again(hub,
         if viewer.dash.standing:
             _heard(viewer)
     assert len(asked) == 2 and viewer.dash.standing == {}
+
+
+def _answers(monkeypatch, *said):
+    from collab.client import light_http
+    left, real = list(said), light_http.get_json             # the dashboard's other questions have their own answers
+    monkeypatch.setattr(light_http, "get_json", lambda profile, path, **k: left.pop(0) if path.endswith("/replica") else real(profile, path, **k))
+
+
+def test_the_hubs_clock_is_compared_as_it_answers(hub, monkeypatch):  # noqa: F811
+    """No test noticed when it was not: the age was handed to the panel, and was wrong by the whole difference (review, S6). A second or
+    two more or less of an answer's way is no news, and lays no frame out again."""
+    here, one = time.time(), {"participant": "p_f", "state": "ready", "behind": 0}
+    viewer = hub_viewer(hub, "ann")
+    _answers(monkeypatch, *({"served_at": time.time() - ahead, "standby": {**one, "copied_at": here - 3600 - 300}} for ahead in (3600, 3602, 3500)))
+    text = _heard(viewer)
+    assert viewer.dash.standing["ahead"] == 3600 and "its copy is 5 min old" in text, text
+    before = viewer.dash.standing
+    viewer.dash.standing_at = float("-inf")
+    _heard(viewer)
+    assert viewer.dash.standing is before
+    viewer.dash.standing_at = float("-inf")
+    _heard(viewer)
+    assert viewer.dash.standing["ahead"] == 3500
+
+
+def test_news_of_the_standby_is_drawn_and_an_answer_nobody_can_read_is_not(hub, monkeypatch):  # noqa: F811
+    viewer = hub_viewer(hub, "ann")
+    now = time.time()
+    _answers(monkeypatch, *({"served_at": time.time(), "standby": {"participant": "p_f", "state": state, "behind": 0, "copied_at": now}}
+                            for state in ("ready", "other_version")), ["no", "answer"])
+
+    def drawn():
+        D.frame(viewer, 200, 60, now=now)
+        _heard(viewer)
+        return " ".join(text for _, _, text, _ in D.frame(viewer, 200, 60, now=now))
+    assert "its copy is" in drawn()
+    viewer.dash.standing_at = float("-inf")
+    assert "cannot take over" in drawn(), "heard, and the frame stood as it was"
+    viewer.dash.standing_at = float("-inf")
+    assert "cannot take over" in drawn(), "an answer of another shape emptied the line"

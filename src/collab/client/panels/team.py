@@ -148,16 +148,16 @@ def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
         apart += [(f"    {text}", kind) for text, kind in ((word if word != "offline" else "", tone), (figures, "dim"), (review, "dim")) if text]
         two += [(f"{who}  {where}  {word}".rstrip(), tone), (f"    {beside}", "dim")]
         one.append((" · ".join(filter(None, (f"{who} {place} {word}".rstrip(), beside))), tone))
-    # EXPECTED FROM ELSEWHERE AND NOT HERE (`team_remote`): last, so that where rows are short they are the first to go.
+    # EXPECTED FROM ELSEWHERE AND NOT HERE (`team_remote`): last, and only in the rows that whoever is here leaves. Nine of them cut each
+    # of four members to a line.
+    absent: list[Line] = []
     here = {name.casefold() for name in names.values()}
     for wanted in ctx.expected:
         name, machine = str(wanted.get("name") or ""), str(wanted.get("machine") or "")
         if name and name.casefold() not in here:
-            row = (f" ○ {name}  expected" + (f" from {machine}" if machine else "") + ", not here yet", "dim")
-            apart.append(row)
-            two.append(row)
-            one.append((f" ○ {name} expected", "dim"))
+            absent.append((f" ○ {name}  expected" + (f" from {machine}" if machine else "") + ", not here yet", "dim"))
     for rows in (apart, two, one):
-        if len(rows) <= height:
-            return rows
-    return [*one[:height - 1], (f"  +{len(one) - height + 1} more", "dim")]
+        if len(rows) + bool(absent) <= height:              # one row for them all the same: that somebody is missing is news
+            room = height - len(rows)
+            return rows + (absent if len(absent) <= room else [*absent[:room - 1], (f"  +{len(absent) - room + 1} expected, not here yet", "dim")])
+    return [*one[:height - 1], (f"  +{len(one) + len(absent) - height + 1} more", "dim")]

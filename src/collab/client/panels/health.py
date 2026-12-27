@@ -12,6 +12,7 @@ import time
 
 from . import Context, Line, flow
 from .needs_you import whole
+from .told import _quote
 
 
 def _outbox(ctx: Context) -> Line | None:
@@ -280,6 +281,12 @@ def _standing(ctx: Context) -> Line | None:
         return (f"standby: {who} has left the session, and nobody else keeps a copy{heard}", "warn")
     if state == "excluded":
         return (f"standby: {who} is sent nothing: this session's policy keeps private rooms on the host{heard}", "warn")
+    if state == "other_version":
+        return (f"standby: {who} cannot take over: its collab is of another version than the host's{heard}", "warn")
+    if state not in ("ready", "behind", "incomplete", "empty"):
+        # WHAT IS NOT KNOWN IS NEVER SHOWN AS GOOD: «its copy is 5 min old» stood here for a standby that could not take over.
+        what = f"the hub calls it {_quote(state, 40)}, which this build does not know" if isinstance(state, str) and state else "the hub does not say whether it can take over"
+        return (f"standby: {who} · {what}{heard}", "warn")
     if copied is None:
         return (f"standby: {who} · no copy has arrived there yet{heard}", "warn")
     age = max(0.0, ctx.now - (_number(said.get("ahead")) or 0.0) - copied)

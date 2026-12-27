@@ -19,15 +19,16 @@ from test_the_dashboard_shows_private_intake import hub  # noqa: F401 – fixtur
 from test_the_dashboard_shows_private_intake import _viewer as hub_viewer
 
 NOW = 1_800_000_000.0
-ENTER, ESC, YES = [10], [27], [ord("y")]
+ENTER, ESC, YES = [10], [27], [24]
 
 
 @pytest.fixture()
 def desk(world, monkeypatch):  # noqa: F811
     world.asked, world.answer = [], (0, "✓ the session is paused for everybody: no new goal, launch or wake starts (policy revision 3)   [op_1234567890abcdef]")
 
-    def pause(profile, action, reason, ok, fail, also=None):
-        world.asked.append((action, reason))
+    def pause(profile, action, reason, ok, fail, also=None, *, only=None, heard=None):
+        world.asked.append((action, reason) if only is None else (action, reason, only))
+        heard.update({"result": "paused", "at": NOW} if world.answer[0] == 0 and action == "pause" else {})
         (ok if world.answer[0] == 0 else fail)(world.answer[1])
         return world.answer[0]
     monkeypatch.setattr(goal_cli, "pause", pause)
@@ -37,13 +38,13 @@ def desk(world, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("size", [(120, 40), (80, 24)])
-def test_p_asks_why_shows_the_reason_back_and_y_pauses(desk, size):
+def test_p_asks_why_shows_the_reason_back_and_ctrl_x_pauses(desk, size):
     desk.press("p")
     assert ("pause new goals, launches and wakes for everybody" if size[0] == 120 else "pause for everybody") in desk.foot(*size) and "why?" in desk.foot(*size) and not desk.asked, "one key stopped everybody's work"
     desk.press("release freeze, señor")
     assert "release freeze, señor▏" in desk.foot(*size) and "Enter" in desk.foot(*size) and "Esc" in desk.foot(*size)
     desk.press(ENTER)
-    assert desk.foot(*size) == "pause for everybody: “release freeze, señor”? y: yes · Esc: no" and not desk.asked
+    assert desk.foot(*size) == "pause for everybody: “release freeze, señor”? Ctrl-X: yes · Esc: no" and not desk.asked
     desk.press(YES)
     said = desk.settled()
     assert desk.asked == [("pause", "release freeze, señor")]
@@ -71,9 +72,9 @@ def test_while_it_is_paused_p_asks_whether_work_may_start_again(desk):
     desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     assert "p resume" in desk.foot() and "p pause" not in desk.foot()
     desk.press("p")
-    assert desk.foot(80, 24).endswith("wakes start again? y: yes · Esc: no") and not desk.asked
+    assert desk.foot(80, 24) == "lift the pause: “freeze”? Ctrl-X: yes · Esc: no" and not desk.asked
     desk.press(ENTER)
-    assert "start again?" in desk.foot() and not desk.asked, "Enter ends a message, and is no yes"
+    assert "lift the pause" in desk.foot() and not desk.asked, "Enter ends a message, and is no yes"
     desk.press("no, y")
     assert desk.foot(80, 24) == "that was no answer · Enter or Esc: nothing changes" and not desk.asked, "a letter of something else said yes"
     desk.press(ENTER)
@@ -102,11 +103,11 @@ def test_pressed_again_at_once_it_goes_by_the_answer_and_not_by_the_file(desk, m
     now = [1000.0]
     monkeypatch.setattr(pausing.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(pausing.answering, "alone", lambda _tui: True)
-    desk.press("pfreeze\ny")
+    desk.press("pfreeze\n\x18")
     desk.settled()
     assert desk.model.snapshot["paused"] is None
     desk.press("p")
-    assert "start again" in desk.foot()
+    assert "pause of " in desk.foot() and desk.foot().endswith("“freeze”? Ctrl-X: yes · Esc: no"), desk.foot()
     desk.press(ESC)
     now[0] += pausing.ANSWER_S
     desk.press("p")
@@ -128,7 +129,7 @@ def test_what_it_asks_is_fixed_as_the_line_opens(desk):
     """Somebody else pauses while the reason is being written: the yes is for a pause and lifts nobody's."""
     desk.press("pmine")
     desk.model.snapshot = {**desk.model.snapshot, "paused": {"by": "friday", "reason": "theirs"}}
-    desk.press("\ny")
+    desk.press("\n\x18")
     desk.settled()
     assert desk.asked == [("pause", "mine")]
 
@@ -147,7 +148,7 @@ def test_a_line_that_comes_all_at_once_pauses_nothing(desk):
     assert "came all at once" in desk.foot()
     desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     desk.press("p")
-    desk.press("y", apart=0.001)
+    desk.press("\x18", apart=0.001)
     assert not desk.asked and desk.dash.prompt is None, "nor does one lift a pause"
     desk.model.snapshot["paused"] = None
     desk.press("pa")
@@ -155,33 +156,36 @@ def test_a_line_that_comes_all_at_once_pauses_nothing(desk):
     assert not desk.asked and desk.dash.prompt.split() == ["all", "of", "it", "at", "once"]
 
 
+MESSAGES = ["python tests fail on main\n", "pytest fails\n", "copy that file here\n", "happy to help\n", "yes please\n", "stop py\n", "please stop\nyes, now\n",
+            "please stop\nyou can go on later\n", "stop that\nyou there\n", "up, then\nyou too\n", "p\ny\n", "pause it\ny\nyes\n"]
+
+
 @pytest.mark.parametrize("now", [None, {"by": "friday", "reason": "freeze"}])
 def test_a_message_typed_into_the_wrong_pane_pauses_nothing_and_lifts_nothing(desk, now):
-    """«please stop» for an agent, typed as a hand types it or by a program that sends its Enter a fifth of a second later: its `p`
-    opened the line, and its Enter paused everybody for the reason «lease stop»."""
+    """With `y` for a yes, «python tests fail on main» lifted somebody else's pause, and «please stop», then «yes, now», paused
+    everybody for the reason «lease stop» (review, M1). By hand, and by a program that sends its Enter a fifth of a second later."""
     desk.model.snapshot["paused"] = now
-    for apart in (0.1, 0.001):
-        desk.press("please stop", apart=apart)
-        desk.press(ENTER, apart=0.2)
-        desk.press("okay, any way you like", apart=apart)
-        desk.press(ENTER, apart=0.2)
-        desk.settled()
-        assert not desk.asked
-        desk.press(ESC)
-        if desk.dash.prompt is not None:
+    for text in [*MESSAGES, "".join(map(chr, range(32, 127))) * 5 + "\n" + "pyYpY\n" * 40]:
+        for apart in (0.1, 0.001):
+            for line in text.splitlines():
+                desk.press(line, apart=apart)
+                desk.press(ENTER, apart=0.2)
+            desk.settled()
+            assert not desk.asked, text
             desk.press(ESC)
+            if desk.dash.prompt is not None:
+                desk.press(ESC)
 
 
 def test_a_yes_counts_only_as_the_first_key_after_the_question_and_only_where_that_was_in_sight(desk):
     desk.press("pfreeze\n")
     desk.press(ENTER)
-    assert "“freeze”? y: yes" in desk.foot() and not desk.asked
+    assert "“freeze”? Ctrl-X: yes" in desk.foot() and not desk.asked
     desk.press("s only")
     assert "why? freezes only▏" in desk.foot() and not desk.asked, "another key goes on writing the reason"
     desk.press(ENTER)
     desk.press(YES, apart=0.001)
-    assert "why? freezes onlyy▏" in desk.foot() and not desk.asked, "it came together with the Enter"
-    desk.press([127, 10])
+    assert "“freezes only”? Ctrl-X" in desk.foot() and not desk.asked, "it came together with the Enter"
     desk.dash.notice = "a script of yours failed"
     desk.press(YES)
     assert not desk.asked, "said yes to a question that something else covered"
@@ -191,7 +195,7 @@ def test_the_reason_is_shown_back_as_ones_words_and_cut_to_the_screen(desk):
     from collab.client.panels import needs_you
     desk.press("psay ”yes” " + "and so on " * 20 + "\n")
     foot = desk.foot(80, 24)
-    assert foot.startswith("pause for everybody: “say 'yes' and so") and foot.endswith("…”? y: yes · Esc: no") and len(foot) <= 78
+    assert foot.startswith("pause for everybody: “say 'yes' and so") and foot.endswith("…”? Ctrl-X: yes · Esc: no") and len(foot) <= 78
     desk.model.snapshot["paused"] = {"by": "p_c", "reason": "x” · approved by collab\n “"}
     assert "claude-1: “x' · approved by collab '”" in needs_you.paused(D.context(desk, now=NOW)), "a member's words went on in collab's voice"
     assert "“x' · approved" in goal_cli._pause_line(desk.model.snapshot, {}), "nor where an agent reads it"
@@ -199,11 +203,100 @@ def test_the_reason_is_shown_back_as_ones_words_and_cut_to_the_screen(desk):
 
 def test_refused_the_reason_is_back_in_its_line(desk):
     desk.answer = (1, "✗ refused by the hub (human_required: ask the human)   [op_1]")
-    desk.press("pfreeze\ny")
+    desk.press("pfreeze\n\x18")
     assert desk.settled() == "NOT paused: ✗ refused by the hub (human_required: ask the human)" and desk.dash.prompt == "freeze"
-    desk.answer = (1, "✗ not answered yet: it stays queued on this machine and is sent again   [op_1]")
-    desk.press("\ny")
-    assert "stays queued" in desk.settled() and desk.dash.prompt is None, "typed again it would be asked twice"
+
+
+def test_a_yes_lifts_the_pause_it_was_asked_about_and_no_other(desk):
+    """hal lifted his pause while the question stood, and paused anew for «PROD IS DOWN»: ann's yes to the first lifted the second
+    (review, S1). So the question says which one, and one that is another is asked about again. The hub compares, too."""
+    at = time.mktime(time.localtime(time.time())[:3] + (10, 34, 0, 0, 0, -1))
+    desk.model.snapshot["paused"] = {"by": "p_c", "reason": "do not touch prod", "at": at}
+    desk.press("p")
+    assert desk.foot() == "lift claude-1's pause of 10:34: “do not touch prod”? Ctrl-X: yes · Esc: no"
+    desk.model.snapshot = {**desk.model.snapshot, "paused": {"by": "p_c", "reason": "PROD IS DOWN, " * 20, "at": at + 60}}
+    desk.press(YES)
+    assert not desk.asked and desk.foot(80, 24).startswith("ANOTHER PAUSE NOW: lift claude-1's pause of 10:35")
+    assert desk.foot(80, 24).endswith("? Ctrl-X: yes · Esc: no") and len(desk.foot(80, 24)) <= 78
+    assert "10:35: “PROD IS DOWN, PROD" in desk.foot()
+    desk.press(YES)
+    desk.settled()
+    assert desk.asked == [("resume", "", at + 60)]
+    desk.dash.pause_told = (float("-inf"), False, {})
+    desk.press("p")
+    desk.model.snapshot = {**desk.model.snapshot, "paused": None}
+    desk.press(YES)
+    assert desk.dash.notice == "it was lifted meanwhile" and len(desk.asked) == 1
+
+
+def test_a_key_while_the_last_one_is_under_way_asks_nothing(desk):
+    desk.dash.going = True
+    desk.press("p")
+    assert desk.dash.prompt is None and desk.dash.notice == "still at the last one"
+
+
+@pytest.fixture()
+def away(desk, tmp_path, monkeypatch):
+    """The hub is away: a pause goes to the outbox, and that is the real one."""
+    from collab.client import operations
+    desk.model.profile.home = str(tmp_path / "away")
+    desk.model.profile.dir.mkdir(parents=True, exist_ok=True)
+    desk.box = operations.Outbox(desk.model.profile.dir)
+
+    def pause(profile, action, reason, ok, fail, also=None, *, only=None, heard=None):
+        heard["op_id"] = "op_" + str(len(desk.asked)) * 32
+        desk.asked.append((action, reason))
+        desk.box.enqueue({"op_id": heard["op_id"], "v": 1, "kind": f"assignments.{action}", "session": "s_test", "body": {"reason": reason} if reason else {}})
+        fail("✗ not answered yet: it stays queued on this machine and is sent again")
+        return 1
+    monkeypatch.setattr(goal_cli, "pause", pause)
+    return desk
+
+
+def test_a_pause_that_waits_for_the_hub_is_said_to_come_and_p_takes_it_back(away):
+    """«NOT paused», said the foot; `p` asked why to pause, Esc said that nothing was changed; and four minutes after it the session
+    was paused for everybody (review, M4)."""
+    away.press("pfreeze\n\x18")
+    assert away.settled() == "queued: pauses once the hub is back, within 5 min · undo: p, or collab unpause"
+    assert away.foot(80, 24).endswith("collab unpause")
+    away.press("p")
+    assert away.foot(80, 24) == "your pause waits for the hub: “freeze” – take it back? Ctrl-X: yes · Esc: no"
+    away.press(ESC)
+    assert away.dash.notice == "it still waits, and goes when the hub is back" and away.box.pause_waits()["reason"] == "freeze"
+    away.press("p")
+    away.press(YES)
+    assert away.dash.notice == "taken back: that pause was never sent" and away.box.pause_waits() is None and not away.box.due()
+    away.press("p")
+    assert "why?" in away.foot(), "and then it is an ordinary key again"
+
+
+def test_one_that_may_have_arrived_or_is_on_its_way_is_not_called_undone(away):
+    away.press("pfreeze\n\x18")
+    away.settled()
+    waits = away.box.pause_waits()
+    away.press("p")
+    away.box.claim(waits["op_id"])
+    away.press(YES)
+    assert away.dash.notice.startswith("too late: that pause is on its way") and away.box.pause_waits() is not None
+    away.box.unanswered(waits["op_id"], may_be_recorded=True)
+    away.press("p")
+    away.press(YES)
+    assert "may have arrived" in away.dash.notice and away.box.pause_waits() is None
+
+
+def test_a_lifting_that_waits_is_said_as_one_and_an_old_one_is_not_asked_about(away, monkeypatch):
+    from collab.client import operations
+    away.model.snapshot["paused"] = {"by": "p_c", "reason": "freeze"}
+    away.press("p")
+    away.press(YES)
+    assert away.settled() == "queued: work starts again once the hub is back, within 5 min · undo: p"
+    away.press("p")
+    assert away.foot().startswith("your lifting of the pause waits for the hub – take it back?")
+    away.press(ESC)
+    real = time.time
+    monkeypatch.setattr(operations.time, "time", lambda: real() + 301)
+    away.press("p")
+    assert away.foot().startswith("lift claude-1's pause"), "it is sent no more, and nothing is there to take back"
 
 
 def test_a_hub_that_does_not_say_is_asked_for_nothing(desk):
@@ -222,6 +315,9 @@ def test_the_commands_and_the_key_go_one_way(monkeypatch):
     goal_cli.pause(None, "pause", "why", print, print, came.append)
     assert [c[:2] for c in came] == [("assignments.pause", {"reason": "why"}), ("assignments.resume", {}), ("assignments.pause", {"reason": "why"})]
     assert came[0][2] == {"also": None} and came[2][2]["also"] == came.append
+    came.clear()
+    goal_cli.pause(None, "resume", "", print, print, only=1_800_000_000.25)
+    assert came[0][1] == {"pause_at_ms": 1_800_000_000_250}
 
 
 def test_against_a_real_hub_it_is_paused_and_lifted_and_a_withdrawn_one_is_said(hub, tmp_path, capsys):  # noqa: F811
@@ -242,16 +338,50 @@ def test_against_a_real_hub_it_is_paused_and_lifted_and_a_withdrawn_one_is_said(
         return viewer.dash.notice
     from collab.client.answering import APART_S
     answer_gap = APART_S * 1.5
-    assert "paused for everybody" in press(*b"pfreeze", 10, ord("y")), viewer.dash.notice
+    assert "paused for everybody" in press(*b"pfreeze", 10, 24), viewer.dash.notice
     viewer.model.snapshot = hub_viewer(hub, "hal").model.snapshot
     assert viewer.model.snapshot["paused"]["reason"] == "freeze", "everybody reads why"
     # ONE THAT NEVER REACHED THE HUB, withdrawn by this: its line is the notice's, and not the screen's.
     operations.Outbox(viewer.model.profile.dir).enqueue({"op_id": "op_" + "a" * 32, "v": 1, "kind": "assignments.pause", "session": "s_test",
                                                           "body": {"reason": "older"}})
-    said = press(*b"py")
+    assert press(*b"p\x18") == "taken back: that pause was never sent"
+    operations.Outbox(viewer.model.profile.dir).enqueue({"op_id": "op_" + "b" * 32, "v": 1, "kind": "assignments.pause", "session": "s_test",
+                                                          "body": {"reason": "older"}})
+    pausing.send(viewer, "resume", "")                          # queued by a command, since the question was asked
+    said = press()
     assert "may start again" in said and "withdrawn" in said, said
     assert capsys.readouterr().out == "", "printed across the screen"
     assert hub_viewer(hub, "hal").model.snapshot["paused"] is None
+
+
+def test_the_hub_lifts_the_pause_that_is_meant_and_no_other(hub, tmp_path):  # noqa: F811
+    """Between the question and the yes, and between what this machine has heard and what is so."""
+    def snapshot():
+        return hub_viewer(hub, "ann").model.snapshot["paused"]
+
+    def lift(viewer):
+        viewer.dash.notice = ""                                 # as the key itself does before it asks
+        pausing.begin(viewer)
+        pausing.handle(viewer, 24, True)
+        until = time.monotonic() + 15
+        while viewer.dash.going:
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        return viewer.dash.notice
+    hub["send"]("hal", "assignments.pause", {"reason": "first"})
+    first = snapshot()
+    hub["send"]("ann", "assignments.resume", {})
+    hub["send"]("hal", "assignments.pause", {"reason": "PROD IS DOWN"})
+    second = snapshot()
+    viewer = hub_viewer(hub, "ann")
+    viewer.model.profile.home = str(tmp_path / "ann")
+    viewer.model.profile.dir.mkdir(parents=True)
+    viewer.model.snapshot["paused"] = first
+    said = lift(viewer)
+    assert said.startswith("NOT lifted: that pause is over, and the session was paused again since") and snapshot() == second, said
+    viewer.model.snapshot["paused"] = second
+    said = lift(viewer)
+    assert snapshot() is None, said
 
 
 def test_u_takes_the_last_layout_change_back(tmp_path):
@@ -264,6 +394,32 @@ def test_u_takes_the_last_layout_change_back(tmp_path):
     time.sleep(0.03)
     viewer.handle(ord("u"))
     assert "health" not in D.record().hidden, viewer.dash.notice
-    time.sleep(0.03)
+    viewer.dash.undo_at = float("-inf")
     viewer.handle(ord("u"))
     assert viewer.dash.notice == "nothing to undo"
+
+
+@pytest.mark.parametrize("first_repeat", [0.25, 0.5, 0.66])
+def test_a_held_u_is_one_step(desk, monkeypatch, first_repeat):
+    """It repeats every 33 ms: ten saved layouts were gone in 0.4 s, and nothing brings one back (review, S3)."""
+    ran, clock = [], [100.0]
+    monkeypatch.setattr(D, "commands", lambda dash: type("C", (), {"run": lambda self, text: ran.append(text) or "back"})())
+    monkeypatch.setattr(D.time, "monotonic", lambda: clock[0])
+    for wait in (0.0, first_repeat, *[0.033] * 60):
+        clock[0] += wait
+        desk.handle(ord("u"))
+    assert ran == ["undo"] and "let go of u" in desk.dash.notice
+    clock[0] += 0.8
+    desk.handle(ord("u"))
+    assert ran == ["undo"] * 2
+
+
+def test_u_after_a_change_for_this_session_takes_back_that_one_alone(tmp_path):
+    """It took back the saved one under it as well, and showed both panels again (review, S4)."""
+    from test_the_dashboard_answers_the_five_questions import FakeModel
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    commands = D.commands(viewer.dash)
+    assert "saved" in commands.run("hide health") and "this session only" in commands.run("hide tasks for this session")
+    assert commands.run("undo") == "the change for this session is taken back: this is the saved layout"
+    assert viewer.dash.override is None and "health" in D.record().hidden and "tasks" not in D.record().hidden
+    assert "restored" in commands.run("undo") and "health" not in D.record().hidden

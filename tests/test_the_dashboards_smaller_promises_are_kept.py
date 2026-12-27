@@ -117,4 +117,20 @@ def test_whoever_is_here_is_not_pushed_out_by_who_is_not(viewer):
     ctx = D.context(viewer)
     rows = [text for text, _ in team.render(ctx, 60, 5)]
     people = [p["name"] for p in ctx.snapshot["participants"]]
-    assert all(any(name in row for row in rows) for name in people[:4]) and "more" in rows[-1], rows
+    assert all(any(name in row for row in rows) for name in people[:4]) and rows[-1] == "  +9 expected, not here yet", rows
+
+
+def test_whoever_is_here_keeps_their_rows_whoever_is_not(viewer):
+    """Nine names that were expected cut each of four members to a line, so that all nine fitted (review, S5)."""
+    from collab.client.panels import team
+    from collab.runtime_settings import set_value
+    alone = [text for text, _ in team.render(D.context(viewer), 90, 14)]
+    for many in (3, 9):
+        set_value("team_remote", [{"name": f"later{n}"} for n in range(many)])
+        rows = [text for text, _ in team.render(D.context(viewer), 90, 14)]
+        assert rows[:len(alone)] == alone and len(rows) <= 14 and "expected" in rows[len(alone)], rows
+
+
+def test_a_scene_of_ones_own_is_previewed_in_plain_letters(viewer):
+    from collab import scene_cli
+    assert all(line.isascii() for line in scene_cli.previewed("station", 60))

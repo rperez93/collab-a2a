@@ -216,7 +216,7 @@ D.start_for_goal = lambda profile, waits: note("started") or "started"
 D.go_to_agent = lambda tui: note("window") or "went"
 ask_record.ask = lambda tui, text: note("asked", text=text) or "asked"
 intake_cli.answered = lambda p, i, q, text: (note("answered", text=text), ("answered " + q, ""))[1]
-goal_cli.pause = lambda profile, action, reason, *say: note("pause", text=action + " " + reason) or say[0]("done") or 0
+goal_cli.pause = lambda profile, action, reason, *say, **k: note("pause", text=action + " " + reason) or say[0]("done") or 0
 D.commands = lambda dash: type("C", (), {"run": lambda self, text: note("layout", text=text) or "ran"})()
 made = D.State.__init__
 def state(self):
@@ -359,7 +359,7 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
                  ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], ["p", .005, "lease stop"],
-                 ["p", .025, "lease stop\ry"], ["u", .005, "ndo it"], slowly("please y"), slowly("undo"), slowly("quit it"), slowly("stop it"),
+                 ["p", .025, "lease stop\r\x18"], ["u", .005, "ndo it"], slowly("please y"), slowly("undo"), slowly("quit it"), slowly("stop it"),
                  slowly("the faq"), ["q\x1b[Iuit what you do"], ["s\x1b[0mtop please"], ["m\x1b[31my words"], ["\x1b[31mmy words for the other window"], ["\x1bmy hello\rgo on\r"]):
         for _ in range(5):
             nothing, late = typed(line)
@@ -403,12 +403,15 @@ def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
 
 
 def test_a_pause_is_asked_shown_back_and_given_on_a_real_terminal(screen):
-    """The whole way of key `p`, by hand: the reason, Enter, a second Enter that is no yes, and `y`. And `u` undoes."""
+    """The whole way of key `p`, by hand: the reason, Enter, a second Enter that is no yes, and Ctrl-X. And `u` undoes. A line that BEGINS
+    with the yes is none: with `y` for it, a pasted «yes do it» was one by its first letter (review, M2)."""
     one = screen()
     one.type("p", .3, *slowly("release freeze", .06), "\r", .3, "\r", .3)
     assert one.did() == [] and one.last()["text"] == "release freeze"
-    one.type("y", .4)
-    assert one.did() == [("pause", "pause release freeze")]
+    one.type("\x18yes do it", .4, "yes do it", .3, *slowly("yes, now", .06), "\r", .3)
+    assert one.did() == [] and one.last()["text"].startswith("release freeze"), one.last()
+    one.type("\x18", .4)
+    assert [what[0] for what in one.did()] == ["pause"]
     one.type("u", .3)
     assert one.did()[1:] == [("layout", "undo")]
 

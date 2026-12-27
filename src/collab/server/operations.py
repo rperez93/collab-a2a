@@ -818,7 +818,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             pausing = op["kind"] == "assignments.pause"
 
             def apply(db):
-                return write_pause(db, pausing, user.id, now, op["body"].get("reason", ""))
+                return write_pause(db, pausing, user.id, now, op["body"].get("reason", ""), op["body"].get("pause_at_ms"))
         elif op["kind"].startswith("intake."):
             if getattr(decided, "mode", "legacy") == "legacy":
                 raise Refused(409, "legacy_session",

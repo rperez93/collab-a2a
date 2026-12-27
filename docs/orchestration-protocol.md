@@ -579,7 +579,7 @@ A former holder's report is kept as evidence and does not change the goal. All t
 
 ### Pausing the session
 
-`assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:
+`assignments.pause` and `assignments.resume` (`body.reason`; a resume may name the one pause it means by `body.pause_at_ms`, the `at` of the snapshot's `paused` in milliseconds) write a **new** session-policy revision with `paused` set:
 
 - anyone may send them in shared mode; only the orchestrator in single mode;
 - while paused, these are refused `paused`: `goal.set`, `goal.revise`, launch and wake;
@@ -587,6 +587,7 @@ A former holder's report is kept as evidence and does not change the goal. All t
 - reports, cancellations and verification continue;
 - work decided under the earlier revision meets `stale_policy` and is checked again;
 - pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`);
+- a resume that names a pause lifts that one: where another stands by then it changes nothing and is answered `another_pause`;
 - **a resume is never refused for being one too many.** The way out of a pause is not something a member can close. Pauses are bounded per participant – three in ten minutes, then `429 pause_flipping` with the real wait in `retry_after` – so nobody spends anybody else's. A member can still pause three times in ten minutes, each lifted by anybody; removing that member is the remedy for more.
 
 The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session). `collab mode` and `collab status` say while it lasts who paused and why. **A pause typed while the host is out of reach is queued, and takes effect when the host is back**, if that is within five minutes; `collab unpause` takes a queued one back.

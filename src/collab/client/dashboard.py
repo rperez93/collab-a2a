@@ -120,7 +120,12 @@ class State:
         #: What the open `p` line asks for (`pausing`): why to `pause`, whether one is `sure` of it, or whether to `resume`.
         self.pausing = "pause"
         #: When the hub last answered this key, and whether work was paused by it (`pausing.paused`).
-        self.pause_told = (float("-inf"), False)
+        self.pause_told: tuple[float, bool, dict[str, Any]] = (float("-inf"), False, {})
+        #: The pause that the open question is about, or the one that waits to be sent; and that it is not the one first asked of.
+        self.pause_asked: dict[str, Any] = {}
+        self.pause_anew = False
+        #: When `u` last came (`handle`).
+        self.undo_at = float("-inf")
         self.key_at = float("-inf")
         self.size = (24, 80)
         #: The event `!` marks: the newest visible one when the line opened.
@@ -838,7 +843,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         foot = dash.notice or "Enter: send your answer · Esc: send nothing"
     elif dash.prompt is not None and dash.prompt_kind == "p":
         from . import pausing
-        foot = pausing.foot(dash, width)
+        foot = pausing.foot(tui, width)
     elif dash.prompt is not None and dash.prompt_kind == "!":
         foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
                 "helpful|slow|incorrect|redundant|missed [note] · Esc cancels")
@@ -984,7 +989,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             events[-1].seq if events else None, len(events),
             repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), _Same(dash.queued_answers),
             # WHICH OF ITS TWO QUESTIONS `p` ASKS: without it the foot went on asking the one while Enter meant the other.
-            dash.pausing, pausing.paused(tui),
+            dash.pausing, pausing.paused(tui), _Same(dash.pause_asked), dash.pause_anew,
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             still, str(config.get("dashboard_scene")) if scene else "",
@@ -1083,6 +1088,8 @@ def feedback(tui, text: str) -> str:
 #: and, 5 ms later, «uit what you do» ended the viewer, and a program that types a key every 12 ms started an agent by the «s» of
 #: «stop it». None of that can be taken back, and what `m` or `:` opens stood open behind a slow frame.
 #: A HELD ARROW repeats every 30 ms, and when the screen is slow several wait at once: so what only moves is never asked.
+#: `u` that comes sooner after the last `u` is the same press.
+UNDO_APART_S = 0.7
 ACTS = frozenset(map(ord, "ma:!?scrpuqQ"))
 
 
@@ -1096,7 +1103,9 @@ def doubtful(tui, key: int, waited: bool = False) -> bool:
     """Is it to be looked at what comes behind this key, before it is anybody's? A key that acts, while nothing is open; any key
     right after the one that opened something. AND NEVER ONE THAT GOES INTO WHAT IS OPEN SINCE LONGER: a paste into it is text,
     and one that began with «p» or «s» closed the line that a person had just opened for it (2026-12-27, in a real terminal)."""
-    from . import answering
+    from . import answering, pausing
+    if tui.dash.prompt is not None and tui.dash.prompt_kind == "p" and key == pausing.YES:
+        return True                                         # the yes, too, counts only by itself
     return answering.just_opened(tui.dash, waited) if writing(tui) else key in ACTS
 
 
@@ -1205,7 +1214,10 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
         from . import pausing
         pausing.begin(tui)
     elif key == ord("u"):
-        dash.notice = commands(dash).run("undo")
+        # A HELD KEY IS ONE DECISION. It repeats every 30 ms, and took back all ten saved layouts in 0.4 s, with no way forward again;
+        # the first repeat comes up to 0.66 s after the press.
+        held, dash.undo_at = time.monotonic() - dash.undo_at < UNDO_APART_S, time.monotonic()
+        dash.notice = "one step at a time: let go of u, and press it again for the next" if held else commands(dash).run("undo")
     elif key == ord("s") and any(row.get("goal_id") for row in dash.held_goals.get("to_start") or []):
         # THE ONE THAT IS NAMED FIRST ON THE SCREEN NOW, and off the UI thread, as below.
         if dash.going:

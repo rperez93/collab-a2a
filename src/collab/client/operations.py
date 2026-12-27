@@ -590,6 +590,22 @@ class Outbox:
         with self._db() as db:
             return self._row(db, op_id)
 
+    def pause_waits(self) -> dict[str, Any] | None:
+        """The pause, or the lifting of one, that waits here to be sent: `{"op_id", "kind", "reason", "attempts", "left"}`, `left` in
+        seconds until it is sent no more. There is one at most: a newer one withdraws it (`ORDERED_FAMILIES`)."""
+        if not self.path.exists():
+            return None
+        with self._db() as db:
+            rows = db.execute("SELECT op_id, op, queued_at, attempts FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at DESC",
+                              ('%"kind":"assignments.%',)).fetchall()
+        for op_id, text, at, tries in rows:
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                op = json.loads(text)
+                if op.get("kind") in ORDERED_FAMILIES[0] and (left := at + _lifetime(op) - time.time()) > 0:
+                    return {"op_id": op_id, "kind": op["kind"], "reason": str((op.get("body") or {}).get("reason") or ""),
+                            "attempts": int(tries or 0), "left": left}
+        return None
+
     def messages(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """EVERY message kept here (`client/kept.py`), the oldest first: what `figures` has is the first ten, and one that is
         shown nowhere cannot be taken back."""

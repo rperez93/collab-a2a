@@ -673,7 +673,9 @@ KINDS: dict[str, Spec] = {
     "mode.set": Spec(_body({"mode": choice("shared", "single"), "orchestrator": ident}, ("mode",)),
                      actor="human", revisioned=True),
     "assignments.pause": Spec(_body({"reason": text(300)})),
-    "assignments.resume": Spec(_body({"reason": text(300)})),
+    # `pause_at_ms`: the pause that is meant, by the time it was made. Another one that stands by then is not lifted by it: a yes to
+    # «lift ann's pause of 10:34» lifted the one that somebody made for «PROD IS DOWN» while the question stood.
+    "assignments.resume": Spec(_body({"reason": text(300), "pause_at_ms": integer(0, 10**14)})),
 
     # ---- the budget of reasoning turns (R3.7): its holder's business alone --
     # `account`: a label its owner sets, the same on every machine sharing one

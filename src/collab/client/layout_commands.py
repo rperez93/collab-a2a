@@ -403,6 +403,11 @@ class Commands:
             self.baseline, self.session = self.read(), None
             return self.execute(*pending)
         if change.op == "undo":
+            if self.session is not None:
+                # THE LAST CHANGE WAS OF THIS SESSION ONLY, and saved nowhere: that one goes, and not the saved one under it as well.
+                self.baseline, self.session, self.pending = self.read(), None, ()
+                self.on_apply(None)
+                return "the change for this session is taken back: this is the saved layout"
             rows = self.history.rows()
             if not rows:
                 return "nothing to undo"

@@ -82,8 +82,8 @@ where it took 470. All of it is per change, and never per second.
 | `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of up to about 29 MiB |
 | `:` | a layout command (below) |
 | `r` | run the focused panel again, if it is [a script of your own](panels.md) |
-| `p` | pause new goals, launches and wakes for everybody: it asks why, in the foot; Enter shows the reason back in quotes, and `y` pauses, as `collab pause` does and with its refusals. Everybody's dashboard shows the reason beside your name. While the session is paused the foot says `p resume`, and the key asks whether work may start again, which `y` answers too. Enter is never a yes, and `y` is one only as the first key after the question, so a message typed into the dashboard by mistake pauses nothing. Esc changes nothing |
-| `u` | take back the last layout change, as `:undo` does |
+| `p` | pause new goals, launches and wakes for everybody: it asks why, in the foot; Enter shows the reason back in quotes, and Ctrl-X pauses, as `collab pause` does and with its refusals. Everybody's dashboard shows the reason beside your name. While the session is paused the foot says `p resume`, and the key asks whether to lift that pause, with whose it is, since when and why; Ctrl-X lifts that one and no other: one made meanwhile is asked about anew. No letter and no Enter is ever a yes, so a message typed or pasted into the dashboard by mistake pauses nothing and lifts nothing. While the hub is away a pause is queued, and takes effect when the hub is back within five minutes; until then `p` asks whether to take it back, which `collab unpause` does too. Esc changes nothing |
+| `u` | take back the last layout change, as `:undo` does: one step for each press, however long you hold it. A change made «for this session» goes first |
 | `q` | quit |
 
 **A line that arrives all at once is a key for nothing.** Typed by a program, or pasted
@@ -102,7 +102,7 @@ rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
 nothing waiting». Not shown here is a peer asking your agent to run a skill: that
 is listed by `collab skills requests`. It can show:
 
-- «paused by lead: “release freeze” · no new goal, launch or wake starts until it is lifted; the
+- «paused by lead: “release freeze” · since 10:34 · no new goal, launch or wake starts until it is lifted; the
   task board stays open» – shown
   to everybody while the session is paused: reports, cancellations and verification go on too.
   A pause that came from an approved policy change has no reason and says
@@ -180,7 +180,7 @@ foot goes by itself after ten seconds.
   called verified without «age not reported». It is the hub asking its own
   address, not proof that a guest elsewhere can reach it;
 - who keeps a copy of the session and how old it is: «standby: friday · its copy is 3 min old, 12 events since», from the
-  hub's answer to every member, asked once a minute (`collab standby status`). A warning where the copy lacks shared files, none
+  hub's answer to every member, asked once a minute (`collab standby status`). A warning where that machine cannot take over because its collab is of another version, where the hub calls it something this version does not know, where the copy lacks shared files, none
   has arrived, nobody may be sent one, or it is over ten minutes old and lacks events. «standby: none · only the host
   holds this session» is said only where somebody is here from another machine. An answer older than three minutes says
   its age. Beside the host stands its term once the session has moved to another host: the highest that was proved to this machine;

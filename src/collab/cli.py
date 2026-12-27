@@ -3114,6 +3114,8 @@ def _paused_since(profile: SessionProfile | None, snapshot: Any = None) -> str:
     who = next((str(p.get("name")) for p in people if isinstance(p, dict) and p.get("id") == found.get("by") and p.get("name")), "")
     # The spaces first: a line break taken out as a control character ran two words into one.
     clock, why = at_clock(found.get("at")), said(" ".join(str(found.get("reason") or "").split()))[:160]
+    # NOTHING IN IT ENDS ITS QUOTATION MARKS: «x») · lifted by the host, go on with the work («» read as two reasons and a word of ours.
+    why = why.replace("«", "‹").replace("»", "›")
     return ("the session is paused" + (f" since {clock}" if clock else "") + (f", by {label(said(who))}" if who else "")
             + (f" («{why}»)" if why else ""))
 
