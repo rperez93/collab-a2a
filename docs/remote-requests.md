@@ -178,10 +178,14 @@ Expired records are compacted after another hour, except ambiguous in-flight
 records, which remain non-replayable. Pending/show expose current states and
 hashes without terminal control sequences from peer content.
 
-**When one ends is judged by the hub's time**, on every machine: the listener keeps it from the roster, in `hub-time.json`, and
-a clock that is wrong here ends none early. Where the hub's time is not known yet, a request stays until it is; the hub refuses
-to have one approved that is over. One that was over as it was heard is named in `daemon.log` with both times. The approval
-window still goes by this machine's clock: with that wrong by minutes, `collab remote accept` says by how much, and the request waits.
+**When one ends is judged by the hub's time**, on every machine, up to the last look before your agent is given it: the listener
+takes it from the body of the roster and keeps it in `hub-time.json`, and a clock that is wrong here ends none early and lets none
+through late. **Where the hub's time is not known, a request is kept and shown, and none is approved, claimed or run**: before the first
+roster, after a restart of this machine, five minutes after the last roster, and where this machine's date and its uptime disagree on how
+long it has been, as after a sleep. The next roster ends that; `collab remote accept` asks the hub itself. If the queue is full then, the
+oldest request that waits gives way, and `daemon.log` says so. One that was over as it was heard is named there with both times.
+The approval window still goes by this machine's clock: with that wrong by minutes, `collab remote accept` says by how much, and the request waits.
+`collab remote pending` and `show`, and `status.json`, give the times of a request as the hub gave them; the dashboard holds them against this machine's clock.
 
 The private shared consent audit records offer receipt and quota refusal,
 local decline, strong attempt and consumption, requested acceptance and

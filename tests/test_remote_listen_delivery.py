@@ -4,11 +4,12 @@ delivered only when written. Every id and text here is invented."""
 import asyncio
 import json
 import shutil
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from collab import remote_delivery, wake
+from collab import hub_time, remote_delivery, wake
 from collab.remote_requests import Inbox, delivery_sha256, digest, make_offer
 from collab.server.approval_remote import delivery_binding
 
@@ -34,6 +35,7 @@ def approved(tmp_path, monkeypatch):
                        target=wake.LISTEN_TARGET, kind='prompt', text='Run the tests and say what failed.')
     inbox.receive(offer, session_id='s_room', sender_id='p_peer', recipient_id='p_local', source_seq=1)
     inbox.bind(wake.LISTEN_TARGET, command)
+    hub_time.note(tmp_path, {'server_time': time.time()})   # nothing is approved or handed over where it is not known
     options = dict(reviewed_digest=digest(offer), session_id='s_room', recipient_id='p_local',
                    target=wake.LISTEN_TARGET, command=command)
     attempt = inbox.begin_strong_attempt(offer['id'], **options)

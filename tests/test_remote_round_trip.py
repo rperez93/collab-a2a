@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import attention, remote_delivery
+from collab import attention, hub_time, remote_delivery
 from collab import remote_requests as remote
 from collab.client import approval as strong
 from collab.protocol import Envelope, KIND_SYSTEM
@@ -145,6 +145,7 @@ def _delivered(tmp_path, *, deliver=True):
     command = ['local-adapter', '--session', 'coding']
     inbox.bind('coding', command, tmp_path)
     now = time.time()
+    hub_time.note(tmp_path, {'server_time': now})           # nothing is approved or claimed where it is not known
     offer = remote.make_offer(session_id='s_test', sender_id='p_sender', recipient_id='p_local',
                               target='coding', kind='prompt', text='run the tests', now=now)
     inbox.receive(offer, session_id='s_test', sender_id='p_sender', recipient_id='p_local', source_seq=7)
@@ -339,6 +340,7 @@ def test_an_attempt_that_failed_after_the_hub_may_have_consumed_is_reported(tmp_
     offer = remote.make_offer(session_id='s_test', sender_id='p_sender', recipient_id='p_local',
                               target='coding', kind='prompt', text='x')
     inbox.receive(offer, session_id='s_test', sender_id='p_sender', recipient_id='p_local', source_seq=7)
+    hub_time.note(tmp_path, {'server_time': time.time()})
     inbox.begin_strong_attempt(offer['id'], reviewed_digest=remote.digest(offer), session_id='s_test',
                                recipient_id='p_local', target='coding', command=command, cwd=tmp_path)
     inbox.invalidate('consumption answer lost')

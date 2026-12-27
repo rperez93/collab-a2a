@@ -81,7 +81,7 @@ def note(directory: Path | str, body: Any) -> None:
     """Keep the hub's time out of the body of an answer that has it, `server_time`. Never raises."""
     try:
         told = body.get("server_time") if isinstance(body, dict) else None
-        if type(told) not in (int, float) or not math.isfinite(told := float(told)) or told <= 0:
+        if type(told) not in (int, float) or not 0 < (told := float(told)) < 2 ** 40:
             return
         before = now(directory)
         if before is not None and abs(before - told) <= WORTH and fresh(directory):

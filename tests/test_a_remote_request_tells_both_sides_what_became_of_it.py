@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from collab import attention, cli, remote_delivery, wake
+from collab import attention, cli, hub_time, remote_delivery, wake
 from collab import remote_requests as remote_store
 from collab.client import approval as strong
 from collab.client.hub_client import HubClient
@@ -385,6 +385,8 @@ def test_an_offer_from_the_hubs_own_future_is_still_refused(remote):
 
 def test_a_slow_clock_is_named_when_it_refuses_a_review(remote, capsys):
     remote.world.offset[0] = 121            # the hub, two minutes ahead of this machine
+    # …and by all of it: that offset is of its approvals alone, and a hub has one clock, by which it stamps the roster too.
+    hub_time.note(remote.profile.dir, {"server_time": time.time() + 121})
     assert accept(remote) == 1 and remote.world.hello.windows == []
     said = _said(capsys)
     assert any(f"clock is about {n} s behind" in said for n in (119, 120, 121)), said

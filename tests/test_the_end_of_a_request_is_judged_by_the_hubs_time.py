@@ -136,7 +136,7 @@ def test_a_machine_that_names_no_start_of_its_own_is_held_by_its_two_clocks(bob,
     assert hub_time.now(bob.profile.dir) is None
 
 
-@pytest.mark.parametrize("told", [float("nan"), float("inf"), 10**400, 0, -1, True, "5", None])
+@pytest.mark.parametrize("told", [float("nan"), float("inf"), 10**400, 1e300, 0, -1, True, "5", None])
 def test_what_is_no_time_changes_nothing_and_raises_nothing(bob, told):
     bob.reads_the_roster()
     hub_time.note(bob.profile.dir, {"server_time": told})
