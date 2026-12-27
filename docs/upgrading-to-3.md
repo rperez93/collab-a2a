@@ -8,9 +8,8 @@ What you have on disk is read as it is: settings, your team, kept sessions, what
 waiting to be sent. There is a [way back](#going-back-to-2x).
 
 **2.5.0 and older, installed from PyPI, take 3.0 by themselves**, without asking and in the middle of `collab host` or
-`collab join`. That command then stops, with nothing started and nothing sent, and says «collab was updated while this
-command ran: it began as 2.5.0, and what is installed now is 3.x. Run the same command again». To choose the
-moment yourself, be on 2.5.1 before: it asks first.
+`collab join`. That command then ends with «collab was updated from 2.5.0 to 3.x: nothing was started, and nothing was
+sent – run the same command again». To choose the moment yourself, be on 2.5.1 before: it asks first.
 
 ## Moving a session
 
@@ -127,6 +126,14 @@ stand-in made those – and a second computer: both machines were folders on one
 | 2.5.0 or older, from PyPI | takes the newest release without asking, at `collab update` **and at the start of `collab host` and `collab join`** |
 | 2.5.0 or older, a checkout | asks, or tells you to run `git pull`; either takes whatever the branch is at |
 | 2.5.1 | stays where it is, and goes to 3.x only on your yes at a terminal or with both words, `--major --yes` |
+| 3.x | takes a newer 3.x at the start of `collab host` and `collab join` when it is installed from PyPI, and from a checkout when you say yes. It never takes 4.0 unasked |
+
+**A command that has updated collab ends there.** It says «collab was updated from 3.0.0 to 3.0.1: nothing was started, and
+nothing was sent – run the same command again», and exits with status 75, which is no failure of the command: a
+script may run the same line once more. An update that changed nothing holds nothing up.
+
+A hub and a listener that are running are not touched by an update. They go on as the version they were started with,
+the status line names it, and the new one is there when they are started again.
 
 To stay on 2.x, be on 2.5.1. It gets no further releases: what is mended from now on is mended in 3.x.
 

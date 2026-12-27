@@ -17,6 +17,7 @@ import pty
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import sysconfig
@@ -333,6 +334,63 @@ def test_what_the_index_does_not_have_yet_is_not_said_to_be_installed(package, r
     assert "updated to" not in out
 
 
+AGAIN = "nothing was started, and nothing was sent – run the same command again"
+
+
+def _nothing_done(machine, out):
+    assert "Traceback" not in out and not list(machine.root.rglob("hub.json")) and not list(machine.root.rglob("profile.json")), out
+
+
+@pytest.mark.parametrize("command", ["host", "join"])
+def test_a_command_that_updated_collab_ends_there_and_says_to_type_it_again(package, releases, command):
+    """It said «re-run your command» and went on, half old and half new. THE NEW ONE HERE IS A PACKAGE WITH NOTHING IN IT: one
+    module more, loaded after the update, and this is a traceback."""
+    releases.latest = WITHIN
+    with socket.create_server(("127.0.0.1", 0)) as host:
+        host.settimeout(0.5)
+        argv = {"host": ("host", "--no-tunnel", "--name", "ann"), "join": ("join", f"http://127.0.0.1:{host.getsockname()[1]}#invite", "--name", "ann")}
+        code, out = package.run(*argv[command])
+        with pytest.raises(TimeoutError):
+            host.accept()                                           # and nobody was asked
+    assert (code, package.installed()) == (75, WITHIN), out
+    assert f"collab was updated from {__version__} to {WITHIN}: {AGAIN}" in out
+    _nothing_done(package, out)
+
+
+def test_it_goes_by_what_is_on_the_disk_and_not_by_what_was_announced(package, releases):
+    """The index had an older one than GitHub named. «Not installed», said the update, and the join went on over other files."""
+    releases.latest = f"{NEXT - 1}.99.5"
+    code, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
+    assert code == 75 and f"collab was updated from {__version__} to {WITHIN}: {AGAIN}" in out, out
+
+
+def test_an_update_that_changed_nothing_holds_no_command_up(package, releases, tmp_path):
+    """No network, no such release: the command is of one version still, and goes on as ever."""
+    releases.latest = WITHIN
+    (empty := tmp_path / "empty").mkdir()
+    package.env["PIP_FIND_LINKS"] = str(empty)
+    code, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
+    assert f"{WITHIN} was not installed" in out and "cannot reach" in out and AGAIN not in out and code == 1 and package.installed() == __version__, out
+
+
+def test_what_the_update_asks_afterwards_is_loaded_before_the_files_are_replaced(tmp_path):
+    """Which skills and status lines are installed is asked after it, by the process that is still the old one. The new files
+    under it would answer, or fail, and that is swallowed there: the skills stayed the old text without a word."""
+    code = ("import sys; from collab import update\n"
+            "def replaced(**_): print(*sorted(m for m in ('collab.skills', 'collab.statusline.install') if m in sys.modules)); return False, ''\n"
+            "update.apply_update = replaced; update._version_now = lambda: ''\n"
+            "print(*(m for m in ('collab.skills', 'collab.statusline.install') if m in sys.modules), 'at first')\n"
+            "update._install(update.UpdateInfo(current='1', latest='2', available=True), across=False, said=True)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(SRC.parent)}, capture_output=True, text=True, timeout=60)
+    assert done.stdout.splitlines()[:2] == ["at first", "collab.skills collab.statusline.install"], done.stdout + done.stderr
+
+
+def test_a_version_that_nobody_can_read_afterwards_is_another_one(monkeypatch):
+    for found, said in ((None, ""), (__version__, ""), ("", update.NOT_KNOWN), (WITHIN, WITHIN)):
+        monkeypatch.setattr(update, "_found_after", found)
+        assert update.replaced_by() == said
+
+
 # --- a checkout ----------------------------------------------------------------
 
 @pytest.fixture()
@@ -386,6 +444,24 @@ def test_a_checkout_goes_across_when_told_to_and_inside_its_major_as_ever(checko
     releases.latest = WITHIN
     code, out = checkout.run("update", "--yes")
     assert (code, checkout.head(), checkout.ran()) == (0, checkout.there(), True), out
+
+
+@pytest.mark.parametrize("installer", ["runs", "fails"])
+def test_a_host_that_pulled_its_checkout_ends_there_also_where_the_installer_failed(checkout, releases, installer):
+    """The files are pulled before the installer runs: «update failed» was said, and the session was hosted half by each."""
+    if installer == "fails":
+        (checkout.origin / "install.sh").write_text("#!/bin/sh\nexit 1\n")
+    checkout.branch_goes_to(WITHIN)
+    releases.latest = WITHIN
+    argv = ("host", "--no-tunnel", "--name", "ann", "--update")
+    code, out = checkout.run(*argv)
+    assert (code, checkout.head()) == (75, checkout.there()) and f"to {WITHIN}: {AGAIN}" in out, out
+    _nothing_done(checkout, out)
+    try:
+        code, out = checkout.run(*argv, "--no-daemon")
+        assert code == 0 and "starting as" in out and AGAIN not in out, out
+    finally:
+        checkout.run("kill")
 
 
 def test_a_checkout_is_taken_to_the_next_major_only_by_both_words(checkout):

@@ -721,26 +721,47 @@ def _version_now() -> str:
         return ""
 
 
+#: What a new process found after this one had an installer run; None while it ran none.
+_found_after: str | None = None
+
+#: For «it could not be read», which no version is.
+NOT_KNOWN = "a version that could not be read"
+
+
+def replaced_by() -> str:
+    """The version on the disk, where an update that THIS process ran put another one there, else "".
+
+    BY THE DISK, and not by whether the update «went well»: a checkout is pulled and its installer
+    fails, an index has 3.1.0 where 3.2.0 was announced. Both are «not installed», and the files are
+    others all the same. One that nobody can read is another one too.
+    """
+    return "" if _found_after in (None, __version__) else _found_after or NOT_KNOWN
+
+
 def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
     """Take it, and say what is there afterwards – not what was meant to be. The list of
     releases names a version before PyPI has it: «updated to 3.0.0» was said over an
     unchanged 2.5.1, to people who would then have moved their session."""
+    global _found_after
+    # BEFORE THE FILES ARE REPLACED: `refresh_installed` asks these two what is there, and would load the new ones.
+    from . import skills  # noqa: F401
+    from .statusline import install as _bars  # noqa: F401
     if not said:
         print("  updating…")
     again = _start_again()
     ok, output = apply_update(across=True, target=info.latest) if across else apply_update(target=info.latest)
+    now = _found_after = _version_now()
     if not ok and said:
         print(f"  update failed, carrying on: {output.splitlines()[-1][:200]}" if output else "  update failed, carrying on")
         return False
     if not ok:
         print(f"  update failed: {output}")
         return False
-    now = _version_now()
     if not now or is_newer(info.latest, now):
         print(f"  {info.latest} was not installed: this is {now or 'not known now – run `collab --version`'}."
               + (" The place it is installed from may not have it yet; try again later" if now else ""))
         return False
-    print(f"  updated to {now} — re-run your command to use it")
+    print(f"  updated to {now}")
     for note in refresh_installed():
         print(f"  {note}")
     for line in again:                                        # LAST: it is what is left to do
@@ -760,6 +781,8 @@ def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False,
     A non-interactive caller — which is most agents — is told and left alone
     rather than having its session start blocked on a question nobody will see.
     """
+    global _found_after
+    _found_after = None
     if not info.available:
         return False
     how = installed_as()

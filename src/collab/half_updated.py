@@ -1,4 +1,8 @@
-"""A command that began as 2.x and finds 3.x on the disk: it is stopped, and typed again it is 3.x.
+"""A command under which collab was updated is stopped, and typed again it is the new one.
+
+A PROCESS IS OF ONE VERSION. Python loads a module when it is first asked for: what a command had loaded by then is
+the old collab, and what it loads from there on the new. 3.x ends such a command itself, after each update of its own
+(`cli._preflight_update`). For 2.x, which does not, there is the rest of this file.
 
 2.5.0 and OLDER UPDATE THEMSELVES IN THE MIDDLE OF `collab host` AND `collab join`, print
 «re-run your command», and go on in the same process. What it had loaded by then is its own; what it loads from
@@ -18,20 +22,35 @@ from __future__ import annotations
 import re
 import sys
 import threading
+from typing import NoReturn
 
 #: The first package that is this side of the break. Written here and not taken from `compatibility`, which
 #: the old process may have in memory as its own; a test holds the two together.
 FIRST = (3, 0, 0)
 
+#: What such a command ends with: EX_TEMPFAIL of `sysexits.h`, «try again», as a wake's recipe has it too. NOT 1, which
+#: is a command that failed: a script that reads this runs the same line once more, and the second time it is not said.
+RUN_IT_AGAIN = 75
 
-def said() -> str:
-    """The sentence, or "" where the running code and the files are of one side."""
+
+def sentence(was: str, now: str) -> str:
+    return (f"collab was updated from {was} to {now}: nothing was started, and nothing was sent – run the same command "
+            f"again")
+
+
+def end(was: str, now: str) -> NoReturn:
+    """On stderr, since what a command prints on the other may be read by a program."""
+    print(f"[warn] {sentence(was, now)}", file=sys.stderr, flush=True)
+    raise SystemExit(RUN_IT_AGAIN)
+
+
+def began_as() -> str:
+    """The 2.x that this process runs, or "" where the running code and the files are of one side."""
     from . import __version__                           # the RUNNING one: the package itself was loaded first of all
     found = re.match(r"(\d+)\.(\d+)\.(\d+)", str(__version__))
     if found is None or tuple(map(int, found.groups())) >= FIRST:
         return ""
-    return (f"collab was updated while this command ran: it began as {__version__}, and what is installed now is "
-            f"{FIRST[0]}.x. Run the same command again")
+    return str(__version__)
 
 
 def stop_the_command() -> None:
@@ -44,8 +63,8 @@ def stop_the_command() -> None:
     if (began_with not in (None, "collab.cli", "collab.__main__") or not {"host", "join"} & set(sys.argv[1:])
             or threading.current_thread() is not threading.main_thread()):
         return
-    if sentence := said():
-        raise SystemExit(f"[fail] {sentence}: nothing was started, and nothing was sent.")
+    if was := began_as():
+        end(was, f"{FIRST[0]}.x")
 
 
-__all__ = ["FIRST", "said", "stop_the_command"]
+__all__ = ["FIRST", "RUN_IT_AGAIN", "began_as", "end", "sentence", "stop_the_command"]

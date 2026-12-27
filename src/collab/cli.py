@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import own_python
-from . import (__version__, activity, lockfile, owner, peers, reboot, rules,
+from . import (__version__, activity, half_updated, lockfile, owner, peers, reboot, rules,
                update, wake)
 from . import batch as batch_progress, instant
 from .client import exclusive, onboard
@@ -175,6 +175,10 @@ def _preflight_update(args: argparse.Namespace) -> None:
     Two agents on different versions can disagree about the wire format, so
     starting or joining is exactly when this is worth raising. It never blocks:
     offline, rate-limited, or nobody at the terminal all mean carry on.
+
+    WHERE IT CHANGED WHAT IS INSTALLED THE COMMAND ENDS HERE (`half_updated`), with nothing
+    started and nothing sent. Until 3.0 it said «re-run your command» and went on, half
+    of it the old collab and half the new: a traceback, or an invite sent and then refused.
     """
     if getattr(args, "no_update_check", False):
         return
@@ -189,6 +193,8 @@ def _preflight_update(args: argparse.Namespace) -> None:
         info = update.only_within(info)
     if info.available:
         update.prompt_and_maybe_update(info, assume_yes=getattr(args, "update", False))
+        if now := update.replaced_by():
+            half_updated.end(__version__, now)
 
 
 def stop_daemon(profile: SessionProfile) -> bool:

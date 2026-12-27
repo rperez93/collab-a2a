@@ -1,6 +1,7 @@
 """On the day 3.0 is out, 2.5.0 and older update THEMSELVES in the middle of `collab host` and `collab join`, and go on in the
 same process: half 2.x, from memory, and half 3.x, from the disk. Nothing in those releases can be changed any more, so
-it is 3.x's own files that stop such a command (`half_updated`), with one sentence and before anything goes out.
+it is 3.x's own files that stop such a command (`half_updated`), with one sentence and before anything goes out. That
+3.x stops after an update of its own is in `test_a_new_major_is_never_taken_unasked.py`.
 
 Each release from its tag, in a folder of its own that is swapped for 3.x at the moment the update would have replaced it.
 """
@@ -61,8 +62,8 @@ def hosts(trees, tmp_path_factory):  # noqa: F811
 
 def _stopped(code, said, tag):
     assert "UPDATED" in said, said
-    assert code == 1 and "Traceback" not in said, said
-    assert f"it began as {tag[1:]}, and what is installed now is 3.x. Run the same command again" in said, said
+    assert code == half_updated.RUN_IT_AGAIN == 75 and "Traceback" not in said, said
+    assert f"collab was updated from {tag[1:]} to 3.x: nothing was started, and nothing was sent – run the same command again" in said, said
     assert "upgrade the host and guest" not in said
 
 
@@ -120,7 +121,7 @@ def test_a_hub_and_a_listener_of_2x_go_on_when_their_files_are_replaced(program)
 
 
 def test_only_the_two_commands_that_update_themselves_are_stopped():
-    assert _under("", "host").returncode == 1 and _under("collab.cli", "join", "x").returncode == 1
+    assert _under("", "host").returncode == 75 and _under("collab.cli", "join", "x").returncode == 75
     assert "went on" in _under("", "whoami").stdout
 
 
@@ -131,10 +132,10 @@ def test_a_client_that_is_half_2x_asks_no_host_whichever_way_it_came(monkeypatch
     three = {"protocol_major": 3, "version": "3.0.0"}
     monkeypatch.setattr(collab, "__version__", "2.5.0")
     for peer in (three, {"protocol_major": 2, "version": "2.5.0"}, None):
-        assert "Run the same command again" in incompatibility(peer, role="host")
+        assert "run the same command again" in incompatibility(peer, role="host")
     assert incompatibility(three, role="guest") == "", "and a hub judges its guests as ever"
     monkeypatch.setattr(collab, "__version__", "3.0.0")
-    assert half_updated.said() == "" and incompatibility(advertisement(), role="host") == ""
+    assert half_updated.began_as() == "" and incompatibility(advertisement(), role="host") == ""
 
 
 def test_the_first_version_of_this_side_is_the_one_the_handshake_asks_for():

@@ -1343,8 +1343,8 @@ and have not activated the venv, read it as `.venv/bin/collab`.
 ## Updating
 
 **Installed from PyPI, collab updates itself.** When a session starts and a
-newer release exists, it upgrades in place and tells you to re-run your
-command. Nothing to type, and nothing to decline — the upgrade replaces only
+newer release exists, it upgrades in place and ends there, with status 75 and the
+word to run your command again: nothing was started or sent. Nothing to type, and nothing to decline — the upgrade replaces only
 files that install owns, and running it again changes nothing.
 
 **Installed from source, it asks.** A checkout is your working copy: it may
