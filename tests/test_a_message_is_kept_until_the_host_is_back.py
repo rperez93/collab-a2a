@@ -22,7 +22,7 @@ from collab.client.hub_client import HubClient, HubError
 from collab.protocol import Envelope
 from collab.server.tokens import new_secret
 from older import Older
-from test_older_clients_meet_this_hub import released  # noqa: F401 – a fixture
+from majors import released, trees  # noqa: F401 – fixtures
 
 WORDS = "the build is green, go on"
 

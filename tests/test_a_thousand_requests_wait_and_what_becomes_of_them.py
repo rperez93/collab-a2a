@@ -15,7 +15,7 @@ from collab.client import operations
 from collab.client.hub_client import HubClient, OpDeferred
 from collab.server import store as hub_store
 from older import Older
-from test_older_clients_meet_this_hub import released  # noqa: F401  (fixture)
+from majors import released, trees  # noqa: F401  (fixtures)
 from whole_daemon import World
 
 

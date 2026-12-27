@@ -221,3 +221,9 @@ def lost(was, now, where: str = "") -> list[str]:
 @pytest.fixture(scope="session")
 def trees(tmp_path_factory):
     return Trees(tmp_path_factory.mktemp("majors"))
+
+
+@pytest.fixture(scope="session")
+def released(trees):
+    """A tag → the `src` of that release: what it reads of a home that this version leaves."""
+    return lambda tag: trees.of(tag) / "src"

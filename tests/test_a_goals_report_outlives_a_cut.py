@@ -18,7 +18,7 @@ from collab.client import followup_notices, goal_delivery, hub_client, kept_repo
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from older import Older
-from test_older_clients_meet_this_hub import released  # noqa: F401  (fixture)
+from majors import released, trees  # noqa: F401  (fixtures)
 from whole_daemon import World, until
 
 SHA = "abc1234"
