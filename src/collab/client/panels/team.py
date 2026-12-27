@@ -35,11 +35,13 @@ def _state(person: dict, ctx: Context) -> tuple[str, str, str]:
     said, activity = describe(activity), activity if isinstance(activity, dict) else {}
     theirs = said and activity.get("state") != QUIET and activity.get("what") != NOT_ITS_WORD
     when = next((activity[k] for k in ("stated_at", "since") if type(activity.get(k)) in (int, float)), 0)
-    goal = work.of(ctx, person.get("id"))
-    if goal is not None and not (theirs and when > goal.at):
-        busy = goal.word in ("started", "working")
-        return ("●" if busy and ctx.now - goal.at < STALE_AFTER else "◐", work.words(goal),
-                "warn" if goal.word in work.WANTS else "good" if busy else "text")
+    at = work.of(ctx, person.get("id"))
+    if at is not None and not (theirs and when > at.at):
+        busy = at.word in (*work.BUSY, "settling")
+        return ("●" if busy and ctx.now - at.at < STALE_AFTER else "◐", work.words(ctx, at),
+                "warn" if at.word in work.WANTS else "good" if busy else "text")
+    if said and not theirs and activity.get("what") == NOT_ITS_WORD:
+        return "◐", said.replace(f" · {NOT_ITS_WORD}", ""), "text"     # how it is brought back is collab's business
     if said or person.get("id") == ctx.me_id:           # who looks at this knows what they are doing
         return "◐", said, "text"
     return "◐", "has not said what it is doing", "dim"

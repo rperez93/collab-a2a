@@ -560,6 +560,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
     def conversation(width: int, height: int):
         # Built from the PRIVACY-FILTERED events, not the two-pane view's
         # cache of everything loaded: the panel rule applies here too.
+        from ..columns import width as columns
         from .tui import conversation_rows
         events = panels.visible(probe)
         key = (width, height, events[-1].seq if events else None, len(events),
@@ -569,9 +570,11 @@ def context(tui, *, now: float | None = None) -> panels.Context:
             # NO MORE THAN CAN BE SEEN: each has a row at least. All that is loaded was laid out for each new event,
             # 114 ms of processor for 200 long messages where the last forty show.
             shown = shown[-max(height, 1):]
+            # AS WIDE AS THE NAMES THAT ARE THERE: fourteen columns for each at 80, where the words had half of the panel.
+            wide = max((columns(str(env.sender or "?")) + (6 if env.sender == profile.name else 0) for env in shown), default=0)
             wanted = {env.seq for env in shown if told.loud(words.get(id(env)))}
             dash.conversation_rows = [(row.text, "warn" if row.seq in wanted else "text") for row in conversation_rows(
-                shown, width, profile.name, say=lambda env: words.get(id(env)))]
+                shown, width, profile.name, say=lambda env: words.get(id(env)), name_width=wide)]
             dash.conversation_key = key
         return dash.conversation_rows[-height:]
 
@@ -657,7 +660,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     # function, and the title and the batch name are a peer's words – a title
     # holding ESC[2J cleared the screen before this (hostile pass, 2026-12-17).
     from ..terminal_text import display_line
-    title = display_line(f" {model.title()} · you are {ctx.me_name} · {ctx.daemon_state} ")
+    title = display_line(f" {_title(model, ctx)} · you are {ctx.me_name} · {ctx.daemon_state} ")
     clock = time.strftime("%H:%M", time.localtime(ctx.now))
     bar = clip(title, max(width - len(clock) - 3, 0))
     cells.append((0, 0, bar + "─" * max(width - len(bar) - len(clock) - 2, 0) + " " + clock, "accent"))
@@ -741,6 +744,15 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice or foot.startswith("5 HEALTH") else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
+
+
+def _title(model: Any, ctx: Any) -> str:
+    """The session's title; where it has none but its id, the project first, as this viewer's own row names it."""
+    title = str(model.title())
+    if title != str(ctx.snapshot.get("session_id") or getattr(model.profile, "session_id", "")):
+        return title
+    repo = next((p.get("repo") for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict) and p.get("id") == ctx.me_id), "")
+    return f"{repo} · {title}" if isinstance(repo, str) and repo else title
 
 
 def _drawn_in(name: str, ctx: Any, place: Any, top: int) -> list[tuple[int, int, str, str]]:

@@ -59,13 +59,12 @@ def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
     """That there are none, and the goal with its checks where there is one: two agents at work on a goal that nobody cut
     into tasks was an empty half of the screen."""
     from . import flow
-    from .goal import goal_record
-    from .work import goals, standing
-    goal = goal_record(ctx)
-    if goal is None:
+    from .work import current
+    found = current(ctx)
+    if found is None:
         return [("no open tasks", "dim")]
-    word, tone = standing(goal)
-    known = goals(ctx).get(str(goal.get("id") or ""))
+    goal, known = found
+    word, tone = (known.word, known.tone) if known is not None else ("", "accent")
     holder = next((str(p.get("name")) for p in ctx.snapshot.get("participants") or []
                    if known and known.holder and isinstance(p, dict) and p.get("id") == known.holder and p.get("name")), "")
     out: list[Line] = [("no tasks – the goal, as one piece:", "dim"),

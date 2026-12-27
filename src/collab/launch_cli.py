@@ -173,7 +173,8 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
     # session that is already running it would be a key that does nothing.
     toggle = "" if plan.live else f"   [t] {plan.unsaid or ('no tunnel' if plan.public else 'tunnel')}"
     lines.append(f"  [Enter] {' and '.join(doing) if doing else 'open the dashboard'}{toggle}   [q] quit"
-                 "            nothing has started")
+                 # Of a session that runs, with nothing left to start, it was said under a list of running agents.
+                 + ("            nothing has started" if doing or not plan.live else ""))
     return "\n".join(lines)
 
 
@@ -241,7 +242,8 @@ def terminal_line(setting: str) -> tuple[str, bool, Any]:
         raise TerminalUnclear(found.reason)
     if found.backend == "none" or not found.automation:
         return f"Dashboard opens here ({found.reason})", False, found
-    return f"Agent windows open in {found.backend} ({found.reason})", True, found
+    # HOW IT WAS PROVEN IS NOT THE PERSON'S BUSINESS where it was: «(tmux pane %0 on /tmp/tmux-1977/demo verified …)».
+    return f"Agent windows open in {found.backend}", True, found
 
 
 class TerminalUnclear(RuntimeError):

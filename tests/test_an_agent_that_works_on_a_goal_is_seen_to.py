@@ -54,7 +54,7 @@ def doing(ctx, who="p_cod"):
 
 
 @pytest.mark.parametrize("events,dot,word,tone", [
-    ([given()], "◐", "given, not begun", "text"),
+    ([given()], "◐", "not begun", "text"),
     ([given(), progress("started")], "●", "started", "good"),
     ([given(), progress()], "●", "working", "good"),
     ([given(NOW - 9000), progress(at=NOW - 8000)], "◐", "working", "good"),         # hours ago: no present tense
@@ -98,13 +98,13 @@ def test_a_goal_that_changed_hands_is_said_of_whoever_has_it():
     events = [given(), progress(), op("goal.revise", by="p_cla", at=NOW - 20, target="p_cla", goal_id="g_1",
                                       outcome={"goal_id": "g_1", "revision": 2, "result": "committed"})]
     ctx = context(events)
-    assert "changed, not begun again" in doing(ctx, "p_cla")[1] and "has not said" in doing(ctx)[1]
+    assert "not begun" in doing(ctx, "p_cla")[1] and "has not said" in doing(ctx)[1]
 
 
 def test_a_report_between_two_others_is_not_told_to_a_third():
     """An event addressed to one of two others is not this viewer's. Were one ever here, no panel may say so."""
     ctx = context([given(), progress("blocked", to="p_cla")], me="p_ann")
-    assert "given, not begun" in doing(ctx)[1]
+    assert "not begun" in doing(ctx)[1]
     assert "BLOCKED" in doing(context([given(), progress("blocked", to="p_cla")], me="p_cla"))[1]
 
 
@@ -115,12 +115,12 @@ def test_who_looks_is_not_told_that_they_have_said_nothing():
 
 @pytest.mark.parametrize("state,stage,said", [
     ("active", "", "not begun"), ("active", "working", "working"), ("active", "blocked", "BLOCKED"),
-    ("reported", "working", "reported, waits for verification"), ("verified", "working", "VERIFIED"), (None, None, "")])
+    ("reported", "working", "reported, waits for verification"), ("verified", "working", "VERIFIED"), (None, None, "not begun")])
 def test_the_goals_line_and_an_empty_board_say_how_the_goal_stands(state, stage, said):
     goal = {"id": "g_1", "revision": 2, "objective": OBJECTIVE, "state": state, "stage": stage,
             "checks": [{"text": "tests pass", "passed": state == "verified"}]}
     from collab.client.panels import goal as panel
-    assert panel.line(context(goal=goal))[0] == "GOAL g_1 r2" + (f" · {said}" if said else "") + f"  {OBJECTIVE}"
+    assert panel.line(context([given()], goal=goal))[0] == "GOAL g_1 r2" + (f" · {said}" if said else "") + f"  {OBJECTIVE}"
     board = [text for text, _ in P.render("tasks", context([given()], goal=goal), 78, 10)]
     assert board[0].startswith("no tasks") and board[1] == " · ".join(filter(None, ("goal g_1", "codex-1", said)))
     assert board[2] == f"  [{'x' if state == 'verified' else ' '}] tests pass"
@@ -154,3 +154,110 @@ def test_what_a_frame_costs_with_goals_in_it(tmp_path):
         D.frame(viewer, 120, 40, now=NOW)
     each = (time.process_time() - began) / 50
     assert each < 0.03, f"{each * 1000:.1f} ms of processor for a frame"
+
+
+# --- one source --------------------------------------------------------------------------
+
+def _places(viewer, size=(120, 40)):
+    """How the goal stands, as each place on one screen says it."""
+    import re
+    rows = _paint(viewer, *size, now=NOW).splitlines()
+    screen = "\n".join(rows)
+    words = "(not begun|working|BLOCKED|reported, waits for verification|sent back|VERIFIED|CANCELLED)"
+    left, right = " ".join(" ".join(r[:40] for r in rows).split()), " ".join(" ".join(r[40:] for r in rows).split())
+    return {"goal": (re.search(rf"GOAL g_1\S*(?: r\d+)? · {words}", screen) or [None, None])[1],
+            "tasks": (re.search(rf"goal g_1 · codex-1 · {words}", right) or [None, None])[1],
+            "team": (re.search(rf"goal: .*? · {words}", left) or [None, None])[1]}
+
+
+def _screen(tmp_path, events, goal, seq):
+    people = [{"id": "p_me", "name": "ann", "connected": True}, {"id": "p_cod", "name": "codex-1", "connected": True}]
+    for n, env in enumerate(events):
+        env.seq = n + 1
+    viewer = T.Tui(FakeModel(tmp_path / "me", events=events, snapshot={"participants": people, "goal": goal, "seq": seq}), view="dashboard")
+    viewer.dash.local_machine = HERE
+    viewer.dash.goals_at = viewer.dash.intakes_at = viewer.dash.station_at = float("inf")
+    return viewer
+
+
+@pytest.mark.parametrize("events,word", [
+    ([given()], "not begun"), ([given(), progress()], "working"), ([given(), progress("blocked")], "BLOCKED"),
+    ([given(), progress(), ended("goal.complete", "reported")], "reported, waits for verification"),
+    ([given(), progress(), ended("goal.complete", "reported"), ended("goal.verify", "rejected")], "sent back")])
+@pytest.mark.parametrize("behind", [True, False])
+def test_every_place_on_one_screen_says_the_same_of_a_goal(tmp_path, events, word, behind):
+    """The daemon fetches the snapshot every few seconds and an event waits for none: «not begun» stood on the goal's line and
+    under TASKS while TEAM said «working, said 07:50». With the snapshot behind by all that came after the goal was set, and
+    with it up to date."""
+    hub = {"id": "g_1", "revision": 1, "objective": OBJECTIVE, "state": "active", "stage": "", "checks": []}
+    if not behind:
+        goal = work.goals(context(events))["g_1"]
+        hub.update(state=goal.state, stage=goal.stage)
+    viewer = _screen(tmp_path, events, hub, 1 if behind else len(events))
+    assert _places(viewer) == {"goal": word, "tasks": word, "team": word}
+
+
+def test_a_snapshot_that_is_later_than_the_events_stands_everywhere(tmp_path):
+    """Somebody else's word, which this viewer was not shown: blocked by the events here, working again by the hub."""
+    hub = {"id": "g_1", "revision": 1, "objective": OBJECTIVE, "state": "active", "stage": "working", "checks": []}
+    assert set(_places(_screen(tmp_path, [given(), progress("blocked")], hub, 9)).values()) == {"working"}
+    assert "said" not in doing(context([given(), progress("blocked")], goal=hub, seq=10 ** 9))[1], "the time is of another word"
+
+
+def test_a_goal_set_since_the_last_snapshot_is_the_one_the_screen_is_about(tmp_path):
+    """And one cancelled since is not; a part of a goal takes the whole's place on no line."""
+    old = {"id": "g_0", "revision": 1, "objective": "the one before", "state": "verified", "stage": "", "checks": []}
+    viewer = _screen(tmp_path, [given(), progress()], old, 0)
+    assert _places(viewer) == {"goal": "working", "tasks": "working", "team": "working"}
+    hub = {"id": "g_1", "revision": 1, "objective": OBJECTIVE, "state": "active", "stage": "", "checks": []}
+    assert "no goal yet" in _paint(_screen(tmp_path, [given(), ended("goal.cancel", "cancelled")], hub, 1), 120, 40, now=NOW)
+    split = op("goal.split", goal_id="g_0", outcome={"goal_id": "g_0", "parts": [{"goal_id": "g_1", "did": "made"}]})
+    assert "GOAL g_0" in _paint(_screen(tmp_path, [split, given()], {**old, "state": "active"}, 0), 120, 40, now=NOW)
+
+
+# --- a request, and a report nobody looks at -------------------------------------------------
+
+def request(kind, by, to, at=NOW - 60, **body):
+    ref = {} if kind == "intake.create" else {"intake": {"id": "in_1", "revision": 1}}
+    return op(kind, by=by, to=to, at=at, outcome={"intake_id": "in_1"}, **ref, **body)
+
+
+ASKED = [request("intake.create", "p_ann", "p_cla", text_withheld=True), request("intake.claim", "p_cla", "p_ann")]
+QUESTION = request("intake.clarify", "p_cla", "p_ann", question="SECRET-Q")
+ANSWER = request("intake.respond", "p_ann", "p_cla", answer="SECRET-A")
+
+
+@pytest.mark.parametrize("events,said", [
+    (ASKED[:1], "has not said"), (ASKED, "settling a request of yours, since "), ([*ASKED, QUESTION], "asked about a request of yours, waits for the answer"),
+    ([*ASKED, QUESTION, ANSWER], "settling a request of yours"),
+    ([*ASKED, request("intake.ready", "p_cla", "p_ann", objective="o")], "has not said"),
+    ([*ASKED, request("intake.cancel", "p_ann", "p_cla")], "has not said")])
+def test_an_agent_that_settles_a_request_is_seen_to_by_its_two_parties(events, said):
+    """In words that give nothing of it away, and nothing at all to a third member, whose record does not have the events
+    and whose panels would not say them if it had."""
+    for n, env in enumerate(events):
+        env.seq = n + 1
+    found = doing(context(events), "p_cla")[1]
+    assert said in found and "SECRET" not in found, found
+    assert "has not said" in doing(context(events, me="p_cod"), "p_cla")[1]
+    if "settling" in said:
+        assert doing(context(events, me="p_cla"), "p_cla")[1].startswith("settling a request of ann's")
+
+
+@pytest.mark.parametrize("here,minutes,why", [
+    (("p_ann", "p_cod"), 1, "nobody else is here to verify it"), (("p_ann", "p_cla", "p_cod"), 1, ""),
+    (("p_ann", "p_cla", "p_cod"), 16, "nobody has verified it for 16 minutes")])
+@pytest.mark.parametrize("mine", [True, False])
+def test_a_report_nobody_will_look_at_is_put_to_whoever_asked_for_it(here, minutes, why, mine):
+    """Its verification is what closes it, and it stood there for ever on no list of anybody's."""
+    from collab.client.panels import needs_you
+    source = op("goal.set", by="p_cla", at=NOW - 3000, target="p_cod", objective=OBJECTIVE,
+                outcome={"goal_id": "g_1", "revision": 1, "result": "committed"})
+    source.body["op"]["intake"] = {"id": "in_1" if mine else "in_of_somebody_else", "revision": 1}
+    ctx = context([*ASKED, source, ended("goal.complete", "reported", at=NOW - 60 * minutes)])
+    for person in ctx.snapshot["participants"]:
+        person["connected"] = person["id"] in here
+    lines = needs_you.nobody_looks(ctx)
+    assert bool(lines) == bool(why and mine), lines
+    if lines:
+        assert why in lines[0] and lines[0].endswith("collab goal verify g_1 --result verified") and "collab goal show g_1" in lines[0]

@@ -55,8 +55,8 @@ that does not report one draws nothing for it, never «none»:
   whoever was asked did not answer, or could not be, and nobody may take the
   work without its holder's release. It goes when the evidence moves.
 
-Approval requests addressed to you are not in the snapshot yet; the strip
-says so rather than showing «none».
+Requests of a peer to run a skill are not here; the page says where they are
+(`docs/watch-panel.md`), and not the strip, for ever, to everybody.
 """
 from __future__ import annotations
 
@@ -169,6 +169,14 @@ def intakes(ctx: Context) -> list[str]:
         out.append(f"team request {row['id'][:40]} from {_name(ctx, row.get('requester_id'))}"
                    " · unclaimed")
     return out[:8]
+
+
+def nobody_looks(ctx: Context) -> list[str]:
+    """Goals of this person's that are reported done and that nobody else will verify (`work.unverified`)."""
+    from ...protocol import scrub
+    from .work import unverified
+    return [f"goal {goal} is reported done, and {why}: collab goal show {goal} · collab goal verify {goal} --result verified"
+            for goal, why in ((" ".join(scrub(g.id).split())[:40], why) for g, why in unverified(ctx)[:4])]
 
 
 def past_the_policy(ctx: Context) -> list[str]:
@@ -362,6 +370,7 @@ def items(ctx: Context) -> list[str]:
     found += orchestrator_name.shadowed(ctx.own_names, ctx.snapshot.get("participants") or [])[:2]
     if (ctx.own_agents or {}).get("left"):
         found.append(str(ctx.own_agents.get("line") or ""))
+    found += nobody_looks(ctx)
     found += past_the_policy(ctx)
     found += offers(ctx)
     found += launches(ctx)
@@ -405,7 +414,7 @@ def strip(ctx: Context, width: int = 1 << 16, rows: int = 1) -> list[Line]:
     from . import fit
     found = items(ctx)
     if not found:
-        return [("NEEDS YOU: nothing waiting · skill approvals not shown here yet", "dim")]
+        return [("NEEDS YOU: nothing waiting", "dim")]
     out: list[str] = []
     drawn = 0
     if rows < 2:                                  # a very low screen: all of it on one row, as far as that goes
@@ -433,5 +442,5 @@ def strip(ctx: Context, width: int = 1 << 16, rows: int = 1) -> list[Line]:
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     found = items(ctx)
     if not found:
-        return [("nothing waiting for you", "dim"), ("skill approvals: not shown here yet", "dim")]
+        return [("nothing waiting for you", "dim")]
     return [(item, "warn") for item in found]

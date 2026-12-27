@@ -1676,7 +1676,7 @@ def event_rows(env: Envelope, width: int, me: str,
 def classic_rows(env: Envelope, width: int, me: str,
                  expanded: set[int] | None = None,
                  fold: int = 0,
-                 theme: dict | None = None, say=None) -> list[Row]:
+                 theme: dict | None = None, say=None, name_width: int = 14) -> list[Row]:
     """The original look: time, name and running text, no bubbles.
 
     It is `main`'s, with two things the new theme brought that there was no
@@ -1701,7 +1701,8 @@ def classic_rows(env: Envelope, width: int, me: str,
     mark = KIND_MARK.get(env.kind, " ")
     speaker = display_label(env.sender or "?")
     label = f"{speaker}{' (you)' if _is_mine(speaker, me) else ''}"
-    head = f"{clock} {HEADER_SEPARATOR} {label:>14.14} {mark} "
+    pad = max(min(name_width, 14), 1)
+    head = f"{clock} {HEADER_SEPARATOR} {label:>{pad}.{pad}} {mark} "
     # EVERYTHING HERE IN COLUMNS.
     #
     # `{label:>14.14}` pads to fourteen CHARACTERS, which is up to twenty-eight
@@ -1832,7 +1833,7 @@ def _is_mine(name: str, me: str) -> bool:
 def conversation_rows(events, width: int, me: str,
 
                       expanded: set[int] | None = None,
-                      fold: int = FOLD_LINES, say=None) -> list[Row]:
+                      fold: int = FOLD_LINES, say=None, name_width: int = 14) -> list[Row]:
     """The whole conversation, grouped the way a messaging app would group it.
 
     TWO THINGS THAT MAKE THE DIFFERENCE and cannot be decided from one message
@@ -1855,7 +1856,7 @@ def conversation_rows(events, width: int, me: str,
     if T["layout"] == "log":
         rows: list[Row] = []
         for env in events:
-            rows.extend(classic_rows(env, width, me, expanded, fold, T, say))
+            rows.extend(classic_rows(env, width, me, expanded, fold, T, say, name_width))
         return rows
 
     rows: list[Row] = []

@@ -49,6 +49,9 @@ class Teller:
         self.names = {p["id"]: str(p["name"]) for p in ctx.snapshot.get("participants") or []
                       if isinstance(p, dict) and isinstance(p.get("id"), str) and p.get("name")}
         self.goals = goals(ctx)
+        #: This viewer's own repository: whoever joins from it is not said to come from somewhere.
+        self.repo = next((p.get("repo") for p in ctx.snapshot.get("participants") or []
+                          if isinstance(p, dict) and p.get("id") == ctx.me_id), None)
         #: Whom a launch or a wake was for, by its operation: its outcome names the operation alone.
         self.meant: dict[str, str] = {}
         for env in visible(ctx):
@@ -83,6 +86,10 @@ class Teller:
     def line(self, env: Any) -> str | None:
         if not isinstance(env.body, dict):
             return None
+        if env.kind == "hello":
+            repo = env.body.get("repo")
+            focus = _quote(env.body.get("focus"), 80)
+            return "joined" + (f" from {self.word(repo)}" if repo and repo != self.repo else "") + (f": {focus}" if focus else "")
         if env.kind == "task":
             return self.task(env.body)
         if env.kind != "op":

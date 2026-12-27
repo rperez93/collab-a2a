@@ -114,6 +114,9 @@ def _reviews(ctx: Context) -> list[Line]:
     from .needs_you import _name, whole
     out: list[Line] = []
     found = ctx.reviews if isinstance(ctx.reviews, dict) else {}
+    looked = _looked(ctx)
+    if found.get("none") and looked is not None and looked[0].startswith(NO_LOOK):
+        return [(f"reviews: none yet, the first look within {ctx.status['review']['every']:.0f} s", "dim")]
     if found.get("none"):
         out.append(("reviews: nobody is assigned any", "dim"))
     count = whole(found.get("open"))
@@ -133,8 +136,8 @@ def _reviews(ctx: Context) -> list[Line]:
         yours = sum(1 for row in ctx.disputes.get("rows") or [] if isinstance(row, dict) and row.get("yours"))
         out.append((f"disputes: {count}" + (f" · {yours} yours to decide" if yours else " you may see"),
                     "warn" if yours else "text"))
-    if (line := _looked(ctx)) is not None:
-        out.append(line)
+    if looked is not None:
+        out.append(looked)
     return out
 
 
@@ -142,6 +145,9 @@ def _reviews(ctx: Context) -> list[Line]:
 #: One missed is a daemon that was busy; the half minute is how seldom this
 #: panel is drawn again while nothing else moves (`dashboard._frame_key`).
 LATE_S = 30
+
+
+NO_LOOK = "reviews: no look yet"
 
 
 def _looked(ctx: Context) -> Line | None:
@@ -160,7 +166,7 @@ def _looked(ctx: Context) -> Line | None:
     if every > 1e9:                     # no setting reaches it, and a file may say anything
         return None
     if last is None:
-        return (f"reviews: no look yet, every {every:.0f} s", "dim")
+        return (f"{NO_LOOK}, every {every:.0f} s", "dim")
     late = time.time() - last > 2 * every + LATE_S
     at = time.strftime("%H:%M:%S", time.localtime(last))
     return (f"reviews{' LATE' if late else ''}: looked {at}, every {every:.0f} s"
@@ -205,6 +211,9 @@ def _route(ctx: Context) -> Line | None:
     from ...protocol import scrub
     state = check.get("state") if isinstance(check.get("state"), str) else ""
     if state == "unchecked":
+        tunnel = (ctx.status or {}).get("tunnel")
+        if isinstance(tunnel, dict) and tunnel.get("state") == "none":
+            return None                              # no route of this machine's that anybody could check
         return ("public route: not checked yet (the hub's own check)", "dim")
     server = _number(ctx.snapshot.get("server_time"))
     fetched = _number(ctx.snapshot.get("fetched_at"))
@@ -266,7 +275,7 @@ def said(ctx: Context) -> list[Line]:
     from ..away import lines as away_lines, seen
     if away := seen(ctx.status, state=ctx.daemon_state):
         lines += [(text, "warn" if n == 0 else "text") for n, text in enumerate(away_lines(away, ctx.now))]
-    lines.append((f"agents online {online}/{len(people)}" if people else "agents: no roster yet", "text"))
+    lines.append((f"online: {online} of {len(people)}" if people else "online: no roster yet", "text"))
     lines.append(_tunnel(ctx))
     if (route := _route(ctx)) is not None:
         lines.append(route)

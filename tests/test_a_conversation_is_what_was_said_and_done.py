@@ -103,7 +103,7 @@ def test_a_launch_that_did_not_go_as_it_should_is_always_a_row(state, asked, kin
 
 def test_a_launch_that_goes_as_it_should_is_said_by_the_join():
     steps = [op("launch.status", {"of": "op_aaaaaaaa", "state": s}, seq=n + 2) for n, s in enumerate(("reserved", "started", "joined"))]
-    assert said(START, *steps, Envelope(seq=9, ts=TS, kind=KIND_HELLO, sender="claude-1", body={})) == [None]
+    assert said(START, *steps, Envelope(seq=9, ts=TS, kind=KIND_HELLO, sender="claude-1", body={})) == ["joined"]
 
 
 def test_every_state_of_a_launch_is_either_as_it_should_or_said():

@@ -6823,6 +6823,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         payload["hint"] = (f"NOTHING IS READING THIS SESSION — arm your monitor on "
                            f"`{exe} listen --follow` and keep it armed, or poll "
                            f"`{exe} recv --wait 60` at task boundaries")
+        from . import hosttool
+        if not args.json and not hosttool.detect():
+            # WHO ASKED IS NO AGENT that this machine knows: an instruction to «arm your monitor» is not theirs to follow.
+            payload["hint"] = ("no agent listens here: messages to you wait until one does, and the dashboard and "
+                               f"`{exe} recv` show them meanwhile")
     elif payload["polling"] and not payload["watchers"]:
         # Not a fault. Worth one line, because a poller only hears anything on
         # its own next turn, and whoever is waiting for an answer feels that.

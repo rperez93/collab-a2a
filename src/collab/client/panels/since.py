@@ -182,12 +182,12 @@ def write_cursor(directory: Path, seq: int, now: float | None = None) -> None:
 
 def recap(directory: Path, inbox, ctx_like) -> Recap:
     """Count what arrived after the cursor, without marking anything read."""
-    from ...protocol import KIND_CHAT, KIND_HELLO, KIND_TASK
+    from ...protocol import KIND_CHAT, KIND_HELLO, KIND_OP, KIND_TASK
     seq, at = read_cursor(directory)
     if seq is None:
         return Recap(None, None)
     events = inbox.after(seq, limit=MAX_EVENTS)
-    counts = {"messages": 0, "done": 0, "failed": 0, "claimed": 0, "new tasks": 0, "joined": 0}
+    counts = {"messages": 0, "done": 0, "failed": 0, "claimed": 0, "questions to you": 0, "new tasks": 0, "joined": 0}
     for env in events:
         if private_to_others(env, ctx_like):
             continue
@@ -195,6 +195,10 @@ def recap(directory: Path, inbox, ctx_like) -> Recap:
             counts["messages"] += 1
         elif env.kind == KIND_HELLO:
             counts["joined"] += 1
+        elif env.kind == KIND_OP:
+            op = env.body.get("op") if isinstance(env.body, dict) else None
+            if isinstance(op, dict) and op.get("kind") == "intake.clarify" and env.to_id and env.to_id == ctx_like.me_id:
+                counts["questions to you"] += 1
         elif env.kind == KIND_TASK:
             body = env.body or {}
             state = str(body.get("state", ""))
@@ -231,10 +235,12 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     lines: list[Line] = [(f"since {when}", "accent")]
     shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
-    lines += shown or [("nothing new", "dim")]
+    apart = rc.record_failed or bool(rc.record is not None and rc.record_from and (rc.record_note or _record_words(rc)))
+    # ONCE, where there is nothing in either: a heading over a second «nothing new» said it again.
+    lines += shown or ([] if apart and not rc.record_failed else [("nothing new", "dim")])
     if rc.record_failed:
         lines.append(("on the session's record: not read (hub did not answer)", "dim"))
-    elif rc.record is not None and rc.record_from:
+    elif apart:
         if rc.record_note:
             lines.append((rc.record_note, "warn"))
         record = _record_words(rc)

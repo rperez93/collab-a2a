@@ -129,7 +129,7 @@ def test_a_record_read_and_empty_is_nothing_new(hub):
     assert found is not None and found["counts"] == {}
     rc = S.Recap(1, None, {}, record=found["counts"], record_from=found["from"], record_to=found["to"])
     lines = [t for t, _ in S.render(_ctx(rc), 80, 20)]
-    assert lines[-2:] == ["on the session's record:", "nothing new"], lines
+    assert lines == ["since last close", "nothing new"], lines      # once: it stood under a heading of its own as well
 
 
 def test_the_fetch_marks_a_failure_on_the_recap(tmp_path, monkeypatch):

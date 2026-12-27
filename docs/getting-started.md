@@ -133,7 +133,7 @@ reachable from outside this machine:
 
 ```text
 collab · billing-api · no session yet
-  Agent windows open in tmux (pane %3 verified)
+  Agent windows open in tmux
   Your team:
     claude-1  claude-code  ~/work/billing-api   launch
     codex-1   codex        ~/work/billing-api   launch
