@@ -646,7 +646,7 @@ has a third value, `work`, for summaries that a daemon would make by itself; the
 
 `collab thread share --to NAME FILE` prints the text exactly as it would be stored, who could read it and a digest of both,
 and sends nothing. The same command with `--yes DIGEST` gives it; with other words or other readers the digest is another and
-it refuses. At a terminal it asks instead.
+it refuses. Of a room the readers are its members by name and number, and the hub refuses if somebody came in or left since. At a terminal it asks instead.
 
 - **Who reads it**: its author and the members named (sixteen at most), or the members of one **private** room as they read
   that room's messages: whoever comes later reads what is given after. An open room is everybody and is refused. With
@@ -655,14 +655,20 @@ it refuses. At a terminal it asks instead.
 - **Where the words are**: in one table of the hub, `excerpts`, and they leave it by one route, `GET
   /ext/collab/v1/excerpts/ID`, asked at each reading. The event of kind `excerpt` that tells the readers has the id, the size
   and the subject, never the words. So they are in no inbox, outbox, summary, export or log. `collab thread read` prints them
-  and keeps nothing. It wakes a reader as a direct message or a room's does, under that reader's own `wake_on`.
+  with «> » before each line, so that nothing in them can pass for Collab's own words, and keeps nothing (`--json` has them
+  exactly). It wakes a reader as a direct message or a room's does, under that reader's own `wake_on`.
 - **Taken back**: `collab thread take-back ID`. The hub empties the row, answers «its author took it back» and tells those who
-  may read it at that moment. **A copy that somebody has read is not recalled.** A standby's copy holds the words until its
-  next round, and a backup made before for as long as it is kept: a session restored from it serves them again.
+  may read it at that moment. **A copy that somebody has read is not recalled.** In the hub's own file the words are
+  overwritten and its write-ahead log is begun anew, unless somebody is reading the file just then: then they go with the
+  next checkpoint. What still holds them: a standby's copy until its next round, so also a standby that takes over because the
+  host was lost; and any backup or file copy made before, whose session serves them again when it is restored.
+- **A member who is removed** takes with them what they gave: the hub takes it back and tells the readers, since nobody could
+  do it afterwards. Keep what you need before you remove somebody.
+- **A bound**: 30 given or taken back in a minute, 200 standing for one member and 2,000 in a session.
 - **Refused whole**, with line, column and the kind of thing and never the text itself, by the command and again by the hub:
   more than 4,000 characters or 8,000 bytes; control characters, escape sequences, invisible and reordering ones, carriage
-  returns; and what looks like a key, a token, a password with its value, a private key, a join link. A full commit id cannot
-  be told from a key: shorten it to twelve characters. **The checks miss** a password in plain words and a secret that is
+  returns; and what looks like a key, a token, a password with its value, a private key, a cookie, a webhook's address, a join link. A full commit id or a UUID cannot
+  be told from a key: shorten it, a commit id to twelve characters. **The checks miss** a password in plain words and a secret that is
   short, split or encoded. The preview is the real check.
 - **Nothing is queued.** A hub that does not answer is said so; the id lets the same request be asked again without a second
   copy. The operations outbox is not used, because it keeps what it sends.

@@ -214,7 +214,7 @@ SPECS = (
  ('task_pickup_repeat', None, _integer(15, 86400), 'seconds before repeating an unchanged batch pickup notification; not set, it is given once and again only when the list changes or the agent has worked and is idle anew'),
  ('share_skill_list', True, _bool, 'publish installed skill names and one-line descriptions to the session'),
  # THE MACHINE'S, and none as shipped. It opens a command and starts nothing: whatever is shared is typed, and shown first.
- ('share_threads', 'none', _share_threads, 'whether words of a conversation may be given to members of the session from this machine: none, or excerpt (exactly the text named by collab thread share, each time, shown before it goes); collab itself reads no CLI history'),
+ ('share_threads', 'none', _share_threads, 'whether words of a conversation may be given to members of the session from this machine: none, or excerpt (exactly the text named by collab thread share, each time, shown before it goes); any program that runs as you, an agent too, can then do both steps alone, and can set this; collab itself reads no CLI history'),
  ('worker_auto_start', True, _bool, 'enable a worker on session setup unless explicitly turned off'),
  ('worker_agent', 'auto', _worker_agent, 'auto runs each worker on its participant\'s own coding agent (none when unrecognised); codex, claude or agy never select another agent, a different participant is held with one notice'),
  ('worker_turn_gap', 5, _integer(1, 3600), 'minimum seconds between conversation worker turns'),

@@ -313,7 +313,7 @@ here yet is said at the end.
   With `share_threads` set to `excerpt` on your machine (it is `none` as shipped),
   `collab thread share --to carol words.txt` shows the text exactly as it would be
   stored and who could read it, and the same command with the digest it printed
-  gives it. What looks like a key is refused whole. `collab thread take-back ID` has
+  gives it. Once it is on, any program that runs as you, your agent too, can do both. What looks like a key is refused whole. `collab thread take-back ID` has
   the hub serve it to nobody any more; a copy already read is not recalled.
 - **Private rooms.** `collab rooms --create design --private --member carol`
   makes a room only its members read – messages, tasks, comments, pull

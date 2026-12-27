@@ -7980,6 +7980,10 @@ def _cmd_config(args: argparse.Namespace) -> int:
         where = ("" if not config_module.agent_scoped(item.name)
                  or config_module.agent_config_path() is None else " for this agent")
         ok(f"{item.name} is now {c(_shown(item.read()), '1')}{where}")
+        if item.name == "share_threads" and item.read() == "excerpt":
+            # SAID WHERE IT IS SWITCHED ON, to whoever does it.
+            print(dim("  `collab thread share` shows a text and who could read it, and gives it at a second step. Any program that runs as you, "
+                      "your agent too, can do both alone. Collab reads no CLI's history; `collab config share_threads none` ends it"))
     if (getattr(args, "machine", False) or config_module.WRITE_KIND["on"]) and item.read() != written:
         print(dim(f"  this agent still uses its own {_shown(item.read())} "
                   f"(`collab config {item.name} --unset` follows the new value)"))

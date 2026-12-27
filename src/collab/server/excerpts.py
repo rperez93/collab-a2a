@@ -14,6 +14,7 @@ A STANDBY'S COPY AND A HANDOFF take the database whole, so both hold this table 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -36,6 +37,12 @@ CREATE INDEX IF NOT EXISTS excerpts_by_author ON excerpts (author_id, given_at);
 #: Excerpts one member may have standing, and a session may hold in all: 1.6 MB of one member's words, 16 MB of everybody's.
 MAX_EACH = 200
 MAX_ALL = 2_000
+
+#: How many one list names, and how many that one member took back are remembered: the newest.
+LISTED, REMEMBERED = 500, 200
+
+#: What one member may give and take back in a minute, together. A person gives a few an hour.
+A_MINUTE = 30
 
 _ABOUT = re.compile(r"[A-Za-z]{1,3}_[0-9A-Za-z_-]{1,64}")
 
@@ -60,7 +67,7 @@ def _since(db: sqlite3.Connection, room: str, participant: str) -> int | None:
 
 def asked(body: Any) -> dict[str, Any]:
     """The request held to its shape and its words to the checks. Raises `Refused`."""
-    if not isinstance(body, dict) or set(body) - {"id", "words", "to", "room", "about"}:
+    if not isinstance(body, dict) or set(body) - {"id", "words", "to", "room", "members", "about"}:
         raise Refused(400, "invalid", "an excerpt has an id, its words, and members or one private room")
     words, to, room, about = body.get("words"), body.get("to") or [], body.get("room") or "", body.get("about") or ""
     if not isinstance(words, str) or not isinstance(body.get("id"), str) or not ID.fullmatch(body["id"]):
@@ -69,13 +76,16 @@ def asked(body: Any) -> dict[str, Any]:
         raise Refused(400, "invalid", "say whom by participant id, or one private room by its name")
     if bool(to) == bool(room):
         raise Refused(400, "audience", "name the members who may read it, or one private room: one of the two")
+    members = body.get("members")
+    if room and not (isinstance(members, list) and members and all(isinstance(one, str) for one in members)):
+        raise Refused(400, "audience", "with a room, say who is in it, by id, as its author was shown")
     if len(to) > MAX_READERS:
         raise Refused(400, "audience", f"an excerpt names at most {MAX_READERS} members: make a private room for more")
     if about and not _ABOUT.fullmatch(about):
         raise Refused(400, "invalid", "--about takes the id of a task or a goal")
     if found := refused(words):
         raise Refused(422, "refused_words", "nothing was stored. " + "; ".join(one.said() for one in found))
-    return {"id": body["id"], "words": words, "to": sorted(set(to)), "room": room, "about": about}
+    return {"id": body["id"], "words": words, "to": sorted(set(to)), "room": room, "members": set(members) if room else set(), "about": about}
 
 
 def _check(db: sqlite3.Connection, author: str, ask: dict[str, Any]) -> None:
@@ -85,6 +95,11 @@ def _check(db: sqlite3.Connection, author: str, ask: dict[str, Any]) -> None:
         if _since(db, ask["room"], author) is None:
             # THE SAME ANSWER for an open room, for one that is not there and for a private one this member is not in.
             raise Refused(404, "no_private_room", "you are in no private room of that name. An open room is everybody, and an excerpt is never for everybody")
+        # AS IT WAS SHOWN. Anybody in the room may let somebody in, also between the look and this.
+        inside = {r[0] for r in db.execute("SELECT m.participant_id FROM room_members m JOIN participants p ON p.id=m.participant_id"
+                                           " WHERE m.room=? AND p.revoked=0", (ask["room"],))} - {author}
+        if inside != ask["members"] - {author}:
+            raise Refused(409, "room_changed", "somebody came into that room or left it since you were shown who is in it: look again")
     for one in ask["to"]:
         if one == author or not _active(db, one):
             raise Refused(404, "no_member", "each reader is another member who is in the session now")
@@ -172,10 +187,57 @@ def read(store: Any, viewer: str, excerpt: str) -> dict[str, Any]:
 
 
 def listed(store: Any, viewer: str) -> list[dict[str, Any]]:
-    """Those this member gave or may read, the newest first, without their words."""
+    """Those this member gave or may read, those that stand first and then the newest, without their words.
+
+    ASKED FOR THIS VIEWER. The newest of everybody's were read and then looked through: a member who gave and took back a
+    few thousand pushed another's own out of that one's list."""
     with store._lock:
-        rows = store._db.execute("SELECT * FROM excerpts ORDER BY given_at DESC, id LIMIT ?", (4 * MAX_ALL,)).fetchall()
-        return [_said(r) for r in rows if _may_read(store._db, r, viewer)][:MAX_EACH]
+        rows = store._db.execute(
+            "SELECT * FROM excerpts x WHERE author_id=? OR EXISTS (SELECT 1 FROM json_each(x.readers) WHERE value=?)"
+            " OR EXISTS (SELECT 1 FROM room_members m WHERE m.room=x.room AND m.participant_id=? AND m.since_seq<x.seq)"
+            " ORDER BY taken_back_at IS NOT NULL, given_at DESC, id LIMIT ?", (viewer, viewer, viewer, LISTED)).fetchall()
+        return [_said(r) for r in rows if _may_read(store._db, r, viewer)]
+
+
+def _empty(db: sqlite3.Connection, which: str, value: str) -> None:
+    """The words and their digest, by which a short text could be guessed. OVERWRITTEN AS THEY GO: the store runs with
+    `secure_delete=FAST`, which leaves the pages that a long text had beside its row, and its tail stood in the file."""
+    db.execute("PRAGMA secure_delete=ON")
+    try:
+        db.execute(f"UPDATE excerpts SET words='', sha256='', taken_back_at=COALESCE(taken_back_at, ?) WHERE {which}", (time.time(), value))
+    finally:
+        db.execute("PRAGMA secure_delete=FAST")
+
+
+def _off_the_disk(db: sqlite3.Connection) -> None:
+    """And out of the write-ahead log, which keeps them until it is begun anew. BEST EFFORT, in milliseconds: somebody who is
+    reading the file at that moment holds it up, and then it goes with the next checkpoint."""
+    with contextlib.suppress(sqlite3.Error):
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
+def left(store: Any, participant: str) -> list[Envelope]:
+    """A member was removed: what they gave is taken back, and their readers are told.
+
+    THEY CANNOT DO IT THEMSELVES ANY MORE, and as somebody else nobody could: joined again they have another id, and whoever
+    hosts is not its author. Left standing, it was served for good and counted towards the session's number for good. As a
+    member's shared skills go, for the same reason. Whoever wants it to stay asks them before."""
+    with store._lock:
+        db = store._db
+        author = db.execute("SELECT name FROM participants WHERE id=?", (participant,)).fetchone()
+        rows = db.execute("SELECT id FROM excerpts WHERE author_id=? AND taken_back_at IS NULL", (participant,)).fetchall()
+        if author is None or not rows:
+            return []
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            _empty(db, "author_id=?", participant)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        _off_the_disk(db)
+        rows = [db.execute("SELECT * FROM excerpts WHERE id=?", (r["id"],)).fetchone() for r in rows]
+    return [event for row in rows for event in _tell(store, row, author["name"], "taken back")]
 
 
 def take_back(store: Any, author: Any, excerpt: str) -> tuple[dict[str, Any], list[Envelope]]:
@@ -189,12 +251,15 @@ def take_back(store: Any, author: Any, excerpt: str) -> tuple[dict[str, Any], li
             row = db.execute("SELECT * FROM excerpts WHERE id=? AND author_id=?", (excerpt, author.id)).fetchone()
             if row is None:
                 raise Refused(404, "no_excerpt", "there is no excerpt of that id that you gave")
-            db.execute("UPDATE excerpts SET words='', taken_back_at=COALESCE(taken_back_at, ?) WHERE id=?", (time.time(), excerpt))
+            _empty(db, "id=?", excerpt)
             row = db.execute("SELECT * FROM excerpts WHERE id=?", (excerpt,)).fetchone()
+            db.execute("DELETE FROM excerpts WHERE author_id=? AND id!=? AND taken_back_at IS NOT NULL AND id NOT IN (SELECT id FROM excerpts"
+                       " WHERE author_id=? AND taken_back_at IS NOT NULL ORDER BY taken_back_at DESC LIMIT ?)", (author.id, excerpt, author.id, REMEMBERED))
             db.commit()
         except BaseException:
             db.rollback()
             raise
+        _off_the_disk(db)
         if row["room"] and _since(db, row["room"], author.id) is None:
             return _said(row), []               # its author has left that room, and speaks in it no more
     return _said(row), _tell(store, row, author.name, "taken back")
@@ -216,9 +281,18 @@ def install(app: Any, hub: Any, store: Any, require: Any) -> None:
                 await hub._deliver(event)
         return {"excerpt": said}
 
+    from .auth import RateLimiter
+    acts = RateLimiter(limit=A_MINUTE, window=60)
+
+    def in_time(user: Any) -> None:
+        if not acts.allow(user.id):
+            raise HTTPException(status_code=429, detail=f"at most {A_MINUTE} excerpts are given and taken back in a minute",
+                                headers={"Retry-After": str(acts.retry_after(user.id) or 60)})
+
     @app.post(f"{EXT_PREFIX}/excerpts", tags=["collab"])
     async def give_excerpt(request: Request) -> dict[str, Any]:
         user = require(request)
+        in_time(user)
         # SIX BYTES OF JSON for a character at most, and the readers' ids beside them.
         return await told(give, user, await read_body(request, limit=6 * MAX_BYTES + 8 * 1024))
 
@@ -236,7 +310,8 @@ def install(app: Any, hub: Any, store: Any, require: Any) -> None:
     @app.delete(f"{EXT_PREFIX}/excerpts/{{excerpt_id}}", tags=["collab"])
     async def take_excerpt_back(request: Request, excerpt_id: str) -> dict[str, Any]:
         user = require(request)
+        in_time(user)
         return await told(take_back, user, excerpt_id)
 
 
-__all__ = ["MAX_ALL", "MAX_EACH", "Refused", "SCHEMA", "give", "install", "listed", "read", "take_back"]
+__all__ = ["MAX_ALL", "MAX_EACH", "Refused", "SCHEMA", "give", "install", "left", "listed", "read", "take_back"]

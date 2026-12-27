@@ -344,6 +344,11 @@ class Hub:
                 room=DEFAULT_ROOM,
                 body={"event": "removed from the session"},
             ))
+            # AND THE WORDS THEY GAVE, which nobody could take back after this (`excerpts.left`).
+            from .excerpts import left
+            async with self._publish_lock:
+                for event in await asyncio.to_thread(left, self.store, participant_id):
+                    await self._deliver(event)
         return ok
 
     def merge_hello(self, participant_id: str, hello: dict[str, Any]) -> None:

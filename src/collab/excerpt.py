@@ -7,6 +7,9 @@ REFUSED WHOLE AND NEVER CUT. A quiet cut of a key would say that whatever is lef
 each check says WHERE – line and column – and WHAT KIND of thing it is, and never the matched text: the refusal is printed,
 and at the hub it travels, and one that repeated the secret would be a second way out for it.
 
+EVERY PATTERN HAS AN END TO WHAT IT TRIES: each repetition is bounded, or can be read in one way only. `re` holds the
+interpreter while it runs, and a hub that is reading one text answers nobody. One test holds all of them to that.
+
 THE SAME CHECKS AT BOTH ENDS. The hub asks them again of what it is sent, since any program can send.
 
 WHAT THEY MISS, said on the page: a password in plain words, a short secret, one that is split or encoded. The person who
@@ -17,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from typing import Iterable, NamedTuple
 
 #: The plan's two figures, and both hold: a page of prose, and the same page in a script of two or three bytes a letter.
@@ -43,13 +47,18 @@ _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|pypi-(?=[A-Za-z0-9_-]{12})|dop_v1_|shp(?:at|ss|ca)_|[srp]k_(?:live|test)_|whsec_|ya29\.)[A-Za-z0-9_-]{4,}")),
     ("a signed token (JWT)", re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}")),
     ("an authorization header", re.compile(r"(?i)\b(?:bearer|basic)\s+(?=\S*[\d=])[A-Za-z0-9+/_=.~-]{8,}")),
-    ("a user and password in a URL", re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,20}://[^\s/@]*:[^\s/@]+@")),
-    ("a collab join link", re.compile(r"(?i)\bhttps?://\S*#(?=\S*\d)(?=\S*[a-z])[A-Za-z0-9_-]{8,}")),
+    ("a user and password in a URL", re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,20}://[^\s/@:]{0,200}:[^\s/@]{1,200}@")),
+    ("a collab join link", re.compile(r"(?i)\bhttps?://[^\s#]{0,2000}#(?=[a-z_-]{0,200}\d)(?=[0-9_-]{0,200}[a-z])[A-Za-z0-9_-]{8,}")),
+    ("a webhook's address", re.compile(r"(?i)\bhooks\.slack\.com/(?:services|workflows)/\w")),
+    ("a cookie with its value", re.compile(r"(?i)\b(?:set-)?cookie:[ \t]{0,8}[^\s=;]{1,200}=")),
+    ("a password or secret with its value", re.compile(       # DIGITS ALONE ARE A PASSWORD, and of a token most often how many
+        r"(?i)(?:(?<![A-Za-z])|(?-i:(?<=[a-z])(?=[A-Z])))(?:pass(?:word|wd|phrase|code)?|pwd|pin)[\"']?\s{0,8}(?:=|:(?!:))\s{0,8}[\"']?\d{4,}")),
     ("a password or secret with its value", re.compile(
         r"(?i)(?:(?<![A-Za-z])|(?-i:(?<=[a-z])(?=[A-Z])))(?:pass(?:word|wd|phrase)?|pwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)s?"
-        r"[\"']?\s*(?:=|:(?!:))\s*[\"']?" + _NO_VALUE + r"[^\s\"']+")),
+        r"[\"']?\s{0,8}(?:=|:(?!:))\s{0,8}[\"']?" + _NO_VALUE + r"[^\s\"']")),
 )
 _RUN = re.compile(r"[A-Za-z0-9+/_=.-]{32,}")
+_UUID = re.compile(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _HEX = re.compile(r"(?i)[0-9a-f]+")
 #: One piece of a path or of a name: a word, words run together, capitals, a number. ONE WAY TO READ EACH LETTER: written
 #: `([A-Z]?[a-z]+)+`, a word that ends wrongly was tried in every way it can be cut, and «eyJeyJeyJ…» of 4,000 characters,
@@ -90,6 +99,8 @@ def _run(run: str) -> str:
         if len(run) == 40:
             return "a 40-character hex string cannot be told from a key: shorten a commit id to twelve characters"
         return "a long hex string cannot be told from a key: shorten it to its first twelve characters"
+    if _UUID.fullmatch(run):
+        return "a UUID cannot be told from a key: shorten it to its first eight characters"
     if not any(c.isalnum() for c in run):
         return ""                               # a ruled line
     pieces = re.split(r"[/._-]", run)
@@ -112,8 +123,10 @@ def refused(text: str) -> list[Found]:
     elif size > MAX_BYTES:
         at = len(text.encode("utf-8")[:MAX_BYTES].decode("utf-8", "ignore"))
         found.append(_place(text, at, f"too long from here on: {size} bytes, and an excerpt has at most {MAX_BYTES}"))
-    if len(text) > 16 * MAX_CHARACTERS:
-        return found                            # nobody reads eighty reasons, and the patterns are not run over a megabyte
+    if found:
+        # NO PATTERN IS RUN OVER A TEXT THAT IS REFUSED ANYWAY. They hold the interpreter while they run, and at the hub
+        # nobody is answered meanwhile: one of them, on 8,000 characters that any member could send, for 13 seconds.
+        return found
     found += [_place(text, at, what) for at, what in _hidden(text)]
     spans: list[tuple[int, int]] = []
     for what, shape in _SHAPES:
@@ -124,6 +137,9 @@ def refused(text: str) -> list[Found]:
     for match in _RUN.finditer(text):
         if (why := _run(match.group())) and not any(a < match.end() and match.start() < b for a, b in spans):
             found.append(_place(text, match.start(), why))
+    if not text.isascii() and not found and (plain := unicodedata.normalize("NFKC", text)[:2 * MAX_CHARACTERS]) != text:
+        # THE SAME LETTERS IN ANOTHER WIDTH are read as a key by whoever copies them. By the line: the columns moved.
+        found += [Found(plain.count("\n", 0, match.start()) + 1, 1, what) for what, shape in _SHAPES for match in shape.finditer(plain)]
     return sorted(found)[:20]
 
 
@@ -132,6 +148,7 @@ def sha256(text: str) -> str:
 
 
 def digest(text: str, *, to: Iterable[str] = (), room: str = "", about: str = "") -> str:
-    """What was looked at, and for whom: the words AND who may read them. Change either and it is another."""
+    """What was looked at, and for whom: the words AND who may read them, of a room too by its members' ids: a room can grow
+    between the look and the sending, by anybody's act who is in it. Change either and it is another."""
     said = json.dumps([text, sorted(set(to)), room, about], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(said.encode("utf-8")).hexdigest()[:16]
