@@ -340,7 +340,7 @@ class Loop:
             def __init__(self, *_a, **_k):
                 self.chat, self.composer = SimpleNamespace(follow=True), None
                 self.dash = SimpleNamespace(scripts=loop.scripts, recap=None, has_open=lambda: open_there,
-                                            dropping=False, prompt="" if open_there else None, undo_open=None, key_at=0.0) if view == "dashboard" else None
+                                            dropping=False, prompt="" if open_there else None, prompt_kind=":", undo_open=None, key_at=0.0) if view == "dashboard" else None
             def draw(self, _win): loop.worked += 1
             def handle(self, key):
                 loop.handled.append(key)
