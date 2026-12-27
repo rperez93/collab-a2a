@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, public_stats, supports_orchestration
+from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
@@ -1870,6 +1870,7 @@ class Store:
                 return
             meta = json.loads(row['meta'])
             before = json.dumps(meta)
+            meta = sound(meta)              # what an earlier hub kept is mended with the next write
             yield meta
             if (after := json.dumps(meta)) == before:
                 return  # nothing changed (a refused conditional update): no write

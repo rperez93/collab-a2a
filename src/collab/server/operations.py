@@ -51,7 +51,7 @@ from starlette.requests import ClientDisconnect
 
 from ..orchestration_schema import (KINDS, MAX_OP_BYTES, Invalid, digest as op_digest,
                                     validate)
-from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, KIND_PRESENCE, Envelope
+from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, KIND_PRESENCE, Envelope, is_sound
 from .store import (OperationConflict, OperationExpired, OperationLedgerFull,
                     PolicyChanged)
 
@@ -176,7 +176,10 @@ async def read_body(request: Request, *, limit: int = 0) -> Any:
     except ClientDisconnect:
         raise Refused(400, "body_disconnected") from None
     try:
-        return json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8"))
+        if not is_sound(value):                 # `Infinity`, or half a character: read out of JSON, and never written into it again
+            raise ValueError
+        return value
     except (UnicodeError, ValueError, RecursionError):
         raise Refused(400, "invalid_json") from None
 

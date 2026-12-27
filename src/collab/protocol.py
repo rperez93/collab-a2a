@@ -12,6 +12,7 @@ from . import instant
 from .terminal_text import HUB_LABEL, display_text
 
 import json
+import math
 import time
 import unicodedata
 import re
@@ -615,6 +616,46 @@ def looks_like_a_local_path(value: Any) -> bool:
             or (len(text) > 2 and text[1] == ":" and text[2] in "\\/"))
 
 
+def is_sound(value: Any) -> bool:
+    """Can this be sent to somebody as JSON? A figure without an end and half a character, written as an escape, are both read
+    out of JSON and cannot be written into it again."""
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+_GONE = object()
+
+
+def _cleaned(value: Any, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _GONE
+    if depth > 100 or (isinstance(value, int) and value.bit_length() > 13_000):     # deeper, or longer, than JSON is written
+        return _GONE
+    if isinstance(value, dict):
+        kept = ((_cleaned(k), _cleaned(v, depth + 1)) for k, v in value.items())
+        return {k: v for k, v in kept if v is not _GONE and k is not _GONE}
+    if isinstance(value, (list, tuple)):
+        return [v for v in (_cleaned(one, depth + 1) for one in value) if v is not _GONE]
+    return value
+
+
+def sound(value: Any) -> Any:
+    """`value` as everybody can be sent it: as it is where that can be done, else without the figures that have no end, and with «?» for half
+    a character.
+
+    ON THE WAY IN AND WHERE A STORED ROW IS SERVED. One member posted `{"stats": {"foo": Infinity}}`: it was stored, and from then on the
+    roster was a 500 for everybody, over a restart too, and nobody could join."""
+    if is_sound(value):
+        return value
+    clean = _cleaned(value)
+    return None if clean is _GONE else clean
+
+
 #: The most a message's figures may be, in bytes as they are served. Every field
 #: full, in characters of four bytes, is 16,014; `stats.sanitise` bounds the shape
 #: and not the length of a number, so the sum is held too.
@@ -881,7 +922,7 @@ class Envelope:
             # snapshot and live delivery goes through here, so a row stored
             # before the hub sanitised message stats is never relayed as it is.
             d["stats"] = stats
-        return d
+        return sound(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Envelope:

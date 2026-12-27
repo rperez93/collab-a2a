@@ -22,7 +22,7 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
                         public_stats, shown_color, shown_machine_id,
-                        supports_orchestration, surroundings_refusal)
+                        sound, supports_orchestration, surroundings_refusal)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
@@ -160,6 +160,8 @@ class Hub:
         # and A2A `SendMessage` — so that neither can carry what the other
         # would not. Refused rather than cut: a message delivered in part is
         # acted on in part, and the sender is the one person who can fix it.
+        # AND WHAT NOBODY COULD BE SENT IS TAKEN OUT HERE, for A2A too: see `sound`.
+        env.text, env.room, env.thread, env.body, env.stats = map(sound, (env.text, env.room, env.thread, env.body, env.stats))
         expected_id = env.body.get("collab_expected_recipient_id")
         if expected_id is not None and (not isinstance(expected_id, str)
                                         or not expected_id or env.to_id != expected_id):

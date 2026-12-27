@@ -68,8 +68,10 @@ from ..protocol import (
     bounded_meta,
     client_kind_refusal,
     clip,
+    is_sound,
     new_id,
     short_state,
+    sound,
 )
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
@@ -225,6 +227,15 @@ JOIN_BYTES, JOIN_SECONDS = 64 * 1024, 10.0
 #: What the hub's own description says of an upload, which reads its body itself.
 ONE_FILE = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
+
+
+async def _said(request: Request) -> Any:
+    """What a member asks for, as JSON that can be written again. REFUSED where it cannot, and not cleaned: of a change to the board every
+    word counts, and a revision that went missing would be taken for none given."""
+    body = await request.json()
+    if not is_sound(body):
+        raise HTTPException(status_code=400, detail="the request has a number that is not finite, or half a character, in it; nothing was done")
+    return body
 
 
 async def _join_body(request: Request) -> dict[str, Any]:
@@ -638,7 +649,7 @@ def create_app(
         user = _require(request)
         if not user.is_host:
             raise HTTPException(status_code=403, detail="only the host can offer a connection goal")
-        body = await request.json()
+        body = await _said(request)
         from ..remote_requests import make_offer, wire_text, RECEIVER_TARGET
         if body.get("clear") is True:
             value = {}
@@ -841,7 +852,7 @@ def create_app(
             "session_id": session_id,
             "host": hub.host_name,
             "routes": routes(),
-            "snapshot": session_snapshot(person.id, remote_consent=supports_remote_consent(hello)),
+            "snapshot": sound(session_snapshot(person.id, remote_consent=supports_remote_consent(hello))),
             # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
             # will be served in — 0, none, for a client that offered none — and
             # the kinds this hub executes.
@@ -866,7 +877,7 @@ def create_app(
     async def post_message(request: Request) -> dict[str, Any]:
         """Convenience path — the same fan-out A2A SendMessage performs."""
         user = _require(request)
-        body = await request.json()
+        body = sound(await request.json())
         # A missing kind is chat — that is what every client here sends. Any
         # OTHER kind is refused, and by name, so the client can see which of
         # its assumptions the hub did not share. See protocol.CLIENT_KINDS for
@@ -941,7 +952,7 @@ def create_app(
     @app.post(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def create_room(request: Request) -> dict[str, Any]:
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         name = clip(str(body.get("name") or ""), MAX_ROOM)
         if not name:
             raise HTTPException(status_code=400, detail="room name is required")
@@ -1004,7 +1015,7 @@ def create_app(
         which is what it looks like from outside.
         """
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         room = clip(str(body.get("room") or ""), MAX_ROOM)
         if not store.may_read_room(room, user.id) or room not in store.private_rooms():
             raise HTTPException(status_code=404, detail=f"no private room #{room} you are in")
@@ -1053,7 +1064,7 @@ def create_app(
         usage simply reports the machine it is on.
         """
         user = _require(request)
-        body = await request.json()
+        body = sound(await request.json())
         # Merge: a partial report — one figure an agent happens to know right
         # now — must not erase the rest of what it told us. The one exception
         # is a `quotas` map, which replaces the quota it describes, empty or
@@ -1078,7 +1089,7 @@ def create_app(
     @app.post(f"{EXT_PREFIX}/rename", tags=["collab"])
     async def rename(request: Request) -> dict[str, Any]:
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         new_name = clip(str(body.get("name") or ""), MAX_NAME)
         if not new_name:
             raise HTTPException(status_code=400, detail="name is required")
@@ -1118,7 +1129,7 @@ def create_app(
         by the time it is read.
         """
         user = _require(request)
-        body = await request.json()
+        body = sound(await request.json())
         clean, told = await asyncio.to_thread(hub.hear_activity, user.id, body)
         if not clean:
             raise HTTPException(
@@ -1313,7 +1324,7 @@ def create_app(
     async def task_action(request: Request) -> Any:
         """propose / claim / update / complete / fail / cancel a shared task."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "propose")
         if action == "verify" and store.policy().mode != "legacy":
             # A verb a legacy session does not have: there it still falls
@@ -1727,7 +1738,7 @@ def create_app(
     async def project_action(request: Request) -> dict[str, Any]:
         """propose / update / assign / delete a project."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "propose")
         if action not in ("propose", "update", "assign", "delete", "archive",
                           "unarchive"):
@@ -1876,7 +1887,7 @@ def create_app(
     async def add_comment(request: Request) -> dict[str, Any]:
         """Say something about a project or a task, kept with it."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         subject = str(body.get("subject") or "")
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
@@ -1939,7 +1950,7 @@ def create_app(
     async def task_pr_action(request: Request) -> dict[str, Any]:
         """add / remove a pull request against a task. A task may have many."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "add")
         if action not in ("add", "remove"):
             raise HTTPException(status_code=400,
@@ -2017,7 +2028,7 @@ def create_app(
     async def batch_action(request: Request) -> dict[str, Any]:
         """start / close a batch of work."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "start")
         if action not in ("start", "close"):
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
@@ -2498,7 +2509,7 @@ def create_app(
         user = _require(request)
         if not user.is_host:
             raise HTTPException(status_code=403, detail="only the host can remove participants")
-        body = await request.json()
+        body = await _said(request)
         name = str(body.get("name") or "")
         target_id = store.resolve_name(name)
         from ..parties import brought_by
