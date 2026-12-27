@@ -281,7 +281,7 @@ def _read_rotation(path: Path) -> tuple[int | None, int | None]:
     before rotations were counted; (None, None) for none."""
     try:
         parts = _start_path(path).read_text().split()
-    except OSError:
+    except (OSError, ValueError):                   # bytes that are no text: `trim` raised, and the log was never trimmed again
         return None, None
     if len(parts) == 2 and all(p.isdigit() for p in parts):
         return int(parts[0]), int(parts[1])

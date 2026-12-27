@@ -234,6 +234,15 @@ def test_a_copy_that_fails_in_its_last_round_names_no_rotation(tmp_path, monkeyp
 
 
 
+def test_a_record_that_is_no_text_keeps_no_log_from_being_trimmed(tmp_path):
+    """`trim` says that it never raises. It did, over a damaged record beside the log, at every try, and the log grew."""
+    path = tmp_path / "hub.log"
+    path.write_bytes(b"x\n" * 5000)
+    logcap._start_path(path).write_bytes(b"\xff\xfe 12")
+    assert logcap.trim(path, 4 * 1024) is True and path.stat().st_size == 0
+    assert logcap._read_rotation(path)[0] == 1 and not logcap.spare_for(path).exists()
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
                     reason="root writes into a read-only directory regardless")
 def test_a_log_that_cannot_be_trimmed_does_not_take_the_process_down(tmp_path):
