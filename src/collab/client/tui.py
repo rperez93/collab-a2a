@@ -4097,9 +4097,10 @@ class StopKey:
     def _mark(self) -> None:
         if self._changed is None or (path := _left(self.fd)) is None:
             return
+        from ..private_dirs import private_folder
         from .exclusive import stamp_for
         with contextlib.suppress(OSError):
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_folder(path.parent)             # `mkdir` with a mode gives it to the last folder alone, and ours begin above that one
             path.write_text(json.dumps({**self._changed, "session": stamp_for(os.getsid(0)).encode()}), encoding="utf-8")
 
     def _unmark(self) -> None:
