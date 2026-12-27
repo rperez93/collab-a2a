@@ -188,9 +188,13 @@ is not looked at.
 
 The 0.3 spellings (`message/send`, `message/stream`, `tasks/get`,
 `tasks/resubscribe`, …) are also accepted, since most clients in the wild still
-speak them. A call that is refused has the same error code by either name:
-`-32004` for one about tasks, which this hub keeps none of, `-32602` for a message
-that it does not take.
+speak them. A call that can be read and is refused has the same error code by either
+name: `-32004` for one about tasks, which this hub keeps none of, and for the extended
+card; `-32003` for push notifications; `-32602` for a message that it does not take.
+One whose `params` cannot be read is `-32602` by either name; a 0.3 name counts a task
+`id` that is left out among those, which the 1.0 name answers with `-32004`. A call by
+a 0.3 name needs a JSON-RPC `id`: without one it is `-32600` and is not carried out.
+The agent card declares 1.0 alone, so a client of 0.3 has to be given the address.
 
 ### 3.2 The extension surface
 

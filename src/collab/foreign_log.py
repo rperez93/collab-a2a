@@ -52,6 +52,15 @@ def _came_from(error: BaseException) -> str:
     return " < ".join(f"{Path(at.filename).name}:{at.lineno} {at.name}" for at in reversed(traceback.extract_tb(error.__traceback__)[-4:]))
 
 
+def described(error: BaseException) -> str:
+    """The kind of an error, the field, and where it came from. Nothing of its text, which may quote what somebody sent."""
+    return f"{type(error).__name__}{_fields(error)} ({_came_from(error)})"
+
+
+def of_which_request() -> str:
+    return "; %s %s, %s bytes" % request if (request := ASKED.get()) else ""
+
+
 class SaysNothingOfTheirs(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if record.name.split(".")[0] != "a2a":
@@ -62,9 +71,8 @@ class SaysNothingOfTheirs(logging.Filter):
             if codes := [a for a in args if type(a) is int and -32768 <= a <= -32000]:
                 said += f", answered {codes[0]}"
             if isinstance(error := record.exc_info[1] if record.exc_info else None, BaseException):
-                said += f": {type(error).__name__}{_fields(error)} ({_came_from(error)})"
-            if request := ASKED.get():
-                said += "; %s %s, %s bytes" % request
+                said += f": {described(error)}"
+            said += of_which_request()
         except Exception:                           # noqa: BLE001 – a log line is worth no request, and its text is not let by
             said = "A2A SDK, something that could not be described"
         record.msg, record.args, record.exc_info, record.exc_text, record.stack_info = said, None, None, None, None
@@ -80,4 +88,4 @@ def bind() -> None:
             handler.addFilter(SaysNothingOfTheirs())
 
 
-__all__ = ["ASKED", "SaysNothingOfTheirs", "asked", "bind"]
+__all__ = ["ASKED", "SaysNothingOfTheirs", "asked", "bind", "described", "of_which_request"]

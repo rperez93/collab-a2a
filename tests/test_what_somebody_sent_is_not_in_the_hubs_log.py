@@ -91,7 +91,7 @@ def test_no_word_of_a_request_is_in_the_hubs_log_wherever_it_stood(tmp_path, mon
     seen = {mark: where for mark, where in planted.items() if mark in text}
     assert len(planted) > 60 and not seen, f"{len(seen)} of {len(planted)} are in the log: {sorted(set(seen.values()))}"
     # AND WHAT A PERSON LOOKS FOR IS THERE: the way, the size, the kind of error, the field, and where it was.
-    for says in ("ValidationError at params.message.role (", "ParseError at message.role (", "; POST /a2a, ", " bytes", "answered -32602", "jsonrpc_adapter.py:"):
+    for says in ("ValidationError at params.message.role (", "ParseError at message.role (", "; POST /a2a, ", " bytes", "answered -32602", "a2a_old_names.py:"):
         assert says in text, f"{says!r} is not said:\n" + text[-3000:]
 
 
