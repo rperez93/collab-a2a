@@ -1,5 +1,7 @@
 # Bundle Update Log
 
+## 2026-12-27 (2.5.1: which requests are kept when the hub does not answer)
+* **Not yet in the bundle, later than the pin**: a request is written to the outbox once a command has made it; the `collab goal` commands that set, change or report, `collab dispute open` and `reopen`, and `collab decide` first read from the hub, and where it does not answer they end with «nothing was sent» and keep nothing (`goal_cli.py`, `decision_cli.py`). `docs/orchestration-protocol.md` said that every request is kept; that was not so in 2.5.0. No concept page says it. Read in the code, not run. The pin and verification stamps are unchanged.
 ## 2026-12-27 (2.5.1: a warning ends when its remedy is taken)
 * **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that a usage command's failure goes with the command, that a report by hand stands for thirty minutes beside a status line whose figures can be given to nobody, and that such a status line also finds a home named by hand through the machine registry, by the same proof. The pin and verification stamps are unchanged.
 ## 2026-12-27 (2.5.1: a new listener is not taken for the one before it)
