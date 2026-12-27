@@ -83,6 +83,13 @@ def test_no_command_loses_a_word_that_stands_after_an_option():
     assert {"wake", "learn", "remind", "task", "project"} <= set(seen), seen
 
 
+def test_the_method_that_is_mended_is_still_there():
+    """A later Python may rename what `_CollabParser` stands in for. That Python probably reads these lines rightly by
+    itself, so no other test here would say that ours is called no more: this one does, for somebody to look."""
+    assert "_match_arguments_partial" in vars(argparse.ArgumentParser), "is the mend still needed, and where does it go now?"
+    assert "_match_arguments_partial" in vars(cli._CollabParser)
+
+
 @pytest.mark.parametrize("line", [
     ["wake", "set", "--yes", "--no-such-flag", "agent"],
     ["task", "comment", "--id", "t1", "one", "two"],

@@ -10140,6 +10140,11 @@ class _CollabParser(argparse.ArgumentParser):
     minor version alone does not say who has the fault. Its mend is repeated
     here: what matched nothing in front of an option is not used up yet. Where
     Python does it already, nothing is left to take off.
+
+    IT LEANS ON A METHOD THAT IS PYTHON'S OWN BUSINESS. A Python that gives it
+    another name calls nothing here, in silence: harmless where that Python has
+    the mend itself, as each since 3.13.12 should, and the old fault where not.
+    `test_a_line_is_read_the_same_on_every_python` fails when the name is gone.
     """
 
     def _match_arguments_partial(self, actions, arg_strings_pattern):
