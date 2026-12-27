@@ -21,7 +21,8 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
-                        public_stats, shown_color, shown_machine_id, supports_orchestration)
+                        public_stats, shown_color, shown_machine_id,
+                        supports_orchestration, surroundings_refusal)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
@@ -164,6 +165,8 @@ class Hub:
                                         or not expected_id or env.to_id != expected_id):
             raise RecipientChanged("recipient identity changed; review the destination before retrying")
         if env.kind == KIND_CHAT and (reason := message_refusal(env.text or "")):
+            raise MessageRefused(reason)
+        if env.kind in CLIENT_KINDS and (reason := surroundings_refusal(env)):
             raise MessageRefused(reason)
         # A PRIVATE ROOM TAKES WORDS ONLY FROM ITS MEMBERS (S2.8), whichever
         # door they came through — REST and A2A both arrive here. The hub's own

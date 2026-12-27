@@ -206,8 +206,8 @@ def test_a_writer_is_noted_once_and_only_where_everybody_may_read(world):
     world.say("cal", "between us", to="dan")
     world.post("cal", "/messages", {"text": "in no thread"})
     assert rows() == before == sorted([world.id("ann"), world.id("bob")])
-    # A label is anybody's text, of any length; the row is not.
-    world.say("ann", "x", thread="long " * 2000)
+    # A label is anybody's text, up to `LABEL_MOST` characters; the row is short.
+    world.say("ann", "x", thread="long " * 40)
     world.say("ann", "x", thread="«refunds», \"where\"? \\ 返金")
     with world.store._lock:
         assert {len(r[0]) for r in world.store._db.execute("SELECT thread FROM thread_writers")} == {16}

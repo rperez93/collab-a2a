@@ -58,6 +58,7 @@ from ..protocol import (
     KIND_TASK,
     MAX_DETAIL,
     MAX_NAME,
+    LABEL_MOST,
     MAX_ROOM,
     MAX_TITLE,
     MessageRefused, RecipientChanged,
@@ -1350,6 +1351,10 @@ def create_app(
             _free_id(store, task_id)
             task_id = task_id or new_id("T")
             proposed_room = body.get("room") or DEFAULT_ROOM
+            # Every task is in everybody's roster, and its room was the one part of
+            # it with no limit: 3,000,000 characters made the roster 3 MB.
+            if not isinstance(proposed_room, str) or len(proposed_room) > LABEL_MOST:
+                raise HTTPException(status_code=400, detail=f"the name of a room is at most {LABEL_MOST} characters")
             if not store.may_read_room(proposed_room, user.id):
                 raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
             if body.get("id") and proposed_room in store.private_rooms():

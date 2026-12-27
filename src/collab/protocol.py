@@ -625,6 +625,30 @@ def _served_bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
 
 
+#: The most a chat's `body` may be, as served. The largest a client sends is a
+#: learning: 16 Ki characters, 64 KiB where each takes four bytes, and its title,
+#: description and tags beside them.
+MESSAGE_BODY_MOST = 80 * 1024
+
+#: The longest name of a room or a thread, in characters. No room is made with more
+#: than `MAX_ROOM`; a thread is named by whoever opens it, so there is some to spare.
+LABEL_MOST = 200
+
+
+def surroundings_refusal(env: Envelope) -> str:
+    """Why what travels WITH a client's words may not be sent, or "" when it may.
+
+    The words had a limit and what lay beside them none: 3,000,000 characters as the
+    room, the thread or in the body made everybody's snapshot 3 MB. Refused and not
+    cut, as the words are: a thread cut short is another thread."""
+    for what, value in (("room", env.room), ("thread", env.thread)):
+        if value and len(str(value)) > LABEL_MOST:
+            return f"the name of the {what} is {len(str(value)):,} characters and the limit is {LABEL_MOST}"
+    if env.body and (size := _served_bytes(env.body)) > MESSAGE_BODY_MOST:
+        return f"what comes with this message is {size:,} bytes and the limit is {MESSAGE_BODY_MOST:,}: send it as a file"
+    return ""
+
+
 def served_stats(stats: Any) -> dict[str, Any]:
     """A message's figures as they are served: as they are where they are of honest
     size, else what the roster would keep of them, else none.
@@ -833,16 +857,19 @@ class Envelope:
         if self.text:
             d["text"] = self.text
         if self.room:
-            d["room"] = self.room
+            d["room"] = str(self.room)[:LABEL_MOST]
         if self.to:
             d["to"] = self.to
         if self.thread:
-            d["thread"] = self.thread
+            d["thread"] = str(self.thread)[:LABEL_MOST]
         if self.body:
             # A hello row stored before the hub bounded it still holds the
             # sender's `cwd` and `remote`: bounded on the way out too, so no
             # history read, snapshot or replay relays it (review of #178).
-            d["body"] = bounded_meta(self.body) if self.kind == KIND_HELLO else self.body
+            # And a chat's, stored before `surroundings_refusal`, goes when it is over
+            # the limit: the words beside it are what was said.
+            if self.kind != KIND_CHAT or _served_bytes(self.body) <= MESSAGE_BODY_MOST:
+                d["body"] = bounded_meta(self.body) if self.kind == KIND_HELLO else self.body
         if self.seq is not None:
             d["seq"] = self.seq
         if self.sender_id:

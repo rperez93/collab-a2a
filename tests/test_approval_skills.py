@@ -236,7 +236,12 @@ def test_strong_acceptance_cannot_mark_different_legacy_request_accepted(hub, si
 
 
 def test_oversized_stored_source_is_not_materialized_in_python(hub):
-    original = source(hub, extra="x" * (2 * 1024 * 1024))
+    original = source(hub)
+    # As a hub before `MESSAGE_BODY_MOST` stored it: this one keeps no such body.
+    stored = original.to_dict()
+    stored["body"]["skill_request"]["extra"] = "x" * (2 * 1024 * 1024)
+    hub.store._db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(stored), original.seq))
+    hub.store._db.commit()
     adapter = SkillApprovals(hub.api)
     tracemalloc.start()
     try:

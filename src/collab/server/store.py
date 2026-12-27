@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 
 from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orchestration
+from ..protocol import KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
@@ -618,6 +618,10 @@ class Store:
         self._migrate()
         from .thread_disputes import catch_up
         catch_up(self._db)
+        # A TASK'S ROOM HAD NO LIMIT, and every task is in everybody's roster. Cut
+        # here and not where it is read: a dozen readers and the answers to those who
+        # work on it carry the row. No room has such a name, so none is lost.
+        self._db.execute("UPDATE tasks SET room=substr(room,1,?) WHERE length(room)>?", (LABEL_MOST, LABEL_MOST))
         # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
         # from before capabilities has participants and no rows, and a
         # late arrival paging from 0 would see nobody — so the missing
