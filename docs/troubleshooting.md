@@ -507,6 +507,14 @@ yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
 age, and whether the hub asked to wait; once the hub is reachable they go, and
 a new request can be made.
 
+**Do not count on all of them arriving.** Most requests live for five minutes from when they were made, and the
+hub takes only so many a minute from one participant. In a trial with a thousand waiting reports about 480 arrived
+once the hub was back; the others ran out first. A request that has run out is not sent any more. Your agent is
+told, by `collab listen` or by its wake: each one by itself up to three, and one line for all of them where there
+are more, with how many there were of each kind and which may have run all the same. Until it has been told,
+`collab status` shows them as `NOT RUN`. Make anew only what you still want.
+A finished report on a goal, and a message sent with `--when-back`, are kept longer and do not need this.
+
 ## My message was refused because the host is out of reach
 
 Nothing was sent, and nothing is kept unless you ask for it. If it will still be worth
