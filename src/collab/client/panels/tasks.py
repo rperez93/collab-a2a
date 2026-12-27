@@ -59,9 +59,8 @@ def _evidence(task: dict, ctx: Context) -> str:
     bits = []
     if prs:
         bits.append(f"{len(prs) if not task.get('prs_total') else task['prs_total']} PR")
-    detail = str(task.get("detail") or "").strip().splitlines()
-    if detail:
-        bits.append(detail[-1][:60])
+    if last := str(task.get("last_line") or ""):
+        bits.append(last[:60])
     if task.get("updated_at"):
         bits.append("updated " + reported_age({"reported_at": task["updated_at"]}, now=ctx.now))
     return " · ".join(bits) or "no evidence yet"

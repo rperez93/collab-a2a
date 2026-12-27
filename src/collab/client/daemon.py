@@ -4846,7 +4846,12 @@ class Daemon:
         async with self._snapshot_lock:
             await self._fetch_snapshot(client)
 
+    #: Seconds for the whole roster. Nothing coming for ten ends it before.
+    ROSTER_WITHIN = 20.0
+
     async def _fetch_snapshot(self, client: httpx.AsyncClient) -> None:
+        from . import bounded_answer
+        from .hub_client import ROSTER_MOST
         try:
             from .. import routes
             generation = routes.generation(self.profile)
@@ -4857,11 +4862,13 @@ class Daemon:
             asked_at = time.monotonic()
             etag = (getattr(self, "_snapshot_etag", None)
                     if getattr(self, "_snapshot_target", None) == target else None)
-            r = await client.get(
-                f"{self.profile.url}{EXT_PREFIX}/participants",
+            # BOUNDED, and this one first of all: it is read every few seconds for as long as the listener runs, and a host that did not
+            # stop had all of this machine's memory.
+            r = await bounded_answer.get(
+                client, f"{self.profile.url}{EXT_PREFIX}/participants",
                 headers=request_headers(self.profile.token,
                                         {roster_clocks.OFFER: "1", **({"If-None-Match": etag} if etag else {})}),
-                timeout=10.0,
+                maximum=ROSTER_MOST, within=Daemon.ROSTER_WITHIN, timeout=10.0,
             )
             if generation != routes.generation(self.profile):
                 return
@@ -4921,6 +4928,8 @@ class Daemon:
                     pass
             else:
                 self._snapshot_error = f"hub answered {r.status_code}"
+        except bounded_answer.Over as exc:
+            self._snapshot_error = f"the hub's list of who is here {exc}"
         except (httpx.HTTPError, ValueError) as exc:
             self._snapshot_error = type(exc).__name__
 

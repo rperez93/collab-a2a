@@ -39,7 +39,7 @@ def stranger():
                 said = advertisement()
             elif self.path.endswith("/join"):
                 Hub.joins += 1
-                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": Hub.snapshot}
+                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", **Hub.snapshot}
             else:
                 said = {"status": "ok", "session_id": Hub.health}
             body = json.dumps(said).encode()

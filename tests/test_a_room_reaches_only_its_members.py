@@ -155,12 +155,13 @@ def test_an_outsider_or_an_older_client_reads_none_of_it(client, room, who):
 
 
 def test_a_rosters_rooms_are_the_readers_own(client, session, room):
-    """The three ways to a snapshot: the roster, the snapshot, and the one a join is answered with."""
+    """The two ways to a snapshot: the roster and the snapshot itself, for whoever has just joined as well."""
     for who, rooms in (("carol", ["general", "secret"]), ("dave", ["general"]), ("olde", ["general"])):
         for path in ("participants", "snapshot", "rooms"):
             said = client.get(f"/ext/collab/v1/{path}", headers=_headers(room[who]["token"])).json()
             assert said["rooms"] == rooms, (who, path)
-    assert _join(client, session, "late")["snapshot"]["rooms"] == ["general"]
+    late = _join(client, session, "late")
+    assert client.get("/ext/collab/v1/snapshot", headers=_headers(late["token"])).json()["rooms"] == ["general"]
     assert session["app"].state.hub.snapshot()["rooms"] == ["general"], "and nobody in particular is an outsider"
 
 

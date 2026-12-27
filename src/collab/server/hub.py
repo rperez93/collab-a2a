@@ -50,6 +50,18 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
 FEED_GRACE_SECONDS = 30.0
 
 
+#: Characters of a task's last line in a snapshot: what the TASKS panel draws of it (`client/panels/tasks.py`).
+LAST_LINE = 60
+
+
+def _on_the_board(task: dict[str, Any]) -> dict[str, Any]:
+    """One row of a snapshot: all of the task but its description, and `last_line`, where that has one."""
+    row = {k: v for k, v in task.items() if k != "detail"}
+    if lines := str(task.get("detail") or "").strip().splitlines():
+        row["last_line"] = lines[-1].strip()[:LAST_LINE]
+    return row
+
+
 class Question(dict):
     """Something put to one member's listener (`Hub.ask`), in the queue of its feed beside the events. NO EVENT: it has no
     number, and is in no history."""
@@ -775,7 +787,9 @@ class Hub:
             # its members' too (review R14-9).
             "rooms": self.store.rooms(viewer or "") or [DEFAULT_ROOM],
             "participants": people,
-            "tasks": open_list,
+            # WITHOUT THEIR DESCRIPTIONS. Everybody is sent this every few seconds, and it was as large as the board: 12 MB for 500 tasks with
+            # long ones, of which a reader drew the last line. Whoever wants one reads the task (`GET /tasks`).
+            "tasks": [_on_the_board(task) for task in open_list],
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
             # without this the title behind that id existed nowhere in the
             # payload every client renders from — so the level above the board
@@ -787,7 +801,7 @@ class Hub:
             # project — archiving with open work is allowed — and a payload
             # that carried live projects only broke the promise this key
             # exists for: the title behind every task's project id.
-            "projects": self.store.projects(include_archived=True),
+            "projects": [{k: v for k, v in one.items() if k != "detail"} for one in self.store.projects(include_archived=True)],
             # Counted here rather than fetched separately, so the figure a
             # client's status line draws and the roster it draws it beside came
             # out of one read of the board and cannot disagree.

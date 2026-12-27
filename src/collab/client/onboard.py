@@ -1015,7 +1015,7 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         if back is None:
             _not_over_one_that_hears(client, session, result["name"])
         try:
-            kept = _keep_beside(client, session, back, (result.get("snapshot") or {}).get("seq"), room_for_it)
+            kept = _keep_beside(client, session, back, result.get("seq"), room_for_it)
         except (HubError, OSError) as exc:
             if back is None:
                 raise exc if isinstance(exc, HubError) else HubError(f"nothing was saved: {exc}") from exc
@@ -1080,7 +1080,8 @@ def join_session(
     """Join, announce, and come up listening. `another_session`: the id of a new session that the person says is meant at an address where a
     membership of ours was (`_held_to_its_key`).
 
-    Returns ``(profile, snapshot, daemon_status)``.
+    Returns ``(profile, answer, daemon_status)``; `answer` has where the record stood (``seq``) and no snapshot. Who is here is asked by
+    whoever wants it, once this is done and saved.
     """
     with _one_at_a_time():
         return _join(url, name, focus, room, start_daemon, follow, cwd, another_session)
@@ -1145,4 +1146,4 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         status["remote_goal_pending"] = pending_goal
     if goal_refusal or result.get('remote_goal_refusal'):
         status['remote_goal_refusal'] = goal_refusal or 'connection goal withheld: remote offer rate exceeded'
-    return profile, result.get("snapshot", {}), status
+    return profile, {"seq": result.get("seq")}, status

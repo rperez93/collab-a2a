@@ -391,7 +391,8 @@ def test_an_older_peer_reads_no_operation_by_any_route(client, session, pair):
     again = client.post("/ext/collab/v1/join", json={
         "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
         "name": "olde2", "hello": {}}).json()
-    assert not any(e["kind"] == KIND_OP for e in again["snapshot"]["recent"])
+    shown = client.get("/ext/collab/v1/snapshot", headers=_headers(again["token"])).json()
+    assert not any(e["kind"] == KIND_OP for e in shown["recent"])
 
 
 def test_a_peer_that_rejoins_on_an_older_build_stops_receiving_operations(

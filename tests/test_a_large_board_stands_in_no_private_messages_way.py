@@ -1,6 +1,7 @@
-"""Whom a private message is for is looked up in the hub's list of who is here, and all open tasks and all projects come with that list, each
-with its description. It was read to 512 KiB, so in a session with some 530 ordinary open tasks nobody could write to one member any more
-through the conversation worker, and what was said of it was «recipient lookup page exceeded the 512 KiB response limit»."""
+"""Whom a private message is for is looked up in the hub's list of who is here, and all open tasks and all projects come with that list. It was
+read to 512 KiB and had their descriptions in it, so in a session with some 530 ordinary open tasks nobody could write to one member any more
+through the conversation worker, and what was said of it was «recipient lookup page exceeded the 512 KiB response limit». Without the
+descriptions the edge is at the titles alone, and it is still there."""
 
 from __future__ import annotations
 
@@ -8,7 +9,8 @@ import pytest
 
 from collab import cli, worker
 from collab.client import onboard
-from collab.client.hub_client import HubClient, TooLarge
+from collab.client import hub_client
+from collab.client.hub_client import ROSTER_MOST, HubClient, TooLarge
 from collab.config import SessionProfile
 
 pytestmark = pytest.mark.usefixtures("claude_code_participant")
@@ -37,22 +39,23 @@ def ann(live_server, tmp_path, monkeypatch):
 
 
 def test_with_a_thousand_open_tasks_one_can_still_write_to_somebody(ann, capsys):
-    ann.board(1_000, 600)
+    ann.board(1_000, 8_000)
     with HubClient(ann.url, ann.token, session="s_test", state_dir=ann.dir) as hub:
         size = len(hub._client.get(f"{ann.url}/ext/collab/v1/participants", headers=hub._headers({"Accept-Encoding": "identity"})).content)
-        assert 512 * 1024 < size < HubClient.ROSTER_MOST
+        assert size < ROSTER_MOST / 4, "and with 1,000 descriptions of 8,000 characters it was 8.7 MB"
         assert hub.resolve_recipient("bob") == ann.bob
     assert cli.main(["send", "--to", "bob", "for you alone"]) == 0, capsys.readouterr()
     [kept] = ann.box.outbox()
     assert (kept["text"], kept["to_id"]) == ("for you alone", ann.bob)
 
 
-def test_past_the_edge_it_says_why_and_what_to_do_and_the_room_can_be_written_to(ann, capsys):
+def test_past_the_edge_it_says_why_and_what_to_do_and_the_room_can_be_written_to(ann, capsys, monkeypatch):
     """The edge is further away, and still there."""
-    ann.board(550, 8_000)
+    ann.board(50, 8_000)
+    monkeypatch.setattr(hub_client, "ROSTER_MOST", 16 * 1024)
     assert cli.main(["send", "--to", "bob", "for you alone"]) == 1
     said = " ".join(capsys.readouterr().err.split())
-    assert "nothing was sent" in said and "over 4 MiB" in said and "`collab task list --open`" in said and "response limit" not in said
+    assert "nothing was sent" in said and "was not read" in said and "`collab task list --open`" in said and "response limit" not in said
     assert ann.box.outbox() == []
     assert cli.main(["task", "list", "--open"]) == 0, "what it names has to work there"
     assert cli.main(["send", "for all"]) == 0 and [kept["text"] for kept in ann.box.outbox()] == ["for all"]

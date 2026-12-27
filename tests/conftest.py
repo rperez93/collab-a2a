@@ -184,6 +184,31 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
 _subprocess.Popen.__init__ = _start_on_the_floor
 
 
+def _as_from_a_socket(answers):
+    """AN ANSWER OF `httpx.MockTransport` IS READ ALREADY where it was made from `json=` or `content=`, and cannot be read a piece at a time.
+    None is that comes from a socket, and collab reads its host's under a bound (`client/bounded_answer.py`)."""
+    import httpx
+
+    def unread(answer):
+        if not answer.is_stream_consumed or "content-encoding" in answer.headers:
+            return answer
+        return httpx.Response(answer.status_code, headers=answer.headers, stream=httpx.ByteStream(answer.content), extensions=answer.extensions)
+    return unread(answers)
+
+
+def _mocks_answer_as_sockets_do():
+    import httpx
+    now, later = httpx.MockTransport.handle_request, httpx.MockTransport.handle_async_request
+
+    async def handle_async_request(self, request):
+        return _as_from_a_socket(await later(self, request))
+    httpx.MockTransport.handle_request = lambda self, request: _as_from_a_socket(now(self, request))
+    httpx.MockTransport.handle_async_request = handle_async_request
+
+
+_mocks_answer_as_sockets_do()
+
+
 def pytest_terminal_summary(terminalreporter):
     """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
     died = []

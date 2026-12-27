@@ -749,11 +749,7 @@ def create_app(
 
     @app.post(f"{EXT_PREFIX}/join", tags=["collab"])
     async def join(request: Request) -> dict[str, Any]:
-        """Exchange an invite for a token, and return the session snapshot.
-
-        The snapshot comes back in this same response so a joining agent's very
-        first output already knows who is here and what they are doing.
-        """
+        """Exchange an invite for a token. Who is here is asked for next, with it."""
         client = request.client.host if request.client else "unknown"
         if not join_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many join attempts, slow down")
@@ -904,7 +900,9 @@ def create_app(
             "session_id": session_id,
             "host": hub.host_name,
             "routes": routes(),
-            "snapshot": sound(session_snapshot(person.id, remote_consent=supports_remote_consent(hello))),
+            # NO SNAPSHOT HERE. It has no size that anybody can name, and the token is in this answer: one that is not read to its end is a
+            # join that was made, an invite that is spent and a membership that nobody holds. Whoever joined asks for it next.
+            "seq": store.max_seq(),
             # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
             # will be served in — 0, none, for a client that offered none — and
             # the kinds this hub executes.

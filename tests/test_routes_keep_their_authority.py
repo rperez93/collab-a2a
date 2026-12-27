@@ -56,9 +56,9 @@ async def test_original_join_authorizes_pinned_local_traffic_afterward(secure, t
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "guest"))
     original = secure["base"]
     raw = link(original, secure, invite=secure["invite"])
-    profile, snapshot, _ = await asyncio.to_thread(onboard.join_session, raw, name="bob", start_daemon=False)
+    profile, _, _ = await asyncio.to_thread(onboard.join_session, raw, name="bob", start_daemon=False)
     assert profile.url == secure["url"]
-    assert profile.session_id == snapshot["session_id"] == "s_test"
+    assert profile.session_id == "s_test"
     saved = routes.load(profile)
     assert saved["original_user_url"] == original
     def read():

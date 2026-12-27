@@ -164,6 +164,10 @@ are replaced; `collab update` does that, and by hand it is `collab skills instal
 The two headers it sends beside its token change: `Collab-Protocol-Major: 3` and `Collab-Version: 3.0.0`, or a later 3.x. A client
 that somebody set up by hand is answered `426` until they change them. The agent card names both ([SPEC](../SPEC.md)).
 
+`/join` answers with the token and no snapshot; ask `GET /snapshot` next. In `/participants` and `/snapshot` a task or a project has no `detail`,
+its description: a task has `last_line`, the end of it, and `GET /tasks` and `GET /projects/{id}` have the whole. `collab who --json` shows
+what `/participants` sends.
+
 ## The shared proxy
 
 One proxy serves every session of a machine and may be of either version. It passes requests on and

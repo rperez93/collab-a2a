@@ -94,7 +94,8 @@ def test_rejoining_legacy_client_clears_prior_capability(client, session):
     second = response.json()
     assert second['id'] == first['id']
     assert session['store'].participant_by_id(first['id']).meta['remote_consent_version'] == 0
-    person = next(p for p in second['snapshot']['participants'] if p['id'] == first['id'])
+    people = client.get('/ext/collab/v1/participants', headers=__import__('collab.compatibility', fromlist=['x']).request_headers(second['token'])).json()['participants']
+    person = next(p for p in people if p['id'] == first['id'])
     assert person['remote_consent_version'] == 0
 
 

@@ -1874,7 +1874,7 @@ def cmd_join(args: argparse.Namespace) -> int:
            f"in {Path(peer.repo).name} — connecting at {url.split('#')[0]}")
 
     try:
-        profile, snapshot, status = onboard.join_session(
+        profile, _, status = onboard.join_session(
             url, name=args.name, focus=args.focus,
             start_daemon=not args.no_daemon,
             follow=not _keeping(args),
@@ -1940,16 +1940,16 @@ def cmd_join(args: argparse.Namespace) -> int:
     if args.focus:
         ok(f"announced your focus: {args.focus}")
 
-    # The snapshot in the join response predates our own feed connecting, so it
-    # would show us as offline. Re-read it now that we are live.
     if _is_listening(profile, status):
         _publish_global_settings(profile)
-        try:
-            with _client(profile) as client:
-                fresh = client.snapshot()
-            snapshot = {**snapshot, **fresh}
-        except HubError:
-            pass
+    # ASKED FOR NOW AND NOT IN THE JOIN'S ANSWER, which has the token in it. Whatever comes of this, the join is done and saved, and is
+    # said to be: nobody asks for another invite because a board was too large to be read.
+    snapshot: dict[str, Any] = {}
+    try:
+        with _client(profile) as client:
+            snapshot = client.snapshot()
+    except HubError as exc:
+        warn(f"you are in the session, and only who is here could not be read just now: {scrub(str(exc))}. `collab who` asks again")
 
     if not _a_person_at_the_plan(args):                 # whom the dashboard shows all of it, a moment later
         _print_snapshot(snapshot, profile.name, _own_names(profile))

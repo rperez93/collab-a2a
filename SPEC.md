@@ -206,7 +206,7 @@ public.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/ext/collab/v1/compatibility` | public protocol major and package version; no invite or identity mutation |
-| `POST` | `/ext/collab/v1/join` | compatible version + invite + `hello` → token, id **+ session snapshot**. `426` if incompatible; `409` if the name is taken |
+| `POST` | `/ext/collab/v1/join` | compatible version + invite + `hello` → token and id; who is here is read next, with `GET /snapshot`. `426` if incompatible; `409` if the name is taken |
 | `GET` | `/ext/collab/v1/events` | **SSE feed**, honours `Last-Event-ID` |
 | `POST` | `/ext/collab/v1/messages` | post a `chat` envelope (convenience; `SendMessage` does the same). Any other `kind` is `400` |
 | `POST` | `/ext/collab/v1/messages/by-id` | send a `chat` reply to an explicit active participant ID; unknown ID or unsupported endpoint refuses without name fallback |
@@ -220,7 +220,7 @@ public.
 | `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private A private creation answers with `room: {name, private: true, members}` – the only answer that confirms privacy; asking for a private room under the name of an open one is refused `409 room_exists_open` and nothing is announced. A private room's files, like its messages, reach a member from the moment they were added |
 | `POST` | `/ext/collab/v1/rooms/members` | `{room, add: [...], remove: [...]}`: any member adds; a member removes themselves, the room's creator (by participant id) anyone |
 | `GET` | `/ext/collab/v1/participants` | roster; private ETag validation with `If-None-Match` may return 304 |
-| `GET` | `/ext/collab/v1/snapshot` | roster + tasks + recent messages; negotiated gzip for finite JSON |
+| `GET` | `/ext/collab/v1/snapshot` | roster + open tasks and projects without their descriptions + recent messages; negotiated gzip for finite JSON |
 | `POST` | `/ext/collab/v1/rename` | change your display name. `409` if it is taken |
 | `POST` | `/ext/collab/v1/stats` | report your machine and usage |
 | `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board. `?task=ID` reads that one task, `?open_only=true` those that are not closed. In a session created by this build (mode `shared`) only a task's current owner may `update`, `fail` or `complete` it — and `complete` is a REPORT that leaves the task working with a `review` until someone other than the reporter sends `verify` (`result`: `verified` or `rejected`, `revision`: the review's `on_revision`); the batch counts verified work as `done` and reports as `reported`. The host frees an offline owner's claim only once that owner has been removed; in `single` mode only the orchestrator may `cancel`, start or close a batch, or assign a project. A session created before it has no mode record and keeps its old rules (`server/permissions.py`) `propose` may carry `depends_on` (up to 32 existing task ids); a task with dependencies is read with `depends_on`, `blocked` and `blocked_by`, blocked until each dependency is completed – in a shared session, verified. Any verb on an existing task in a shared or single session may name the `revision` it was decided against, and a stale one is refused `stale_revision`; the words of a stale `update` that changes the title or the detail alone are kept aside for two participants (`proposal_id` in the answer, `proposals` on the task for those two), and `update` with `proposal` takes them (`docs/orchestration-protocol.md`). A dependency must be readable by everyone who reads the task – in the same private room, or open – and a private room's task is handed off only to a member |
@@ -266,6 +266,11 @@ public.
 | `POST` | `/ext/collab/v1/launches/{op_id}/invite` | an invite for the one agent a recorded launch brings in, to the participant the hub chose to carry it out, if the session's policy lets agents enter from other machines (`docs/orchestration-protocol.md`, «What starts») |
 | `GET` | `/ext/collab/v1/health` | liveness, and `authority`: whether this host still holds the session (`docs/state-storage.md`). Public: `status`, `session_id` and `authority`. With a participant's token also `host`, `url`, the public address, `connected`, the participant ids of who is connected, `tunnel_restarts`, `seq` and `uptime_seconds` |
 | `GET` | `/ext/collab/v1/identity` | `{session_id, term}` and nothing else, no auth, 60 a minute per address; for a question that names a member (`who`), 300 a minute for that member at that address and 1,500 for all of them there. Beyond that 429 with `Retry-After`. With `?nonce=` (32 hex digits) also `key`, `signature` and `links`, by which a member believes a new host, and with `&who=` also `first`, the proof of a first contact. Where the hub is published over https, also `at`, a list of that address, and `at_signature`, over the same fields and `at`: by them a returning member sends its `resume_token` to an address it did not have (`docs/state-storage.md`, «How a member knows the host»). Without them it is what the hub's route probe (`server/route_probe.py`) asks of its own public address, with no credentials and no redirects followed, to tell «verified» from «wrong session at address» |
+
+**A task or project in `/participants` and `/snapshot` has no `detail`**, its description, since 3.0. A task with one has `last_line`, at most
+60 characters of its last line. `GET /tasks` and `GET /projects/{id}` have the whole. Every reader is sent these two every few seconds, and
+with the descriptions they were as large as the board: 12 MB for 500 tasks. collab's client reads at most 2 MiB of `/participants` and 4 MiB of
+`/snapshot` and of a join's answer.
 
 Finite `/participants` and `/snapshot` JSON responses negotiate gzip above
 1 KiB and up to 2 MiB; SSE and file streams remain unbuffered. Both responses
@@ -344,21 +349,27 @@ unknown host before submitting the invite; the public check writes no state.
   "hello": {"repo": "collab", "branch": "main", "focus": "the client side"} }
 ```
 
-The response carries three things at once, which is what makes joining and
-collaborating a single step:
+The response carries the token and who you are now. **It has no snapshot** (it had one until 3.0): how large that is depends on
+the session's board, and an answer that is not read to its end would be a join that was made and a token that nobody holds. Read `GET /snapshot`
+next:
 
 ```jsonc
 { "token": "<per-participant bearer token>",
   "name":  "bob",
   "id":    "p_9f31ac0b21d4",   // your stable identity for this session
   "host":  "alice",
-  "snapshot": {
-    "title": "auth refactor",
-    "participants": [{"id","name","is_host","connected","focus","repo","branch",
-                      "machine","machine_id","stats"}],   // machine: a label, e.g. "machine-9c1f2a"
-    "tasks":  [ ... open tasks ... ],
-    "recent": [ ... last N envelopes ... ],
-    "rooms":  ["general"], "seq": 12, "you": "bob", "you_id": "p_9f31…" } }
+  "seq":   12 }                // the last event of the record
+```
+
+```jsonc
+// GET /ext/collab/v1/snapshot
+{ "title": "auth refactor",
+  "participants": [{"id","name","is_host","connected","focus","repo","branch",
+                    "machine","machine_id","stats"}],   // machine: a label, e.g. "machine-9c1f2a"
+  "tasks":  [ ... open tasks ... ],
+  "projects": [ ... ],
+  "recent": [ ... last N envelopes ... ],
+  "rooms":  ["general"], "seq": 12, "you": "bob", "you_id": "p_9f31…" }
 ```
 
 **Names are unique.** A join asking for a name a live participant already holds

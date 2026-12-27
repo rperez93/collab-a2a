@@ -117,11 +117,13 @@ def test_only_the_host_can_remove_people(client, session, host_headers):
 
 # --- the join handshake ---------------------------------------------------------
 
-def test_join_returns_a_usable_snapshot(client, session):
+def test_whoever_joined_reads_who_is_here_next(client, session):
+    """With the token of the join's answer, and not in it: an answer without a size that anybody can name had the token in it."""
     result = _join(client, session, repo="collab", branch="main", focus="client side")
     assert result["name"] == "bob"
     assert result["host"] == "alice"
-    snap = result["snapshot"]
+    assert "snapshot" not in result and len(__import__("json").dumps(result)) < 4_000 and type(result["seq"]) is int
+    snap = client.get("/ext/collab/v1/snapshot", headers={**__import__("collab.compatibility", fromlist=["x"]).request_headers(result["token"])}).json()
     names = {p["name"]: p for p in snap["participants"]}
     assert set(names) == {"alice", "bob"}
     assert names["alice"]["focus"] == "auth refactor", "you learn what they're doing immediately"

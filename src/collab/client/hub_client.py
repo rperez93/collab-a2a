@@ -30,6 +30,18 @@ A2A_HEADERS = {"A2A-Version": "1.0"}
 
 DEFAULT_TIMEOUT = 15.0
 
+_MIB = 1024 * 1024
+#: WHAT AN ANSWER MAY WEIGH, each set against the largest honest one. Measured with every field of 50 members at its limit in characters of
+#: four bytes: the roster 0.58 MB with an empty board and 1.6 MB with 1,000 open tasks; the snapshot 0.64 MB more, for its 20 messages. A join's
+#: answer has no board in it and is a few KB; what it has is the token, so its bound is far away.
+ROSTER_MOST, SNAPSHOT_MOST, JOIN_MOST = 2 * _MIB, 4 * _MIB, 4 * _MIB
+#: Any other: a write's own answer, a room list, a batch. And those that a person asks for whole – the board with every description, a
+#: project, what was said on a task, the files, the record – of which nobody has set how much there may be: 32 MiB is a thousand tasks with
+#: 8,000 characters of four bytes each.
+ANSWER_MOST, WHOLE_MOST = 8 * _MIB, 32 * _MIB
+#: Seconds for the whole of one answer. Nothing coming ends it after `DEFAULT_TIMEOUT`.
+ANSWER_WITHIN = 60.0
+
 
 class HubError(RuntimeError):
     pass
@@ -490,17 +502,23 @@ class HubClient:
                                    "to it. If it is only away for a moment, try again")
         return WrongSession() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
 
-    def _request(self, method: str, path: str, **kw: Any) -> Any:
+    def _request(self, method: str, path: str, *, maximum: int = ANSWER_MOST, **kw: Any) -> Any:
+        """NO CALLER IS WITHOUT A BOUND: `maximum` bytes, `ANSWER_WITHIN` seconds for the whole, the client's timeout for a silence."""
         import httpx
+
+        from . import bounded_answer
 
         headers, tried, began = kw.pop("headers", None), 0, time.monotonic()
         while True:
             try:
-                r = self._client.request(
-                    method, f"{self.base_url}{path}", headers=self._headers(headers), follow_redirects=False, **kw
-                )
+                r = bounded_answer.request(self._client, method, f"{self.base_url}{path}", headers=self._headers(headers),
+                                           maximum=maximum, within=ANSWER_WITHIN, **kw)
             except httpx.HTTPError as exc:
                 raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+            except bounded_answer.Over as exc:
+                # AS A CONNECTION THAT WAS LOST BEHIND THE REQUEST: what a write asked for may have been done (`kept.may_have_arrived`).
+                raise TooLarge(f"the hub's answer to {method} {path} {exc}, and was not read"
+                               + ("" if method == "GET" else "; what was asked may have been done")) from httpx.ReadError(str(exc))
             wait = _ask_again_in(method, r, tried)
             if not wait or time.monotonic() - began + wait > ASKING:
                 break
@@ -538,7 +556,7 @@ class HubClient:
         from ..compatibility import advertisement
         self.check_host(force=True)
         return self._request(
-            "POST", f"{EXT_PREFIX}/join",
+            "POST", f"{EXT_PREFIX}/join", maximum=JOIN_MOST,
             json={"invite": invite, "name": name, "hello": hello, **advertisement(),
                   **({"resume_token": resume_token} if resume_token else {})},
         )
@@ -551,9 +569,9 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}{path}", params={}, maximum=maximum, label="health")
 
     def snapshot(self) -> dict[str, Any]:
-        return self._request("GET", f"{EXT_PREFIX}/snapshot")
+        return self._request("GET", f"{EXT_PREFIX}/snapshot", maximum=SNAPSHOT_MOST)
 
-    def bounded_snapshot(self, maximum: int = 4 * 1024 * 1024) -> dict[str, Any]:
+    def bounded_snapshot(self, maximum: int = SNAPSHOT_MOST) -> dict[str, Any]:
         """The snapshot, read with the three bounds (`maximum` bytes, 15 s for
         the whole page, 5 s between bytes): for a command a person waits on,
         where a hub dribbling bytes must not hold it for ever."""
@@ -561,12 +579,7 @@ class HubClient:
                                  label="snapshot")
 
     def participants(self) -> dict[str, Any]:
-        return self._request("GET", f"{EXT_PREFIX}/participants")
-
-    #: What `resolve_recipient` reads at the most. THE ANSWER IS NOT THE ROSTER ALONE: all open tasks come with it and every project, each
-    #: with its whole description. 50 members are 51 KB of it, and 1,000 ordinary tasks 890 KB more. At 512 KiB a private message was refused
-    #: from about 530 such tasks on, or 40 with long descriptions. This moves the edge eightfold and does not remove it.
-    ROSTER_MOST = 4 * 1024 * 1024
+        return self._request("GET", f"{EXT_PREFIX}/participants", maximum=ROSTER_MOST)
 
     def resolve_recipient(self, name: str) -> str:
         """Freeze a queue target before names can change during delivery.
@@ -577,12 +590,12 @@ class HubClient:
         """
         try:
             data = self._bounded_request("GET", f"{EXT_PREFIX}/participants",
-                                         maximum=self.ROSTER_MOST, label="recipient lookup")
+                                         maximum=ROSTER_MOST, label="recipient lookup")
         except TooLarge as exc:
             raise TooLarge(
-                f"nothing was sent: the hub's list of who is here was over {self.ROSTER_MOST // (1024 * 1024)} MiB and was not read. All open "
-                "tasks and all projects come with it, with their descriptions, so the board has most likely grown too large. Cancel or complete "
-                "open tasks that nobody needs any more (`collab task list --open` shows them), or write to the room, which needs no such list"
+                f"nothing was sent: the hub's list of who is here was over {ROSTER_MOST // _MIB} MiB and was not read. The titles of all open tasks and "
+                "projects come with it, so the board has most likely grown too large. Cancel or complete open tasks that nobody needs any "
+                "more (`collab task list --open` shows them), or write to the room, which needs no such list"
             ) from exc
         rows = data.get("participants") if isinstance(data, dict) else None
         if not isinstance(rows, list) or len(rows) > 4096:
@@ -599,7 +612,7 @@ class HubClient:
         params: dict[str, Any] = {"limit": limit}
         if room:
             params["room"] = room
-        data = self._request("GET", f"{EXT_PREFIX}/history", params=params)
+        data = self._request("GET", f"{EXT_PREFIX}/history", maximum=WHOLE_MOST, params=params)
         return [Envelope.from_dict(e) for e in data["events"]]
 
     def replay_page(self, after: int = 0, *, through: int | None = None,
@@ -1117,7 +1130,7 @@ class HubClient:
 
     def tasks(self, open_only: bool = False) -> list[dict[str, Any]]:
         return self._request(
-            "GET", f"{EXT_PREFIX}/tasks", params={"open_only": str(open_only).lower()}
+            "GET", f"{EXT_PREFIX}/tasks", maximum=WHOLE_MOST, params={"open_only": str(open_only).lower()}
         )["tasks"]
 
     def task_action(self, action: str, *, task_id: str | None = None, title: str = "",
@@ -1175,12 +1188,12 @@ class HubClient:
             params["owner"] = owner
         if archived:
             params["archived"] = "true"
-        return self._request("GET", f"{EXT_PREFIX}/projects",
+        return self._request("GET", f"{EXT_PREFIX}/projects", maximum=WHOLE_MOST,
                              params=params or None)["projects"]
 
     def project(self, project_id: str) -> dict[str, Any]:
         """One project with its tasks and its comments, in a single request."""
-        return self._request("GET", f"{EXT_PREFIX}/projects/{project_id}")
+        return self._request("GET", f"{EXT_PREFIX}/projects/{project_id}", maximum=WHOLE_MOST)
 
     def project_action(self, action: str, *, project_id: str | None = None,
                        title: str = "", detail: str | None = None,
@@ -1206,7 +1219,7 @@ class HubClient:
     # --- comments, and the pull requests a task produced ------------------------
 
     def comments(self, subject: str, subject_id: str) -> list[dict[str, Any]]:
-        return self._request("GET", f"{EXT_PREFIX}/comments",
+        return self._request("GET", f"{EXT_PREFIX}/comments", maximum=WHOLE_MOST,
                              params={"subject": subject,
                                      "id": subject_id})["comments"]
 
@@ -1372,7 +1385,7 @@ class HubClient:
     def file_listing(self, *, include_ended: bool = False) -> dict[str, Any]:
         """The hub's file list; `ended` is absent from a hub too old to report it."""
         params = {"all": "true"} if include_ended else None
-        return self._request("GET", f"{EXT_PREFIX}/files", params=params)
+        return self._request("GET", f"{EXT_PREFIX}/files", maximum=WHOLE_MOST, params=params)
 
     def download_file(self, file_id: str, dest_dir: Path) -> tuple[Path, str]:
         """Stream a file to disk and return its path plus the server's checksum."""

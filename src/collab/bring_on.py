@@ -101,9 +101,9 @@ def _seconds(at: Any) -> float:
 
 
 def _roster(hub: Any) -> dict[str, Any]:
-    from .client.hub_client import HubError
+    from .client.hub_client import ROSTER_MOST, HubError
     from .protocol import EXT_PREFIX
-    said = hub._bounded_request("GET", f"{EXT_PREFIX}/participants", maximum=512 * 1024, label="roster")
+    said = hub._bounded_request("GET", f"{EXT_PREFIX}/participants", maximum=ROSTER_MOST, label="roster")
     rows = said.get("participants") if isinstance(said, dict) else None
     if not isinstance(rows, list):
         raise HubError("the hub's roster is malformed")
