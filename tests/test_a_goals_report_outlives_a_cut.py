@@ -297,14 +297,6 @@ def test_a_goal_that_is_not_known_here_or_whose_revision_is_not_is_refused(cut, 
     assert "nothing here shows that you hold" in " ".join(capsys.readouterr()) and cut.waits() == []
 
 
-def test_a_goal_whose_report_waits_is_known_to_whoever_would_let_it_go(cut):
-    """For the listener that offers a goal its agent never began to somebody else: this one is done."""
-    assert not kept_reports.waiting(cut.profile.dir, cut.id)
-    cut.away()
-    cut.run("complete")
-    assert kept_reports.waiting(cut.profile.dir, cut.id) and not kept_reports.waiting(cut.profile.dir, "g_other")
-
-
 def test_as_many_are_kept_as_there_is_room_for_and_the_next_is_told_so(tmp_path):
     """NOT THE OLDEST DROPPED: its agent was told that it is kept. The longest reports there can be, all of them, and what they cost."""
     profile = SimpleNamespace(dir=tmp_path, participant_id="p_cal")

@@ -98,14 +98,6 @@ def _rows(directory: Path | str) -> list[dict[str, Any]]:
                 for r in db.execute("SELECT * FROM kept_reports ORDER BY at")]
 
 
-def waiting(directory: Path | str, goal_id: str) -> bool:
-    """Does a report on this goal wait here? ITS LISTENER LETS NO SUCH GOAL GO: the hub would give work that is done to somebody else."""
-    try:
-        return any(row["goal_id"] == goal_id for row in _rows(directory))
-    except (sqlite3.Error, OSError, ValueError):
-        return True                         # not known: the goal stays where it is
-
-
 def shown(directory: Path | str) -> list[dict[str, Any]]:
     """Those that wait, for `collab status` and the dashboard."""
     with contextlib.suppress(sqlite3.Error, OSError, ValueError):
