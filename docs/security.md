@@ -702,7 +702,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
   or a part of a file, has no such end: its peer has to take some of it, at least
   1 KB a second, in every 20 seconds, or in every 80 once its system has taken
-  256 KiB of it. This is held until the peer has the whole answer.
+  256 KiB of it (with 1 MiB of room, a reader at 6 KB a second said nothing for 66).
+  This is held until the peer has the whole answer.
   **Who that keeps and who it cuts off.** The hub hears from the other system only
   when there is room again, and one with much room says so seldom. Kept, of the
   readers that were measured: 12 KB a second with the system's own receive buffer
