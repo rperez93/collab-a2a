@@ -57,7 +57,7 @@ The hub picks who decides, from those who have not taken part and are there. Nob
 chooses their own judge. In a session with one orchestrator it is the orchestrator.
 Whoever it is finds it under NEEDS YOU:
 
-![The dashboard: NEEDS YOU says that a dispute between claude-1 and codex-1 is yours to decide](media/dispute-waiting.png)
+![NEEDS YOU: a dispute between claude-1 and codex-1 is ann's to decide](media/dispute-waiting.png)
 
 And in:
 
@@ -103,7 +103,7 @@ collab unpause
 
 On the dashboard it is one key, `p`. It shows your reason back first, and only Ctrl-X says yes:
 
-![The foot of the dashboard asks: pause for everybody, with the reason in quotes, Ctrl-X yes, Esc no](media/pause-asked.png)
+![The foot of the dashboard asks before a pause for everybody: the reason in quotes, Ctrl-X for yes, Esc for no](media/pause-asked.png)
 
 ```text
 alice$ collab pause "release freeze"

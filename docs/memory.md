@@ -27,7 +27,7 @@ collab ask --goal g_fae79851 "what is blocked?"
 collab ask --since-last "what changed"
 ```
 
-![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
+![`collab ask "what was verified?"` answers with two rows of the record: codex-1 reported with a commit, claude-1 verified](media/ask.png)
 
 The answer is made of rows of the hub's record – goals, changes, reports, checks,
 decisions, handoffs, pauses – each with its number. **No model is called**, and nothing you

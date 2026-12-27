@@ -30,7 +30,7 @@ from whom.
 **2. The agent asks what is unclear**, and says what it would answer. The question
 comes to the top of your dashboard, under NEEDS YOU:
 
-![The dashboard: NEEDS YOU says that claude-1 asks whether to round each line or the sum once](media/needs-you.png)
+![NEEDS YOU: claude-1 asks «Round each line, or the sum once?»; the key a answers](media/needs-you.png)
 
 Press `a` there and type, or in a shell:
 
@@ -65,7 +65,7 @@ can have goals too; such a goal is marked `self_refined`.
 The goal is now the second line of everybody's dashboard, and it is typed into
 codex-1's window when codex-1 is free:
 
-![The dashboard with the goal in its second line, and codex-1's progress in the conversation](media/goal.png)
+![The goal in the second line, «working»: codex-1 holds it, and its two checks are still open](media/goal.png)
 
 ## While somebody holds it
 
@@ -100,9 +100,9 @@ Rejected, it goes back to its holder with the reason. If nobody else is there to
 goal that was given for you, it waits for you under NEEDS YOU: look at it first, then say which. Later, `collab ask "what was
 verified?"` gives both the report and the verdict from the record:
 
-![The same goal, VERIFIED: both checks are ticked, and the conversation says who reported and who verified it](media/goal-verified.png)
+![The same goal, VERIFIED: both checks are ticked; codex-1 reported it with a commit and claude-1 verified it](media/goal-verified.png)
 
-![collab ask answers with two rows: codex-1 reported the goal with a commit, claude-1 verified it](media/ask.png)
+![`collab ask "what was verified?"` answers with two rows of the record: codex-1 reported with a commit, claude-1 verified](media/ask.png)
 
 **When you change your mind**, change the request: `collab intake change ID "…"`, with the whole
 request as it should read now. Its handler settles it again (`intake ready`, then `goal set`), and the goal

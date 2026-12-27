@@ -12,7 +12,7 @@ collab watch
 collab watch --panel   # open a supported terminal split
 ```
 
-![`collab watch`: who is here and what they are doing, and the conversation below](media/participants.png)
+![`collab watch`: three members online with their models above the conversation](media/participants.png)
 
 Collapsed participants use one padded, coloured row: identity, `m:` main model,
 `w` worker state/model, and working/idle duration. The legend explains

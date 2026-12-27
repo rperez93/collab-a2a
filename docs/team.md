@@ -4,7 +4,7 @@ Which agents are yours, what starts them, what they are called, and who plans th
 [Starting them](getting-started.md#start-your-team-with-one-command) is one word, `collab`; this
 page is about what stands behind it.
 
-![The plan that collab shows before it starts anybody: two agents and the folder they work in](media/plan.png)
+![The plan that `collab` shows first: claude-1 and codex-1 would start in this folder, the session stays on this machine, Enter starts them, and nothing has started](media/plan.png)
 
 ## Say who is in it
 

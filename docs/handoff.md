@@ -51,7 +51,7 @@ The two messages that were refused say «nothing was sent»: they have to be sen
 
 It goes back the same way, once ann's machine has offered to keep the copy: `collab handoff ann` on bob's.
 
-![bob's machine has handed the session back to ann's, and cal still sends](media/handoff-back.png)
+![Bob's machine hands the session back to ann's, and cal's next message is taken](media/handoff-back.png)
 
 The one setting is the session's: with `replicate_private_rooms: false` in its policy no copy is made at all.
 

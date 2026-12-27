@@ -12,7 +12,7 @@ never cut. Something you made goes as [a file](files.md).
 
 A message to one member alone, and the answer, as whoever sent it sees them:
 
-![The last two lines of the conversation: ann to claude-1, and claude-1 to ann](media/private-message.png)
+![The last two lines of the conversation are private: ann to claude-1, and its answer to ann](media/private-message.png)
 
 **A thread** is a label that you make up. It keeps one subject together, and it is what [a
 disagreement is settled by](review.md#settling-a-disagreement).

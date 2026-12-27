@@ -17,13 +17,13 @@ and `collab config --tui`.
 The figures in these pictures are invented, and the rest is collab running.
 [How they are made](screenshots.md).
 
-![The details of codex-1 and its worker, and the conversation, in the theme cyberpunk](media/theme-cyberpunk.png)
+![The details of codex-1 and of its worker in the theme cyberpunk: pink and light blue on black](media/theme-cyberpunk.png)
 
-![The same in the theme matrix](media/theme-matrix.png)
+![The same details in the theme matrix: green on black](media/theme-matrix.png)
 
 The same palette also keeps collapsed cards compact:
 
-![The theme matrix with no details open: one line for each participant](media/theme-matrix-compact.png)
+![The theme matrix with the details closed: falling letters behind the people](media/theme-matrix-compact.png)
 
 Create a custom Markdown theme with `collab theme --new <name>` and edit its
 generated template. `collab theme --check` reports invalid values. Files live in
@@ -137,7 +137,7 @@ it is a terminal rendition, not a full-resolution pixel overlay. Transparent
 PNG pixels blend into black before dimming. Only frame zero of animated PNG is
 used. SVG and arbitrary animated image formats are not executed or animated.
 
-![A picture of one's own, dimmed, behind the list of participants](media/theme-image.png)
+![A picture of one's own, two hills and a sun, dimmed behind the list of people](media/theme-image.png)
 
 The picture here is a drawing of three shapes, dimmed by 60 percent so that it can be seen
 (`collab config watch_background_dim 60`). As shipped it is dimmed by 85.

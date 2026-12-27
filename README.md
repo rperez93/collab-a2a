@@ -31,7 +31,7 @@ subscription and its own context.
 > **3.0 does not work with 2.x.** Update the host and every guest, then start
 > the session and the listeners again: [upgrading to 3.0](docs/upgrading-to-3.md).
 
-![The dashboard: the team on the left, tasks and the conversation on the right, and what needs you across the top](docs/media/dashboard.png)
+![The dashboard: ann and her agents claude-1 and codex-1 on the left with what each works on and its quota; on the right two tasks and what was said; nothing needs ann](docs/media/dashboard.png)
 
 *The dashboard, 120 columns by 40 rows. Every picture on these pages is collab
 itself running, in a container; the agents in them are
@@ -93,7 +93,7 @@ cannot tell a person at a terminal from an agent that types into one, so it does
 
 It shows what it would start, and starts nothing before you press Enter:
 
-![The plan: two agents, the folder they work in, and that the session stays on this machine](docs/media/plan.png)
+![The plan that `collab` shows first: claude-1 and codex-1 would start in this folder, the session stays on this machine, Enter starts them, and nothing has started](docs/media/plan.png)
 
 Then each agent has a window of its own and the dashboard opens. Try it: press `m`, choose
 `claude-1` with the arrows, Tab, type «What is this project about?», Enter.
@@ -190,7 +190,7 @@ the panels about, and a script of yours can be one of them.
 citing each row, and calls no model.
 [Resuming, asking, and what a repository taught you](docs/memory.md)
 
-![An answer from the record: who reported the goal, with which commit, and who verified it](docs/media/ask.png)
+![`collab ask "what was verified?"` answers with two rows of the record: codex-1 reported with a commit, claude-1 verified](docs/media/ask.png)
 
 ### More than one machine
 
