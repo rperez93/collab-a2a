@@ -179,7 +179,11 @@ def test_what_a_person_has_begun_to_write_stays_theirs(pane, draft, line):
 @needs_tmux
 @pytest.mark.parametrize("line", [WAKE_LINE, "/compact"])
 def test_what_somebody_begins_to_write_as_the_line_goes_in_is_not_sent_with_it(pane, monkeypatch, line):
-    """«… safe task boundaryplease delete the old backups but not the» was sent, in the middle of the typing."""
+    """«… safe task boundaryplease delete the old backups but not the» was sent, in the middle of the typing.
+
+    THEIR WORDS STAND THERE WHEN WE LOOK, which is all that can be asked: between our look and our Enter nothing outside the
+    terminal can see a key. The agent may draw our line, be looked at, and read their words a moment later. Left to chance, one
+    run in 120 on a busy machine failed, for what nobody promises; with their words waited for, none in 120 (2026-12-27)."""
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane()
     real = wake._tmux
@@ -188,6 +192,10 @@ def test_what_somebody_begins_to_write_as_the_line_goes_in_is_not_sent_with_it(p
         done = real(args)
         if args[0] == "send-keys" and "-l" in args:
             real(["send-keys", "-t", "a", "-l", "--", "please delete the old backups but not the"])
+            until = time.monotonic() + 10
+            while "butnotthe" not in "".join(real(["capture-pane", "-p", "-t", "a"])[1].split()):     # it may stand over two rows
+                assert time.monotonic() < until, "their words never stood there"
+                time.sleep(0.02)
         return done
     monkeypatch.setattr(wake, "_tmux", and_a_person)
     code, said = wake.send_keys("a", line, program="claude")
