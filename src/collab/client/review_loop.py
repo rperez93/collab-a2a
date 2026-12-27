@@ -110,6 +110,8 @@ class View:
     #: for (`followup.sent`): both as the feed told everybody.
     openers: Mapping[str, str] = field(default_factory=dict)
     askers: Mapping[tuple[str, int], str] = field(default_factory=dict)
+    #: Those whose feed is open and from whom nothing came for longer than they let pass by their own word (`unheard.since`).
+    quiet: frozenset[str] = frozenset()
     #: Participants KNOWN to have been removed: the hub said so (`withdrawn` in
     #: its capabilities). One that is merely not in `members` is not in here.
     removed: frozenset[str] = frozenset()
@@ -303,9 +305,12 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             # WHOEVER TOOK THE STEP THAT ALL OF US HEARD OF GOES ON WITH IT, and nobody is drawn while that one is here: it opened the dispute, or
             # asked. Drawn anew at every reading, a debate of three was put to TWO PERSONS, since each finder had a ladder of its own; and a question
             # was left with nobody, when the one who had found it first came back and was drawn again. Gone, or off: drawn as ever.
+            # NOR IS IT WHOEVER HAS NOT BEEN HEARD FROM: noticing begins now, and it was drawn every time, with its feed open, and told nobody for 40
+            # minutes. It keeps what it holds: the hub lets nobody else ask in its place. One that never said how often it reads is not judged.
             took = _took(view, label, stall)
-            outside = [r for r in reviewers if r not in stall.parties]
-            if (took if took in reviewers else lowest_by_party(outside or reviewers, whose, thread_subject(label))) != view.me:
+            heard = [r for r in reviewers if r not in view.quiet] or reviewers
+            outside = [r for r in heard if r not in stall.parties]
+            if (took if took in heard else lowest_by_party(outside or heard, whose, thread_subject(label))) != view.me:
                 continue
             if stall.evidence_seq <= 0:
                 unkeyed += 1

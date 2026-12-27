@@ -114,6 +114,7 @@ class ReviewWiring:
         self._cut = False               # more goals are open than were read
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
         self._members: tuple = ()
+        self._quiet: frozenset = frozenset()        # as the last view had them (`review_loop.View`)
         #: Participants the hub said were removed, as the last view had them.
         self._removed: frozenset = frozenset()
         #: The hub's wall clock less ours, from the last answer that named it.
@@ -411,7 +412,9 @@ class ReviewWiring:
         roster_rev = snapshot.get("roster_rev")
         complete = bool(live and members and isinstance(roster_rev, int)
                         and cache["roster_rev"] >= roster_rev)
-        moved = (members, mode, orchestrator) != self._members
+        quiet = frozenset(p["id"] for p in people if unheard.since(p) is not None)
+        moved = (members, mode, orchestrator) != self._members or quiet != self._quiet
+        self._quiet = quiet
         self._members = (members, mode, orchestrator)
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
@@ -461,7 +464,7 @@ class ReviewWiring:
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
             threads=threads, first_seqs=first, cited=cited, moved=moved, removed=self._removed,
-            openers=openers, askers=askers,
+            openers=openers, askers=askers, quiet=quiet,
             complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,

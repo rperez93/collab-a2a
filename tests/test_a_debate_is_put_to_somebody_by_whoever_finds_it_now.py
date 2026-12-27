@@ -127,6 +127,33 @@ def test_a_question_that_was_asked_stays_with_whoever_asked_it_and_the_next_one_
     assert [me for me, some in found.items() if some] == [drawn], "of another evidence: whoever is drawn"
 
 
+@pytest.mark.parametrize("quiet", ["the one drawn", "the one who opened it", "all of them"])
+def test_whoever_was_not_heard_from_is_not_drawn_to_notice(quiet):
+    """ITS FEED STOOD OPEN, NOTHING CAME FROM IT, and it was drawn for each of the pairs: put to nobody and told to nobody in forty minutes. With nobody heard
+    from, whoever is drawn: those are the hub's words, and each of us knows that it is here itself."""
+    messages, here = _turns(*["p_a", "p_b"] * 8), {"p_a", "p_b", "p_c", "p_d"}
+    drawn = next(me for me, found in _finders({THREAD: messages}, here, 200.0).items() if found)
+    other = ({"p_c", "p_d"} - {drawn}).pop()
+    known = {"openers": {THREAD: drawn}} if quiet == "the one who opened it" else {}
+    found = _finders({THREAD: messages}, here, 200.0, quiet=frozenset(here if quiet == "all of them" else {drawn}), **known)
+    assert [me for me, some in found.items() if some] == [drawn if quiet == "all of them" else other]
+
+
+def test_who_is_quiet_is_the_hubs_word_and_a_thread_is_read_again_as_it_changes(tmp_path):
+    wiring, note, _ = _wired(tmp_path)
+    note("chat", 1, thread="T")
+    row = {"id": "p_x", "name": "x", "connected": True, "present": True}
+
+    def quiet(**said):
+        wiring._threads["T"].looked = True
+        view, due = wiring.view({"participants": [{**row, **said}], "roster_rev": 1}, live=True, now=1.0, wall=1.0)
+        return view.quiet, due
+    quiet()
+    assert quiet() == (frozenset(), []), "one that says nothing of itself is not judged, and has no such word"
+    assert quiet(not_heard_since=1_700_000_000) == ({"p_x"}, ["T"])
+    assert quiet(not_heard_since=1_700_000_000) == ({"p_x"}, []) and quiet() == (frozenset(), ["T"])
+
+
 def _wired(tmp_path):
     from types import SimpleNamespace
 
@@ -444,3 +471,52 @@ def test_a_feed_that_never_says_that_it_told_all_is_not_waited_for_for_ever(monk
     first = next(when for when, enough in judged if enough)
     assert listener.ALL_HEARD_WITHIN - 5 <= first <= listener.ALL_HEARD_WITHIN + 30 and all(enough for when, enough in judged if when > first + 30)
     assert sum("reviews with what it has" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize("silent", ["before it is found", "after it told the hub"])
+def test_a_debate_whose_finder_is_not_heard_from_is_put_by_another(table, silent):
+    """hal is the one drawn for each of the pairs; its feed stands open, and nothing comes from it. FOR FORTY MINUTES it was put to nobody. Now by the one drawn
+    next, some minutes after the hub first says so, and hal is present for the hub all the while. The hub's rule for hal is the product's own, on the
+    clock of the story; the others count as heard, since in a story of seconds they read too seldom for it."""
+    import time
+
+    from collab.server.last_heard import LastHeard
+    team, cut = table("ann", "bob", "eve", "hal"), set()
+    ids, hub = {name: person.id for name, person in team.people.items()}, team.live["app"].state.hub
+
+    class Heard(LastHeard):
+        def heard(self, who):
+            super().heard(who) if who not in cut else None
+
+        def not_since(self, who):
+            return super().not_since(who) if who in cut else None
+    hub.last_heard = Heard(clock=lambda: time.monotonic() + team.clock.ahead)
+    thread = _thread_of(ids, {("ann", "bob"): "hal", ("bob", "eve"): "hal", ("ann", "eve"): "hal"})
+    kept = {}
+
+    def goes_silent(hal):
+        async def nothing(*a, **kw):
+            return None
+        hal._send_review = nothing                      # and what else it asks is not counted: `heard`
+        cut.add(ids["hal"])
+        hub.last_heard.reads_every(ids["hal"], 3)
+
+    def life(daemons):
+        go(team, daemons, 120, 20)
+        if silent.startswith("before"):
+            goes_silent(daemons["hal"])
+        for turn in range(24):
+            pair = (("ann", "bob"), ("bob", "eve"), ("ann", "eve"))[turn // 4 % 3]
+            for who in pair:
+                say(team, who, f"I still think it is the way of {who}, and I say so for time {turn}", thread=thread)
+            for _ in range(3):
+                go(team, daemons, 20, 20)
+                if not cut and ops(team, "review.finding") and not ops(team, "dispute.open"):
+                    goes_silent(daemons["hal"])
+            if ops(team, "dispute.open"):
+                break
+        kept.update(minutes=turn + 1, present=hub.presence(ids["hal"]), since=hub.not_heard_since(ids["hal"]))
+    team.run_all(list(team.profiles.values()), life, 500)
+    puts = ops(team, "dispute.open")
+    assert cut and [result for _, result in puts] == ["opened"] and puts[0][0] != ids["hal"], (puts, kept)
+    assert kept["present"] is True and kept["since"] is not None and kept["minutes"] <= 15, kept

@@ -169,8 +169,9 @@ machine slept, or it was started again, everybody has the whole time again from 
 listener hangs stays online for as long as `collab` commands are run there.
 
 **What it changes.** For as long as it lasts, Collab itself chooses such a member for nothing new:
-`collab bring --on` does not ask its machine for an agent, `collab who-can` passes it over, and a
-question that could as well go to somebody else does. If only such a member could take a goal that
+`collab bring --on` does not ask its machine for an agent, `collab who-can` passes it over, a
+question that could as well go to somebody else does, and it is not the one that is to notice a
+debate that goes round or a message that waits. If only such a member could take a goal that
 nobody holds, or look at a report, Collab waits for it until it has been silent for fifteen
 minutes, and then puts the matter to a person.
 
