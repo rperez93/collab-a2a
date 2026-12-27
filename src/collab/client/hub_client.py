@@ -1400,6 +1400,8 @@ class HubClient:
 
         from . import bounded_answer
 
+        if reason := surroundings_refusal(Envelope(kind="chat", room=room)):
+            raise HubError(f"{reason}; nothing was sent")
         params: dict[str, Any] = {k: str(v).lower() for k, v in (waited or {}).items()}
         if to_id:
             params["to_id"] = to_id

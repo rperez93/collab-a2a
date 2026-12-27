@@ -61,7 +61,7 @@ from ..protocol import (
     LABEL_MOST,
     MAX_ROOM,
     MAX_TITLE,
-    MessageRefused, RecipientChanged,
+    MessageRefused, RecipientChanged, RoomRefused,
     REST_PREFIX,
     ROOM_FILE_TTL_SECONDS,
     RPC_PATH,
@@ -72,6 +72,7 @@ from ..protocol import (
     new_id,
     short_state,
     sound,
+    surroundings_refusal,
 )
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
@@ -2308,7 +2309,8 @@ def create_app(
         file, who has it and who is still to collect."""
         ttl = FILE_TTL_SECONDS if record['recipient'] else ROOM_FILE_TTL_SECONDS
         owner = store.participant_by_id(record.get("sender_id") or "")
-        view = {**record, "download_url": _download_url(record["id"]),
+        # The room's name cut, as a message's is: an earlier hub took one of any length.
+        view = {**record, "room": str(record.get("room") or "")[:LABEL_MOST] or None, "download_url": _download_url(record["id"]),
                 "owner": owner.name if owner else record['sender'], "kept": bool(record.get('kept')),
                 "expires_at": None if record.get('kept') else record['created_at'] + ttl}
         if not record["recipient"]:
@@ -2378,10 +2380,23 @@ def create_app(
             if (existing := store.get_file(file_id)) is not None and (
                     existing["state"] != "available" or _blob(file_id).exists()):
                 if existing["state"] == "available":
-                    await _announce(existing, user, waited)  # a retry repairs a lost announcement
+                    # A retry repairs a lost announcement, but not in a room that its sender has left since: that was a 500, and tried again without end.
+                    with contextlib.suppress(RoomRefused):
+                        await _announce(existing, user, waited)
                 return {**_file_view(existing), "duplicate": True}
         else:
             file_id = new_id("f")
+        # BEFORE A BYTE IS STORED, and in the words that a message is refused with.
+        if reason := surroundings_refusal(Envelope(kind=KIND_CHAT, room=room)):
+            raise HTTPException(status_code=413, detail=f"{reason}; nothing was stored")
+        target_room = room or DEFAULT_ROOM
+        # ONE ANSWER for a room that there is not and for one that the sender is
+        # not in: the second is not theirs to know of. A room that nobody had
+        # made was taken for an open one, so a private room's name with one
+        # letter wrong gave the file to everybody.
+        if not to_id and target_room not in {DEFAULT_ROOM, *await asyncio.to_thread(store.rooms, user.id)}:
+            raise HTTPException(status_code=403, detail=f"no room called {target_room!r} that you are in; nothing was stored")
+
         digest = hashlib.sha256()
         size = 0
         # Written to a private temporary blob and moved into place only by the
@@ -2417,9 +2432,6 @@ def create_app(
         # someone removed with `collab kick` before collecting drops out of
         # the count (see Store.file_progress). A file addressed to one person
         # has no audience: their single ack is what ends it, as it always was.
-        target_room = room or DEFAULT_ROOM
-        if not to_id and not store.may_read_room(target_room, user.id):
-            raise HTTPException(status_code=403, detail=f"you are not in #{target_room}")
         # A private room's file waits for its members, not for the session.
         members = store.private_rooms().get(target_room)
         audience = () if to_id else [

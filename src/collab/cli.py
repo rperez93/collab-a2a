@@ -78,7 +78,7 @@ from .config import (
 from .client.context import gather as ctx_gather
 from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        Envelope, KIND_CHAT, KIND_HELLO, file_outcome, scrub,
-                       scrub_block, short_state)
+                       scrub_block, short_state, surroundings_refusal)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
 from . import private_dirs
@@ -5418,6 +5418,15 @@ def cmd_file(args: argparse.Namespace) -> int:
                 except ValueError as exc:
                     fail(str(exc))
                     return 2
+                room = "" if args.to else (args.room or profile.room or "general")
+                if reason := surroundings_refusal(Envelope(kind=KIND_CHAT, room=room)):
+                    fail(f"{reason}; nothing was sent")
+                    return 1
+                # AS `send` LOOKS FIRST, and for the worker's queue above all: it would be refused where nobody sees it.
+                if args.room and not args.to and room not in client.rooms():
+                    fail(f"no room called {room!r} that you are in; nothing was sent")
+                    print(dim("  `collab rooms` names them"))
+                    return 1
                 from .worker import Store
                 if getattr(profile, "dir", None) and Store(profile.dir).enabled():
                     # R3: the worker is this participant's one voice while it is on.
@@ -5426,8 +5435,7 @@ def cmd_file(args: argparse.Namespace) -> int:
                     # silently whenever the worker is on.
                     record_id = Store(profile.dir).queue_file(
                         path, to=args.to or "", to_id=client.resolve_recipient(args.to) if args.to else "",
-                        room="" if args.to else (args.room or profile.room or "general"),
-                        keep=keep, source=source)
+                        room=room, keep=keep, source=source)
                     try:
                         onboard.ensure_daemon(profile, wait=False)
                     except (OSError, RuntimeError, HubError):
@@ -5439,7 +5447,7 @@ def cmd_file(args: argparse.Namespace) -> int:
                     ok(f"{said(path.name)} queued for delivery by your worker: {record_id}")
                     print(dim("  `collab worker status` shows it until it is delivered"))
                     return 0
-                record = client.upload_file(path, to=args.to, room=args.room, keep=keep, source=source)
+                record = client.upload_file(path, to=args.to, room=room, keep=keep, source=source)
                 if isinstance(record, dict) and isinstance(record.get('retention_note'), str):
                     # The hub said why it did not keep the file (its kept-bytes
                     # cap): its reason, not a guess that it may be too old.
@@ -5450,7 +5458,7 @@ def cmd_file(args: argparse.Namespace) -> int:
                 if args.json:
                     print(json.dumps(record, indent=2))
                     return 0
-                target = f"@{args.to}" if args.to else f"#{args.room or profile.room}"
+                target = f"@{args.to}" if args.to else f"#{room}"
                 ok(f"shared {said(record['name'])} ({_file_size(size)}) with {target}")
                 print(f"       {dim('they fetch it with: collab file get ' + record['id'])}")
                 print(f"       owner: {scrub(str(record.get('owner', record.get('sender', 'you'))))}; "

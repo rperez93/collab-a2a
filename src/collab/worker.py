@@ -829,6 +829,9 @@ class Store:
         source = Path(path)
         if not source.is_file():
             raise ValueError(f"no such file: {source}")
+        from .protocol import Envelope, surroundings_refusal
+        if reason := surroundings_refusal(Envelope(kind="chat", room=room)):
+            raise ValueError(f"{reason}; nothing was queued")
         if not (to.strip() or room.strip()):
             raise ValueError("a queued file needs a recipient or a room")
         stash_dir = self.path.parent / "outbox-files"
