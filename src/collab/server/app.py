@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import foreign_log
 from ..names import validate_participant_name
 
 from anyio import fail_after
@@ -281,6 +282,8 @@ class TokenGate:
         self.app, self.rest = app, set()        # the participants that use what is going away
 
     async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            foreign_log.asked(scope)
         if scope["type"] == "http" and scope["user"].is_authenticated and _REST.match(scope["path"]):
             who = getattr(scope["user"], "id", "")
             if who not in self.rest:

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import __version__, diagnostics, logcap, owner as ownership, peers
+from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
@@ -320,6 +320,7 @@ def record_attach(cfg, won: bool, refused_by: str = "") -> None:
 
 def main() -> int:
     setup_logging()
+    foreign_log.bind()
     if len(sys.argv) < 2:
         print("usage: python -m collab.hub_main <session_id>", file=sys.stderr)
         return 2
