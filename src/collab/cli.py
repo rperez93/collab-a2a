@@ -832,6 +832,20 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 
 
 @_preserve_cwd()
+def _who_reaches(cfg: Any, local_ip: Any) -> str:
+    """Under the link of a session with no public address: who can use it. FROM WHAT THE HUB LISTENS ON. The computer's
+    own address was printed whatever that was: for a hub that hears this machine alone, which is the default, an address
+    nobody could join by; and for one bound to an address, on a network with no way out, `http://127.0.0.1`."""
+    if cfg.bind in ("127.0.0.1", "localhost", "::1"):
+        return "local only: this hub listens on this machine alone; `--bind 0.0.0.0` opens it to your network"
+    if cfg.bind not in ("0.0.0.0", "::", "*"):
+        return f"local only: from your network at {cfg.local_url}"
+    address = local_ip()
+    if address.startswith("127."):
+        return "local only: from your network at this machine's own address there, which could not be found out"
+    return f"local only: from your network at http://{address}:{cfg.port}"
+
+
 def cmd_host(args: argparse.Namespace) -> int:
     """`collab host`, with at most one resume of a session under way at a time.
 
@@ -1240,7 +1254,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     cfg = HubConfig.load(cfg.session_id, cfg.home) or cfg
     print("  " + c(join_line(cfg), "1;32"))
     if not cfg.public_url:
-        print(dim(f"  (local only — LAN address is http://{local_ip()}:{cfg.port})"))
+        print(dim(f"  ({_who_reaches(cfg, local_ip)})"))
 
     _arrival(profile, status, person=getattr(args, "at_the_plan", False), hosting=True)
     return 0
