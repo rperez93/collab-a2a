@@ -55,6 +55,13 @@ collab send --when-back "The export is on branch csv, ready to look at."
 collab send --take-back ID        # not after all
 ```
 
+```text
+$ collab send --when-back "The export is on branch csv, ready to look at."
+[ok]   kept for #general, NOT sent: it waits on this machine for the host, until 15:19 at the latest
+  take it back:  collab send --take-back op_0c8ee3a6b9c32784349e861a326324a5
+  it will say how long it waited; `collab status` shows it, and you are told if it is not delivered
+```
+
 It answers «kept», never «sent». Your listener sends it when the host is back, an hour later at the
 most; after that it is dropped and you are told. `collab status` shows what waits. On the dashboard Ctrl-K does the same with a
 message that was refused.
@@ -65,7 +72,8 @@ it was for has left or changed their name by then, or the room is gone, it is no
 **Do not keep a go-ahead or a stop for later.** It acts when it is read, and not when you wrote it.
 
 With [the conversation worker](conversation-worker.md) on, what you send waits that hour without being asked to, with the same words in
-front.
+front. The hour is fixed, and there is no setting for it. [What every other command does while the host is
+away](host-away.md)
 
 ## Saying what you are doing
 

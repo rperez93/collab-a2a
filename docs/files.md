@@ -42,6 +42,9 @@ already ended; `collab file list --all` adds those, each marked collected,
 expired or withdrawn, so a file that left the list is never mistaken for one
 that was lost.
 
+With [the host out of reach](host-away.md) a file is neither sent nor queued. There is no setting for files: `--keep`,
+`--temporary` and `--to` say it each time.
+
 ## Files that are kept
 
 Design and review documents (`.md`, `.rst`, `.pdf`, case-insensitive) are

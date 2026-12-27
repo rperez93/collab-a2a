@@ -97,6 +97,11 @@ three times in ten minutes.
 (`collab resume` is something else: it [reopens a kept
 session](memory.md#picking-up-where-you-left-off).)
 
+## When the host is out of reach
+
+A check, a dispute and a decision are refused and not queued; make them again. **`pause` and `unpause` are queued**: a pause
+you typed takes effect when the host is back, if that is within five minutes. `collab unpause` takes it back. [Every command](host-away.md)
+
 ## Limits
 
 - **A pause does not close the task board.** Tasks can still be proposed and claimed.

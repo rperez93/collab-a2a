@@ -10,6 +10,9 @@ docs/media/make/make.sh /tmp/collab-pictures          # all of them
 docs/media/make/make.sh /tmp/collab-pictures start   # one story
 ```
 
+For a release, `docs/media/make/all.py --src TREE/src --head SHA` makes them all into a new dated folder, goes on where one
+fails, and says which did, which picture no page shows, and which page shows one that no story makes.
+
 **They are made again for a release, not for a change.** Every remake stays in the
 repository's history for good. The whole set stays under 8 MB, a clip under about one,
 and none of it goes into the package.
@@ -47,6 +50,7 @@ show what its page says?
 | `world/person.py` | Types the person's part, reading ids off the screen as a person would |
 | `world/stand_in.py` | The agents |
 | `make.sh` | Builds the image and records the stories |
+| `all.py` | Runs `make.sh` for each story by itself, and compares what came out with what the pages show |
 
 A clip runs somewhat faster than life: on a busy machine the recorder leaves out
 frames. The start of the team is cut off where a clip is about something else.

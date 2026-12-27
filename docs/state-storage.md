@@ -374,7 +374,7 @@ CPU and about 22 MB.
 
 ## A standby's copy
 
-Another member's machine can keep an up-to-date copy of a session's file, and the host can hand the session over to it (see [Handing the session over](#handing-the-session-over)). If the host is lost without having done that, the standby cannot take over: its copy is then only a copy. Nothing copies on a schedule yet either: the copy is brought up to date when somebody runs `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed.
+Another member's machine can keep an up-to-date copy of a session's file, and the host can hand the session over to it (see [Handing the session over](#handing-the-session-over)). If the host is lost without having done that, the standby cannot take over: its copy is then only a copy. While the standby's listener runs, it brings the copy up to date by itself, or somebody does with `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed. So rounds are at least a minute apart, and further for a large file, at most 256 KiB/s on average: about every seven minutes for 100 MB, every 35 for 543 MB. Where nothing happened in the session, none is made for six hours.
 
 A session has at most one standby.
 

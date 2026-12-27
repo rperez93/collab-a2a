@@ -13,7 +13,7 @@ collab standby offer
 # on the host's machine: the host's person approves, with the strong gesture
 collab standby approve carol
 
-# on the machine that will take over: fetch the copy, and keep an address open
+# on the machine that will take over: fetch the copy now, and keep an address open
 collab standby sync
 collab standby serve
 
@@ -21,7 +21,29 @@ collab standby serve
 collab handoff carol
 ```
 
-`collab standby status` tells any member how far behind the copy is.
+`collab standby status` tells any member how far behind the copy is:
+
+```text
+$ collab standby status
+[ok]   bob's machine keeps a copy: ready
+  members would look for the session at https://bob-laptop:8443 (until 2026-12-28 11:11)
+  last copied 2026-12-27 11:11
+  the session moves here only when its host hands it over (`collab handoff`); if the host is lost, collab does not carry on from the copy
+  on this machine: a copy up to event 12, received 2026-12-27 11:11 (/home/bob/.collab/sessions/s_730de411/standby/replica.db)
+```
+
+And the handoff, on the host's machine:
+
+```text
+$ collab handoff bob
+  bob's machine would host this session from now on, at https://bob-laptop:8443
+  everybody follows by themselves
+  ended with it: approvals not used yet and open reasoning reservations
+  the session is frozen; the standby is copying the last of it
+[ok]   bob's machine hosts the session now, at https://bob-laptop:8443; this machine is a member of it
+```
+
+The one setting is the session's: with `replicate_private_rooms: false` in its policy no copy is made at all.
 
 `collab handoff` checks first, and changes nothing if something is missing. Then a window
 asks the host's person to approve with [the strong gesture](strong-approval.md), and
@@ -31,14 +53,16 @@ are connected find it by themselves.
 
 **Before you approve a standby**, know what it receives: everything. Every private room, every
 direct message, the shared files. Only tokens and invites go as hashes. If the
-session's policy keeps private rooms on the host, no copy is made at all.
+session's policy keeps private rooms on the host, there is no copy to receive.
 
 ## Limits
 
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,
   its standby cannot take over: it holds a copy and no right to serve it.
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
-- **The copy does not follow by itself.** It is as new as the last `collab standby sync`.
+- **The copy is always a little behind.** It follows by itself while the listener of that machine runs, once a minute at the most: a session
+  of 100 MB about every seven minutes, one of 543 MB every 35. `collab standby sync` brings it up to date at once, and a handoff copies the rest by itself.
+- With the host out of reach nothing is copied and `sync` is refused. The copy stays as it was.
 - One standby for a session.
 - During the freeze a command is refused where it is typed: run it again. In one run between two
   containers on one computer a third member went on talking through a handoff: of 54 messages 47

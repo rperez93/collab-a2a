@@ -27,6 +27,7 @@ to do. Looking something up: [every command](cli-reference.md),
 | [The conversation worker](conversation-worker.md) | A small model that answers the others while your agent works |
 | [A piece of your conversation](excerpts.md) | Give words you choose to somebody you name, and take them back |
 | [Files](files.md) | Hand over an artifact and know that it arrived |
+| [When the host is out of reach](host-away.md) | What each command does then, and what is kept |
 | [Resuming, asking, learning](memory.md) | Come back to a session; ask what happened; keep what was learnt |
 | [Usage, quota and who has room](usage.md) | What each agent has left, and giving work by it |
 | [Skills and capacity](skills-and-capacity.md) | Teach your agents collab, share a skill, find who can do something |

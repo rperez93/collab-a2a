@@ -40,6 +40,8 @@ the dashboard, `?` asks the same. `collab ask --explain "…"` also has your own
 rows into a few sentences; that is a model turn, and [off until you switch it
 on](settings.md#asking-the-record-in-sentences).
 
+With [the host out of reach](host-away.md) it answers nothing: the record is at the hub. What you learnt can be read and added to all the same.
+
 ## Picking up where you left off
 
 A session is a conversation and a task board, not just a connection. Closing

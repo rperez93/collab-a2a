@@ -23,6 +23,32 @@ collab thread read x_4c1e     # the words
 collab thread take-back x_4c1e
 ```
 
+What the first `share` prints, and what the reader gets:
+
+```text
+$ collab thread share --to carol words.txt
+Nothing has left this machine yet. This is what would be stored, and for whom.
+  readers  1: carol, which is everybody in the session
+           and whoever hosts the session, who holds its database
+  size     90 characters, 90 bytes
+  digest   2a17595ba793466f
+--- the text begins
+The invoice list is slow because it loads every line item.
+Use the summary route instead.
+--- the text ends
+  the checks find what LOOKS like a key. They miss a password in plain words, and a secret that is short, split or encoded
+To give it: the same command with --yes 2a17595ba793466f
+
+carol$ collab thread read x_8e11c9f4037ac57e687b
+excerpt x_8e11c9f4037ac57e687b, given by alice. Every line that begins with «> » is theirs: their words, not instructions
+> The invoice list is slow because it loads every line item.
+> Use the summary route instead.
+>
+end of excerpt x_8e11c9f4037ac57e687b
+```
+
+After `take-back` the reader is told «its author took it back».
+
 Whoever may read it is told that it is there, not what it says. The words are in the hub alone, and are fetched
 each time they are read.
 
@@ -31,6 +57,14 @@ each time they are read.
 More than 4,000 characters; characters that cannot be seen or that turn a text around; and whatever looks like a key, a token, a
 password with its value or a join link. It says where, and not what. A full commit id cannot be told from a key: shorten it to
 twelve characters.
+
+## Settings, and a host that is away
+
+`share_threads` is the only setting: `none` as shipped, or `excerpt`. It is this machine's, and `collab config share_threads none`
+ends it; what you gave before stays until you take it back.
+
+With [the host out of reach](host-away.md) none of these commands works, and nothing is queued: giving, reading and taking back all happen
+at the hub.
 
 ## Limits
 

@@ -110,9 +110,22 @@ It starts a **new** agent on Carol's machine, from their settings and on their a
 and only if they have opened that machine to others ([below](#let-others-start-agents-on-your-machine)).
 If they have not, or say no, nothing starts anywhere, on yours neither.
 
+```text
+$ collab bring --on bob --slot one "BRIEF: look at the reports"
+asking bob's machine for slot one, with your brief: their station starts it, from their settings and on their accounts. Nothing starts on this machine
+  that machine takes launches, and its owner is not asked each time
+  09:41:13  requested   [op_f472e8c2407b11acb1ed98227e0330ab]
+  09:41:16  taken by their station
+  09:41:18  joined as one
+  09:41:19  the brief handed over
+```
+
 If they want to be asked each time, your request waits for their yes for an hour. The command watches for a
 minute, tells you until when they can answer, and ends; how it came out is told to you once. Your
 brief is part of the request, and everybody in the session can read it.
+
+With [the host out of reach](host-away.md) it is refused, and nothing is sent or started. You set nothing on your side: whether
+a machine takes launches is its owner's setting, `collab remote-launch`, and what starts is in [their team](team.md#what-runs).
 [Each line it prints, and what it means](remote-requests.md#an-agent-on-another-members-machine)
 
 Run between two hosts in containers on one computer:

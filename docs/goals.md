@@ -107,6 +107,26 @@ A goal that somebody still holds is not taken from them. Your machine can choose
 the next holder itself, if you [switch that on](settings.md#goals-reviews-and-turns-of-a-model)
 (`orchestration_assign`); as shipped it does not.
 
+```text
+$ collab goal show g_871b413c
+[ok]   g_871b413c r1 · verified · started
+  The invoice total is the sum of its lines, rounded once
+  - tests/test_totals.py passes
+  - no line amount changes
+  for carol · held by carol (active, generation 1)
+  from request in_213588bcf3422449eb6303f3 r1
+  …
+  stored by receiver: not reported
+  submitted to thread: not reported
+  started by carol 14:23
+  reported by carol 14:23
+  verified by alice 14:23
+```
+
+**With the host out of reach** requests, goals, tasks and batches can be neither read nor changed, and [nothing is
+queued](host-away.md): run the command again. What agents may do by themselves about goals is in
+[the settings](settings.md#goals-reviews-and-turns-of-a-model).
+
 ### Limits
 
 - A session has one goal of its own at a time (`goal set` without `--to`). Goals

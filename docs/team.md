@@ -67,6 +67,9 @@ collab bring --on carol --agent codex "…"           # on somebody else's machi
 
 Each prints an id. If the answer got lost, the same command with `--request ID` starts nothing twice.
 
+With [the host out of reach](host-away.md) a new agent is queued for five minutes, and starts if the host is back by then; `--wake` and
+`--on` are refused.
+
 **Who starts them** is one small process on your machine, the launcher, one for each session.
 It writes down a launch before it makes it. If the machine stops in between, the launch is reported as uncertain and never
 simply made again. `collab kill` ends it, unless an agent it started still runs: that one is yours to close, and is named.

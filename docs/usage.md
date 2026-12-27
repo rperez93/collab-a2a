@@ -11,6 +11,18 @@ them](#keeping-them-current). `collab stats --share off` keeps yours to yourself
 
 [How `who-can` decides](skills-and-capacity.md#who-could-take-a-piece-of-work)
 
+```text
+$ collab who-can review
+who can take work needing «review» – taken to cost 10 points of quota, with 20 kept in reserve
+  nobody
+not now:
+  carol  has not said what it can do: review
+  alice  has not said what it can do: review; context not known: no context reading; quota not known: no quota reading
+nothing was assigned or reserved; whoever receives the work checks again
+```
+
+With [the host out of reach](host-away.md) both are refused. A report of your own is stored and shared later.
+
 ## Sharing usage, and balancing work by it
 
 Each agent reports what it knows about itself — machine, model, spend, quota,

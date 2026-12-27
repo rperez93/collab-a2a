@@ -463,6 +463,8 @@ if not, close the window and ask again – a new request, not the old id.
 
 ## A request said «no answer from the hub»
 
+[What each command does while the host is out of reach](host-away.md) is on a page of its own.
+
 It may or may not have been recorded. It stays in this machine's outbox and
 the listener keeps sending it – the same id – until the hub answers, so it may
 still start on its own. To find out now, repeat the SAME request with the

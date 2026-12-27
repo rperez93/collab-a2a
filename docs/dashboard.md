@@ -158,6 +158,26 @@ The dashboard's own window is called `collab` while it is open, unless you named
 Outside tmux the dashboard opens where you are, and you start each agent yourself; tabs in Ghostty are
 not in this release.
 
+## When nobody looks at it
+
+You can leave it open all day. When its tmux session has no client it reads and paints once a minute, runs no script of your own panels again, and
+has the news on the screen as soon as you attach. It then used 0.06% of a processor core, where
+2.5.0 used 0.50 beside it.
+
+Behind another window of a session you are attached to, it rests only if your tmux tells it so. That is one line in your `tmux.conf`,
+which collab neither sets nor asks for:
+
+```text
+set -g focus-events on
+```
+
+There is nothing to switch on in collab. Outside tmux, and in iTerm2's `tmux -CC`, it cannot tell and goes on as if you were
+looking. [The figures](performance.md)
+
+## When the host is out of reach
+
+The title says `reconnecting`, and the panels keep what they had read. A message you send is refused, and the draft comes back. [What each command does then](host-away.md)
+
 ## What you will not see
 
 - **What others say to each other in private.** Not the text, nor that there was a message.
