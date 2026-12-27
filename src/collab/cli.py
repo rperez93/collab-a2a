@@ -6928,7 +6928,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # from the roster the listener last wrote, with its age said.
     with contextlib.suppress(Exception):
         from .client import public_route
-        if route := public_route.status_line(json.loads((profile.dir / "snapshot.json").read_text())):
+        if route := public_route.status_line(json.loads((profile.dir / "snapshot.json").read_text()), status=status):
             payload["public_route"] = route
     # WHOSE LISTENER THIS IS. A daemon follows the agent that started it and
     # stops once that agent has gone — so «why did my listener stop» has an

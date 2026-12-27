@@ -65,6 +65,8 @@ def _tunnel(ctx: Context) -> Line:
     if state == "error":
         why = found.get("error") if isinstance(found.get("error"), str) else ""
         return (f"tunnel{by}: failed" + (f" – {why}" if why else ""), "bad")
+    if state == "none" and found.get("why") == "no_ngrok":
+        return ("tunnel: none – this session stays on this machine", "dim")
     said, tone = TUNNELS.get(state, TUNNELS["unknown"]) if isinstance(state, str) else TUNNELS["unknown"]
     return (f"tunnel{by}: {said}", tone)
 
@@ -210,10 +212,10 @@ def _route(ctx: Context) -> Line | None:
         return None                                  # a guest, or an older hub: nothing new
     from ...protocol import scrub
     state = check.get("state") if isinstance(check.get("state"), str) else ""
+    tunnel = (getattr(ctx, "status", None) or {}).get("tunnel")
+    if isinstance(tunnel, dict) and tunnel.get("state") == "none" and (state == "unchecked" or tunnel.get("why") == "no_ngrok"):
+        return None                                  # no route of this machine's that anybody could check, or that was to be there
     if state == "unchecked":
-        tunnel = (ctx.status or {}).get("tunnel")
-        if isinstance(tunnel, dict) and tunnel.get("state") == "none":
-            return None                              # no route of this machine's that anybody could check
         return ("public route: not checked yet (the hub's own check)", "dim")
     server = _number(ctx.snapshot.get("server_time"))
     fetched = _number(ctx.snapshot.get("fetched_at"))

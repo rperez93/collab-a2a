@@ -85,7 +85,8 @@ def test_a_remote_prompt_awaiting_consent_is_listed_without_its_text(profile):
     ({"tunnel": "ngrok"}, "absent"),
     ({"tunnel": "none"}, "none"),
 ])
-def test_a_hosts_tunnel_is_its_state_and_age_and_an_error_only_by_class(profile, fields, state):
+def test_a_hosts_tunnel_is_its_state_and_age_and_an_error_only_by_class(profile, monkeypatch, fields, state):
+    monkeypatch.setattr(figures, "_no_ngrok", lambda: False)        # or a runner without one answers for itself
     path = profile.dir / "hub.json"
     base = {"session_id": "s_dash", "host_name": "alice", "port": 1, "bind": "127.0.0.1",
             "invite": "y", "host_token": "x"}
@@ -95,6 +96,32 @@ def test_a_hosts_tunnel_is_its_state_and_age_and_an_error_only_by_class(profile,
     assert "secret.example" not in json.dumps(row)
     if state == "error":
         assert row["error"] == "ERR_NGROK_108"
+
+
+@pytest.mark.parametrize("fields, ngrok, failed", [
+    ({}, False, False), ({"domain": "x.example", "domain_from": "default"}, False, False),
+    ({}, True, True),                                                       # there, and it refused
+    ({"domain": "x.example", "domain_from": "flag"}, False, True),          # somebody named an address
+    ({"root_published": True}, False, True)])                               # and here links to one are out
+def test_a_tunnel_that_nobody_asked_for_has_not_failed(profile, monkeypatch, fields, ngrok, failed):
+    """On a machine without ngrok the plan said «none – this session stays on this machine», and after Enter HEALTH had two
+    faults in red: «tunnel (proxy): failed» and «public route: UNREACHABLE». `collab status` had the second too."""
+    from collab.client import public_route
+    from collab.client.panels import Context, health
+    monkeypatch.setattr(figures, "_no_ngrok", lambda: not ngrok)
+    (profile.dir / "hub.json").write_text(json.dumps({
+        "session_id": "s_dash", "host_name": "alice", "port": 1, "bind": "127.0.0.1", "invite": "y", "host_token": "x",
+        "tunnel": "proxy", "tunnel_error": "shared proxy has no public tunnel", **fields}))
+    status = {"tunnel": figures.tunnel(profile)}
+    snapshot = {"route_check": {"state": "unreachable", "age_s": 3.0, "detail": "the tunnel is not running"}}
+    said = health.said(Context(snapshot=snapshot, events=[], me_id="p", me_name="alice", now=0.0, status=status))
+    lines = [(text, tone) for text, tone in said if text.startswith(("tunnel", "public route"))]
+    if failed:
+        assert [tone for _, tone in lines] == ["bad", "bad"] and "failed" in lines[0][0]
+        assert "UNREACHABLE" in public_route.status_line(snapshot, status=status)
+    else:
+        assert lines == [("tunnel: none – this session stays on this machine", "dim")]
+        assert public_route.status_line(snapshot, status=status) == ""
 
 
 def test_a_guest_has_no_tunnel(profile):
