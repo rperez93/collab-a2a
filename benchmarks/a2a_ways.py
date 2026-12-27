@@ -29,7 +29,7 @@ sys.path.insert(0, str(SRC))
 import httpx                                                    # noqa: E402
 
 from collab import __version__                                  # noqa: E402
-from collab.compatibility import request_headers                # noqa: E402
+from collab.compatibility import PROTOCOL_MAJOR, request_headers  # noqa: E402
 from collab.protocol import Envelope                            # noqa: E402
 
 WARM = 200
@@ -78,7 +78,7 @@ def one(way: str, messages: int, home: Path) -> tuple[float, float, float, float
             time.sleep(0.05)
         with httpx.Client(base_url=f"http://127.0.0.1:{said['port']}", timeout=20) as client:
             joined = client.post("/ext/collab/v1/join", headers=request_headers(), json={
-                "protocol_major": 2, "version": __version__, "invite": said["invite"], "name": "bob", "hello": {}})
+                "protocol_major": PROTOCOL_MAJOR, "version": __version__, "invite": said["invite"], "name": "bob", "hello": {}})
             joined.raise_for_status()
             headers, took = request_headers(joined.json()["token"]), []
 

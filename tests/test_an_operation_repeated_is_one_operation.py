@@ -20,6 +20,8 @@ daemon would.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import asyncio
 import json
 import os
@@ -348,7 +350,7 @@ def test_a_silent_body_is_cut_at_its_deadline(live_server, monkeypatch):
     before, began = _cpu(), time.monotonic()
     with socket.create_connection((where.hostname, where.port), timeout=10) as raw:
         raw.sendall((f"POST {OPS} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n"
-                     "Collab-Protocol-Major: 2\r\nCollab-Version: 2.0.0\r\n"
+                     + "".join(f"{name}: {value}\r\n" for name, value in OUR_HEADERS.items()) +
                      "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n{").encode())
         answer = raw.recv(4096).decode(errors="replace")
     took, spent = time.monotonic() - began, _cpu() - before

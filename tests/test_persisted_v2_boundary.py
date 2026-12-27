@@ -78,7 +78,7 @@ def test_supported_request_headers_are_sent_after_public_preflight_and_url_chang
         client.participants()
     assert [r.url.path.rsplit('/', 1)[-1] for r in requests] == ['compatibility', 'participants', 'participants', 'compatibility', 'participants']
     for request in requests:
-        assert request.headers[compatibility.PROTOCOL_HEADER] == '2'
+        assert request.headers[compatibility.PROTOCOL_HEADER] == str(compatibility.PROTOCOL_MAJOR)
         assert request.headers[compatibility.VERSION_HEADER] == compatibility.advertisement()['version']
         assert ('authorization' in request.headers) == (not request.url.path.endswith('/compatibility'))
 
