@@ -512,8 +512,8 @@ def install(app, hub, store, session_id: str, require) -> None:
                     ("excluded", "this session's policy does not let private rooms leave the host, so "
                                  "nothing is sent") if not travel else
                     ("empty", "it has not received a copy yet") if held is None else
-                    ("incomplete", f"{held['missing']} shared files are missing") if held["missing"] else
-                    ("behind", f"{behind} events since its copy") if behind else ("ready", ""))
+                    ("incomplete", f"{held['missing']} shared file{' is' if held['missing'] == 1 else 's are'} missing") if held["missing"] else
+                    ("behind", f"{behind} event{'' if behind == 1 else 's'} since its copy") if behind else ("ready", ""))
                 out["standby"] = {"participant": found["participant"], "enrolled_at": found["at"],
                                   "state": state, "why": why, "behind": behind,
                                   "copied_at": held["at"] if held else None,

@@ -282,7 +282,8 @@ def test_two_rounds_at_once_are_one_round(tmp_path):
 
 
 @pytest.mark.parametrize("state, why, behind, says", [
-    ("behind", "7 events since its copy", 7, 1), ("incomplete", "1 shared files are missing", 7, 1), ("incomplete", "1 shared files are missing", 0, 0)])
+    ("behind", "7 events since its copy", 7, 1), ("incomplete", "1 shared file is missing", 7, 1), ("incomplete", "1 shared file is missing", 0, 0),
+    ("incomplete", "2 shared files are missing", 1, 1)])
 def test_how_far_behind_the_copy_is_is_said_whatever_else_is_wrong_with_it(capsys, state, why, behind, says):
     """One file that the host has lost keeps a copy «incomplete» for good, and that word took the place of how far it had
     fallen behind: neither that nor anything else said it. And when it was last brought up is said in each case."""
@@ -290,4 +291,19 @@ def test_how_far_behind_the_copy_is_is_said_whatever_else_is_wrong_with_it(capsy
     standby_cli._print("status", {"standby": {"name": "bob", "state": state, "why": why, "behind": behind, "copied_at": 1_800_020_000.0}},
                        print, print)
     said = capsys.readouterr().out
-    assert said.count("events since its copy") == says and "last copied 2027-01-15" in said, said
+    words = "\n  1 event since its copy\n" if behind == 1 else f"{behind} events since its copy"
+    assert said.count(words) == says == said.count("since its copy") and "last copied 2027-01-15" in said, said
+
+
+def test_one_event_and_one_file_are_said_as_one_by_the_hub_too(world, capsys):
+    """«behind – 1 events since its copy» was the hub's own word, which every command and panel passes on."""
+    world.enrol_key()
+    assert world.run("bob", "offer") == 0 and world.run("alice", "approve", "bob") == 0 and world.run("bob", "sync") == 0
+    capsys.readouterr()
+    held = world.enrolment._doc["held"]
+    for behind, missing, said in ((1, 0, "behind – 1 event since its copy"), (2, 0, "behind – 2 events since its copy"),
+                                  (1, 1, "incomplete – 1 shared file is missing\n"), (1, 2, "incomplete – 2 shared files are missing\n")):
+        world.enrolment._doc["held"] = {**held, "seq": world.store.max_seq() - behind, "missing": missing}
+        assert world.run("cal", "status") == 0
+        out = _said(capsys)
+        assert said in out and out.count("since its copy") == 1, out
