@@ -748,9 +748,11 @@ def test_in_a_terminal_one_behind_is_not_asked_and_one_without_words_has_its_nam
         os.execv("/bin/bash", ["bash", "--norc", "-ic", "sleep 61 & (exit 0) & exec sleep 62"])
     try:
         until, rows = time.monotonic() + 10, []
-        tty = os.readlink(f"/proc/{pid}/fd/0")
+        # ASKED AGAIN EACH TIME: until the child has been given its terminal this is still the runner's own input.
+        tty = ""
         while time.monotonic() < until and not (len(rows) >= 2 and any(args == "sleep 62" for *_, args in rows)):
-            rows = pane_front._processes(tty)
+            tty = os.readlink(f"/proc/{pid}/fd/0")
+            rows = pane_front._processes(tty) if tty.startswith("/dev/pts/") else []
             time.sleep(0.05)
         front = [row for row in rows if "+" in row[2]]
         behind = [row for row in rows if "+" not in row[2]]
