@@ -41,7 +41,7 @@ def said(address: str, exc: Any) -> str:
         why = "nothing listens there. The session's host may have ended or be on another port: its person sees it with `collab status`"
     elif "gaierror" in names:
         why = "this machine cannot find that name. Its connection may be down, or the address be out of date"
-    elif any(isinstance(one, TimeoutError) for one in causes) or any(name.endswith("Timeout") for name in names):
+    elif "TimeoutError" in names or any(name.endswith("Timeout") for name in names):      # by name: asyncio's is another class on 3.10
         why = "it did not answer in time. Its machine may be off or asleep, or the link to it down or very slow"
     elif any(isinstance(one, OSError) for one in causes) or "NetworkError" in names:
         why = "the connection could not be made or was lost. Its machine may be off or asleep, or the link to it down"

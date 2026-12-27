@@ -111,7 +111,9 @@ def _settle(answer: tuple[int, bytes, bool], session: str) -> bool:
 
 def _failed(exc: BaseException) -> NotSaid:
     """What went wrong while it was asked, in words for a person."""
-    if isinstance(exc, (httpcore.TimeoutException, TimeoutError)):
+    # BY NAME TOO: asyncio's is a class of its own on Python 3.10, and a host that let one wait was «no usable answer
+    # (TimeoutError)». This module does without asyncio until it is needed.
+    if isinstance(exc, (httpcore.TimeoutException, TimeoutError)) or type(exc).__name__ == "TimeoutError":
         return NotSaid(f"no answer within {SECONDS:.0f} seconds")
     return NotSaid(f"no usable answer ({type(exc).__name__})")
 

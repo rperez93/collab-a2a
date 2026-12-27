@@ -3,6 +3,7 @@ or newer stable 2.x is required on both sides — upgrade/restart the host». Se
 (benchmarks/hosts), both of 2.5.0."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -104,8 +105,9 @@ def test_a_name_that_nobody_knows_is_said_too_and_what_cannot_be_told_is_left_al
 @pytest.mark.parametrize("wraps", [lambda exc: exc, lambda exc: urllib.error.URLError(exc), lambda exc: _from(exc)], ids=["itself", "as urllib has it", "as httpx has it"])
 @pytest.mark.parametrize("ended_by, why", [
     (ssl.SSLError(1, "wrong version number"), "no secure connection came about there"), (ConnectionResetError(104, "reset"), "was lost"),
-    (OSError(113, "No route to host"), "could not be made or was lost")])
+    (OSError(113, "No route to host"), "could not be made or was lost"), (asyncio.TimeoutError(), "did not answer in time")])
 def test_the_rarer_ways_are_said_as_well(wraps, ended_by, why):
+    """asyncio's timeout is a class of its own on Python 3.10, and nothing was said of the host there."""
     assert why in unreached.said("https://a.example", wraps(ended_by))
 
 
