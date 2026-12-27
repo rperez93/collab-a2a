@@ -43,9 +43,9 @@ from typing import Any, NamedTuple
 class LightError(RuntimeError):
     """The read did not give an answer: unreachable, refused (`status`), or too large."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, retry_after: str = "") -> None:
         super().__init__(message)
-        self.status = status
+        self.status, self.retry_after = status, retry_after
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -357,15 +357,20 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return None
-    proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""))
-    for path, maximum in SESSION_ROUTES:
-        try:
-            status, answer = 200, _get(profile, f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum, token=None,
-                                       timeout=timeout, deadline=until - time.monotonic())
-        except LightError as exc:
-            status, answer = exc.status, None
-        if proof.take(status, answer):
+    for tried in range(3):
+        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""))
+        for path, maximum in SESSION_ROUTES:
+            named = ""
+            try:
+                status, answer = 200, _get(profile, f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum, token=None,
+                                           timeout=timeout, deadline=until - time.monotonic())
+            except LightError as exc:
+                status, answer, named = exc.status, None, exc.retry_after
+            if proof.take(status, answer, named):
+                break
+        if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
             break
+        time.sleep(wait)
     if proof.fault == "stale":
         raise LightError(host_term.said(getattr(profile, "dir", None)))
     if proof.fault:
@@ -435,7 +440,7 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
                 said = exc.read(ERROR_BODY).decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             said = ""
-        raise LightError(f"failed ({exc.code}): {said}", exc.code) from None
+        raise LightError(f"failed ({exc.code}): {said}", exc.code, str(exc.headers.get("Retry-After") or "")) from None
     except LightError:
         raise
     except Exception as exc:  # noqa: BLE001 – unreachable, reset, TLS, timeout: no answer

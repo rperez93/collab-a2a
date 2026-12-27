@@ -179,6 +179,7 @@ def _with_status(error: HubError, response: Any) -> HubError:
     404 from a 503 (`host_session`). A 200 whose page could not be read keeps
     0: it answered nothing."""
     error.status = response.status_code if response.status_code >= 300 else 0
+    error.retry_after = response.headers.get("retry-after", "") if error.status == 429 else ""
     return error
 
 
@@ -347,6 +348,9 @@ class HubClient:
         try:
             self.check_host()
         except WrongSession as exc:
+            from ..compatibility import ASKED_TOO_OFTEN
+            if str(exc) == ASKED_TOO_OFTEN:         # and not «nothing was sent»: this request was
+                refused = SessionUnproven("the host refused this request, and is asked too often just now to prove that it is this session's")
             raise (refused if isinstance(exc, SessionUnproven) else exc) from None
         except HubError:                    # not a Collab hub at all, or no answer
             raise refused from None
@@ -381,7 +385,7 @@ class HubClient:
         `SessionUnproven` when it did not answer.
 
         `/identity` first (hubs since M5.5). Where that is a 404 (an older
-        hub), a 429 (its bound of 60 a minute per address) or no answer,
+        hub), a 429 (its bound on how often, `server/identity_limit.py`) or no answer,
         `/health`: unauthenticated on every hub and carrying `session_id`
         since 1.x – what `cmd_resume` reads for the same question.
 
@@ -400,18 +404,27 @@ class HubClient:
 
     def _ask_host(self, known: int = 0) -> Any:
         from ..compatibility import SESSION_ROUTES, HostProof
-        proof = HostProof(self.session, known, self.token or "" if self.session else "")
-        for path, maximum in SESSION_ROUTES:
-            try:
-                status, answer = 200, self._bounded_request(
-                    "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
-                    label="session check", authenticated=False)
-            except WrongSession:                # said as the connection was opened
-                raise
-            except HubError as exc:
-                status, answer = getattr(exc, "status", 0), None
-            if proof.take(status, answer):
+        # One clock for all of it, once it is asked again; the first time each read has its own, as every read here.
+        until, deadline = time.monotonic() + 15, None
+        for tried in range(3):
+            proof = HostProof(self.session, known, self.token or "" if self.session else "")
+            for path, maximum in SESSION_ROUTES:
+                named = ""
+                try:
+                    # ASKED AGAIN HERE AND NOT THERE (`tried`): there each 429 would be waited for, also where the next route settles it.
+                    status, answer = 200, self._bounded_request(
+                        "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
+                        label="session check", authenticated=False, deadline=deadline, tried=ASKED_AGAIN)
+                except WrongSession:                # said as the connection was opened
+                    raise
+                except HubError as exc:
+                    status, answer, named = getattr(exc, "status", 0), None, getattr(exc, "retry_after", "")
+                if proof.take(status, answer, named):
+                    break
+            if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
                 break
+            time.sleep(wait)
+            deadline = until
         return proof
 
     def _failed(self, exc: Exception, said: str) -> HubError:

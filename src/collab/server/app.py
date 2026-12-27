@@ -2496,7 +2496,8 @@ def create_app(
                 break
         return {"removed": name, "also_removed": also, "brought_and_still_here": list(left.values())}
 
-    identity_limiter = RateLimiter(limit=60, window=60.0)
+    from .identity_limit import Questions
+    identity_questions = Questions(lambda: store.who_knows()[0])
 
     @app.get(f"{EXT_PREFIX}/identity", tags=["collab"])
     async def identity(request: Request) -> dict[str, Any]:
@@ -2505,14 +2506,19 @@ def create_app(
         the connected roster and the log's length; this carries the session
         id — which the public agent card already names — and the host's term.
         No token is read, so none is asked for. Rate-bounded per address like
-        /join: a probe asks once a minute, a scanner may not ask forever.
+        /join: a probe asks once a minute, a scanner may not ask forever. A member
+        that names itself has a count of its own there (`identity_limit`).
 
         TO A MEMBER THAT SENDS A NONCE it also proves whose host this is
         (`collab.succession`): its signing key, that key's signature and, for a
         first contact, an HMAC only a hub knowing the member's token can make."""
         client = request.client.host if request.client else "unknown"
-        if not identity_limiter.allow(client):
-            raise HTTPException(status_code=429, detail="too many identity checks, slow down")
+        try:
+            wait = await identity_questions.wait(client, request.query_params.get("who", ""))
+        except sqlite3.Error:                                # its members cannot be read now: nobody is named
+            wait = await identity_questions.wait(client, "")
+        if wait:
+            raise HTTPException(status_code=429, detail="too many identity checks, slow down", headers={"Retry-After": str(wait)})
         # THE TERM this file belongs to (H6.1): 1 for every session until a
         # handoff moves it. KEPT IN MEMORY by the store and never read from
         # the file here: the read took the store's lock, so this route – which

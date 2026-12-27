@@ -45,6 +45,15 @@ SESSION_UNPROVEN = ('the saved address did not say which session it answers for;
                     'no token was sent')
 
 
+#: Said when `/identity` was refused for being asked too often (429), and a proof was needed. The hub DID answer, and a person who read
+#: «did not say which session» looked for a wrong address (2.5.0, after a handoff).
+ASKED_TOO_OFTEN = ('the hub is asked too often from here just now, so that its host could not be proved; '
+                   'nothing was sent – wait a minute and run it again')
+
+#: Until it is asked again, in seconds, where a hub does not say (up to 2.5.0).
+ASK_AGAIN = 3
+
+
 def named_session(status: int, answer: Any) -> str | None:
     """What one of SESSION_ROUTES said: the session's id, `''` for «no session
     named here», or None for «no answer».
@@ -120,11 +129,15 @@ class HostProof:
         self.session, self.known = session, known if getattr(known, 'key', '') else 0
         self.named, self.term, self.silent = '', None, False
         self.question, self.token, self.said = Question(token), token, {}
+        #: The hub refused the question for its number, and what it said of when to ask again.
+        self.too_often, self.named_wait = False, ''
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
 
-    def take(self, status: int, answer: Any) -> bool:
+    def take(self, status: int, answer: Any, retry_after: Any = '') -> bool:
+        if status == 429:
+            self.too_often, self.named_wait = True, str(retry_after or '')
         found = named_session(status, answer)
         if found is None:
             self.silent = True
@@ -141,9 +154,21 @@ class HostProof:
             return None
         return self.question.believed(self.said, self.session, self.term, self.known)
 
+    def ask_again_in(self, tried: int, left: float) -> int:
+        """Seconds after which all of it is worth asking again, with a new proof; 0 for «this is the answer».
+
+        ONLY WHERE THE REFUSED QUESTION WAS NEEDED: under term 1 `/health` has settled it, and nobody waits. AT MOST THREE TIMES, and never for
+        longer than the caller has `left`: a hub that says «in 40 seconds» is not waited for at all, and the caller says why."""
+        if not self.too_often or tried >= 2 or self.fault not in ('unproven', 'claimed'):
+            return 0
+        wait = max(1, int(self.named_wait)) if self.named_wait.isascii() and self.named_wait.isdigit() and len(self.named_wait) < 5 else ASK_AGAIN
+        return wait if wait + 1 < left else 0
+
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
+        if self.too_often:
+            return ASKED_TOO_OFTEN
         if self.fault != 'claimed':
             return SESSION_UNPROVEN
         from .ed25519_check import cannot
@@ -188,6 +213,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     """
     import asyncio
     import json
+    import time
     import httpx
     from .protocol import EXT_PREFIX
 
@@ -196,7 +222,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
                 headers=request_headers(extra={'Accept-Encoding': 'identity'}),
                 timeout=5, follow_redirects=False) as response:
             if response.status_code != 200:
-                return None, response.status_code
+                return response.headers.get('retry-after', ''), response.status_code
             if response.headers.get('content-encoding', 'identity') != 'identity':
                 raise RuntimeError(f'host sent compressed {path[1:]} data')
             data = bytearray()
@@ -217,18 +243,23 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             raise RuntimeError(reason)
         if not session:
             return None
-        proof = HostProof(session, known_term, token)
-        for path, maximum in SESSION_ROUTES:
-            try:
-                answer, status = await fetch(proof.asked(path), maximum)
-            except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
-                answer, status = None, 0
-            if proof.take(status, answer):
+        for tried in range(3):
+            proof = HostProof(session, known_term, token)
+            for path, maximum in SESSION_ROUTES:
+                try:
+                    answer, status = await fetch(proof.asked(path), maximum)
+                except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
+                    answer, status = None, 0
+                if proof.take(status, answer, answer if status == 429 else ''):
+                    break
+            if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
                 break
+            await asyncio.sleep(wait)
         if proof.fault:
             from .client.hub_client import WRONG_SESSION
             raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, proof.why))
         return proof.proved
+    until = time.monotonic() + 15
     return await asyncio.wait_for(read(), timeout=15)
 
 
