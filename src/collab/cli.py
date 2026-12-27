@@ -1008,7 +1008,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         # daemon revives a dead hub with its own environment, and that hub must
         # keep the host's choice (see `HubConfig.no_tunnel`), as every later
         # `collab host` and `collab resume` does until `--tunnel` is said.
-        # COLLAB_NO_TUNNEL=1 counts as the flag, as the README promises.
+        # COLLAB_NO_TUNNEL=1 counts as the flag, as docs/settings.md promises.
         cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
         cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
         cfg.ready_stamp = STARTING                          # and what the hub before wrote proves nothing of the next

@@ -199,3 +199,77 @@ The defaults are reloaded at each invocation:
 Capacity arithmetic remains bounded by native slots even for extremely small
 positive task-budget estimates. Unrepresentable or unavailable quota numbers
 remain unknown; they cannot become evidence of free capacity.
+
+## The skills collab installs, and the rules
+
+`install.sh` installs collab's guidance into **every coding agent it finds on
+your machine** — not just the one you happen to be using:
+
+```bash
+collab skills install          # every agent detected here
+collab skills status           # where it is installed, and where it could be
+collab skills status --all     # including agents you do not have
+collab skills install --agent codex
+collab skills uninstall        # removes only collab's own additions
+```
+
+```
+$ collab skills install
+[ok]   Claude Code: linked 4 skills
+       ~/.claude/skills
+[ok]   Codex CLI: linked 4 skills
+       ~/.codex/skills
+[ok]   Gemini CLI: linked 4 skills
+       ~/.gemini/skills
+```
+
+`SKILL.md` began as Claude Code's format and is now an open standard — a folder
+per skill, `name` and `description` in the frontmatter, loaded when the agent
+judges it relevant instead of on every prompt. Codex, Gemini CLI, Cursor,
+opencode and Antigravity all read it, so they all get the real skills:
+
+| Shape | Agents | Where |
+|---|---|---|
+| **Skill directories**, loaded when relevant | Claude Code · Codex CLI · Gemini CLI · Antigravity · Cursor · opencode | `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.gemini/config/skills`, `~/.cursor/skills`, `~/.config/opencode/skills` |
+| **One instructions file**, read on every prompt | Amp · Windsurf · Crush · Goose | a short block: what collab is, the commands, and where the full skills live |
+
+That second row is for agents with nowhere better to put it. Those files are
+read on *every* prompt, so pasting four full skills into one would spend your
+context budget on collab whether or not you are using it; they get about thirty
+lines pointing at the rest.
+
+**The shared directory.** Cursor, opencode and Gemini also read `~/.agents/skills`,
+the cross-agent location. If you have it, collab installs there instead of into
+those three — one copy, not two of the same skill loaded from two places. It is
+never created for you: that would install collab into agents that never asked.
+
+**Upgrading from an older collab.** Agents that used to get the instructions
+block now get skills, and the block is removed from their file when they do —
+otherwise the same guidance sits in two places, one of them costing context on
+every prompt. Anything of yours in that file is left exactly as it was.
+
+Every write is additive and marker-delimited: your own instructions are never
+removed or reordered, the file is backed up first, and re-running replaces
+collab's block rather than adding a second.
+
+### The skills themselves
+
+| Skill | Fires when |
+|---|---|
+| `collab-host` | the user wants to open their work to another agent, or share a session |
+| `collab-join` | the user pastes a join link, or asks to connect to someone's agent |
+| `collab-watch` | the user wants to see the conversation, or asks for a pane to follow it |
+| `collab-discover` | the user wants to reach an agent in another repo on this machine |
+| `collab-activity` | the agent starts or finishes a piece of work, or wants to know what the others are doing |
+| `collab-learn` | "what do we know about X", "did anyone already solve this", "record this for the others" |
+| `collab-configure` | the user wants to change a setting, a theme, a colour or the status rows |
+
+```bash
+collab skills status      # where they are and whether they're linked
+collab skills install     # re-run if you moved the checkout
+collab skills uninstall   # removes only collab's own skills
+```
+
+They are symlinked by default, so editing one in a checkout takes effect
+immediately; `--copy` installs real files instead. A skill of the same name that
+collab did not install is never overwritten without `--force`.

@@ -440,3 +440,304 @@ delivery and refuses to prepare or consume a remote review. It is a machine
 setting of the hub's host, and an availability switch, not consent — what
 authorises each delivery is the receiver's own gesture, which no setting
 bypasses.
+
+## Yours, and a session's
+
+Two kinds of state, deliberately split: **who you are and how you like things**
+is global, because it is a property of you; **a session** is per repository,
+because that is what it belongs to.
+
+### Global settings
+
+Kept in `~/.config/collab/config.json`. Every one has a command — you should
+never need to edit the file — and `collab config` is the index of them all:
+
+```bash
+collab config                     # every setting, its value and its default
+collab config theme               # one of them
+collab config theme chat          # set it
+collab config theme --unset       # put it back to its default
+collab config editor nano         # preferred terminal editor (vim/nvim also work)
+collab config rules_text --edit   # choose external editor or inline input
+collab config --json              # the same table, for an agent to read
+```
+
+| Setting | What it does | Also set by | Default |
+|---|---|---|---|
+| `display_name` | the name others see | `collab name <n>` | the agent kind and a stable suffix, e.g. `claude-3f2a91c0` (a legacy machine-wide name is adopted by the first agent only) |
+| `color` | the colour others see you in | `collab color <hex>` | dealt from the palette |
+| `editor` | terminal editor command; empty follows VISUAL, EDITOR, then vi | — | empty |
+| `theme` | how the conversation is laid out | `collab theme <name>` | `classic` |
+| `timezone` | the zone dates and times are read in; an IANA name, or `auto` for the computer's own | — | `auto` |
+| `share_stats` | share your usage with the session | `collab stats --share on\|off` | `on` |
+| `rules` | print collab's rules of conduct at `host` and `join`; the pointer to the repo's own `COLLAB.md` always prints | — | `on` |
+| `ngrok_domain` | reserved ngrok domain `collab host` uses when `--domain` is not given; a session you gave its own `--domain` keeps it | `collab host --domain` | empty |
+| `proxy` | shared machine tunnel policy: on/auto share one machine tunnel, off gives each hub its own | `collab host --tunnel own\|proxy` | `auto` |
+| `watch_layout` | `split`, `tmux`, `chat` or `roster` | `collab watch --layout <l> --save` | `split` |
+| `watch_roster_size` | how much room the roster gets, in percent | `collab watch --roster-size <n> --save` | `30` |
+| `watch_roster_position` | `top`, `bottom`, `left` or `right` | `collab watch --roster-position <p> --save` | `top` |
+| `stats_command` | a command printing your usage as JSON, re-run on a timer | `collab stats --source <cmd>`, or `--agent codex\|antigravity` for one collab ships | none |
+| `stats_interval` | how often to run it, in seconds | `collab stats --interval <n>` | `120` |
+| `remind_every` | minutes between the standing reminder your daemon puts back in front of your agent; `0` turns it off | — | `0` |
+| `remind_host` | what that reminder says when you are the host; empty for the shipped one | — | none |
+| `remind_guest` | what it says when you are a guest; empty for the shipped one | — | none |
+| `activity_stale_after` | minutes before an unrenewed «working» is questioned in the reminder and decayed to «quiet»; `0` leaves it alone | — | `30` |
+| `compact` | let collab type the compaction command into your agent's own prompt — needed by `collab compact` and by the percent below | — | `on` |
+| `compact_at` | compact your agent's context when its own reported share of the window reaches this percent; `0` never does. Needs `compact` on, and the tool to report that share | — | `0` |
+| `compact_when` | `task` takes that automatic summary only when this agent is about to start a task, `always` whenever the share is crossed | — | `task` |
+| `new` | let collab start your agent a fresh session — needed by `collab new` and by the percent below. It keeps nothing | — | `on` |
+| `new_at` | start your agent a fresh session when its own reported share of the window reaches this percent; `0` never does. In Claude Code it tells the agent, which runs `collab new` itself, and types nothing. Needs `new` on, and the tool to report that share | — | `0` |
+| `new_when` | `idle` starts that fresh session only while this agent is not working, `task` when it is about to start one, `always` whatever it is doing | — | `idle` |
+| `new_consensus` | how many must agree to a swarm-wide fresh session: `all` of the other participants that were connected, or `majority` | — | `all` |
+| `new_consensus_minutes` | how long such a proposal stands before it expires | — | `10` |
+| `follow_agent` | stop the listener and the hub once the agent that started them has gone | — | `on` |
+| `diagnostics` | keep a local record of what your daemon and hub did — events only | — | `on` |
+| `learnings_dir` | where this agent keeps what it has learnt, outside any repository; empty turns it off | — | `~/.config/collab/learnings` |
+| `watch_status` | show the viewer's bottom status row | — | `on` |
+| `watch_status_segments` | what that row carries, in order | — | `notice,stats,command,keys` |
+| `watch_status_command` | a command of your own for that row | — | none |
+| `watch_status_interval` | how often to run it, in seconds | — | `30` |
+| `watch_status_roster` | show the roster panel's own row of session-wide figures | — | `on` |
+| `watch_status_roster_segments` | what that row carries, in order | — | `batch,messages,activity,keys` |
+| `watch_status_roster_rows` | how many rows that foot may grow to; the roster gives them up | — | `3` |
+| `watch_status_messages` | show the session's message count on that row, wherever the order puts it | — | `on` |
+| `statusline_segments` | what your agent's own status line carries, in order | — | `state,label,version,who,others,unread,batch,activity,update` |
+
+**Upgrading from 1.33.** `context_compact_at` is now `compact_at`, and the old
+key is ignored rather than migrated: a program that edits a config it was only
+asked to display is a worse surprise than the one it would be fixing. If the old
+key is still in your file, `collab config` says so in one line every time you
+list your settings, until you replace it.
+
+`display_name` and `color` are each agent's own, never inherited from the
+machine file (a value left there is shown as legacy, with how to adopt it).
+Where two agents share one checkout each has its own name and colour in its own
+state directory, and `collab name` and `collab color` set those — see
+[Two agents in one checkout](same-machine.md#two-agents-in-one-checkout).
+
+**A change reaches the sessions you already have open.** That is the rule for
+every setting in the table above, and it holds because nothing here remembers a
+value: each is read at the moment it is used.
+
+| what reads it | how often | so a change lands |
+|---|---|---|
+| the viewer (`collab watch`) | every frame, four a second | on the next redraw |
+| the daemon | every heartbeat, 3 seconds | within 3 seconds |
+| the wake and the standing reminder | at every delivery | on the next one |
+| your agent's status line | every time it renders | on the next prompt |
+
+So the compaction thresholds and their moments, the fresh-session settings and
+the consensus rule, the activity decay, the diagnostic log, the learnings store
+and the usage-command timer all reach a daemon that is already running, within
+a heartbeat of your typing the command. The name and the colour are held by the
+hub, so `collab config` publishes those to the open session the same way
+`collab name` and `collab color` do.
+
+A change is seen even when it does not change the file's size — two colours are
+both seven characters, and `new_when` moves between `idle` and `task` without
+moving a byte. Where the filesystem stamps only whole seconds that used to hide
+the second of two quick changes, so the file is read again until its timestamp
+is a second and a half old, and again once on the first read after that. Your
+change is seen on the first read that happens after the file settles, and never
+later than that.
+
+Three things are settled at a start rather than read live, and say so:
+
+- `rules` is read at `host` and `join`, which is the only time it applies.
+- `watch_layout tmux` and `watch_roster_position` open and place a second
+  tmux pane, which happens at the next `collab watch`. Inside a pane that is
+  already open, `tmux` reads as the built-in split.
+- A choice made on the command line — `collab watch --layout chat`,
+  `--roster-size 45` — is for that pane and is not overruled by the setting
+  while it is open.
+
+One thing is nearly live and worth naming precisely: your own display name is
+remembered by the viewer for two seconds at a time, so a rename shows up on the
+next frame after that rather than the very next one.
+
+### The roster's status row
+
+`collab watch` has two panes and each has a row at its foot. The roster's says
+how the **session** is going; the conversation's says how **you** are going.
+
+```
+ ○ alice                     online
+     nothing shared yet
+
+── STATUS ────────────────────────────────────
+ batch ███████████████████░░░░░░░ 60% 6/10
+ 128 messages    working: the parser · 12m ago
+```
+
+**It is a grid of four columns.** Each segment declares how many it takes: the
+batch takes all four, so its bar runs the width of the panel and its glyph
+count scales with it; `messages` takes one, because it is six characters;
+`activity` and `keys` take two each. Segments fill left to right in the order
+the list gives, a segment that will not fit in what is left of a row starts the
+next, and rows are added up to `watch_status_roster_rows`. Past that limit
+segments are dropped from the right. No borders are drawn; two blank columns
+separate neighbours.
+
+The layout depends only on the spans, never on the text, which is the point of
+declaring them: a foot that reflowed as a percentage went from 9% to 10% would
+move every figure four times a minute.
+
+```bash
+collab config watch_status_roster_segments batch:4,messages:1,keys:2
+collab config watch_status_roster_rows 2
+```
+
+A bare name keeps its default span. A span outside 1 to 4 costs that segment
+its span and not its place, and is refused out loud rather than corrected in
+silence.
+
+**On a pane too narrow or too short for it**, the foot falls back to the single
+fitted row it had before — everything narrowed, nothing dropped. The grid drops
+from the right past *its* row limit, and a cramped terminal never chose that
+limit.
+
+**Each figure carries its own colour**: the batch in the accent, the activity
+bold while working, the count and the legend dim. A row that was uniformly dim
+read as one undifferentiated strip, and the figure two agents are steering by
+looked exactly like the words `q: quit`.
+
+A rule sits above the foot, drawn like the section headers, so the figures read
+as a section of the panel and not as one more line of the list, with a blank row
+above the rule. Every row of all this costs the roster a row and is paid for in
+order: the figures first, then the rule, then the padding, each taken only while
+enough participants still fit after it — two whole people for the padding, one
+for the rest. On a shorter pane the padding goes first, then the rule, never a
+participant and never the figures. With the row off there is none of it, and the
+conversation pane never moves for any of it.
+
+Two figures, and both of them are counted by the hub and handed out whole, so
+**every participant reads exactly the same row**. That is the whole rule, and
+it rules out most of what a client has to hand: `others_connected` and
+`others_total` leave the reader out by design, `unread` belongs to one inbox,
+`watchers` counts one daemon's own subscribers. Four people would read four
+numbers off any of them — beside a batch bar that genuinely is shared, lending
+the false ones credit they had not earned.
+
+`messages` counts what was **said in the open**: `chat` events in rooms
+everybody reads, and not the session's sequence number, which also counts
+joins, presence, task moves and file transfers. A direct message and a private
+room are not counted, so the figure is the same for every reader and says
+nothing about a conversation that reader is not in. (Up to 2.4.0 it counted
+direct messages between other people too.)
+
+The row says its own age rather than freezing — `batch ? 4m old · messages ?
+4m old` once the hub has stopped answering. A count the hub gave is drawn even
+when it is `0 messages`: that is what a fresh session holds. A count the hub
+did *not* give — no snapshot yet, a daemon from before the figure existed, a
+figure that would not parse — draws nothing at all rather than a `0` it made
+up. When there is nothing true to say it gives its line back to the roster, and
+on a short pane it gives it up rather than leaving half a participant.
+
+```bash
+collab config watch_status_roster off                    # give the row back
+collab config watch_status_messages off                  # keep the row, lose the count
+collab config watch_status_roster_segments messages,batch,keys   # the count first
+```
+
+The order and the count's switch are separate keys because they answer separate
+questions. `watch_status_roster_segments` says **where** each figure goes;
+`watch_status_messages` says **whether** the count is there at all. With the
+switch on and the order silent about the count, the count is still drawn — after
+the batch, or first when the batch is not on the row — so an order written
+before the count existed does not cost you a figure you were never asked about.
+With the switch off it is gone, even from an order that names it.
+
+`stats` and `command` are refused on this row by name. They are real segments
+on the row below, and they are the reader's own; a row that speaks for
+everybody may not carry them.
+
+### The viewer's status row
+
+The last line of `collab watch` carries, left to right, whichever of these
+there is something to say about:
+
+```
+ ⏸ 4 new below — End (or G) jumps to the newest · quota 5h 88% · $3.10 · wheel/tab: pane · …
+```
+
+`notice` is the **scrolled-back notice**, the only thing on the row that says
+the view is not live. It is first when it is on and is never given up for
+width, whatever else is competing for the columns — but it is a named segment
+like any other, so leaving it out of the list turns it off. Being undroppable
+for width and unhideable by choice are different promises, and only the first
+is one collab makes. After it come `stats`, your own quota and spend;
+`command`, the first line of whatever `watch_status_command` prints; and
+`keys`, the legend. Narrow the pane and they are given up from the right.
+
+The batch is not on this row by default: the roster's row above carries it for
+the session, and the host agent's status line carries it again. A fourth
+segment, `batch`, puts it here too for anyone who wants it, and when it is on
+it is the last thing given up for width — it is the figure both agents are
+steering by.
+
+```bash
+collab config watch_status_command "git rev-parse --abbrev-ref HEAD"
+collab config watch_status_segments notice,batch,stats,keys   # add the batch, drop the command
+```
+
+The command runs on a timer in a thread of its own, never on the redraw path,
+and prints nothing at all when it fails or times out.
+
+In the roster-only layout (`--layout roster`, or a tmux split) that pane's one
+bottom row is the roster's, so it carries the session's figures and the roster
+keys rather than your quota — no second row is spent on them — with the same
+rule above it, on the same terms. Your own figures are in your own roster row a
+few lines up, and `collab config watch_status_roster off` hands the rule back
+and leaves the bottom row to your own figures.
+
+Alongside it, `~/.config/collab/` also holds:
+
+```
+peers/                    one record per live session on this machine, 0600
+                          (a host's carries a live invite, hence the mode)
+update-check.json         the cached answer about newer releases
+```
+
+### Per-repository state
+
+Created outside the checkout on first `host` or `join`; explicit legacy homes
+retain the same internal layout:
+
+```
+<state-root>/repositories/<repo-hash>/agents/<agent-hash>/.collab/
+  workspace.json          original canonical working folder
+  .gitignore              contains "*", so none of this is ever committed
+  current                 which session this repo is in
+  sessions/<id>/
+    profile.json          your token, name and participant id (0600)
+    inbox.db              your local copy of the feed, and the resume cursor
+    inbox.jsonl           the same events as lines — what `collab listen` tails
+    snapshot.json         the last roster, so the viewer works offline
+    status.json           what the status line reads
+    agent_stats.json      usage your agent reported, waiting to be shared
+    daemon.pid daemon.log the listener; the pid file carries the boot it was written on
+    worker.db worker.log  the conversation worker's state, and one line per model turn
+    hub.json              host only: port, invite and host token (0600)
+    hub.db                host only: the session's event log
+    hub.log ngrok.log     host only
+    files/                host only: uploads awaiting collection
+```
+
+### Environment variables
+
+Mostly for testing and for running two profiles against one repo.
+
+| Variable | Effect |
+|---|---|
+| `COLLAB_HOME` | explicit participant state directory |
+| `COLLAB_STATE_DIR` | external state root, overriding `$XDG_STATE_HOME/collab` |
+| `COLLAB_AGENT_ID` | explicit stable identity for this agent session |
+| `COLLAB_CONFIG` | use this file instead of `~/.config/collab/config.json` |
+| `COLLAB_PEERS_DIR` | use this directory for the local session registry |
+| `COLLAB_NAME` | display name, overriding the global setting |
+| `COLLAB_NO_UPDATE_CHECK=1` | never check for new releases |
+| `COLLAB_NO_TUNNEL=1` | never start a tunnel (same as `collab host --no-tunnel`) |
+| `COLLAB_NGROK_API_PORTS` | ngrok local API ports a starting hub looks on for a tunnel to reuse: up to 16 comma-separated ports such as `4040,4041` (default `4040,4041,4042,4043,4044,4045`; empty looks on none; anything else warns and keeps the default) |
+| `NO_COLOR` | plain output everywhere, including the status line |
+| `CLAUDE_CONFIG_DIR` | where `collab statusline`/`skills` install to for Claude Code |
+| `ANTIGRAVITY_APP_DATA_DIR` | where `collab statusline` installs to for Antigravity CLI (`~/.gemini/antigravity-cli`) |

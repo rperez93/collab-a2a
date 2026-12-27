@@ -1,0 +1,71 @@
+# Diagnostics
+
+Everything else collab prints is about the present: `status.json` says what is
+true now, `collab check` says what is wrong now. So the one question a bug
+report is made of — what was happening an hour ago — had no answer, and the
+report that arrived was "it stopped working".
+
+```bash
+# it is already on; reproduce the problem, then:
+collab issue draft
+collab config diagnostics off    # if you would rather it were not kept
+```
+
+It was off until 1.40.0 and is now on, because being off cost it the only thing
+it is for: a fault is reported after it happens, and a record you have to switch
+on first never covers the occurrence that made anybody look. What made that safe
+to change is that the record is bounded — seven day-files, swept automatically —
+and that it holds events rather than content, so there is nothing in it to be
+careful with. The paragraph below is the whole of what it can contain.
+
+The daemon and the hub append to `diagnostics/YYYY-MM-DD.jsonl`
+under the session directory: one JSON object per line, carrying the time, which
+process wrote it, the event, and a few small classified fields. The events are
+starts, stops, crashes with a traceback, feed drops and reconnects, wake
+attempts with their outcome, reminders with the route that carried them, memory
+samples every five minutes, and context compactions.
+
+**What it never records**: a line of any message, a participant's name, an
+invite or a token, a URL with an address in it, or a path under your home
+directory — those become `~/…`. Exception text is dropped and the exception's
+type and traceback are kept, because the text is where the addresses and paths
+are and the traceback is what locates the bug. The rule is kept at both ends:
+what the code passes is classifications rather than text, and the writer scrubs
+whatever arrives anyway.
+
+**It keeps seven days.** Files older than that are deleted when a daemon or hub
+starts, and once a day after that for a session that stays open.
+
+`collab issue draft` turns all of it into a markdown file — versions, platform,
+uptime, whether a wake is armed and which recipe (never its target), memory
+min/max/last per process, a count of each event, and the last 200 records — and
+then prints the `gh issue create` command that would post it. **It never posts
+anything.** Read the file before you do: it is assembled from your own machine's
+records, and no amount of scrubbing entitles anybody to publish it unseen. With
+diagnostics off it still writes the header and tells you how to capture a log.
+
+Beside it, `daemon.log` and `hub.log` are the two processes' own output at more
+length, `ngrok.log` is the tunnel agent's, and `worker.log` has one JSON line per
+conversation-worker attempt — an opaque random `attempt` id, how far it got
+(`reserved`, `launched`,
+`committed`), its outcome (`output`, `no-op`, `invalid`, `failed`, `cancelled`,
+or `skipped-local` for a counted turn that called no model), what triggered it
+as counts by kind, the model, tokens and cost, reply and escalation counts, the
+class of any failure and how long it took — never what anybody said, who said
+it, or a provider's own error text. Every one of them is capped at 10 MB with its
+rotated generation — the live file, `<name>.1` and a rotation's `<name>.1.tmp`
+together — and the cap is applied AT WRITE TIME: whatever collab writes rotates
+first if it would carry the live file past 3 MiB, so no burst can take the file
+over its budget. ngrok never writes `ngrok.log` itself; its output goes through a
+small collector process that writes the file the same way and drops a flood
+past 256 KB a second, saying how many lines it dropped. A watcher thread
+remains as a safety net for the one thing that writes around the cap — an
+interpreter's own traceback on a crash, a few kilobytes once.
+
+Upgrading from 2.1.2: an older `collab host` started beside a newer hub renames
+`hub.log` aside to `hub.log.1` when it opens it, as 2.1.2 always did. The newer
+hub's logging notices the rename and starts a fresh `hub.log`, and the lines
+from before are in `hub.log.1`. Its raw stderr — a crash traceback — still
+points at the renamed file, which a later rotation replaces, so such a
+traceback can be lost; restarting the hub ends that. `collab logs` prints all three of
+collab's own.

@@ -452,7 +452,7 @@ lasts but does not keep it alive, and someone removed from the session does not
 hold it up.
 
 Document/review extensions are retained until explicit withdrawal by default;
-see [file retention](../README.md#sharing-files-and-artifacts) for the extension
+see [file retention](files.md) for the extension
 list and overrides. `file send --keep` retains any file, while `--temporary`
 selects the temporary policy. Receipt of a kept file records collection without
 deleting it. `file list --all` shows accessible tombstones, owner and expiry;
