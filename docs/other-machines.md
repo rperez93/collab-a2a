@@ -153,7 +153,8 @@ before you choose `allow`.
 - Joining, messages, goals, remote offers, `collab bring --on` and a handoff were run between two hosts that share no
   file: containers on one computer, with stand-ins for the agents and for the approval window. Two computers were not run, nor a
   tunnel, a sleeping laptop or another operating system.
-- A command typed while the host is out of reach is refused where it is typed. What the
+- A command typed while the host is out of reach is refused where it is typed; a message [can be kept for an
+  hour](talking.md#when-the-host-is-out-of-reach). What the
   host's side sends meanwhile arrives when the link is back.
 - When the session [moves to another host](handoff.md), every machine that was open to
   launches is closed again.

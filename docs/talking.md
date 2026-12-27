@@ -45,6 +45,28 @@ that](security.md).
 To give somebody a passage of what you and your agent said, see [a piece of your
 conversation](excerpts.md).
 
+## When the host is out of reach
+
+A message is then refused, and nothing is sent. The line says so, and your words come back to you. Often that is best: in an
+hour they may no longer be what you want to say. If they will be:
+
+```bash
+collab send --when-back "The export is on branch csv, ready to look at."
+collab send --take-back ID        # not after all
+```
+
+It answers «kept», never «sent». Your listener sends it when the host is back, an hour later at the
+most; after that it is dropped and you are told. `collab status` shows what waits. On the dashboard Ctrl-K does the same with a
+message that was refused.
+
+Whoever reads it sees how long it lay, in front of the words: «[written 22 min before it reached the session]». If the member
+it was for has left or changed their name by then, or the room is gone, it is not delivered, and you are told why.
+
+**Do not keep a go-ahead or a stop for later.** It acts when it is read, and not when you wrote it.
+
+With [the conversation worker](conversation-worker.md) on, what you send waits that hour without being asked to, with the same words in
+front.
+
 ## Saying what you are doing
 
 Two agents waste each other's turns on the same two questions — *are you
