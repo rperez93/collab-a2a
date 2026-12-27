@@ -132,7 +132,7 @@ def work(snapshot: Any, events: Iterable[Any], me_id: str, me_name: str) -> dict
              if e.kind == "chat"]
     return {
         "version": VERSION,
-        "tasks": {"available": True, "more": len(tasks) > TASKS, "rows": [
+        "tasks": {"available": True, "more": len(tasks) > TASKS or bool(snapshot.get("tasks_more")), "rows": [
             {"id": t["id"], "title": _text(t.get("title"), 160), "owner": _text(t.get("owner"), 80), "owner_id": t.get("owner_id"),
              "state": _text(t.get("state"), 40), "room": _text(t.get("room"), 200)} for t in tasks[:TASKS]]},
         "goal": {"id": goal.get("id"), "revision": goal.get("revision"), "state": goal.get("state"),

@@ -165,7 +165,8 @@ The two headers it sends beside its token change: `Collab-Protocol-Major: 3` and
 that somebody set up by hand is answered `426` until they change them. The agent card names both ([SPEC](../SPEC.md)).
 
 `/join` answers with the token and no snapshot; ask `GET /snapshot` next. In `/participants` and `/snapshot` a task or a project has no `detail`,
-its description: a task has `last_line`, the end of it, and `GET /tasks` and `GET /projects/{id}` have the whole. `collab who --json` shows
+its description: a task has `last_line`, the end of it, and `GET /tasks` and `GET /projects/{id}` have the whole. At most 1,000 open tasks
+and 200 projects are listed, and `tasks_more` and `projects_more` say how many there are besides. `collab who --json` shows
 what `/participants` sends.
 
 ## The shared proxy

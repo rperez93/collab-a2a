@@ -269,7 +269,8 @@ public.
 
 **A task or project in `/participants` and `/snapshot` has no `detail`**, its description, since 3.0. A task with one has `last_line`, at most
 60 characters of its last line. `GET /tasks` and `GET /projects/{id}` have the whole. Every reader is sent these two every few seconds, and
-with the descriptions they were as large as the board: 12 MB for 500 tasks. collab's client reads at most 2 MiB of `/participants` and 4 MiB of
+with the descriptions they were as large as the board: 12 MB for 500 tasks. **They list at most 1,000 open tasks**, and no more than 1 MiB of them, the last changed ones, and 200 projects, those that the listed tasks
+name first; `tasks_more` and `projects_more` say how many there are besides. collab's client reads at most 2 MiB of `/participants` and 4 MiB of
 `/snapshot` and of a join's answer.
 
 Finite `/participants` and `/snapshot` JSON responses negotiate gzip above

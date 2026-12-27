@@ -9,6 +9,7 @@ a correct answer.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -50,8 +51,32 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
 FEED_GRACE_SECONDS = 30.0
 
 
+#: WHAT A SNAPSHOT LISTS OF THE BOARD AT THE MOST, the last changed first, and how many more there are is said beside it. Nobody sets how many
+#: tasks a session may have, and a client reads the roster to 2 MiB (`hub_client.ROSTER_MOST`): without a ceiling here a session with a large
+#: board had no roster at all. MEASURED with 50 members, every field of theirs at its limit in characters of four bytes: 0.58 MB, and with both
+#: lists full 1.82 MB; the snapshot, with its 20 messages, 2.47 MB. The bytes are for the tasks: 1,000 with titles of 200 such characters are 0.95 MB, and one with 20 pull requests can be 40 KB.
+TASKS_LISTED, PROJECTS_LISTED, TASKS_BYTES = 1_000, 200, 1024 * 1024
 #: Characters of a task's last line in a snapshot: what the TASKS panel draws of it (`client/panels/tasks.py`).
 LAST_LINE = 60
+
+
+def _bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _listed(rows: list[dict[str, Any]], most: int, room: int = 0) -> tuple[list[dict[str, Any]], int]:
+    """The rows that a snapshot has, in the order they came in, and how many it has not. The last changed stay. `room`: the bytes for them,
+    where they were found to be too many (`Hub._board_fits`); weighed one by one here."""
+    if len(rows) <= most and not room:
+        return rows, 0
+    kept: set[int] = set()
+    for at in sorted(range(len(rows)), key=lambda n: -(rows[n].get("updated_at") or 0))[:most]:
+        if room:
+            room -= _bytes(rows[at]) + 1
+            if room <= 0:
+                break
+        kept.add(at)
+    return [row for at, row in enumerate(rows) if at in kept], len(rows) - len(kept)
 
 
 def _on_the_board(task: dict[str, Any]) -> dict[str, Any]:
@@ -698,6 +723,17 @@ class Hub:
 
     # --- snapshot -------------------------------------------------------------
 
+    #: At which change of the tasks the board was weighed, how many there were, and whether it fits.
+    _weighed: tuple[int, int, bool] = (-1, 0, False)
+
+    def _board_fits(self, every_open: list[dict[str, Any]]) -> bool:
+        """Are ALL open tasks, whoever may read them, within `TASKS_BYTES`? Then what any member is shown of them is. ONCE FOR EACH CHANGE of a
+        task and not for each reader: everybody asks every few seconds, and at 1,000 tasks weighing them took as long as all the rest."""
+        at = (self.store._task_rev, len(every_open))
+        if self._weighed[:2] != at:
+            self._weighed = (*at, _bytes([_on_the_board(task) for task in every_open]) <= TASKS_BYTES)
+        return self._weighed[2]
+
     def snapshot(self, viewer: str | None = None, *, history: int = 20,
                  remote_consent: bool = False) -> dict[str, Any]:
         """What a joining agent needs in order to say something useful at once.
@@ -714,7 +750,8 @@ class Hub:
         now = time.time()
         sees_ops = self.store._sees_operations(viewer) if viewer else False
         # A task in a private room is not on an outsider's board at all (S2.8).
-        open_list = [t for t in self.store.tasks(open_only=True)
+        every_open = self.store.tasks(open_only=True)
+        open_list = [t for t in every_open
                      if self.store.may_read_room(t.get("room"), viewer)]
         open_tasks = {t["id"]: t for t in open_list}
         if self._last_spoke is None:
@@ -777,6 +814,15 @@ class Hub:
                 "joined_at": p.joined_at,
             })
         viewer_person = self.store.participant_by_id(viewer) if viewer else None
+        rows = [_on_the_board(task) for task in open_list]
+        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open) else TASKS_BYTES)
+        # THOSE THAT THE LISTED TASKS NAME COME FIRST: the title behind a task's project id is what they are here for.
+        named = {task.get("project") for task in tasks}
+        every = [{k: v for k, v in one.items() if k != "detail"} for one in self.store.projects(include_archived=True)]
+        projects, _ = _listed([one for one in every if one["id"] in named], PROJECTS_LISTED)
+        if room := PROJECTS_LISTED - len(projects):
+            projects += _listed([one for one in every if one["id"] not in named], room)[0]
+        projects_more = len(every) - len(projects)
         return {
             "session_id": self.session_id,
             "title": self.title,
@@ -789,7 +835,8 @@ class Hub:
             "participants": people,
             # WITHOUT THEIR DESCRIPTIONS. Everybody is sent this every few seconds, and it was as large as the board: 12 MB for 500 tasks with
             # long ones, of which a reader drew the last line. Whoever wants one reads the task (`GET /tasks`).
-            "tasks": [_on_the_board(task) for task in open_list],
+            "tasks": tasks,
+            "tasks_more": tasks_more,
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
             # without this the title behind that id existed nowhere in the
             # payload every client renders from — so the level above the board
@@ -801,7 +848,8 @@ class Hub:
             # project — archiving with open work is allowed — and a payload
             # that carried live projects only broke the promise this key
             # exists for: the title behind every task's project id.
-            "projects": [{k: v for k, v in one.items() if k != "detail"} for one in self.store.projects(include_archived=True)],
+            "projects": projects,
+            "projects_more": projects_more,
             # Counted here rather than fetched separately, so the figure a
             # client's status line draws and the roster it draws it beside came
             # out of one read of the board and cannot disagree.

@@ -617,6 +617,8 @@ def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | Non
             print(f"  {t['id']}  {scrub(str(t['title']))}  "
                   f"[{short_state(t['state'])}]  {owner}")
             _task_review_warning(t)
+        if type(more := snapshot.get("tasks_more")) is int and more > 0:
+            print(dim(f"  and {more} more: `collab task list --open` shows every one"))
 
     if recent := snapshot.get("recent"):
         heading("Recent")

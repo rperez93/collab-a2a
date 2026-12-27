@@ -25,6 +25,12 @@ def board(ctx: Context) -> list[dict]:
                                         -(t.get("updated_at") or 0)))
 
 
+def not_listed(ctx: Context) -> int:
+    """How many open tasks the hub has beside those that it lists (`server/hub.TASKS_LISTED`)."""
+    more = ctx.snapshot.get("tasks_more")
+    return more if type(more) is int and more > 0 else 0
+
+
 def waits_for(task: dict) -> str:
     """«waits for T_a, T_b» for a task the hub says is blocked on its dependencies; "" otherwise."""
     if task.get("blocked") is not True:
@@ -119,6 +125,11 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
             out.append((head, tone))
     if behind == len(rows):
         out += stuck
-    if len(out) > height:
-        out = out[:height - 1] + [(f"  +{len(out) - height + 1} more", "dim")]
+    # THOSE THAT THE HUB DID NOT LIST are counted with what has no room here, goals as well as tasks.
+    unlisted = not_listed(ctx)
+    if len(out) + bool(unlisted) > height:
+        kept = max(height - 1, 0)
+        out = out[:kept] + [(f"  +{len(out) - kept + unlisted} more" + (" · collab task list --open" if unlisted else ""), "dim")]
+    elif unlisted:
+        out.append((f"  +{unlisted} more · collab task list --open", "dim"))
     return flow(out, width, height)
