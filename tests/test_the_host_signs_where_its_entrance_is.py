@@ -385,11 +385,13 @@ async def test_an_entrance_that_takes_its_time_lets_the_listener_in(holder, monk
 
 
 def test_the_status_says_that_the_network_reads_along(member, monkeypatch, capsys):  # noqa: F811
-    """A member whose host's word was stripped at the first join stayed in the clear, and nothing said so."""
+    """A member of a host without an entrance is in the clear, and nothing said so. Not where it is not connected: nothing crosses the network then."""
     from collab import cli
     profile = member("http://192.168.1.50:7700")
     profile.save()
     monkeypatch.setenv("COLLAB_HOME", str(profile.home))
+    assert cli.main(["status"]) == 0 and "crosses your network unencrypted" not in capsys.readouterr().out
+    monkeypatch.setattr(cli, "daemon_state", lambda status, running: "live")
     assert cli.main(["status"]) == 0 and "crosses your network unencrypted" in capsys.readouterr().out
     host_term.keep_entrance(profile.dir, 7701, "A" * 43)
     assert cli.main(["status"]) == 0 and "crosses your network unencrypted" not in capsys.readouterr().out

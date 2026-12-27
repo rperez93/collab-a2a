@@ -7188,7 +7188,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     # from the roster the listener last wrote, with its age said.
     with contextlib.suppress(Exception):
         from .compatibility import in_the_open
-        if in_the_open(str(profile.url)):
+        if payload["state"] == "live" and in_the_open(str(profile.url)):         # where nothing answers, or nobody that is believed, nothing crosses it
             from .routes import holds_a_pin
             payload["in_the_clear"] = not holds_a_pin(profile.dir)
         from .server.session import HubConfig, entrance_renewed
@@ -7331,8 +7331,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     if renewed := payload.get("entrance_renewed"):
         print(f"  {'entrance':<16} {c(renewed, '33')}")
     if payload.get("in_the_clear"):
-        print(f"  {'network':<16} {c('what this participant says and hears crosses your network unencrypted, its token too', '33')}: the host has told it of no protected entrance. "
-              "`collab url --pinned` on the host's machine prints a link that uses one")
+        print(f"  {'network':<16} {c('what this participant says and hears crosses your network unencrypted, its token too', '33')}: the host says that it has no protected entrance there. "
+              "One that is started with `--bind 0.0.0.0` has one, and `collab url --pinned` on its machine prints the link")
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):
