@@ -24,7 +24,6 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -156,18 +155,11 @@ class ReviewWiring:
     def note_clock(self, headers: Any, body: Any, wall: float) -> None:
         """The hub's time, from a roster read. A goal's times are the hub's, and a
         machine ten minutes out would call every goal stalled, or none.
-        `server_time` when the answer has it; else the Date header, whose
-        second is exact enough for bounds of minutes."""
+        `server_time`, of an answer that has it, AND NEVER THE `Date` HEADER: through the shared proxy there are two, which
+        read as one gave a time that was off by this machine's hours from Greenwich. «Unchanged» leaves what is known."""
         served = body.get("server_time") if isinstance(body, dict) else None
         if isinstance(served, (int, float)) and not isinstance(served, bool) and served > 0:
             self.offset = float(served) - wall
-            return
-        try:
-            told = parsedate_to_datetime(str(headers.get("date") or "")).timestamp()
-        except (TypeError, ValueError, AttributeError, OverflowError):
-            return
-        if abs(told - wall - self.offset) > 2.0:        # else the finer one stands
-            self.offset = told - wall
 
     # -- what comes over the feed ----------------------------------------------------
 

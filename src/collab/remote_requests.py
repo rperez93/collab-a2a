@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ import uuid
 
 from . import instant
 from .private_dirs import private_folder
+
+logger = logging.getLogger(__name__)
 
 MAX_TEXT_BYTES = 6000
 MAX_RECORDS = 128
@@ -163,6 +166,9 @@ def binding_digest(target, command, cwd=None):
     return hashlib.sha256(raw).hexdigest()
 
 
+NOT_KNOWN = "the hub's time is not known here yet, so nobody can tell whether this request is over"
+
+
 class OfferOver(ValueError):
     """It had ended when it was heard. `ended` and `hub` are the hub's times."""
 
@@ -194,16 +200,16 @@ class Inbox:
 
     def _hub_now(self, now=None):
         """The time by which the END of an offer is judged: the hub's, whose times it carries (`hub_time`), never this machine's. None where the hub's is not
-        known: nothing has ended then, as far as anybody here can tell, and the hub refuses an approval of what is over. `now`: a caller's that knows it."""
+        known: a request is KEPT AND SHOWN then, and none is approved, claimed or run (`NOT_KNOWN`). `now`: a caller's that knows it."""
         if now is not None:
             return now
         from . import hub_time
         return hub_time.now(self.root.parent)
 
     def over(self, offer, *, now=None):
-        """Has it ended, by the hub's time? No where that is not known."""
+        """Has it ended, by the hub's time? None where that is not known."""
         hub = self._hub_now(now)
-        return hub is not None and offer['expires_at'] <= hub
+        return None if hub is None else offer['expires_at'] <= hub
 
     def _audit(self, event, offer, *, binding='', details=None):
         from . import consent
@@ -363,17 +369,39 @@ class Inbox:
                 return False
             # Requests a human approved and the hub consumed do not count: they
             # stay only for the reply window and cannot be added by a peer.
-            if db.execute('SELECT COUNT(*) FROM offers WHERE consumption_id IS NULL').fetchone()[0] >= MAX_RECORDS:
+            if not self._room(db, MAX_RECORDS, hub):
                 self._audit('offer_refused', offer, details={'reason': 'queue_full'})
                 raise RemoteQueueFull('remote request queue is full; wait for expired records to be compacted')
-            sender_count = sum(json.loads(row[0])['sender_id'] == sender_id
-                               for row in db.execute('SELECT payload FROM offers WHERE consumption_id IS NULL'))
-            if sender_count >= MAX_SENDER_RECORDS:
+            if not self._room(db, MAX_SENDER_RECORDS, hub, sender_id):
                 self._audit('offer_refused', offer, details={'reason': 'sender_queue_full'})
                 raise RemoteQueueFull('remote sender queue limit reached; wait for expiry and compaction')
             self._audit('offer_received', offer)
             db.execute('INSERT INTO offers(id,digest,payload,state,binding,receipt,updated,source_seq) VALUES (?,?,?,?,NULL,NULL,?,?)',
                        (offer['id'], fingerprint, json.dumps(offer), 'pending', now, source_seq))
+        return True
+
+    def _room(self, db, most, hub, sender=None):
+        """Is there room for one more, of `sender` or in all? WHAT IS OVER GIVES WAY FIRST, the oldest of it: it stood for an hour so that it could not be put in again, and its end, by the hub's time,
+        keeps it out as well. And WHERE THE HUB'S TIME IS NOT KNOWN the oldest that waits does, or requests that were over long ago filled the queue and a good one was refused: nobody can tell them
+        apart then. In all, one of whoever has the most, so that nobody can put out another's. By the hub's order (`source_seq`) and by no clock."""
+        rows = [(row, json.loads(row['payload'])['sender_id']) for row in db.execute('SELECT * FROM offers WHERE consumption_id IS NULL ORDER BY source_seq IS NOT NULL, source_seq, rowid')]
+        if sender is not None:
+            rows = [(row, of) for row, of in rows if of == sender]
+        while len(rows) >= most:
+            gone = next((one for one in rows if one[0]['state'] == 'expired'), None)
+            if gone is None and hub is None:
+                held = {}
+                for _, of in rows:
+                    held[of] = held.get(of, 0) + 1
+                gone = next((one for one in rows if one[0]['state'] == 'pending' and held[one[1]] == max(held.values())), None)
+                if gone is not None:
+                    self._audit('offer_refused', json.loads(gone[0]['payload']), details={'reason': 'gave_way'})
+                    logger.warning("a remote request that waited gave way to a newer one: %s are kept, and %s", len(rows), NOT_KNOWN)
+            if gone is None:
+                return False
+            db.execute('DELETE FROM offers WHERE id=?', (gone[0]['id'],))
+            db.execute('DELETE FROM outcomes WHERE id=? AND sent=1', (gone[0]['id'],))        # one that is owed is still sent
+            rows.remove(gone)
         return True
 
     def list(self, *, now=None):
@@ -439,7 +467,9 @@ class Inbox:
             raise ValueError('local destination does not match the reviewed offer')
         if reviewed_digest != row['digest'] or digest(offer) != row['digest']:
             raise ValueError('reviewed content changed')
-        if hub is not None and offer['expires_at'] <= hub:
+        if hub is None:
+            raise ValueError(NOT_KNOWN)
+        if offer['expires_at'] <= hub:
             raise ValueError('offer is expired')
         if type(row['source_seq']) is not int or row['source_seq'] <= 0:
             raise ValueError('offer has no authenticated source sequence')
@@ -522,6 +552,8 @@ class Inbox:
         with self._db() as db:
             hub, now = self._hub_now(now), time.time() if now is None else now
             self._expire(db, now, hub)
+            if hub is None:
+                return None                         # it waits for the next roster (`hub_time`): what is over would have been run
             selected = db.execute('SELECT target,digest FROM local_binding WHERE singleton=1').fetchone()
             if not selected or (selected['target'], selected['digest']) != (target, binding):
                 self._revoke(db, db.execute("SELECT * FROM offers WHERE (state IN ('accepted','approving') OR (state='dispatching' AND delivery_started=0))"),

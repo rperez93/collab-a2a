@@ -7,13 +7,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
-from email.utils import formatdate
 from types import SimpleNamespace
 
 import pytest
 
-from collab import hub_time, remote_requests as requests
+from collab import hub_time, remote_delivery, remote_requests as requests, wake
 from collab.client import daemon as listener, daemon_figures, remote_approval
 from collab.client.approval import Mismatch
 from collab.config import SessionProfile
@@ -31,7 +31,7 @@ def bob(tmp_path, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: HUB + clock.wrong + clock.passed)
     monkeypatch.setattr(hub_time, "_since_boot", lambda: 5000.0 + clock.passed)
     clock.profile, clock.inbox = profile, requests.Inbox(profile.dir)
-    clock.reads_the_roster = lambda: hub_time.note(profile.dir, {}, {"server_time": HUB + clock.passed})
+    clock.reads_the_roster = lambda: hub_time.note(profile.dir, {"server_time": HUB + clock.passed})
     return clock
 
 
@@ -60,7 +60,8 @@ def test_a_receiver_whose_clock_is_wrong_keeps_a_request_for_as_long_as_it_lasts
     shown, = bob.inbox.waiting()
     assert abs(shown["expires_at"] - time.time() - 900) <= 30, "in this machine's time, by which a panel holds it"
     bob.passed = 899
-    assert bob.inbox.waiting() and not bob.inbox.over(offer)
+    bob.reads_the_roster()
+    assert bob.inbox.waiting() and bob.inbox.over(offer) is False
     bob.passed = 901
     assert bob.inbox.waiting() == [] and bob.inbox.over(offer) and bob.inbox.list()[0]["state"] == "expired"
 
@@ -91,65 +92,109 @@ def test_with_no_hub_time_yet_it_is_kept_and_judged_once_there_is_one(bob):
     assert [row["id"] for row in bob.inbox.waiting()] == [good["id"]]
 
 
-def test_this_machines_date_may_be_put_right_in_between(bob):
+def test_where_this_machines_date_is_set_in_between_the_next_roster_is_waited_for(bob):
+    """The two clocks here then disagree on how long it has been, as after a sleep that one of them did not count. Which of them is right nobody can tell: nothing ends, and nothing runs."""
     bob.wrong = 20 * 60
     bob.reads_the_roster()
     offer = _offer()
     _heard(bob, offer)
     bob.wrong = 0
-    assert hub_time.now(bob.profile.dir) == HUB and bob.inbox.waiting()
+    assert hub_time.now(bob.profile.dir) is None and bob.inbox.over(offer) is None and [row["id"] for row in bob.inbox.waiting()] == [offer["id"]]
+    bob.reads_the_roster()
+    assert hub_time.now(bob.profile.dir) == HUB and bob.inbox.over(offer) is False
 
 
-def test_the_hubs_time_is_known_from_the_last_roster_until_this_machine_is_started_again(bob, monkeypatch):
+def test_the_hubs_time_is_known_for_five_minutes_and_not_into_another_start_of_the_machine(bob, monkeypatch):
     path = bob.profile.dir / hub_time.FILE
-    assert hub_time.now(bob.profile.dir) is None and hub_time.now(None) is None
+    assert hub_time.now(bob.profile.dir) is None and hub_time.now(None) is None and not hub_time.fresh(bob.profile.dir)
     bob.reads_the_roster()
     written = path.read_text()
-    bob.passed = 60
-    assert hub_time.now(bob.profile.dir) == HUB + 60
+    bob.passed = 50
     bob.reads_the_roster()
-    assert path.read_text() == written, "the same, and not written every nine seconds"
-    hub_time.note(bob.profile.dir, {"date": formatdate(HUB + 61, usegmt=True)}, None)
-    assert path.read_text() == written, "a whole second says no more"
-    hub_time.note(bob.profile.dir, {"date": formatdate(HUB + 400, usegmt=True)}, None)
+    assert path.read_text() == written and hub_time.now(bob.profile.dir) == HUB + 50, "the same, and not written every nine seconds"
+    bob.passed = 61
+    assert hub_time.now(bob.profile.dir) == HUB + 61 and not hub_time.fresh(bob.profile.dir)
+    bob.reads_the_roster()
+    assert path.read_text() != written and hub_time.fresh(bob.profile.dir)
+    hub_time.note(bob.profile.dir, {"server_time": HUB + 400})
     assert hub_time.now(bob.profile.dir) == HUB + 400, "the hub's own clock was put right"
-    for nothing in ({}, {"date": "x"}, {"date": None}):
-        hub_time.note(bob.profile.dir, nothing, {"server_time": float("nan")})
-    assert hub_time.now(bob.profile.dir) == HUB + 400
-    monkeypatch.setattr(hub_time, "_boot", lambda: "another start")
-    assert hub_time.now(bob.profile.dir) is None
-    for damaged in ("", "[]", "{", json.dumps({"hub": "x", "since_boot": 1, "boot": "another start"}), json.dumps({"hub": HUB, "since_boot": 9e9, "boot": "another start"})):
-        path.write_text(damaged)
+    bob.passed = 61 + 301
+    assert hub_time.now(bob.profile.dir) is None, "nobody has read a roster for five minutes"
+    bob.reads_the_roster()
+    for boots in ("another start", ""):
+        monkeypatch.setattr(hub_time, "_boot", lambda: boots)
         assert hub_time.now(bob.profile.dir) is None
 
 
-def test_what_passes_is_counted_by_a_clock_that_nobody_sets(tmp_path, monkeypatch):
-    """The real one: this machine's date is put forward by a year between two looks."""
-    hub_time.note(tmp_path, {}, {"server_time": HUB})
-    real = time.time()
-    monkeypatch.setattr(time, "time", lambda: real + 365 * 86400)
-    assert 0 <= hub_time.now(tmp_path) - HUB < 5
+def test_a_machine_that_names_no_start_of_its_own_is_held_by_its_two_clocks(bob, monkeypatch):
+    """Two hours and a restart later the counter had begun again, and the hub's time was two hours short."""
+    monkeypatch.setattr(hub_time, "_boot", lambda: "")
+    bob.reads_the_roster()
+    assert hub_time.now(bob.profile.dir) == HUB
+    monkeypatch.setattr(hub_time, "_since_boot", lambda: 5100.0)
+    bob.passed = 7200
+    assert hub_time.now(bob.profile.dir) is None
 
 
-async def test_the_listener_writes_it_as_it_reads_the_roster(bob):
-    answer = SimpleNamespace(status_code=200, headers={}, json=lambda: {"participants": [], "server_time": HUB})
-
-    class Client:
-        async def get(self, *args, **kwargs):
-            return answer
-    bob.wrong = 1200
-    daemon = listener.Daemon(bob.profile)
-    await daemon._fetch_snapshot(Client())
+@pytest.mark.parametrize("told", [float("nan"), float("inf"), 10**400, 0, -1, True, "5", None])
+def test_what_is_no_time_changes_nothing_and_raises_nothing(bob, told):
+    bob.reads_the_roster()
+    hub_time.note(bob.profile.dir, {"server_time": told})
+    hub_time.note(bob.profile.dir, None)
     assert hub_time.now(bob.profile.dir) == HUB
 
 
-@pytest.mark.parametrize("wrong, says", [(1200, "1200 s ahead"), (-1200, "1200 s behind")])
-def test_whoever_accepts_with_a_wrong_clock_reads_that_it_is_the_clock(bob, monkeypatch, wrong, says):
-    """The approval window is this machine's own and goes by its date. «An invalid expiry» was all that one that is ahead said."""
+@pytest.mark.parametrize("damaged", ["", "[]", "{", '{"hub": "x", "since_boot": 1, "date": 1, "boot": ""}', '{"hub": 1' + "0" * 400 + ', "since_boot": 1, "date": 1, "boot": ""}',
+                                     '{"hub": 1800000000, "since_boot": 9e9, "date": 1, "boot": ""}', " " * 2000 + "{}"])
+def test_a_damaged_file_says_nothing(bob, damaged):
+    (bob.profile.dir / hub_time.FILE).write_text(damaged)
+    assert hub_time.now(bob.profile.dir) is None
+
+
+def test_a_folder_that_cannot_be_written_stops_no_roster(bob):
+    """It raised out of the listener's read, which then kept neither the snapshot nor who it is itself."""
+    import os
+    if os.geteuid() == 0:
+        pytest.skip("root writes everywhere")
+    bob.profile.dir.chmod(0o500)
+    try:
+        bob.reads_the_roster()
+    finally:
+        bob.profile.dir.chmod(0o700)
+    assert hub_time.now(bob.profile.dir) is None
+
+
+def test_the_listener_writes_it_as_it_reads_the_roster(bob):
+    asked = []
+
+    class Client:
+        """A hub behind the shared proxy: «unchanged» wherever it may say so, with the two `Date` headers that such an answer has there, read as one."""
+
+        async def get(self, *args, headers, **kwargs):
+            asked.append("If-None-Match" in headers)
+            if asked[-1]:
+                return SimpleNamespace(status_code=304, headers={"date": "Fri, 15 Jan 2027 08:00:01 GMT, Fri, 15 Jan 2027 08:00:00 GMT"}, json=None)
+            return SimpleNamespace(status_code=200, headers={"etag": "E"}, json=lambda: {"participants": [], "server_time": HUB + bob.passed})
+    bob.wrong = 1200
+    daemon = listener.Daemon(bob.profile)
+    offer = _offer()
+    _heard(bob, offer)
+    for second in (0, 1, 2, 70, 71):
+        bob.passed = second
+        asyncio.run(daemon._fetch_snapshot(Client()))
+        assert hub_time.now(bob.profile.dir) == HUB + second and bob.inbox.over(offer) is False
+    assert asked == [False, True, True, False, True], "and asked for whole again after a minute: «unchanged» carries no time"
+
+
+@pytest.mark.parametrize("wrong, left, says", [(1200, 600, "1200 s ahead of"), (-1200, 600, "1200 s behind"), (-1200, 120, "1200 s behind"), (-840, 60, "840 s behind"), (1200, 120, "1200 s ahead of"),
+                                               (0, 600, None), (300, 600, None)])
+def test_whoever_accepts_with_a_wrong_clock_reads_by_how_much(bob, monkeypatch, wrong, left, says):
+    """The approval window is this machine's own and goes by its date. «An invalid expiry» was all that one that is ahead said, and «about 720 s behind» what one read whose clock was 1200 s
+    behind: it was worked out from a review that was taken to have its whole ten minutes left."""
     bob.wrong = wrong
     bob.reads_the_roster()
     from collab.consent_hello import b64url
-    offer, digest = {**_offer(ttl=3600), "source_seq": 7}, "d"
+    offer, digest = {**_offer(ago=600 - left, ttl=600 if left < 600 else 3600), "source_seq": 7}, "d"
     monkeypatch.setattr(remote_approval, "binding_digest", lambda *args: "b")
     monkeypatch.setattr(remote_approval, "delivery_sha256", lambda *args: "e")
     binding = {"target": "coding-session", "command": ["x"], "cwd": "/"}
@@ -160,7 +205,176 @@ def test_whoever_accepts_with_a_wrong_clock_reads_that_it_is_the_clock(bob, monk
     raw = json.dumps(review).encode()
     import hashlib
     digest = hashlib.sha256(raw).hexdigest()
-    prepared = {"digest": digest, "source_seq": 7, "request_id": "r_1", "expires_at": int(HUB + 600)}
+    prepared = {"digest": digest, "source_seq": 7, "request_id": "r_1", "expires_at": int(HUB + left)}
     answer = {"canonical_review": b64url(raw), "review": review, "digest": digest, "request_id": "r_1", "required_strength": "strong", "state": "pending"}
+    if says is None:
+        assert remote_approval.verify_review(answer, prepared, offer, binding, bob.profile).request_id == "r_1"
+        return
     with pytest.raises(Mismatch, match=says):
         remote_approval.verify_review(answer, prepared, offer, binding, bob.profile)
+    (bob.profile.dir / hub_time.FILE).unlink()
+    with pytest.raises(Mismatch, match="does not fit this machine's clock"):
+        remote_approval.verify_review(answer, prepared, offer, binding, bob.profile)
+
+
+# -- approved, claimed and run ---------------------------------------------------------------------------
+
+@pytest.fixture
+def agent(bob, monkeypatch):
+    """bob's agent stands behind a stand-in adapter; `step` does one of the three and says whether it was done."""
+    monkeypatch.setattr(remote_delivery, "destination", lambda command: {"adapter": "stand-in", "session_id": "coding-session"})
+    ran = bob.profile.dir / "ran.txt"
+    command = [sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())", str(ran)]
+    wake.write_config(bob.profile.dir, wake.WakeConfig(command=command))
+    cwd = remote_delivery.working_directory(bob.profile)
+    bob.inbox.bind("coding-session", command, cwd)
+    bob.reads_the_roster()
+    bob.offer = _offer(ttl=600)
+    _heard(bob, bob.offer)
+    how = dict(reviewed_digest=requests.digest(bob.offer), session_id="s_1", recipient_id="p_bob", target="coding-session", command=command, cwd=cwd)
+    held = {}
+
+    def step(name):
+        try:
+            if name == "approve":
+                held["attempt"] = bob.inbox.begin_strong_attempt(bob.offer["id"], **how)
+            elif name == "record":
+                bob.inbox.finish_strong_attempt(bob.offer["id"], held["attempt"], "rc_1", **how, delivery_digest=requests.delivery_sha256(bob.offer, "coding-session"))
+            elif name == "claim":
+                held["claimed"] = remote_delivery.prepare(bob.profile)
+                return held["claimed"] is not None
+            else:
+                return asyncio.run(remote_delivery.deliver(bob.profile, held["claimed"])) and ran.exists()
+        except ValueError:
+            return False
+        return True
+    bob.step, bob.ran = step, ran
+    return bob
+
+
+STEPS = ("approve", "record", "claim", "run")
+
+
+@pytest.mark.parametrize("at", STEPS)
+@pytest.mark.parametrize("wrong", [8 * 60, 3 * 3600, -3 * 3600], ids=["eight minutes ahead", "three hours ahead", "three hours behind"])
+def test_each_step_of_a_delivery_goes_by_the_hubs_time_and_not_by_this_machines_date(agent, at, wrong):
+    """The last look before the agent is given it asked the date: on a machine eight minutes ahead one with seven minutes left ended as `failed`."""
+    before = STEPS[:STEPS.index(at)]
+    assert all(agent.step(name) for name in before)
+    agent.wrong, agent.passed = wrong, 180
+    agent.reads_the_roster()
+    assert agent.step(at) is True
+
+
+@pytest.mark.parametrize("at", STEPS)
+@pytest.mark.parametrize("wrong", [0, -3 * 3600], ids=["its date is right", "three hours behind"])
+def test_and_none_is_taken_once_it_is_over_at_the_hub(agent, at, wrong):
+    assert all(agent.step(name) for name in STEPS[:STEPS.index(at)])
+    agent.wrong, agent.passed = wrong, 601
+    agent.reads_the_roster()
+    assert agent.step(at) is False and not agent.ran.exists()
+
+
+@pytest.mark.parametrize("at", STEPS)
+def test_nothing_is_approved_claimed_or_run_while_the_hubs_time_is_not_known(agent, at, monkeypatch):
+    """A machine that was started again, with its date three hours behind and no roster read yet, ran a request that had been over for 45 minutes."""
+    assert all(agent.step(name) for name in STEPS[:STEPS.index(at)])
+    monkeypatch.setattr(hub_time, "_boot", lambda: "another start")
+    agent.wrong, agent.passed = -3 * 3600, 3300
+    assert agent.step(at) is False and not agent.ran.exists()
+
+
+def test_a_claim_waits_for_the_first_roster_and_loses_nothing(agent, monkeypatch):
+    assert agent.step("approve") and agent.step("record")
+    boot = hub_time._boot()
+    monkeypatch.setattr(hub_time, "_boot", lambda: "another start")
+    assert agent.step("claim") is False and agent.inbox.list()[0]["state"] == "accepted" and boot != "another start"
+    agent.passed = 60
+    agent.reads_the_roster()
+    assert agent.step("claim") and agent.step("run") and agent.inbox.list()[0]["state"] == "delivered"
+
+
+def test_accept_asks_the_hub_for_its_time_where_no_listener_has_and_ends_where_it_does_not_say(bob):
+    """`collab remote accept` works without a listener."""
+    from collab.client.hub_client import HubError
+    asked = []
+
+    class Hub:
+        says = {"server_time": HUB}
+
+        def participants(self):
+            asked.append(1)
+            if self.says is None:
+                raise HubError("nobody there")
+            return self.says
+    hub = Hub()
+    remote_approval._hub_says(hub, bob.profile)
+    remote_approval._hub_says(hub, bob.profile)
+    assert len(asked) == 1 and hub_time.now(bob.profile.dir) == HUB
+    bob.passed = 400
+    for hub.says in (None, {}):
+        with pytest.raises(Mismatch, match="nobody can tell whether this request is over; nothing is handed to your agent"):
+            remote_approval._hub_says(hub, bob.profile)
+
+
+# -- the queue -------------------------------------------------------------------------------------------
+
+def _from(bob, sender, seq, ago=0.0):
+    offer = requests.make_offer(session_id="s_1", sender_id=sender, recipient_id="p_bob", target="coding-session", kind="prompt", text="x", now=HUB - ago, ttl=900)
+    bob.inbox.receive(offer, session_id="s_1", sender_id=sender, recipient_id="p_bob", source_seq=seq)
+    return offer["id"]
+
+
+def test_with_no_hub_time_the_oldest_gives_way_and_it_is_said(bob, caplog):
+    """Sixteen old ones of one sender, or 128 in all, filled the queue, and a good one was refused, also after a roster had come."""
+    old = [_from(bob, "p_ann", n + 1, ago=1000) for n in range(requests.MAX_SENDER_RECORDS)]
+    with caplog.at_level(logging.WARNING):
+        good = _from(bob, "p_ann", 900)
+    kept = {row["id"] for row in bob.inbox.waiting()}
+    assert good in kept and old[0] not in kept and set(old[1:]) < kept and len(kept) == requests.MAX_SENDER_RECORDS
+    assert "gave way to a newer one" in caplog.text and "the hub's time is not known" in caplog.text
+    bob.reads_the_roster()
+    assert [row["id"] for row in bob.inbox.waiting()] == [good]
+    more = [_from(bob, "p_ann", 901 + n) for n in range(requests.MAX_SENDER_RECORDS - 1)]
+    assert {row["id"] for row in bob.inbox.waiting()} == {good, *more}, "what is over gives way first, and does not count for an hour"
+    with pytest.raises(requests.RemoteQueueFull):
+        _from(bob, "p_ann", 990)
+
+
+def test_nobody_puts_out_anothers_request_by_sending_many(bob):
+    one = _from(bob, "p_ann", 1)
+    for n in range(12):
+        for k in range(requests.MAX_SENDER_RECORDS):
+            _from(bob, f"p_{n:02}", 100 + n * 20 + k)
+    kept = bob.inbox.waiting()
+    assert len(kept) == requests.MAX_RECORDS and one in {row["id"] for row in kept}
+
+
+# -- what else the change says ---------------------------------------------------------------------------
+
+def test_a_panel_has_them_soonest_first_and_the_same_at_each_look(bob):
+    """The end was worked out anew to the microsecond at each look, and the panel was drawn again for it."""
+    bob.wrong = 1200
+    bob.reads_the_roster()
+    late, soon = _offer(ttl=900), _offer(ttl=300)
+    for offer in (late, soon):
+        _heard(bob, offer)
+    first = bob.inbox.waiting()
+    bob.passed = 0.4
+    assert [row["id"] for row in first] == [soon["id"], late["id"]] and bob.inbox.waiting() == first
+
+
+def test_one_that_was_over_as_it_came_is_in_the_record_of_what_was_refused(bob, monkeypatch):
+    bob.reads_the_roster()
+    noted = []
+    monkeypatch.setattr(requests.Inbox, "_audit", lambda self, event, offer, **how: noted.append((event, how.get("details"))))
+    _heard(bob, _offer(ago=1000))
+    assert noted == [("offer_refused", {"reason": "expired"})]
+
+
+def test_one_stamped_by_the_hub_is_from_no_future_on_a_machine_that_is_behind(bob):
+    """With no word of when it arrived: the hub's time here says it."""
+    bob.wrong = -3600
+    bob.reads_the_roster()
+    offer = _offer()
+    assert bob.inbox.receive(offer, session_id="s_1", sender_id="p_ann", recipient_id="p_bob", source_seq=3) is True

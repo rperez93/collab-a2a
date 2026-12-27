@@ -4854,8 +4854,10 @@ class Daemon:
             # continues serving ordinary full responses.
             target = (self.profile.url, self.profile.token)
             asked_at = time.monotonic()
+            # WHOLE WHERE THE HUB'S TIME IS NOT KNOWN or was read a minute ago: a roster that does not change for five minutes would leave nothing to judge a request by.
+            from .. import hub_time
             etag = (getattr(self, "_snapshot_etag", None)
-                    if getattr(self, "_snapshot_target", None) == target else None)
+                    if getattr(self, "_snapshot_target", None) == target and hub_time.fresh(self.paths.root) else None)
             from ..runtime_settings import get
             # BOUNDED, and this one first of all: it is read every few seconds for as long as the listener runs, and a host that did not
             # stop had all of this machine's memory.
@@ -4884,12 +4886,11 @@ class Daemon:
                 self._snapshot_error = ""
                 if r.status_code == 200:
                     self.snapshot = r.json()
+                    hub_time.note(self.paths.root, self.snapshot)
                 elif type(self.snapshot.get("server_time")) in (int, float) and type(self.snapshot.get("fetched_at")) in (int, float):
                     # NOTHING HAS CHANGED BUT THE TIME. Below it is written that this roster was read now; with the hub's time still
                     # of the first reading, whoever reckons by the two (`unheard.hub_now`) had a clock that stood still.
                     self.snapshot["server_time"] += max(0.0, time.time() - self.snapshot["fetched_at"])
-                from .. import hub_time
-                hub_time.note(self.paths.root, r.headers, self.snapshot if r.status_code == 200 else None)
                 review = getattr(self, "_review", None)
                 if review is not None:
                     review.note_clock(r.headers, self.snapshot if r.status_code == 200 else None,

@@ -423,12 +423,11 @@ def test_an_offer_that_expired_during_the_window_says_to_ask_again(remote, monke
     from collab.client import remote_approval
     later = {'now': None}
     def window(request, fetch):
-        later['now'] = real_time.time() + 24 * 3600     # the window outlived the offer
+        later['now'] = real_time.time() + 24 * 3600     # the window outlived the offer, by the hub's time: this machine's date says nothing of it
         return {'choice': 'expired'}
     monkeypatch.setattr(remote.world.hello, 'open_window', window)
-    monkeypatch.setattr(remote_approval, 'time', type('T', (), {
-        'time': staticmethod(lambda: later['now'] or real_time.time()),
-        '__getattr__': lambda self, name: getattr(real_time, name)})())
+    known = remote_approval.hub_time.now
+    monkeypatch.setattr(remote_approval.hub_time, 'now', lambda directory: later['now'] or known(directory))
     assert accept(remote) == 1
     said = capsys.readouterr().err
     assert 'offer itself has expired' in said and 'ask the sender' in said and 'accept it again' not in said

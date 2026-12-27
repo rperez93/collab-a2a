@@ -7,7 +7,7 @@ import time
 from . import approval as strong
 from .. import hub_time
 from ..consent_hello import unb64url
-from ..remote_requests import (FIELDS, validate, digest, binding_digest, REMOTE_AUTHORITY,
+from ..remote_requests import (FIELDS, NOT_KNOWN, validate, digest, binding_digest, REMOTE_AUTHORITY,
                                reply_policy, delivery_sha256)
 AUTHORITY = REMOTE_AUTHORITY
 
@@ -41,16 +41,16 @@ def verify_review(answer, prepared, row, binding, profile):
             or answer.get('required_strength') != 'strong' or answer.get('state') != 'pending'):
         raise strong.Mismatch('the canonical review is not this remote offer and local destination')
     expires = prepared.get('expires_at')
-    if type(expires) is int and time.time() + 630 < expires <= offer['expires_at']:
-        # The hub gives a review ten minutes. Longer by our clock means the
-        # clocks disagree, which «invalid expiry» did not say (S2.7, A8).
-        raise strong.Mismatch(f"this machine's clock is about {int(expires - time.time() - 600)} s behind "
-                              "the hub's; set it and accept again")
     hub = hub_time.now(getattr(profile, 'dir', None))
-    if type(expires) is int and hub is not None and hub < expires <= time.time():
-        # THE OTHER WAY, which was «an invalid expiry»: the review still stands at the hub, and the window of this machine would call it over as it opens.
-        raise strong.Mismatch(f"this machine's clock is about {int(time.time() - hub)} s ahead of the hub's; "
+    if (type(expires) is int and hub is not None and hub < expires <= min(offer['expires_at'], hub + 630)
+            and not time.time() < expires <= time.time() + 630):
+        # The review is good at the hub, and the window of this machine, which goes by its date, would call it over or invalid. BY HOW MUCH is asked of the two times: worked out from the review,
+        # which was taken to have its whole ten minutes, it was wrong by all that had passed of it (S2.7, A8).
+        off = int(time.time() - hub)
+        raise strong.Mismatch(f"this machine's clock is about {abs(off)} s {'ahead of' if off > 0 else 'behind'} the hub's; "
                               "set it and accept again. The request still waits")
+    if type(expires) is int and hub is None and not time.time() < expires <= time.time() + 630:
+        raise strong.Mismatch(f"{NOT_KNOWN}, and the review's end does not fit this machine's clock: look whether that is right, and accept again")
     if type(expires) is not int or not time.time() < expires <= min(offer['expires_at'], time.time() + 630):
         raise strong.Mismatch('the remote review has an invalid expiry')
     return strong.Reviewed(strong._path(answer['request_id']), computed, raw, parsed, expires)
@@ -78,6 +78,12 @@ def _too_young(keys, why, row):
     return why
 
 
+def _hub_says(hub, profile):
+    """The hub's time, asked for where it is not known or old: an approval without it is none (`remote_requests.NOT_KNOWN`)."""
+    if hub_time.learn(profile.dir, hub) is None:
+        raise strong.Mismatch(f'{NOT_KNOWN}; nothing is handed to your agent. Try again once `collab status` says that you are connected')
+
+
 def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: None):
     api = strong.ApprovalClient(hub)
     source_seq = row.get('source_seq')
@@ -99,6 +105,7 @@ def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: No
             raise strong.Mismatch('the local approval key is missing or changed; the hub has been notified')
         if state != 'ok':
             raise strong.Mismatch('the local approval key could not be verified')
+    _hub_says(hub, profile)
     prepared = _prepare(api, source_seq, binding)
     reviewed = verify_review(api.review(prepared.get('request_id')), prepared, row, binding, profile)
     request = {'request_id': reviewed.request_id, 'requester_id': row['sender_id'],
@@ -118,7 +125,10 @@ def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: No
     # could not be shown called for different actions, and both read 'not
     # approved'. Either way the request stays pending.
     if outcome.get('choice') == 'expired':
-        if inbox.over(row):
+        if (over := inbox.over(row)) is None:
+            raise strong.Mismatch(f'expired: nobody chose within the approval window, and {NOT_KNOWN}. '
+                                  'Look with `collab remote pending`; if it still waits there, accept it again')
+        if over:
             # Accepting again would only be refused (prepare answers 410).
             raise strong.Mismatch('expired: the offer itself has expired; ask the sender to offer it again')
         raise strong.Mismatch('expired: nobody chose within the approval window; '
@@ -144,6 +154,7 @@ def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: No
     args = dict(reviewed_digest=row['sha256'], session_id=profile.session_id,
                 recipient_id=profile.participant_id, target=binding['target'],
                 command=binding['command'], cwd=binding['cwd'])
+    _hub_says(hub, profile)                 # the window may have been open for longer than a reading is good
     # Commit the attempt BEFORE consuming. Any exception, lost response or
     # process death from here leaves it non-dispatchable, never auto-retried.
     attempt = inbox.begin_strong_attempt(row['id'], **args)

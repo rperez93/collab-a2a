@@ -131,7 +131,7 @@ async def deliver(profile, prepared):
         if (current != command or current_cwd != cwd
                 or inbox.bound_target(current, current_cwd) != offer['delivery_target']
                 or destination(current)['session_id'] != offer['delivery_target']
-                or time.time() >= offer['expires_at']):
+                or inbox.over(offer) is not False):              # by the hub's time, and not where that is not known
             raise ValueError('remote delivery binding changed or offer expired before launch')
         launched = True   # from here on, a failure may have reached the agent
         if destination(command)['adapter'] == 'listen':

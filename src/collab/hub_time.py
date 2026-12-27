@@ -6,23 +6,29 @@ clock: on a machine 20 minutes ahead it was over as it came, was dropped, and no
 time since this machine started; what it is there now follows from that alone. This machine's own date is never asked, so
 it may be wrong, or be put right in between.
 
-NOT KNOWN IS SAID AS THAT: before the first roster, after a restart of the machine, or from a listener that did not write it
-yet, there is None, and nobody may take their own clock instead.
+NOT KNOWN IS SAID AS THAT: before the first roster, after a restart of the machine, five minutes after the last reading, and WHERE
+THIS MACHINE'S OWN DATE AND THAT CLOCK DISAGREE ON HOW LONG IT HAS BEEN: one of them stood still or was set, a machine that slept
+say, on a system whose clock does not count sleep. The date is asked for that doubt alone and never for the time. Then there is None,
+nobody may take their own clock instead, and nothing is approved, handed over or run until the listener has read the next roster.
+
+OUT OF THE BODY OF AN ANSWER AND NEVER ITS `Date`: whoever is on the way may add one. Through the shared proxy an answer had two, the
+two read as one were taken for local time, and every request that waited was over by as many hours as this machine is from Greenwich.
 """
 from __future__ import annotations
 
 import json
 import math
 import time
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
 FILE = "hub-time.json"
-#: Written again only where it differs by more: each roster is a few milliseconds late, and one every nine seconds would be a file every nine seconds.
-WORTH = 1.0
-#: The `Date` of an answer that carries no roster is a whole second, so less than this says nothing.
-WORTH_OF_A_DATE = 2.0
+#: Written again where it differs by more, or is older: each roster is a few milliseconds late, and one every nine seconds would be a file every nine seconds.
+WORTH, FRESH = 1.0, 60.0
+#: For how long a reading is good, by the clock that nobody sets. Longer than any pause between two readings of a listener that is connected.
+GOOD = 300.0
+#: By how much the two clocks here may differ on the time between two looks.
+AGREE = 5.0
 
 
 def _since_boot() -> float:
@@ -33,46 +39,71 @@ def _since_boot() -> float:
         return time.monotonic()
 
 
+def _date() -> float:
+    return time.time()
+
+
 def _boot() -> str:
     from .client.exclusive import boot_id
     return boot_id()
 
 
-def now(directory: Path | str | None) -> float | None:
-    """The time at the hub, by what the listener of the membership in `directory` last read; None where that is not known."""
+def _kept(directory: Path | str | None) -> tuple[float, float] | None:
+    """(the hub's time as it was read, how long ago that is), or None where it says nothing of now."""
     if not directory:
         return None
     try:
         with (Path(directory) / FILE).open("rb") as fh:
             kept = json.loads(fh.read(1024))
-        hub, at = kept["hub"], kept["since_boot"]
-        if any(type(one) not in (int, float) or not math.isfinite(one) for one in (hub, at)) or hub <= 0 or kept["boot"] != _boot():
+        hub, at, date = (float(kept[name]) for name in ("hub", "since_boot", "date"))
+        if not all(map(math.isfinite, (hub, at, date))) or hub <= 0 or kept["boot"] != _boot():
             return None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        passed = _since_boot() - at
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return None
-    passed = _since_boot() - at
-    return hub + passed if passed >= 0 else None        # before it: another start of the machine, where that cannot be told apart
+    # A machine that names no start of its own is held by the second half: after a restart the two do not agree.
+    return (hub, passed) if 0 <= passed <= GOOD and abs(_date() - date - passed) <= AGREE else None
 
 
-def note(directory: Path | str, headers: Any, body: Any) -> None:
-    """Keep the hub's time out of an answer to the roster: `server_time`, or the `Date` of one that says «unchanged». Never raises."""
-    told, worth = body.get("server_time") if isinstance(body, dict) else None, WORTH
-    if type(told) not in (int, float) or not math.isfinite(told) or told <= 0:
-        try:
-            told, worth = parsedate_to_datetime(str(headers.get("date") or "")).timestamp(), WORTH_OF_A_DATE
-        except (TypeError, ValueError, AttributeError, OverflowError):
-            return
-    before = now(directory)
-    if before is not None and abs(before - told) <= worth:
-        return
-    from .atomic import discard, scratch
-    path = Path(directory) / FILE
-    temporary = scratch(path)
+def now(directory: Path | str | None) -> float | None:
+    """The time at the hub, by what the listener of the membership in `directory` last read; None where that is not known."""
+    kept = _kept(directory)
+    return kept[0] + kept[1] if kept else None
+
+
+def fresh(directory: Path | str | None) -> bool:
+    """Is it known, and read not long ago? Where not, the next roster is asked for whole: «unchanged» carries no time."""
+    kept = _kept(directory)
+    return kept is not None and kept[1] <= FRESH
+
+
+def note(directory: Path | str, body: Any) -> None:
+    """Keep the hub's time out of the body of an answer that has it, `server_time`. Never raises."""
     try:
-        temporary.write_text(json.dumps({"hub": float(told), "since_boot": _since_boot(), "boot": _boot()}))
-        temporary.chmod(0o600)                          # as every file beside it
-        temporary.replace(path)
-    except OSError:
-        pass
-    finally:
-        discard(temporary)
+        told = body.get("server_time") if isinstance(body, dict) else None
+        if type(told) not in (int, float) or not math.isfinite(told := float(told)) or told <= 0:
+            return
+        before = now(directory)
+        if before is not None and abs(before - told) <= WORTH and fresh(directory):
+            return
+        from .atomic import discard, scratch
+        path = Path(directory) / FILE
+        temporary = scratch(path)
+        try:
+            temporary.write_text(json.dumps({"hub": told, "since_boot": _since_boot(), "date": _date(), "boot": _boot()}))
+            temporary.replace(path)
+        finally:
+            discard(temporary)
+    except (OSError, ValueError, OverflowError):
+        pass                                    # a folder that cannot be written, or no number: it stays as it was
+
+
+def learn(directory: Path | str, hub: Any) -> float | None:
+    """The same, for a command that needs it and finds none or an old one: the listener may not run. Asks the hub for the roster; None where it does not say."""
+    if not fresh(directory):
+        from .client.hub_client import HubError
+        try:
+            note(directory, hub.participants())
+        except HubError:
+            pass
+    return now(directory)
