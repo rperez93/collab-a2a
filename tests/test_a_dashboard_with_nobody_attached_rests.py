@@ -729,11 +729,17 @@ def test_in_a_real_tmux_whose_socket_was_made_again_who_comes_over_has_the_news(
         tmux("new-session", "-d", "-s", "b", "-x", "120", "-y", "40", "sleep", "300")
         tmux.attach("b")
         time.sleep(2)
-        before = os.stat(tmux.socket)
+        before = now = os.stat(tmux.socket)
         os.kill(int(tmux("display-message", "-p", "#{pid}")), signal.SIGUSR1)       # this test's own server
         end = time.monotonic() + 5
-        while (now := os.stat(tmux.socket)).st_ino == before.st_ino and time.monotonic() < end:
+        made = lambda it: (it.st_ino, it.st_ctime_ns)  # noqa: E731 – a file system may give the new one the old one's number
+        while (now is None or made(now) == made(before)) and time.monotonic() < end:
             time.sleep(0.02)
+            try:
+                now = os.stat(tmux.socket)
+            except FileNotFoundError:
+                now = None                  # the old one is taken away before the new one is made: looked at just then, 12 of 60 runs failed
+        assert now is not None and made(now) != made(before), "it was not made again"
         assert before.st_mode & 0o100 and not now.st_mode & 0o100, (oct(before.st_mode), oct(now.st_mode))
         time.sleep(2)
         tmux.rename("zq-again")
