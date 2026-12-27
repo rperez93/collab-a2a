@@ -379,9 +379,11 @@ def test_a_command_and_the_listener_do_not_report_beside_each_other(cut):
 
 def test_a_rejection_that_came_before_the_lost_answer_was_given_up_is_not_known(cut, monkeypatch):
     """THE COUNT IS TAKEN BEFORE THE TRY. Taken after, the rejection of this very report was among those its agent knew of, and the refused
-    work was reported anew."""
-    mend = _no_answer(monkeypatch, True, then=lambda: (mend(), _verify(cut, "rejected"), _heard(cut)))
+    work was reported anew. ITS LINE WAS EVEN TYPED meanwhile: after the report, not before it."""
+    shown = []
+    mend = _no_answer(monkeypatch, True, then=lambda: (mend(), _verify(cut, "rejected"), _heard(cut), shown.append(cut.line())))
     assert cut.run("complete") == 1
+    assert "rejected your report" in shown[0] and kept_reports.rejections(cut.profile, cut.id, 1) == 1
     cut.look()
     cut.look()
     assert cut.goal()["state"] == "active" and len(cut.events("goal.complete")) == 1 and cut.waits() == []
