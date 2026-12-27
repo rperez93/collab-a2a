@@ -402,6 +402,13 @@ def test_the_loop_tells_the_panels_to_rest_and_draws_what_came_of_a_first_run(mo
     assert Loop(monkeypatch, [NONE, NONE, NONE], news_at=2).times("soon") == 1, "once for one piece of news"
 
 
+def test_who_stops_it_and_brings_it_back_is_somebody(monkeypatch):
+    from collab.client import tui
+    monkeypatch.setattr(tui.StopKey, "pressed", lambda _s, key: key == 26)
+    loop = Loop(monkeypatch, [NONE, [26], [26, ord("j")]])
+    assert loop.times("touched") == 3 and loop.handled == [ord("j"), ord("q")]
+
+
 def test_collab_watch_never_rests(monkeypatch):
     """It is opened beside what one works in."""
     loop = Loop(monkeypatch, [NONE, NONE], view="both")
@@ -414,7 +421,8 @@ def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch
     from collab.client.tui import FocusReports, StopKey
     said = []
     monkeypatch.setattr(FocusReports, "_say", lambda _s, what: said.append(what))
-    for name in ("def_prog_mode", "endwin", "reset_prog_mode"):
+    monkeypatch.setattr(curses, "isendwin", lambda: False)
+    for name in ("def_prog_mode", "endwin", "def_shell_mode", "reset_prog_mode"):
         monkeypatch.setattr(curses, name, lambda name=name: said.append(name))
     monkeypatch.setattr(os, "kill", lambda pid, number: said.append((pid == os.getpid(), number, signal.getsignal(signal.SIGTSTP))))
     before = signal.getsignal(signal.SIGTSTP)
@@ -427,7 +435,7 @@ def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch
         assert signal.getsignal(signal.SIGTSTP) == stop._told
     finally:
         signal.signal(signal.SIGTSTP, before)
-    assert said == [b"\x1b[?1004h", b"\x1b[?1004l", "def_prog_mode", "endwin", (True, signal.SIGTSTP, signal.SIG_DFL), "reset_prog_mode",
+    assert said == [b"\x1b[?1004h", b"\x1b[?1004l", "def_prog_mode", "endwin", (True, signal.SIGTSTP, signal.SIG_DFL), "def_shell_mode", "reset_prog_mode",
                     b"\x1b[?1004h"]
 
 

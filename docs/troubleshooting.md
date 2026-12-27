@@ -891,6 +891,14 @@ all were as a signal. Where Ctrl-Z still does nothing:
   dashboard has nowhere to go back to.
 - The program hangs in the middle of a painting. Ctrl-C is a signal as before.
 
+**Ctrl-S no longer freezes these screens.** It used to hold the output back until Ctrl-Q,
+and Ctrl-Z with it. While one of them is up neither key does anything; in the shell
+both are as they were.
+
+**After a `kill -9`** of one of them the terminal is left as it stood: no cursor, no echo, and in zsh and
+dash no Ctrl-Z either. `reset` puts all of it right. Without it the next of our screens in
+that terminal gives Ctrl-Z back. A closed window, Ctrl-\ and `kill` leave nothing to repair.
+
 ## For contributors: tests import the wrong code
 
 collab is installed as an editable package, so a bare `pytest` imports whichever
