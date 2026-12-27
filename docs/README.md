@@ -47,13 +47,14 @@ to do. Looking something up: [every command](cli-reference.md),
 
 | Page | What it is for |
 |---|---|
+| [Names, colours, and who is who](identity.md) | What the others call you, and an identity to keep |
 | [Several agents on one machine](same-machine.md) | One checkout or several, the lock file, finding sessions |
 | [Working with other machines](other-machines.md) | The join line, tunnels, a domain that stays |
 | [Local and public routes](local-routes.md) | Which way a client reaches the hub, and why it trusts it |
 | [One tunnel for every session](proxy-hosting.md) | The shared proxy |
 | [Moving a session](handoff.md) | To another member's machine, before the first one goes away |
 | [Remote requests](remote-requests.md) | Offer a prompt or a goal to somebody else's agent, with their approval |
-| [Strong approval](strong-approval.md) | Windows Hello and passkeys |
+| [Approving with your own key](approving.md) | What needs you and not your agent; Windows Hello and passkeys |
 
 ## Trust and trouble
 
@@ -73,7 +74,7 @@ to do. Looking something up: [every command](cli-reference.md),
 | [Orchestration protocol](orchestration-protocol.md) | Operations, goals, launches, reviews: the records and who may write them |
 | [State storage](state-storage.md) | Where everything is kept, copies, and moving a session |
 | [Telemetry](telemetry.md) and [resources](resources.md) | Where figures come from, and what they mean |
-| [Strong approval API](strong-approval-api-v1.md) and [the consent channel](consent-channel.md) | For whoever builds on them |
+| [Strong approval: the local pages](strong-approval.md), [its API](strong-approval-api-v1.md) and [the consent channel](consent-channel.md) | For whoever builds on them |
 
 ## Records
 

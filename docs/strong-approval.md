@@ -1,5 +1,7 @@
 # Local passkey review frontend
 
+*For whoever builds on it. To get a key and to use it, read [Approving with your own key](approving.md).*
+
 `collab.client.passkey` provides a localhost review page. The bounded
 `PasskeyHubAdapter` forwards the v1 hub protocol using an authenticated
 profile, an immutable operation binding and an explicit credential ID.

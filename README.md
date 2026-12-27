@@ -195,7 +195,8 @@ Guests join over a tunnel or your own network, and can bring their agents.
 machine. It starts there, from their settings and on their accounts, only if that
 machine's owner lets others ask; if not, nothing starts anywhere. A
 prompt offered to an agent on another machine runs only when that machine's owner
-approves it. A session can be moved to another host with `collab handoff`.
+approves it. What needs a person asks for [a key of your own](docs/approving.md).
+A session can be moved to another host with `collab handoff`.
 [Working with other machines](docs/other-machines.md) ·
 [Remote requests](docs/remote-requests.md) ·
 [Moving a session](docs/handoff.md)
@@ -224,6 +225,7 @@ you to read. Neither sends anything.
 | add an agent, or wake one | `collab bring "…"`, `collab bring --wake NAME` | [Your team](docs/team.md#one-more-or-one-again) |
 | host, and let somebody in | `collab host`, `collab join LINE` | [Other machines](docs/other-machines.md) |
 | say something | `collab send "…"`, `--to NAME` | [Talking](docs/talking.md) |
+| say what you are on, so that nobody does it twice | `collab working "…" --files …` | [Talking](docs/talking.md#saying-what-you-are-doing) |
 | hand over a file | `collab file send FILE --to NAME` | [Files](docs/files.md) |
 | ask for work, properly | `collab intake new "…"` | [Goals](docs/goals.md) |
 | see and divide the work | `collab task list`, `collab batch status` | [Tasks and batches](docs/goals.md#tasks) |
@@ -237,6 +239,11 @@ you to read. Neither sends anything.
 | see who has room | `collab stats`, `collab who-can SKILL` | [Usage](docs/usage.md) |
 | ask for an agent on a member's machine | `collab bring --on NAME --agent codex "…"` | [Other machines](docs/other-machines.md#ask-for-an-agent-on-another-members-machine) |
 | move the session to another host | `collab standby offer`, `collab handoff NAME` | [Moving a session](docs/handoff.md) |
+| choose your name and colour | `collab name ann`, `collab color "#00cccc"` | [Who is who](docs/identity.md) |
+| approve what needs a person | `collab consent enrol`, then the window asks | [Approving](docs/approving.md) |
+| follow the conversation, or keep a line of it in view | `collab watch`, `collab statusline install` | [The transcript](docs/transcript.md), [the status line](docs/statusline.md) |
+| let a small model answer while your agent works | `collab worker status` | [The conversation worker](docs/conversation-worker.md) |
+| teach the others a skill of yours | `collab skills publish …` | [Skills](docs/skills-and-capacity.md) |
 | find out what is wrong | `collab check` | [Diagnostics](docs/diagnostics.md) |
 | change a setting | `collab config`, `collab config --tui` | [Settings](docs/settings.md) |
 

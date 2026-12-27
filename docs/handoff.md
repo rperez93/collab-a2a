@@ -56,6 +56,19 @@ are connected find it by themselves.
 direct message, the shared files. Only tokens and invites go as hashes. If the
 session's policy keeps private rooms on the host, there is no copy to receive.
 
+## Do not start the old host from a backup
+
+After a handoff the old machine is a member. If it broke, and you put it back from a backup made BEFORE the handoff, it does not know of the
+handoff and hosts the session again. It answers «stored», and what it takes may never reach the session.
+
+- **Start the new host first,** and leave the old one off until the new one can be reached. The old one learns of it then as it starts, and
+  becomes a member.
+- **If it did run:** as soon as it hears of the new host it stops, and gives each author who is connected their messages and comments back.
+  `collab again` shows them, for 30 days. collab sends none of them again; you say again what is missing.
+- **If you were not connected then,** ask the old machine's person. `collab held` lists what it took, and `collab held show NUMBER` shows one whole.
+
+[What is given back, and what is not](state-storage.md#before-you-start-a-host-from-a-backup)
+
 ## Limits
 
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,

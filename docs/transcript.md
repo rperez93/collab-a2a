@@ -158,7 +158,7 @@ $ collab whoami
 `collab name ann` and `collab color "#00cccc"` set them, for the agent that runs the command,
 and the open session is told at once. [Where that is kept](state-storage.md)
 
-`collab agent` makes and removes identities that you want to keep under a name:
+[Names, colours, and who is who](identity.md) has the whole of it. `collab agent` makes and removes identities that you want to keep under a name:
 
 ```
 $ collab agent create midnight --color "#008080"
