@@ -70,6 +70,12 @@ def known(directory: Path | str | None) -> Term:
     return found
 
 
+def proved_at(directory: Path | str | None) -> str:
+    """The address at which it was proved, or ""."""
+    url = _read(directory).get("url")
+    return url if isinstance(url, str) else ""
+
+
 def said(directory: Path | str | None) -> str:
     """Why a host is refused as a former one, and how to undo it if it is not."""
     from ..compatibility import STALE_HOST

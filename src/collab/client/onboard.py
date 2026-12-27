@@ -794,6 +794,25 @@ def _nothing_joined(client: HubClient, held: str):
         raise HubError(f"nothing was joined: {exc}") from exc
 
 
+def _same_place(address: str, here: tuple[str, str, int, str]) -> bool:
+    """Is it that place, OR ANOTHER NAME FOR IT? A link that says `ann-desk` for the 192.168.1.20 on record was a first contact, and whoever had that address
+    was given the invite. Resolved as the request itself will be; a name that nobody can resolve now is no other name for anything."""
+    import functools
+    import socket
+    there = _place(address)
+    if there is None or there == here:
+        return there is not None
+    if (there[0], *there[2:]) != (here[0], *here[2:]):
+        return False
+
+    @functools.cache
+    def numbers(host: str) -> frozenset[str]:
+        with contextlib.suppress(OSError, UnicodeError):
+            return frozenset(one[4][0] for one in socket.getaddrinfo(host.strip("[]"), None, 0, socket.SOCK_STREAM))
+        return frozenset()
+    return bool(numbers(there[1]) & numbers(here[1]))
+
+
 def _held_to_its_key(client: HubClient, named: str) -> None:
     """A SESSION THAT WE WERE IN BEFORE, WHATEVER THE NAME WE JOIN IT BY NOW, is one whose host's key is kept here: at a plain address of the
     network the host has to sign for this very question before the invite goes, which is good at the real hub, and what one says of oneself. Under another
@@ -817,8 +836,9 @@ def _held_to_its_key(client: HubClient, named: str) -> None:
         for folder in (where, *_kept_in(where)):
             known, one = host_term.known(folder), SessionProfile.load_from(folder)
             if known.key or known.unread:
-                recorded = _recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url)) if one else ()
-                found.append((where.name, folder, here is not None and any(_place(address) == here for address in recorded)))
+                # BY THE KEY, AND NOT BY THE PROFILE: with that one gone, a damaged one say, the key stood beside it and nobody was held to it.
+                recorded = (*_recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url if one else "")), host_term.proved_at(folder))
+                found.append((where.name, folder, here is not None and any(_same_place(address, here) for address in recorded if address)))
     from_here = [(session, folder) for session, folder, at in found if at]
     if not named:
         if from_here:
@@ -835,7 +855,7 @@ def _before_joining(client: HubClient, wanted: str, held: str = "") -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
-    if not _saved() and not any(map(_kept_in, _folders())):
+    if not _saved() and not any(_kept_in(where) or _keyed(where) for where in _folders()):
         return
     try:
         said = client.health()

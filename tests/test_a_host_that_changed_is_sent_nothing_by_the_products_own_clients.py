@@ -371,6 +371,34 @@ def _by_name(somebody, session=""):
 
 
 @pytest.mark.parametrize("name", ["me", "another"])
+@pytest.mark.parametrize("says", [(None,), (OTHER,), (MINE,), (MINE, OTHER)])
+def test_a_link_with_a_name_for_the_address_is_a_link_to_it(caller, says, name):
+    """And a membership made before this version, which has no digest of its invite: only the address says whose it was."""
+    somebody = caller(*says)
+    assert not (session_dir(MINE) / onboard.JOINED_BY).exists()
+    assert _typed(somebody, name, link=_by_name(somebody)) == 1
+    assert somebody.raw and _carried(somebody) == []
+
+
+def test_a_name_that_leads_elsewhere_or_nowhere_is_another_place(monkeypatch):
+    here = onboard._place("http://192.0.2.7:7700")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *rest: {"desk": [(0, 0, 0, "", ("192.0.2.7", 0))], "192.0.2.7": [(0, 0, 0, "", ("192.0.2.7", 0))],
+                                                                     "elsewhere": [(0, 0, 0, "", ("192.0.2.8", 0))]}.get(host) or (_ for _ in ()).throw(OSError("no such name")))
+    assert [onboard._same_place(f"http://{at}", here) for at in ("192.0.2.7:7700", "desk:7700", "elsewhere:7700", "nowhere:7700", "desk:7701", "desk:7700/s/x")] \
+        == [True, True, False, False, False, False]
+
+
+@pytest.mark.parametrize("says", [(None,), (OTHER,), (MINE,), (MINE, OTHER)])
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_a_key_whose_profile_is_gone_holds_a_join_all_the_same(caller, says, name):
+    """What a damaged or a removed profile leaves: the join looked for memberships, found none, and asked nobody for anything."""
+    somebody = caller(*says)
+    (session_dir(MINE) / "profile.json").unlink()
+    assert _typed(somebody, name) == 1
+    assert somebody.raw and _carried(somebody) == []
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
 @pytest.mark.parametrize("says", [(MINE, OTHER), (MINE,), (MINE, None, None, MINE), (MINE, None, None, None, MINE), (MINE, None, None, None, None, MINE)])
 def test_a_link_that_names_the_session_holds_every_question_of_the_join_to_it_and_to_its_key(caller, says, name):
     """At an address that no membership here is from: the link's word is all there is, and the key that is kept of that session."""
