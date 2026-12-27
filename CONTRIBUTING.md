@@ -516,6 +516,11 @@ feed, follow that pattern — it is the honest test.
 Please add a test that fails before your change and passes after. A bug fix
 without a test tends to come back.
 
+Take what a command returned in a line of its own, before the `assert`. On a failure pytest puts the whole
+expression where the name stands in the message: `assert (code := main(["host"])) == 0, told(code)` starts a second
+host to say what became of the first, and tells of the second. So: `code = main(["host"])`, then
+`assert code == 0, told(code)`.
+
 ## Style
 
 Match what is there: type hints, `from __future__ import annotations`, and

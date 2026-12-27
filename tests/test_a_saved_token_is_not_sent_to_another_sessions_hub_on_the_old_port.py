@@ -142,7 +142,8 @@ def test_a_command_asks_whose_hub_it_is_before_it_sends_the_token(moved, who, wh
     assert token not in json.dumps(moved["heard"]())
     assert said.returncode != 0 and "answers for another session" in words and "`collab resume` with this session's id" in words, words
     # AND WHAT IT SAYS TO DO DOES IT.
-    assert (back := person("resume", moved["session"], "--no-daemon")).returncode == 0, back.stdout + back.stderr
+    back = person("resume", moved["session"], "--no-daemon")            # not inside the assert: its message would resume again
+    assert back.returncode == 0, back.stdout + back.stderr
     again = person(*what)
     assert again.returncode == 0, again.stdout + again.stderr
     assert not any(authorization for _, authorization in moved["heard"]())

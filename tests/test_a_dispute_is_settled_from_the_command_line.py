@@ -237,7 +237,8 @@ def test_what_cannot_be_right_is_refused_here_and_nothing_is_sent(disputed, said
             ((*decide, "--dissent", "nobody"), "no participant called 'nobody'"),
             (("dispute", "open", "--thread", "never heard of", *ASK), "no message in a thread")):
         assert w.run("bob", *argv) == 1
-        assert part in (told := said()), told
+        told = said()                   # not inside the assert: its message would ask again, and there is nothing left to say
+        assert part in told, told
     assert len(w.ops("dispute.open")) == 1 and not w.ops("decision.record")
 
 
