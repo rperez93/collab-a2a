@@ -228,7 +228,7 @@ D.State.__init__ = state
 D.State.held_goals = property(lambda s: {"to_start": [{"goal_id": "g_1", "name": "x", "revision": 1, "participant": "p_c"}]}, lambda s, v: None)
 m = demo.model()
 m.profile.participant_id = "p_me"
-m.snapshot = {**m.snapshot, "paused": None}
+m.snapshot = {**m.snapshot, "paused": {"by": "p_c", "at": time.time() - 60, "reason": "do not touch prod"} if os.path.exists("paused") else None}
 def refresh():
     if os.path.exists("slow"):
         os.rename("slow", "slow-now"); time.sleep(.6)
@@ -256,8 +256,10 @@ note("ended")
 class Pty:
     """That dashboard on a terminal of its own, and no tmux: so this is held wherever Python has a pty."""
 
-    def __init__(self, root: Path, frame: float) -> None:
+    def __init__(self, root: Path, frame: float, paused: bool = False) -> None:
         self.root, self.seen = root, b""
+        if paused:
+            (root / "paused").touch()
         (root / "world.py").write_text(WORLD)
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")} | {
             "HOME": str(root), "COLLAB_CONFIG": str(root / "config.json"), "COLLAB_STATE_DIR": str(root / "state"), "TERM": "xterm-256color",
@@ -327,9 +329,9 @@ class Pty:
 def screen(tmp_path):
     opened = []
 
-    def start(frame=0.0):
+    def start(frame=0.0, **more):
         (tmp_path / str(len(opened))).mkdir()
-        opened.append(Pty(tmp_path / str(len(opened)), frame))
+        opened.append(Pty(tmp_path / str(len(opened)), frame, **more))
         return opened[-1]
     yield start
     for one in opened:
@@ -414,6 +416,23 @@ def test_a_pause_is_asked_shown_back_and_given_on_a_real_terminal(screen):
     assert [what[0] for what in one.did()] == ["pause"]
     one.type("u", .3)
     assert one.did()[1:] == [("layout", "undo")]
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["while work runs", "while it is paused"])
+def test_no_words_typed_or_pasted_pause_or_lift_anything_on_a_real_terminal(screen, paused):
+    """The review's own sentences, key by key at a hand's pace and as one paste, and every printable character there is. With `y` for a
+    yes the first three lifted somebody else's pause, and the pairs paused everybody. One Ctrl-X by itself, last, does lift it."""
+    from test_p_pauses_and_resumes_from_the_dashboard import MESSAGES
+    one = screen(paused=paused)
+    every = "".join(chr(c) for c in range(32, 127) if chr(c) not in "qQ")
+    for text in [*MESSAGES, "p" + every + "\n" + "y" + every + "\n", ("pyYpY" * 30 + "\n") * 20]:
+        by_hand = slowly(text.replace("\n", "\r"), .03) if len(text) < 60 else [text.replace("\n", "\r")]
+        for what in (by_hand, [text.replace("\n", "\r")]):
+            one.type(*what, .3, "\x1b", .1, "\x1b", .2)
+            assert one.proc.poll() is None and not [did for did in one.did() if did[0] == "pause"], (text, one.did()[-3:])
+    if paused:
+        one.type("\x1bOB", .3, "p", .3, "\x18", .4)
+        assert ("pause", "resume ") in one.did()
 
 
 def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):
