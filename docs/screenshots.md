@@ -1,47 +1,51 @@
-# Reproducing the documentation screenshots
+# How the pictures are made
 
-The PNGs in `assets/` capture the current curses UI running in real, isolated
-tmux terminals. Participant identities, conversation and usage figures are
-synthetic fixtures. They do not show a user's session, credentials or account
-allowance. The window frame is added when the captured ANSI cells are rendered
-to PNG; it does not imply a particular terminal application.
-
-From a checkout with Collab's dependencies available, install the optional
-capture dependencies into a separate environment, then run:
+The pictures and clips in `docs/media/` are collab running: a real hub, a real
+launcher, real listeners, in a real terminal. They are made in a container, by a
+script that is in the repository, so that whoever changes the dashboard can make
+them again.
 
 ```bash
-python -m venv --system-site-packages /tmp/collab-capture-venv
-source /tmp/collab-capture-venv/bin/activate
-python -m pip install rich cairosvg
-python scripts/capture-docs.py
+docs/media/make/make.sh /tmp/collab-pictures          # all of them
+docs/media/make/make.sh /tmp/collab-pictures docs/media/make/start.tape   # one
 ```
 
-The host also needs `tmux`, Cairo and the DejaVu Sans Mono font. The script uses
-an absolute `PYTHONPATH` for this checkout, a temporary configuration/state
-folder and a private tmux socket for each capture. It closes only those private
-servers and leaves existing terminals and Collab sessions alone. It preserves
-trailing blank cells and records the palette installed by curses, so custom
-theme backgrounds and colours survive the ANSI-to-PNG export.
+It needs Docker and nothing else on your machine; `DOCKER=NAME` names
+another client. The output folder should be a new one. **Look at every picture
+before you copy it into `docs/media/`**: is it cut, are the glyphs right, does it
+show what its page says?
 
-| Image | Terminal size | View |
-| --- | --- | --- |
-| `demo.png` | 168×38 | Coding agent and combined viewer |
-| `participant-panel.png` | 90×34 | Collapsed participants and conversation |
-| `participant-details.png` | 120×32 | Expanded participant, main and worker columns |
-| `participant-panel-narrow.png` | 52×36 | Expanded participant in a narrow pane |
-| `worker-telemetry.png` | 120×32 | Independent main and worker telemetry |
-| `theme-cyberpunk.png` | 120×32 | Expanded Cyberpunk panel |
-| `theme-matrix.png` | 120×32 | Expanded Matrix panel |
-| `theme-matrix-compact.png` | 90×34 | Collapsed Matrix panel and conversation |
-| `theme-image.png` | 120×32 | Dimmed synthetic PNG behind participant details |
-| `settings-panel.png` | 100×34 | Worker controls with Reset to default visible |
-| `settings-editor.png` | 100×20 | External-editor or inline text choice |
+## What is real, and what is not
 
-Combined views give the roster 38 percent of the terminal height. Matrix and
-image captures use 65 percent background dimming (the default is 85). The image
-fixture is generated locally by the capture script. Chat uses the four-line
-«show more» default.
+- **The agents are stand-ins.** `docs/media/make/world/stand_in.py` is started
+  as if it were Claude Code or Codex, and says on its first line that it is not. It
+  runs the `collab` commands that a story in `docs/media/make/stories/` gives
+  it, and thinks nothing. The real CLIs are not in the image, and no model is
+  called.
+- **What they do to the session is real**: their messages, tasks and activity go
+  through the hub like anybody's. If collab refuses a command of a story, the
+  script stops and names it.
+- **Nothing is retouched.** A screen that looks wrong is a fault to mend in
+  collab, and then the picture is made again.
+- **Nobody's machine is in them.** The user is `demo`, the host is `workshop`,
+  the project is invented, and the checkout is mounted read-only.
 
-Review the generated images for wrapping, clipping, correct glyphs and readable
-colours before committing them. The script changes screenshots only; it does
-not alter the application's demo data or install Collab.
+## The parts
+
+| File in `docs/media/make/` | What it is |
+|---|---|
+| `Dockerfile` | The terminal recorder [vhs](https://github.com/charmbracelet/vhs), pinned by its digest, with tmux and what collab depends on |
+| `world/` | A scratch project, a team of two, the stand-ins |
+| `stories/*.json` | What each stand-in does at its start, and what it does when a message matches |
+| `*.tape` | One recording each: what is typed, the waits, the moments a picture is taken |
+| `make.sh` | Builds the image and runs the recordings |
+
+The terminal is 120 columns wide. tmux takes one row for its bar, so the dashboard
+has 40.
+
+## The pictures of 2.1.2
+
+`assets/*.png` were made by `scripts/capture-docs.py`, which draws the viewer over
+invented data and needs `rich` and `cairosvg`. The pages that still show them are
+[the participant panel](watch-panel.md), [themes](theme-engine.md) and [the settings
+editor](settings-panel.md).

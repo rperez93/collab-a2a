@@ -1,0 +1,26 @@
+#!/bin/sh
+# A scratch world: a repository, a team of two, and stand-ins for their CLIs. No real agent is on this PATH.
+set -e
+mkdir -p "$HOME/.config/collab" "$HOME/.run" "$HOME/work"
+chmod 700 "$HOME/.run"
+git config --global user.name demo; git config --global user.email demo@example.invalid
+git config --global init.defaultBranch main
+repo="$HOME/work/${1:-billing-api}"
+mkdir -p "$repo"; cd "$repo"
+git init -q; echo "# ${1:-billing-api}" > README.md; git add -A; git commit -qm "First commit"
+cat > "$COLLAB_CONFIG" <<'J'
+{"team": [{"slot": "claude-1", "agent": "claude-code"}, {"slot": "codex-1", "agent": "codex"}],
+ "launch_profiles": {"claude-code": {"argv": ["/opt/world/bin/claude"]}, "codex": {"argv": ["/opt/world/bin/codex"]}},
+ "worker_auto_start": false, "check_updates": false}
+J
+cat > "$HOME/.tmux.conf" <<'T'
+set -g default-command bash
+set -g default-terminal "tmux-256color"
+set -ga terminal-overrides ",xterm-256color:Tc"
+set -g status-right ""
+set -g status-left ""
+set -g status-style "bg=#1f2430,fg=#8a93a6"
+set -g window-status-current-style "fg=#ffffff,bold"
+set -g escape-time 0
+T
+printf 'PS1="\\[\\e[36m\\]\\W\\[\\e[0m\\] $ "\nunset PROMPT_COMMAND\n' > "$HOME/.bashrc"
