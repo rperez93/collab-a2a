@@ -226,7 +226,9 @@ def line(row: dict[str, Any], names: dict[str, str]) -> str:
     if d.get("notice"):
         bits.append("(the log went quiet after this)")
     rev = f" r{row['revision']}" if row.get("revision") else ""
-    text = (f"{str(row.get('at', ''))[:16]} {who(row.get('actor'))} {row.get('kind')} "
+    # OF THE HUB'S RECORD, and said to be: beside the local time that every other line of the dashboard has, 21:28 read as five hours on.
+    at = str(row.get("at", ""))[:16]
+    text = (f"{at + ' UTC' if at else ''} {who(row.get('actor'))} {row.get('kind')} "
             f"{row.get('subject')}{rev}: {' · '.join(bits)} [seq {row.get('seq')}]")
     return scrub(text)
 
