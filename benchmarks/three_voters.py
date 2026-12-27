@@ -10,13 +10,14 @@ TOOL AND NO SETTING: it makes throwaway sessions of its own, in a folder you nam
 
 (PYTHONPATH has to lead to `src` of this checkout on each.) `run`: a machine that hears no leader stands after a pause drawn
 anew each time; one that leads writes, some of it as operations that are asked for again under their id; what it was told is
-stored goes into `told.txt`, on the disk, before the next. Stopped and started again it goes on. `check` says whether the three
+stored goes into `told.txt`, on the disk, before the next. Stopped and started again it goes on, once it has heard both others;
+with one of them lost it says so, and `--nothing-was-put-back` is your word that its folder is no older copy. `check` says whether the three
 files are one history, whether all that was called stored is in it, and whether anything is there twice.
 
 WHAT GOES OVER THE LINE is signed with a secret that `begin` made and is NOT ENCRYPTED: drawn text and nothing else. Stop all
 three before `check`; and let all three run together for a while first, or it says that one is behind.
 
-It has been run on ONE computer: three processes, and two containers. On three it has never been run by us.
+It has been run on ONE computer, in three processes. On three it has never been run by us.
 """
 from __future__ import annotations
 
@@ -92,14 +93,15 @@ class Line:
             return None
 
 
-def run(folder: Path, seconds: float) -> int:
+def run(folder: Path, seconds: float, vouched: bool) -> int:
     from collab.protocol import Envelope
     from collab.server.ordered import NotKnown, Paused, Record
     from collab.server.quorum import Refused
     from collab.server.store import Store
     drill = json.loads((folder / "drill.json").read_text())
     me, at, line = drill["me"], drill["at"], Line(drill["secret"])
-    record = Record(folder / "votes.db", me, lambda machine, message: line.ask(at[machine], message))
+    record = Record(folder / "votes.db", me, lambda machine, message: line.ask(at[machine], message),
+                    vouched=vouched)
 
     class Heard(socketserver.StreamRequestHandler):
         timeout = SECONDS
@@ -197,5 +199,7 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("machines", nargs="*")
     parser.add_argument("--seconds", type=float, default=600.0)
+    parser.add_argument("--nothing-was-put-back", action="store_true",
+                        help="your word that this machine's folder is no older copy: it then counts without having heard both others")
     args = parser.parse_args()
-    sys.exit(begin(args.folder, args.machines) if args.what == "begin" else run(args.folder, args.seconds) if args.what == "run" else check(args.folder))
+    sys.exit(begin(args.folder, args.machines) if args.what == "begin" else run(args.folder, args.seconds, args.nothing_was_put_back) if args.what == "run" else check(args.folder))

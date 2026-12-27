@@ -9,7 +9,7 @@ IN THREE PROCESSES that are killed, for some schedules; in this one, with files 
 AMONG THE STEPS a machine that died comes back with an older copy of its file, as from a backup, one machine at a time.
 Three controls take one rule out each and must fail, or the checks see nothing.
 
-NOT SHOWN: three computers, their disks and clocks, a tunnel, a power cut. And nothing here is switched on.
+NOT SHOWN: three computers, their disks and clocks, a tunnel, a power cut. Automatic promotion is not built.
 """
 from __future__ import annotations
 
@@ -696,6 +696,35 @@ def test_what_a_voter_answers_is_on_the_disk_and_not_on_its_way(tmp_path):
         one.close()
 
 
+@pytest.mark.parametrize("cut", [1, 300, 4200, 20000], ids=lambda n: f"{n} bytes")
+def test_a_record_whose_end_was_torn_off_elects_nobody_who_lacks_it(tmp_path, cut):
+    """What a power cut leaves of a write that never got to the disk whole, or of a disk that said it had it and had not.
+    a had told c that it has the row; its log ends in the middle now. SQLite drops what does not add up, and a is then as
+    one put back from a copy: it knows less than it said, and does not know that."""
+    world = World(tmp_path, kind=Apart)
+    try:
+        assert world.stand("c") and world.write("c")
+        world.group["b"] = 1
+        assert all(world.write("c") for _ in range(3)), "by a and c"
+        had = world.state("a")
+        world.nodes["a"].kill()
+        log = tmp_path / "a.db-wal"
+        with open(log, "r+b") as file:
+            file.truncate(max(0, log.stat().st_size - cut))
+        world.group = {"a": 0, "b": 0, "c": 1}
+        world.restart("a")
+        now = world.state("a")
+        assert now["settled"] < had["settled"] or len(now["entries"]) < len(had["entries"]), "else nothing was torn"
+        assert not any(world.stand("b") for _ in range(3)), "c has not been heard"
+        world.group = dict.fromkeys("abc", 0)
+        world.hear()
+        assert not any(world.stand("b") for _ in range(3)), "and a knows by now what c calls settled"
+        world.settle()
+        assert world.broken == set()
+    finally:
+        world.close()
+
+
 # --- X0.7's three properties ----------------------------------------------------------------
 
 
@@ -722,10 +751,10 @@ def test_with_one_rule_taken_out_the_checks_see_it(tmp_path, rule):
     pytest.fail("400 schedules, and nothing was seen: the checks see nothing")
 
 
-# --- and nothing of it is on -------------------------------------------------------------------
+# --- and nothing in collab uses it -------------------------------------------------------------------
 
 
-def test_nothing_in_collab_reaches_it_and_nothing_switches_it_on():
+def test_nothing_in_collab_reaches_it():
     """The owner's word for 2.5.0: no switch, and no side door."""
     with pytest.raises(Refused) as no:
         quorum.promote("s_test")

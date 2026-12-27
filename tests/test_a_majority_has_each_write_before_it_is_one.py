@@ -63,13 +63,14 @@ class Three:
     def file(self, me):
         return self.folder / f"{me}.db"
 
-    def start(self, me):
+    def start(self, me, vouched=False):
         def send(machine, message):
             if me in self.cut or machine in self.cut or machine not in self.records:
                 return None
             answer = self.records[machine].receive(json.loads(json.dumps(message)))
             return None if me in self.cut | self.deaf or machine in self.cut else json.loads(json.dumps(answer))
-        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter, beat=0.1, patience=PATIENCE)
+        self.records[me] = Record(self.folder / f"{me}-votes.db", me, send, wait=self.wait, voter=self.voter, beat=0.1, patience=PATIENCE,
+                                  vouched=vouched)
         self.stores[me] = Store(self.file(me), record=self.records[me])
 
     def lead(self, me):
@@ -535,6 +536,61 @@ def test_a_machine_put_back_from_a_copy_says_so_and_comes_back(three, tmp_path, 
         time.sleep(0.02)
     t.cut.add("a")
     say(t.lead("b"), "by b and c")
+
+
+def test_the_pause_after_a_restart_beside_a_lost_machine_says_what_ends_it(three):
+    """b is lost, and a is only started again. Neither can lead, and it says for whom it waits. A person's word ends it."""
+    t = three()
+    a = t.lead("a")
+    say(a, "before")
+    assert t.level()[0]
+    for me in ("b", "a"):
+        t.records[me].close()
+        t.stores[me].close()
+    del t.records["b"]
+    t.start("a")
+    time.sleep(1.0)
+    assert not t.records["a"].stand() and not t.records["c"].stand()
+    with pytest.raises(Paused, match="has not heard b since.*until a person says that nothing was put back"):
+        say(t.stores["a"], "x")
+    t.records["a"].close()
+    t.stores["a"].close()
+    t.start("a", vouched=True)
+    say(t.lead("a"), "after")
+    t.start("b")
+    assert t.level()[0]
+
+
+@pytest.mark.parametrize("days", [8, -8, 0.1])
+def test_a_clock_that_jumps_as_the_leader_changes_makes_no_operation_twice(three, monkeypatch, days):
+    """Who leads and what is settled reads no clock. How long an operation's id is kept does, the LEADER'S: a new one whose
+    clock is days ahead retires it at once. Asked again it is then the first one's answer, or a refusal, and never a second."""
+    from types import SimpleNamespace
+
+    from collab.server import store as module
+    shift = [0.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(**{**{k: getattr(time, k) for k in ("monotonic", "sleep", "strftime", "gmtime")},
+                                                           "time": lambda: time.time() + shift[0]}))
+
+    def asks(store):
+        env = Envelope(kind="op", sender="ann", sender_id="p_ann", room="general", text="run it")
+        return store.append_operation(env, op={"op_id": "op_1", "kind": "launch.request"}, issuer_id="p_ann", digest="d",
+                                      expires_at=time.time() + 600, check=lambda db: "", apply=lambda db: {"ran": 1})
+    t = three()
+    _, made = asks(t.lead("a"))
+    assert made and t.level()[0]
+    t.cut.add("a")
+    shift[0] = days * 86400
+    b = t.lead("b")
+    for _ in range(2):
+        try:
+            assert asks(b)[1] is False, "the first one's answer"
+        except module.OperationExpired:
+            pass
+        say(b, "and something else")
+    t.cut.clear()
+    assert t.level()[0]
+    assert [e.text for e in b.history(limit=9)].count("run it") == 1
 
 
 def test_a_machine_that_was_away_is_brought_up_a_little_at_a_time(three, monkeypatch):

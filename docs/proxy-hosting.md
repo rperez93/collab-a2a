@@ -188,31 +188,38 @@ reads this before approving a handoff. How to hand a session over is in
 2.1.2 to 2.4.0 see during and after one – run from their own tags – is in
 [compatibility.md](compatibility.md).
 
-**Off, and staying off: automatic promotion.** The three-copy design passed
-the model, and a model is no proof. It needs three
-independent machines – several agents on one machine count once – a replica stream that a write can wait for, where today's copy only follows behind, and an implementation held to the same three
-properties against the real store; and each write would then cost a round
-trip to another machine (the table in the section above). Until that is
-shown, no setting turns it on. The voting rules themselves are written
-(`server/quorum.py`) and held to those three properties on real files, in
-processes of one machine that are killed at every step; nothing in collab calls
-them. The way from a session's file to such a record is written too
-(`server/ordered.py`): with it, no write of a store is one before two of three
-machines have it on disk. It is held to the same three properties with a store
-in each of three processes, and no hub uses it. It costs more than a round trip:
-with all three voters on ONE disk and no line between them a message took 12.4 ms
-against 1.84, and on a slow disk 179 against 24.4. A machine that keeps standing
-for election ends no healthy leader's term: it asks first whether it could win,
-and whoever hears a leader says no. A machine that starts again may have an
-older copy of its votes, put back from a backup, and cannot tell. So it gives no
-vote and counts for no majority until it has heard both others. The price is
-that with one machine lost, a second that only starts again stops such a session
-until the lost one is back, or a person says that nothing was put back.
-`benchmarks/three_voters.py` is a drill on throwaway sessions for whoever has
-three machines; we have run it on one computer. What is missing before a hub
-could use any of it: the hub's own writes do not pass through the record, no
-network between the machines is part of collab, and members have no way to
-believe a new host that the lost one did not sign for.
+**Automatic promotion is not built.** No machine takes a session over by itself
+when its host is lost. Two parts of it exist and are held by tests; nothing in
+collab uses either.
+
+- **The rules by which three machines choose who writes** (`server/quorum.py`):
+  a majority of votes, each on disk before it is told. A machine that keeps
+  standing for election ends no healthy host's term: it asks first whether it
+  could win, and whoever hears a leader says no. A machine that starts again may
+  have an older copy of its votes, put back from a backup, and cannot tell; it
+  counts for nothing until it has heard both others. The price: with one machine
+  lost, a second that only starts again stops the session, and says so, until the
+  lost one is back or a person says that nothing was put back.
+- **The way from a session's file to a record that such a majority has on disk
+  before a write is one** (`server/ordered.py`). It costs more than a round trip:
+  with all three voters on one disk and no line between them a message took
+  12.4 ms against 1.84, and on a slow disk 179 against 24.4 (taken on an earlier
+  form of it).
+
+*What was shown, in what:* one history, nothing acknowledged lost and no
+operation twice, on drawn schedules with a store in each of three processes of
+one computer, killed, frozen, cut off, and put back from older copies one at a
+time. Also competing candidates, a line cut one way, a clock days wrong, and a
+record whose end was torn off. *Not shown:* three computers, their disks, a real
+line, a power cut; a loss during a transfer, a route that expires, a voter that is
+revoked; and anything that a hub would answer.
+
+*What it still takes:* a network between the voters; the hub writing through the
+record; and a way for members to believe a new host that the lost one never signed
+for. Nothing needs three more before that, and it could not do without them:
+replacing a machine that is lost for good, shortening the record, and taking a new
+version of the tables. `benchmarks/three_voters.py` is a drill on throwaway
+sessions for whoever has three machines. We have run it on one.
 
 **What a member sees when it has no connection.** After a minute its
 dashboard (HEALTH) says «no connection to the session from here since 10:31»,

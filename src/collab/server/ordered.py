@@ -2,7 +2,7 @@
 
 `server/quorum.py` says who may write and what is settled. This is the way between a `Store` and that record: each commit
 is one entry, and it is a commit only once a majority of the machines has the entry on disk. No hub stands in front of it,
-nothing enrols a voter and nothing switches it on (`quorum.promote` refuses). What has been shown, of a `Store` for each
+nothing enrols a voter, and automatic promotion is not built (`quorum.promote` refuses). What has been shown, of a `Store` for each
 of three machines, is in tests/test_a_majority_has_each_write_before_it_is_one.py (in one process) and in
 tests/test_three_stores_keep_one_history.py (in three, killed and cut off).
 
@@ -420,8 +420,10 @@ class Record:
     itself once it is heard again. Else one whose words arrive and whose answers do not would keep everybody waiting."""
 
     def __init__(self, votes: Path | str, me: str, send: Callable[[str, dict[str, Any]], dict[str, Any] | None],
-                 *, wait: float = WAIT, voter: Callable[..., Voter] = Voter, beat: float = BEAT, patience: float = PATIENCE) -> None:
+                 *, wait: float = WAIT, voter: Callable[..., Voter] = Voter, beat: float = BEAT, patience: float = PATIENCE,
+                 vouched: bool = False) -> None:
         self.me, self.send, self.wait, self.beat, self.patience = me, send, wait, beat, patience
+        self.vouched = vouched                          # `quorum.Voter`: a person's word, and never an agent's
         self._led_at = -patience                        # when a leader was last heard; steady time, and in memory
         self._answers: dict[str, float] = {}            # machine → when this machine, leading, last had its answer
         self.store: Any = None
@@ -448,7 +450,7 @@ class Record:
 
     def _own(self, votes: Path | str, opened: Future) -> None:
         try:
-            self.voter = self._made(votes, self.me)
+            self.voter = self._made(votes, self.me, vouched=self.vouched)
             others = [m for m in self.voter.members() if m != self.me]
         except BaseException as exc:                    # noqa: BLE001 – raised where it was asked for
             opened.set_exception(exc)
@@ -525,6 +527,9 @@ class Record:
             self.why = self.shut
         elif mine is not None and mine.left:
             self.why = LEFT
+        elif voter.unheard:
+            self.why = (f"this machine opened its votes file again and has not heard {' and '.join(sorted(voter.unheard))} since: it counts"
+                        " for nothing until then, or until a person says that nothing was put back from a copy")
         elif not leads:
             self.why = "this machine does not lead"
         elif not self._heard_enough():

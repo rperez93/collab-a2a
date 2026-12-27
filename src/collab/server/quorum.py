@@ -1,7 +1,7 @@
 """Who may write a session of several voting machines, by majority (H6.5). NOTHING IN COLLAB REACHES THIS.
 
-NOT SWITCHED ON, AND NO SETTING, FLAG OR VARIABLE DOES IT (`promote` refuses, `quorum_unproven`). The plan asks for
-evidence from several real machines and an independent reading first. What has been shown is in
+AUTOMATIC PROMOTION IS NOT BUILT, and `promote` refuses (`quorum_unproven`): what it still takes is in
+docs/proxy-hosting.md. The plan asks for evidence from several real machines and an independent reading besides. What has been shown is in
 tests/test_two_machines_never_promote_themselves.py: the rules, on real files, in processes of one machine that are
 killed at every step. Not: computers of their own, their disks and clocks, a tunnel, a power cut.
 
@@ -43,7 +43,8 @@ Every vote it can have forgotten was for a machine that had that term on its dis
 there is and has voted in it, for nobody. Every settled entry that it can have forgotten is known as settled to the
 leader that told its writer, so it votes for no record that goes less far than what any of them calls settled.
 THE PRICE: with one machine lost, another that is only started again stops the session until the lost one is back. Or a
-person says that nothing was put back (`vouched`): the file is then believed, as it was before.
+person says that nothing was put back (`vouched`): the file is then believed, as it was before. Said falsely it loses
+what was stored. So whatever calls this one day asks for the strong approval of the host's person, and takes no agent's word.
 
 WHAT IS MISSING, and why this holds no session: the hub's writes do not pass through a record like this one. A `Store`
 can be given one (`server/ordered.py`), and nothing gives it: what a hub in front of it has to meet first is written
@@ -102,7 +103,7 @@ class Refused(Exception):
 
 def promote(*_: Any, **__: Any) -> None:
     """The one door from here to a session, and it is shut."""
-    raise Refused("quorum_unproven", "a host is not replaced by itself: that has been tried on one machine only, and nothing switches it on")
+    raise Refused("quorum_unproven", "a host is not replaced by itself: automatic promotion is not built")
 
 
 def majority(members: Iterable[str]) -> int:
