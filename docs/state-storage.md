@@ -348,13 +348,20 @@ key – cannot see the session it opened an hour ago. Each repository therefore
 has a private index, `index.json` beside its `agents/` directory (0600),
 written when a participant's daemon starts, when a guest joins and when the
 station enrols a slot. Sessions from before the index are found by a bounded
-scan of the agent homes. Only this OS user's state is read: every directory
-and file is checked for ownership and refused if it is a symlink or writable
-by others. What is refused is said, with the reason. Collab makes its folders
-for their owner alone (0700) whatever the umask is, from `~/.local/state/collab`
-and `~/.config/collab` down, and puts right those from before 2.5.1: under
-Ubuntu's umask 0002 they could be written by the group, and a session in them was
-not found. Two sessions that both fit are shown as two; nothing picks between
+scan of the agent homes. Only this OS user's state is read: a folder or a
+record that belongs to another user, or is a symlink, is refused. A bare `collab` says
+what it refused and why, and other commands stop where the session's own folder is
+somebody else's.
+
+Collab makes its folders for their owner alone (0700) whatever the umask is, and
+closes those from before 2.5.1: `~/.local/state/collab`, `~/.config/collab`, and in
+`repositories` the folder of a repository down to a session's. Under Ubuntu's umask 0002
+they could be written by the group, and a session in them was not found. The next command
+closes the two and says so. Where that cannot be done, because the disk knows no modes, a
+folder that others may write to is refused. **No folder that you made is changed**: one that
+`COLLAB_STATE_DIR` or `COLLAB_CONFIG` names, or that lies in it, keeps its mode, and so does what a
+link leads to; look after those yourself. The one exception is a session's own folder, `COLLAB_HOME` too, which has
+always been closed. Two sessions that both fit are shown as two; nothing picks between
 them for you.
 
 ## The station

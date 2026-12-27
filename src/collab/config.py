@@ -465,7 +465,15 @@ def collab_home(cwd: Path | None = None, name: str = "") -> Path:
     """
     if override := os.environ.get("COLLAB_HOME"):
         return Path(override)
-    return resolve_home(name, cwd)
+    from .private_dirs import whose
+    home = resolve_home(name, cwd)
+    # A HOME THAT SOMEBODY ELSE PUT THERE while the folders above could be written by the group is not this person's session: the finder said so of it,
+    # and `collab status` showed it as theirs, name, address and all (an independent read, 2026-12-27; in 2.5.0 too).
+    for one in (home.parent, home, home / "sessions"):
+        if whose(one):
+            raise HomeSelectionError(f"{one} belongs to another user of this machine, and is not used. Ask whoever looks after it to remove it, or name a "
+                                     "folder of your own with COLLAB_HOME")
+    return home
 
 
 def ensure_home(cwd: Path | None = None, name: str = "") -> Path:

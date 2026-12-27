@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import COLLAB_DIRNAME, SessionProfile, repo_root, state_root
-from ..private_dirs import private_folder, tighten
+from ..private_dirs import private_folder, tighten, whose
 
 INDEX_NAME = "index.json"
 
@@ -285,6 +285,9 @@ def refused(directory: Path | str | None = None) -> list[str]:
     another team (2026-12-27)."""
     repo = repository_dir(directory)
     said = []
+    for path in (repo.parent.parent, repo.parent):
+        if whose(path):
+            return [f"what collab keeps is not looked at: {path} – it belongs to another user of this machine"]
     for path in (repo, repo / "agents"):
         if why := _why_not(path):
             return [f"what collab keeps of this folder is not looked at: {path} – {why}"]
@@ -308,7 +311,7 @@ def find(directory: Path | str | None = None) -> list[dict[str, Any]]:
     # be started again for days. What is below is asked for its owner all the same, so what somebody else had put there stays out.
     for path in (state_root(), repo, repo / "agents"):
         tighten(path)
-    if not repo.is_dir() or not _private_tree(repo):
+    if not repo.is_dir() or not _private_tree(repo) or whose(repo.parent) or whose(repo.parent.parent):
         return []
     hints: dict[tuple[str, str], dict[str, Any]] = {}
     for row in _read_index(repo / INDEX_NAME):

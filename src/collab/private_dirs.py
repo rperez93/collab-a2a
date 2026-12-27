@@ -73,6 +73,27 @@ def tighten(path: Path | str) -> bool:
 _NAMES = frozenset({"repositories", "kinds", "learnings", "pane-locks", "panels", "peers", "scenes", "stations", "themes"})
 
 
+def whose(path: Path | str) -> bool:
+    """Is what is there another user's? Not where it is root's, who can do as they like in any case and makes the one folder of many a container; nor for
+    root, who looks after other people's. False where there is nothing."""
+    try:
+        return hasattr(os, "getuid") and os.getuid() != 0 and os.lstat(path).st_uid not in (0, os.getuid())
+    except OSError:
+        return False
+
+
+def put_right_from_before() -> list[Path]:
+    """The two folders that all of ours lies in, once at the start of a command; which of them stood open. A release up to 2.5.0 made them 0775 under the umask 0002,
+    and `config.json` there can name a command that collab runs: an update alone left that as it was until something new was written."""
+    from .config import global_config_path, state_root
+    stood_open = []
+    for path in (state_root(), global_config_path().parent):
+        with contextlib.suppress(OSError):
+            if is_ours(path) and os.lstat(path).st_mode & 0o022 and tighten(path):
+                stood_open.append(path)
+    return stood_open
+
+
 def _first(path: Path) -> Path | None:
     """From which folder on the MISSING ones are for collab alone; what is missing above it is made as the umask has it. None: no place of ours."""
     from .config import global_config_path, state_root
@@ -115,7 +136,8 @@ def private_folder(path: Path | str) -> Path:
         return path
     for one in levels(path):
         if one.is_dir():
-            tighten(one)
+            if not tighten(one) and is_ours(one) and whose(one):
+                raise PermissionError(f"{one} belongs to another user of this machine: nothing of yours is put there")
             continue
         one.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
@@ -131,7 +153,15 @@ def write_as_owner(path: Path, text: str, **how: str) -> None:
     new = not path.exists()
     path.write_text(text, **how)
     if new:
-        path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o022)
+        _for_no_other_to_write(path)
+
+
+def _for_no_other_to_write(path: Path | str) -> None:
+    """ONLY WHERE THERE IS A BIT TO TAKE AWAY, and never at the cost of what was asked for: a Windows drive under WSL and some network mounts refuse
+    every `chmod`, and `collab skills install` ended there with no skill installed."""
+    with contextlib.suppress(OSError):
+        if (mode := stat.S_IMODE(os.stat(path).st_mode)) & 0o022:
+            os.chmod(path, mode & ~0o022)
 
 
 def folder_for_another(path: Path | str) -> Path:
@@ -142,7 +172,7 @@ def folder_for_another(path: Path | str) -> Path:
         with contextlib.suppress(FileExistsError):
             if not one.exists():
                 one.mkdir()
-                one.chmod(stat.S_IMODE(one.stat().st_mode) & ~0o022)
+                _for_no_other_to_write(one)
     path.mkdir(parents=True, exist_ok=True)              # and says what a file in its place says
     return path
 
@@ -152,7 +182,7 @@ def copied_for_another(path: Path | str) -> None:
     for folder, _, files in os.walk(path):
         for one in (folder, *(os.path.join(folder, f) for f in files)):
             if not os.path.islink(one):
-                os.chmod(one, stat.S_IMODE(os.stat(one).st_mode) & ~0o022)
+                _for_no_other_to_write(one)
 
 
-__all__ = ["copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "private_folder", "tighten", "write_as_owner"]
+__all__ = ["copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "private_folder", "put_right_from_before", "tighten", "whose", "write_as_owner"]

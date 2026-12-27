@@ -81,7 +81,7 @@ from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
                        scrub_block, short_state)
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
-from .private_dirs import folder_a_person_named, private_folder
+from .private_dirs import folder_a_person_named, private_folder, put_right_from_before
 # NOT AT THE TOP. `server.session` reaches starlette and `server.tunnel`
 # reaches the tunnel client, and between them they were 57 of the 125 ms it
 # took to import this module — paid by `collab status`, by `collab who`, and
@@ -7329,9 +7329,8 @@ def _agent_create(args: argparse.Namespace) -> int:
             return 2
 
     try:
-        if home.exists():
-            raise FileExistsError(f"{home} is there")
-        private_folder(home)
+        private_folder(home.parent)
+        home.mkdir(mode=0o700)
         (home / ".gitignore").write_text(GITIGNORE_BODY)
     except OSError as exc:
         fail(f"cannot create {home} ({exc})")
@@ -11226,6 +11225,10 @@ def _decisions_banner(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    for path in put_right_from_before():
+        if getattr(args, "command", None) != "statusline":          # drawn many times a minute, in another program
+            print(warn_text(f"{path} could be written by others of this machine; it is for you alone now. See "
+                            "docs/state-storage.md, «Finding a session from a new terminal»"), file=sys.stderr)
     if not getattr(args, "command", None):
         # A person at a terminal is offered their team; a script, a pipe and an
         # agent get the overview they always got. The decision and its reasons

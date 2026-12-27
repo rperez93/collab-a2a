@@ -250,6 +250,84 @@ def test_the_rule_is_a_list_and_asked_by_the_one_that_changes(tmp_path, monkeypa
     assert [private_dirs.tighten(one) for one in not_ours] == [False] * len(not_ours) and {stat.S_IMODE(p.stat().st_mode) for p in not_ours} == {0o775}
 
 
+def test_an_installation_from_before_is_closed_by_the_next_command_which_says_so(person):
+    """`config.json` can name a command that collab runs, and an update alone left its folder open: `status`, `who` and `config` all did."""
+    ours = [person.home / ".config" / "collab", person.home / ".local" / "state" / "collab"]
+    for one in ours:
+        one.mkdir(parents=True)
+        one.chmod(0o775)
+    said = person(0o002, "who").stderr
+    assert {stat.S_IMODE(p.stat().st_mode) for p in ours} == {0o700} and all(str(p) in said and "for you alone now" in said for p in ours)
+    assert "for you alone" not in person(0o002, "who").stderr
+    ours[0].chmod(0o775)
+    drawn = person(0o002, "statusline", "render")
+    assert stat.S_IMODE(ours[0].stat().st_mode) == 0o700 and "for you alone" not in drawn.stdout + drawn.stderr
+
+
+@pytest.mark.parametrize("which", ["the home", "the folder above it", "its sessions"])
+def test_a_home_that_somebody_else_put_there_is_nobodys_session(state, monkeypatch, which):
+    """`collab status` showed it as the person's own, address and all; the finder alone had refused it."""
+    from collab import config
+    home = config.collab_home()
+    private_dirs.private_folder(home / "sessions")
+    assert config.collab_home() == home
+    planted = {"the home": home, "the folder above it": home.parent, "its sessions": home / "sessions"}[which]
+    _belongs_to_another(monkeypatch, planted)
+    with pytest.raises(config.HomeSelectionError, match="belongs to another user"):
+        config.collab_home()
+    with pytest.raises(PermissionError, match="nothing of yours is put there"):
+        private_dirs._DONE.clear()
+        private_dirs.private_folder(home / "sessions" / "s_0123abcd")
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    assert config.collab_home() == home, "root looks after other people's"
+
+
+def test_whose_the_state_root_is_is_asked_as_well(state, monkeypatch):
+    repo, home, folder = state
+    for above in (repo.parent, repo.parent.parent):
+        with monkeypatch.context() as patched:
+            _belongs_to_another(patched, above)
+            assert workspace.find() == [] and str(above) in workspace.refused()[0]
+    assert workspace.find()
+
+
+def test_where_nothing_can_be_closed_it_is_said_and_what_was_asked_for_is_done(state, tmp_path, monkeypatch):
+    """A Windows drive under WSL refuses every `chmod`: the skills were not installed there at all. And a folder of ours that stays open is not trusted."""
+    repo, home, folder = state
+    home.chmod(0o775)
+
+    def refuses(path, *a, **kw):
+        raise PermissionError(1, "Operation not permitted", str(path))
+    monkeypatch.setattr(os, "chmod", refuses)
+    old = os.umask(0o002)
+    try:
+        there = private_dirs.folder_for_another(tmp_path / "agent" / "skills")
+        private_dirs.write_as_owner(there / "a.sh", "x")
+        private_dirs.copied_for_another(there)
+    finally:
+        os.umask(old)
+    assert (there / "a.sh").read_text() == "x"
+    assert workspace.find() == [] and workspace.refused() == [f"a session's folder is not trusted and not used: {home} – other users may write to it"]
+
+
+def test_the_mode_of_a_persons_own_settings_is_theirs(tmp_path):
+    """`settings.json` and `tmux.conf` that are there keep it, open or closed; one that we make is for nobody else to write."""
+    for mode in (0o600, 0o664, 0o755):
+        theirs = tmp_path / f"{mode:o}.conf"
+        theirs.write_text("a")
+        theirs.chmod(mode)
+        private_dirs.write_as_owner(theirs, "b")
+        assert (theirs.read_text(), stat.S_IMODE(theirs.stat().st_mode)) == ("b", mode)
+
+
+def test_a_folder_that_was_removed_meanwhile_is_made_again(state):
+    """What was put right is remembered by its name for a process's life, and a listener lives for days."""
+    repo, home, folder = state
+    one = private_dirs.private_folder(home / "sessions" / "s_0123abcd")
+    one.rmdir()
+    assert stat.S_IMODE(private_dirs.private_folder(one).stat().st_mode) == 0o700
+
+
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):
     """A copy takes its modes from what it is of, and a checkout made under 0002 is 775 and 664."""
     from collab import skills
@@ -272,7 +350,7 @@ def test_no_place_makes_a_folder_of_ours_in_another_way():
     """The next `mkdir(parents=True)` would be right on this machine and wrong on Ubuntu. Those that are left are named, with why."""
     others = {"private_dirs.py": 6,
               "worker_runtime.py": 3, "client/hub_client.py": 1,                       # a scratch folder; where a person wants a download
-              "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1}     # one level, with its own check
+              "cli.py": 1, "client/onboard.py": 1, "client/takeover.py": 1, "consent.py": 1, "client/station_ipc.py": 1}     # one level, with its own check
     found = {}
     for path in sorted((SRC / "collab").rglob("*.py")):
         if n := len(re.findall(r"\.mkdir\(|os\.mkdir\(|makedirs\(", path.read_text(encoding="utf-8"))):
