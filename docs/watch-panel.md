@@ -450,7 +450,7 @@ reading current. Expanded
 rows show the source; unavailable source or observation time stays unknown.
 
 Coding subagents show active and total counts when known. The communication
-worker has its own state, model, turns, attempts, pending items, errors, tokens
+worker has its own state, model, model calls, inbox steps, pending items, errors, tokens
 and cost. Its usage is displayed separately from the participant's session
 usage because the two sources may overlap. A disabled worker does not imply
 that coding subagents are absent.

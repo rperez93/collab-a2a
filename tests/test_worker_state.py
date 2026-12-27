@@ -595,3 +595,27 @@ def test_the_banner_reads_without_creating_or_locking_and_skips_machinery(tmp_pa
     assert capsys.readouterr().err == ''
     cli._decisions_banner(SimpleNamespace(command='who'))
     assert 'await your answer' in capsys.readouterr().err
+
+
+def test_the_panel_says_how_often_the_model_was_called_and_not_how_often_the_inbox_was_looked_through(tmp_path):
+    """A worker whose model had been called twice stood in the panel with «4 turns» and, a row below, «attempts 2». Both counts were
+    right: a step that finds only its own messages calls nothing. But a turn is a paid one everywhere else."""
+    from collab.client.participant_metrics import metric_lines
+    store = configured(tmp_path)
+    generation = store.snapshot()["generation"]
+
+    def step(cursor, *, asks):
+        before = store.snapshot()
+        if asks:
+            assert store.reserve_turn(expected_generation=generation) == 0
+        assert store.commit_turn(expected_cursor=before["cursor"], cursor=cursor, summary="s", replies=[], escalations=[],
+                                 expected_generation=generation)
+
+    def shown(detailed):
+        return "\n".join(metric_lines({"stats": {"worker": worker.metrics(tmp_path)}}, ["worker"], detailed=detailed))
+    step(1, asks=False)
+    step(2, asks=True)
+    assert "worker idle · 1 model call" in shown(False) and "calls" not in shown(False) and "turn" not in shown(True)
+    step(3, asks=False)
+    step(4, asks=True)
+    assert "worker idle · 2 model calls" in shown(False) and "inbox steps 4 · pending 0 · errors 0" in shown(True)

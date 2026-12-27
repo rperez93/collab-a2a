@@ -115,7 +115,9 @@ Account quota percentages describe allowance windows. They are not money or
 per-agent token budgets, and must not be summed across participants sharing an
 account. Context is one model window; it cannot be added across children.
 
-The conversation worker publishes its own attempts, completed processing turns,
+The conversation worker publishes two counts. `attempts` is how often its model was called, a call that failed included: the
+panel's «model calls», and what its hourly budget counts. `turns` is how many steps it has made through its inbox, also those that called no
+model because nothing in them was for it to answer: the panel's «inbox steps». It also publishes its
 pending decisions, health and available provider-envelope usage. It is not a
 coding subagent. Known positive pending counts are visible beneath collapsed participant
 headings. Only an explicit worker status `reported_at` dates that alert;

@@ -137,7 +137,12 @@ def metric_lines(person: dict[str, Any], fields: list[str] | tuple[str, ...],
                 line = "worker disabled"
             elif worker:
                 state = "running" if worker.get("running") is True else "idle" if worker.get("running") is False else "state unknown"
-                line = f"worker {state} · {_count(worker.get('turns'))} turns"
+                # HOW OFTEN ITS MODEL WAS CALLED, which is what is paid for: `attempts`, one for each call begun, a failed one too. `turns` stood
+                # here, and counts the steps through its inbox: also one that found only its own messages, or kinds that nobody
+                # answers, and called nothing. A worker called twice was shown with «4 turns» (seen in a picture, 2026-12-27), and
+                # everywhere else a turn is a paid one.
+                calls = _count(worker.get("attempts"))
+                line = f"worker {state} · {calls} model call{'' if calls == '1' else 's'}"
                 waiting = worker.get("awaiting_human")
                 if isinstance(waiting, (int, float)) and not isinstance(waiting, bool) and waiting > 0:
                     # The worker measures the age on its own clock; subtracting
@@ -153,7 +158,7 @@ def metric_lines(person: dict[str, Any], fields: list[str] | tuple[str, ...],
             if detailed and worker:
                 extra.extend([
                     f"worker {worker.get('agent') or 'agent unknown'} · configured {worker.get('model') or 'unknown'}",
-                    f"attempts {_count(worker.get('attempts'))} · pending {_count(worker.get('pending'))} · errors {_count(worker.get('errors'))}",
+                    f"inbox steps {_count(worker.get('turns'))} · pending {_count(worker.get('pending'))} · errors {_count(worker.get('errors'))}",
                     *_budget_line(worker),
                     f"worker {cost_text(worker)}",
                     f"worker tokens in {_count(worker.get('tokens_in'))} · out {_count(worker.get('tokens_out'))} · cached {_count(worker.get('tokens_cached'))}",
