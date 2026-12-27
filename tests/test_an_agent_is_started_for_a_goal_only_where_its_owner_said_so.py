@@ -148,6 +148,10 @@ def _by(st, op, issuer, policy=None):
     while reply["state"] in ("reserved", "started") and time.monotonic() < until:
         time.sleep(0.02)
         reply = st.handle({"op": "status", "op_id": op["op_id"]})
+    # A START THAT ENDED BADLY IS WRITTEN TO THE JOURNAL, WHICH `status` READS, AND THEN TO ITS SLOT: looked at in between, the slot was
+    # still «reserved», in 4 of 60 runs at a load of 39. It is free for another only once it is no longer in flight.
+    while st._inflight and time.monotonic() < until:
+        time.sleep(0.005)
     return reply
 
 
