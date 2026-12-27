@@ -3992,6 +3992,22 @@ class FocusReports:
         return taken[1] == 73
 
 
+def more_behind(win, focus: FocusReports) -> bool:
+    """Does another key wait behind the one just read? What was read to see it is given back, in its order.
+
+    THE TERMINAL'S OWN WORDS ARE NO KEYS. A new size or a report of the focus that came while the screen was slow stood behind
+    a person's own «q» or «m», and the key was dropped as the first letter of a line. A new size is looked past, since a line
+    may stand behind it; an Esc is no letter of a line, whether a report begins with it or the person pressed it."""
+    seen = [win.getch()]
+    while seen[-1] == curses.KEY_RESIZE:
+        seen.append(win.getch())
+    key = seen[-1]
+    for one in reversed(seen):
+        if one != -1:
+            curses.ungetch(one)
+    return key not in (-1, 27) and (key < 256 or focus.read(key) is None)
+
+
 #: What a loop answers when it ends because its terminal has gone, and not by a key. It is the exit too.
 GONE = 1
 
@@ -4163,14 +4179,15 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                                          or tui.dash is not None and tui.dash.has_open()):
                             tui.handle(27)
                         break
-                    if tui.dash is not None and not tui.together and key in acts and (behind := win.getch()) != -1:
+                    if tui.dash is not None and not tui.together and key in acts:
                         # MORE IS WAITING BEHIND A KEY THAT ACTS: the first letter of a line. «q» could not be taken back. Asked
                         # of those keys alone: whatever only moves is not looked behind.
-                        curses.ungetch(behind)
-                        tui.together = True
+                        tui.together = more_behind(win, focus)
                     if key == curses.KEY_RESIZE:
                         _on_resize(win)
-                    elif not tui.handle(key):
+                        key = win.getch()                   # what waited behind a new size waited behind no key
+                        continue
+                    if not tui.handle(key):
                         return 0
                     key, tui.together = win.getch(), True       # it was waiting already: typed for somebody, or pasted
             except curses.error:

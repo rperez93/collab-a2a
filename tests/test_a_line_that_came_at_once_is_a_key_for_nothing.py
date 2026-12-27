@@ -162,13 +162,36 @@ def test_every_key_of_the_dashboard_is_on_one_side_of_the_table():
     assert {ord(c) for c in re.findall(r"`(.)`", left)} | {ord("Q")} == set(D.ACTS)
 
 
+class Waiting:
+    """A window with these keys waiting, and curses' own way to give one back: the last given is the first read."""
+
+    def __init__(self, monkeypatch, *keys):
+        self.keys = list(keys)
+        monkeypatch.setattr(curses, "ungetch", lambda key: self.keys.insert(0, key))
+
+    def getch(self):
+        return self.keys.pop(0) if self.keys else -1
+
+
+@pytest.mark.parametrize("behind, more", [
+    ([], False), ([ord("u"), ord("i")], True), ([10], True), ([curses.KEY_DOWN], True),
+    ([curses.KEY_RESIZE], False), ([27, 91, 73], False), ([27], False),
+    ([curses.KEY_RESIZE, curses.KEY_RESIZE, ord("u"), ord("i")], True), ([curses.KEY_RESIZE, 27, 91, 79], False)])
+def test_a_new_size_or_a_word_on_the_focus_behind_a_key_makes_no_line_of_it(monkeypatch, behind, more):
+    """While the screen was slow for a second, a person pressed `q` and the window changed its size: the `q` was dropped, with
+    «a line came all at once» at the foot. Whatever was read to look is there again, in its order."""
+    win = Waiting(monkeypatch, *behind)
+    assert T.more_behind(win, T.FocusReports(win)) is more
+    assert win.keys == behind
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 def test_in_a_real_terminal_a_line_opens_nothing_and_a_held_arrow_moves(tmp_path):
     """By execution: the whole line in one write and its Enter 0.2 s later, which is how collab's own `pane_typing` types."""
     # What an open composer says wherever its focus is. «Enter: send» comes only after Tab: one that the «m» of a line had
     # just opened did not say it, and passed for closed.
     OPEN = "Esc: keep draft"
-    script, sent = tmp_path / "world.py", tmp_path / "sent"
+    script, sent, slow = tmp_path / "world.py", tmp_path / "sent", tmp_path / "slow"
     script.write_text(f"""
 from collab import demo
 from collab.client import composer, tui
@@ -179,10 +202,14 @@ def init(self, profile, **k):
         return composer.Receipt(True, "stored")
     real(self, profile, **{{**k, "send": send}})
 composer.Composer.__init__ = init
-m = demo.model(); m.refresh_side = lambda: None
+import os, time
+def refresh():
+    if os.path.exists({str(slow)!r}):
+        os.rename({str(slow)!r}, {str(slow) + "-now"!r}); time.sleep(1)
+m = demo.model(); m.refresh_side = refresh
 tui.run(m.profile, view="dashboard", model=m)
 print("ENDED")
-import time; time.sleep(60)     # tmux goes with its last pane, and nobody could have read that word
+time.sleep(60)     # tmux goes with its last pane, and nobody could have read that word
 """)
     name = f"collab-line-{os.getpid()}-{time.monotonic_ns() % 100000}"
     env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")} | {
@@ -223,6 +250,14 @@ import time; time.sleep(60)     # tmux goes with its last pane, and nobody could
         call("send-keys", *["Down"] * 41)
         time.sleep(.5)
         assert next(row for row in see("▸").splitlines() if "▸" in row) != before, "forty-one steps, and none was taken"
+        # ONE KEY OF THE PERSON'S, while the screen is slow and the window gets a new size: that is read first, and the «m»
+        # behind it was taken for the rest of a line.
+        slow.touch()
+        until = time.monotonic() + 20
+        while not Path(f"{slow}-now").exists():
+            assert time.monotonic() < until, "it never read the side again"
+            time.sleep(.01)
+        call("resize-window", "-x", "110", "-y", "38")
         by_hand("m")
         see(OPEN)
         by_hand("Tab")
