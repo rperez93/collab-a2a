@@ -708,6 +708,12 @@ keep that from becoming «a teammate can run a command on my computer»:
   in, so that it can remove them. Only somebody with as many open as anybody is
   answered `503`. A flood of new connections
   every second can still delay others while it lasts (`server/connections.py`).
+  **What that costs a member:** before its token goes out, a client asks whose
+  hub this is, without the token, and that question is a stranger's like any other.
+  Below 1,000 open connections nothing comes of it. Above, it makes room first, so
+  under a flood members fail at the question and have to ask again. On a hub with 256 places
+  and about 200 new connections a second a standby's rounds and a listener's feed
+  went on without one failure; at about 1,600 a second eight tries in a row failed.
   The TLS entrance for the local network keeps 256 connections of its own and
   closes what comes beyond them: a stranger on that network who keeps it full
   leaves its members the public route.
