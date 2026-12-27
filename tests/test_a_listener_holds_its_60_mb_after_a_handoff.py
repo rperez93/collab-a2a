@@ -32,6 +32,9 @@ def test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_libra
     AND THE SAME WITH PYTHON'S OPENSSL OUT OF REACH, which is what uv's own Pythons are: it follows its host all the same, by the library, says so in
     its log and its status file, and is larger. That is a known limit, and it is the control: it shows that this test sees the library.
 
+    IT LOOKS FIVE SECONDS AFTER: some 3 MiB more come in the first ten minutes at any host, with or without a handoff (docs/performance.md), and a slow growth is not
+    seen here at all. That is for `benchmarks/growth.py --handoff-at`.
+
     COMPILED FIRST: a first start kept what it compiled, and stood at 58.3 MiB before any handoff."""
     try:
         ed25519_check._find()

@@ -5183,8 +5183,9 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     from .ed25519_check import in_words
     checked_by = status.get("host_check") if pid is not None else None
     if says := in_words(checked_by):
-        add("host check", CHECK_WARN if checked_by.get("by") == "nobody" else CHECK_OK, f"the host's signature is checked {says}",
-            "reinstall collab: its `cryptography` cannot be loaded")
+        nobody = checked_by.get("by") == "nobody"
+        add("host check", CHECK_WARN if nobody else CHECK_OK, f"the host's signature is checked {says}",
+            "reinstall collab: what checks it cannot be used" if nobody else "")
 
     # 1a. Is the agent this listener belongs to still here?
     #

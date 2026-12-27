@@ -8,14 +8,20 @@ from __future__ import annotations
 
 import argparse
 import ast
+import asyncio
 import ctypes
+import fcntl
 import importlib.util
 import inspect
 import json
 import logging
 import os
+import pty
+import select
+import struct
 import subprocess
 import sys
+import termios
 import textwrap
 import threading
 import time
@@ -24,8 +30,9 @@ from pathlib import Path
 
 import pytest
 
-from collab import cli, ed25519_check as check, succession
+from collab import cli, ed25519_check as check, routes, succession
 from collab.client import daemon_files
+from test_a_planned_handoff_loses_nothing import no_real_prompt, world  # noqa: F401 – fixtures
 
 spec = importlib.util.spec_from_file_location("ed25519_paths", Path(__file__).parents[1] / "benchmarks" / "ed25519_paths.py")
 paths = importlib.util.module_from_spec(spec)
@@ -47,7 +54,7 @@ def _openssl():
 def fresh(monkeypatch):
     """As a process that has asked nothing yet and has no `cryptography`; this one has it, from other tests."""
     monkeypatch.setattr(check, "_chosen", None)
-    monkeypatch.setattr(check, "_said", set())
+    monkeypatch.setattr(check, "_tried", None)
     monkeypatch.setattr(check, "_last", {})
     monkeypatch.setattr(check, "_LIBRARY", "nobody.has.this")
 
@@ -84,6 +91,8 @@ def test_every_function_is_declared_with_what_it_takes_and_gives():
     for name, (gives, takes) in check._calls().items():
         function = getattr(openssl, name)
         assert function.restype is gives and tuple(function.argtypes) == takes, name
+    # BY NAME, and not only against their own table: as a C bool a -1 is True, and True == 1 is a yes.
+    assert openssl.EVP_DigestVerify.restype is ctypes.c_int and openssl.EVP_DigestVerifyInit.restype is ctypes.c_int
     pointers = {name for name, (gives, _) in check._calls().items() if gives is ctypes.c_void_p}
     assert pointers == {"EVP_PKEY_new_raw_public_key", "EVP_MD_CTX_new"}
 
@@ -120,6 +129,7 @@ class Recorded:
 
 @pytest.mark.parametrize("name, answer", [
     ("EVP_PKEY_new_raw_public_key", None), ("EVP_MD_CTX_new", None), ("EVP_DigestVerifyInit", 0), ("EVP_DigestVerifyInit", -1), ("EVP_DigestVerifyInit", 2),
+    ("EVP_DigestVerify", True), ("EVP_DigestVerifyInit", True),
     ("EVP_DigestVerify", 0), ("EVP_DigestVerify", -1), ("EVP_DigestVerify", 2), ("EVP_DigestVerify", OSError("no answer")),
     ("EVP_DigestVerifyInit", OSError("no answer")), ("EVP_MD_CTX_new", OSError("no answer"))])
 def test_a_call_that_fails_is_never_a_yes_and_leaves_nothing_behind(fresh, monkeypatch, name, answer):
@@ -252,20 +262,48 @@ class Says:
 
 
 @pytest.mark.parametrize("answer", [True, False, 1, None, OSError("x")], ids=repr)
-def test_a_verifier_that_is_wrong_about_a_known_signature_is_set_aside_for_good(fresh, monkeypatch, caplog, answer):
+def test_a_verifier_that_is_wrong_about_a_known_signature_is_set_aside_for_good(fresh, monkeypatch, answer):
     """One that says yes to everything is the one to fear; one that says no would shut every listener out of its session."""
     found = []
     monkeypatch.setattr(check, "_find", lambda: found.append(Says(answer)) or found[-1])
-    with caplog.at_level(logging.WARNING):
-        for _ in range(3):
-            assert check.verified(KEY, SIGNATURE, MESSAGE) is True and check.verified(KEY, TURNED, MESSAGE) is False
+    for _ in range(3):
+        assert check.verified(KEY, SIGNATURE, MESSAGE) is True and check.verified(KEY, TURNED, MESSAGE) is False
     assert len(found) == 1 and found[0].asked <= 3, "it was asked again after it was set aside"
     assert check.how()["by"] == "cryptography" and check.how()["why"]
-    assert len(caplog.records) == 1 and "about 7 MiB more" in caplog.text and check.INSTEAD in caplog.text
+    line, = check.for_the_log(check.how())
+    assert "about 7 MiB more" in line and check.INSTEAD in line and check.how()["why"] in line
+
+
+def test_many_that_ask_first_at_once_choose_once(fresh, monkeypatch):
+    found, start, right = [], threading.Barrier(16), []
+
+    def find():
+        found.append(1)
+        time.sleep(0.05)
+        return check._Cryptography()
+    monkeypatch.setattr(check, "_find", find)
+
+    def ask():
+        start.wait()
+        right.append(check.verified(KEY, SIGNATURE, MESSAGE))
+    threads = [threading.Thread(target=ask) for _ in range(16)]
+    for one in threads:
+        one.start()
+    for one in threads:
+        one.join(20)
+    assert right == [True] * 16 and len(found) == 1
+
+
+@pytest.mark.parametrize("answer", [1, "yes", None, OSError("x")], ids=repr)
+def test_only_true_is_a_yes_of_whoever_is_asked(fresh, monkeypatch, answer):
+    monkeypatch.setattr(check, "_chosen", (Says(answer), ""))
+    assert check.verified(KEY, SIGNATURE, MESSAGE) is False
+    assert check.how().get("failed", "") == ("OSError" if isinstance(answer, OSError) else "")
+    assert check.cannot() == ("the check failed (OSError)" if isinstance(answer, OSError) else "")
 
 
 @pytest.mark.parametrize("how", ["built in", "no such function", "no ctypes"])
-def test_a_python_whose_openssl_cannot_be_asked_goes_on_as_before_and_says_so_once(fresh, monkeypatch, caplog, how):
+def test_a_python_whose_openssl_cannot_be_asked_goes_on_as_before_and_can_say_so(fresh, monkeypatch, caplog, capfd, how):
     """uv's own builds are the first: `_hashlib` is part of the program there and no function of its OpenSSL can be found (seen on 3.12 and 3.13)."""
     import _hashlib
     if how == "built in":
@@ -276,16 +314,64 @@ def test_a_python_whose_openssl_cannot_be_asked_goes_on_as_before_and_says_so_on
         monkeypatch.setitem(sys.modules, "ctypes", None)
     with caplog.at_level(logging.WARNING):
         assert [check.verified(KEY, s, MESSAGE) for s in (SIGNATURE, TURNED, SIGNATURE)] == [True, False, True]
-    assert len(caplog.records) == 1 and check.how()["why"] in caplog.text and check.how()["by"] == "cryptography"
-    assert {"built in": "OpenSSL built in", "no such function": "EVP_PKEY_new_raw_public_key", "no ctypes": "ctypes"}[how] in caplog.text
+    assert check.how()["by"] == "cryptography" and not caplog.records and capfd.readouterr() == ("", ""), "said by the module, and so by every command"
+    line, = check.for_the_log(check.how())
+    assert {"built in": "OpenSSL built in", "no such function": "EVP_PKEY_new_raw_public_key", "no ctypes": "ctypes"}[how] in line
+    assert not check.cannot()
 
 
-def test_where_neither_can_be_had_nobody_is_believed(fresh, monkeypatch, caplog):
+class Panic(BaseException):
+    """As `cryptography`'s own part ends where it is broken: no `Exception`."""
+
+
+@pytest.mark.parametrize("how", ["not there", "a panic", "no Ed25519 by the system's rule", "yes to everything"])
+def test_where_neither_can_be_had_nobody_is_believed_and_the_refusal_says_why(fresh, monkeypatch, how):
+    """THE LIBRARY IS TRIED ON THE KNOWN SIGNATURE AS WELL. Seen by a reader: with only FIPS allowed and no such provider, it refused a good signature like the
+    rest, and it was said that «what is believed is the same». And one that believes everything is found out here too."""
+    from collab.compatibility import CANNOT_CHECK, HostProof
+    private, public = succession.new_signing_key()
+    proof = HostProof("s_1", succession.Term(2, public), "t")
+    answer = {"session_id": "s_1", "term": 2, **succession.answer({"nonce": proof.question.nonce}, session="s_1", term=2, key=(private, public))}
     monkeypatch.setattr(check, "_find", lambda: (_ for _ in ()).throw(LookupError("none here")))
-    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.ed25519", None)
-    with caplog.at_level(logging.WARNING):
-        assert [check.verified(KEY, SIGNATURE, MESSAGE) for _ in range(3)] == [False] * 3
-    assert check.how()["by"] == "nobody" and sum("no host is believed" in r.getMessage() for r in caplog.records) == 1
+    if how == "not there":
+        monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.ed25519", None)
+    elif how == "a panic":
+        monkeypatch.setattr(check._Cryptography, "__init__", lambda self: (_ for _ in ()).throw(Panic()))
+    else:
+        from cryptography.exceptions import UnsupportedAlgorithm
+
+        class Key:
+            def verify(self, signature, message):
+                return None
+
+            @classmethod
+            def from_public_bytes(cls, raw):
+                if how.startswith("no"):
+                    raise UnsupportedAlgorithm("ed25519 is not supported by this version of OpenSSL.")
+                return cls()
+        monkeypatch.setattr(check._Cryptography, "__init__", lambda self: self.__dict__.update(key=Key, refused=ValueError))
+    assert [check.verified(KEY, SIGNATURE, MESSAGE) for _ in range(3)] == [False] * 3
+    assert check.how()["by"] == "nobody" and "none here" in check.cannot() and "cryptography" in check.cannot()
+    assert len(check.for_the_log(check.how())) == 1
+    # WHAT A COMMAND SAYS: that it is this machine, and not that the host should send a fresh link.
+    proof.take(200, answer)
+    assert proof.fault == "claimed" and proof.why == CANNOT_CHECK.format(why=check.cannot()) and "no token was sent" in proof.why
+
+
+def test_what_ends_the_program_is_not_taken_for_an_answer(fresh, monkeypatch):
+    monkeypatch.setattr(check, "_find", lambda: (_ for _ in ()).throw(LookupError("none here")))
+    monkeypatch.setattr(check._Cryptography, "__init__", lambda self: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        check.verified(KEY, SIGNATURE, MESSAGE)
+
+
+def test_a_library_that_is_away_for_a_moment_is_tried_again(fresh, monkeypatch):
+    """As its files are while collab is updated under a listener that runs."""
+    monkeypatch.setattr(check, "_find", lambda: (_ for _ in ()).throw(LookupError("none here")))
+    with monkeypatch.context() as away:
+        away.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.ed25519", None)
+        assert check.verified(KEY, SIGNATURE, MESSAGE) is False
+    assert check.verified(KEY, SIGNATURE, MESSAGE) is True and check.how()["by"] == "cryptography"
 
 
 def test_a_process_that_has_the_library_goes_on_with_it(fresh, monkeypatch, caplog):
@@ -294,12 +380,12 @@ def test_a_process_that_has_the_library_goes_on_with_it(fresh, monkeypatch, capl
     monkeypatch.setattr(check, "_LIBRARY", "cryptography.hazmat.bindings._rust")
     monkeypatch.setattr(check, "_find", lambda: pytest.fail("asked"))
     assert check.verified(KEY, SIGNATURE, MESSAGE) is True and check.verified(KEY, TURNED, MESSAGE) is False
-    assert check.how() == {"by": "cryptography", "why": check.ALREADY} and not caplog.records
+    assert check.how() == {"by": "cryptography", "why": check.ALREADY} and not caplog.records and not check.for_the_log(check.how())
 
 
 def test_a_no_is_not_asked_again_of_the_other(fresh, monkeypatch):
     _openssl()
-    monkeypatch.setattr(check, "_by_cryptography", lambda *a: pytest.fail("asked"))
+    monkeypatch.setattr(check, "_library", lambda: pytest.fail("asked"))
     assert check.verified(KEY, TURNED, MESSAGE) is False
 
 
@@ -357,9 +443,79 @@ def test_a_person_can_find_out_why_a_listener_is_larger(monkeypatch, tmp_path, c
     monkeypatch.setattr(cli, "is_running", lambda p: os.getpid())
     row = next((r for r in cli._checks(profile) if r["check"] == "host check"), None)
     assert (row is None) is (verdict is None) and (row is None or (row["verdict"] == verdict and says in row["detail"]))
+    assert row is None or bool(row["fix"]) is (verdict == "warn"), "a healthy listener is told to reinstall"
     assert cli.cmd_status(argparse.Namespace(json=False)) == 0
     out = capsys.readouterr().out
     assert says in out and ("host check" in out) is bool(says)
     assert (check.INSTEAD in out) is (check.INSTEAD in says), "another Python changes nothing for a listener that has the library for another reason"
     assert cli.cmd_status(argparse.Namespace(json=True)) == 0
     assert json.loads(capsys.readouterr().out).get("host_check", {}).get("by") == found.get("by")
+
+
+def test_a_listener_writes_each_line_down_once(monkeypatch, caplog):
+    from collab.client.daemon import Daemon
+    one, said = Daemon.__new__(Daemon), {"by": "cryptography", "why": "none here"}
+    monkeypatch.setattr(check, "how", lambda: dict(said))
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            assert one._host_check() == said
+        said["failed"] = "OSError"
+        one._host_check(), one._host_check()
+    assert [r.getMessage()[:30] for r in caplog.records] == ["who hosts this session is chec", "a signature could not be check"]
+
+
+#: A Python as uv builds it, for the one process.
+NO_OPENSSL = "import _hashlib; del _hashlib.__file__; "
+
+
+@pytest.fixture
+def followed(world, tmp_path):  # noqa: F811
+    """cal, who has followed a planned handoff, and the environment of a person's own shell."""
+    world.standby()
+    world.member_knows_the_way()
+    assert world.run("alice", "handoff", "bob") == 0
+    cal, own = world.cal, tmp_path / "own"
+    own.mkdir()
+    cal.url = asyncio.run(routes.select(cal))
+    cal.save()
+    return cal, own, {"PATH": "/usr/bin:/bin", "HOME": str(own), "LANG": "C.UTF-8", "TERM": "xterm-256color", "PYTHONPATH": SRC, "COLLAB_HOME": cal.home,
+                      "COLLAB_CONFIG": str(own / "config.json"), "COLLAB_STATE_DIR": str(own / "state"), "COLLAB_PEERS_DIR": str(own / "peers"),
+                      "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_WORKER": "1"}
+
+
+#: What the process checked by, written down as it ends: a run that asked nothing would show nothing.
+TELLS = ("import atexit, json; from collab import ed25519_check as c; "
+         "atexit.register(lambda: open('how', 'w').write(json.dumps(c.how()))); ")
+
+
+def test_no_command_prints_what_its_check_is_made_with(followed):
+    """In 2.5.0 none did; the first form of this did, 300 characters on the terminal of every command after a handoff."""
+    cal, own, env = followed
+    for argv in (["who"], ["who", "--json"], ["send", "hello"], ["task", "list"]):
+        done = subprocess.run([sys.executable, "-c", f"{NO_OPENSSL}{TELLS}import sys; sys.argv = ['collab'] + {argv!r}; from collab.cli import main; sys.exit(main())"],
+                              env=env, cwd=own, capture_output=True, text=True, timeout=60)
+        assert (done.returncode, done.stderr) == (0, ""), argv
+        assert "cryptography" not in done.stdout and json.loads((own / "how").read_text())["by"] == "cryptography", argv
+
+
+def test_the_dashboard_is_not_written_across(followed):
+    cal, own, env = followed
+    code = (f"{NO_OPENSSL}import json, sys, threading, time; from collab import ed25519_check as c\n"
+            "def tell():\n    while not c.how(): time.sleep(0.1)\n    time.sleep(1); open('how', 'w').write(json.dumps(c.how()))\n"
+            "threading.Thread(target=tell, daemon=True).start()\n"
+            "from collab.config import SessionProfile; from collab.client import tui; sys.exit(tui.run(SessionProfile.current(), view='dashboard'))")
+    main, side = pty.openpty()
+    fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+    viewer = subprocess.Popen([sys.executable, "-c", code], env=env, cwd=own, stdin=side, stdout=side, stderr=side, start_new_session=True)
+    os.close(side)
+    shown, until = b"", time.monotonic() + 60
+    try:
+        while time.monotonic() < until and not (own / "how").exists():
+            if select.select([main], [], [], 0.5)[0]:
+                shown += os.read(main, 65536)
+    finally:
+        viewer.kill()
+        viewer.wait()
+        os.close(main)
+    assert json.loads((own / "how").read_text())["by"] == "cryptography", "it checked nothing"
+    assert len(shown) > 1000 and b"cryptography" not in shown and b"signature" not in shown

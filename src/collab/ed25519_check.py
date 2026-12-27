@@ -18,23 +18,21 @@ IT FAILS CLOSED, in three ways:
   final and is not asked again of the other path.
 * THE VERIFIER IS ASKED FIRST about a signature that is good and one that is not, in every process before its first use. One that
   gets either wrong is not used in that process again.
-* Where it cannot be used, `cryptography` answers, as it did up to 2.5.0; and where that cannot be loaded, nobody is believed.
+* Where it cannot be used, `cryptography` answers, as it did up to 2.5.0, asked about the same two first; and where that cannot be had either, nobody is
+  believed.
 
 WHERE IT CANNOT BE USED: a Python with its OpenSSL built in and none of its functions to be found from outside (uv's own builds), one
 built on another library, which numbers its algorithms otherwise and so finds no key, and by reading Windows. What such a process does is what it did, 7
-MiB larger, and it says so (`how`).
+MiB larger, and `how` says so to whoever asks.
 
 A PROCESS THAT HAS `cryptography` ALREADY goes on with it: the hub, which signs with it, and a standby's listener. There is nothing to save there.
 """
 from __future__ import annotations
 
-import logging
 import os
 import sys
 import threading
 from typing import Any
-
-logger = logging.getLogger("collab.signatures")
 
 #: OpenSSL's number for Ed25519 (`NID_ED25519`). LibreSSL has 952 and BoringSSL 949: asked for 1087 they give no key.
 ED25519 = 1087
@@ -63,6 +61,12 @@ def _calls() -> dict[str, tuple[Any, tuple[Any, ...]]]:
     }
 
 
+def _is_one(answer: Any) -> bool:
+    """The library's yes. THE NUMBER 1 AND NOT WHAT EQUALS IT: with the call declared as a C bool, a -1 («it could not be done») comes back as True, and
+    True == 1."""
+    return type(answer) is int and answer == 1
+
+
 class _OpenSSL:
     """The functions of one library, declared. Raises where one is missing."""
 
@@ -77,7 +81,7 @@ class _OpenSSL:
 
         THE LIBRARY'S LIST OF ERRORS IS ONE FOR EACH THREAD, and a refusal leaves its reason on it. The next `ssl` call of the thread would have
         found it there and raised it as its own. So the place is marked before and gone back to after, by the thread that made the calls: Python
-        lets others run meanwhile and never moves a call to another thread."""
+        lets others run meanwhile and never moves a call to another thread. (A list that is full, 15 entries, loses its oldest one to ours: nobody reads that far.)"""
         if len(key) != 32 or len(signature) != 64:           # read by their length below, whatever was handed in
             return False
         made = context = None
@@ -86,8 +90,8 @@ class _OpenSSL:
             made = self.EVP_PKEY_new_raw_public_key(ED25519, None, key, len(key))
             context = self.EVP_MD_CTX_new() if made else None
             return bool(made and context
-                        and self.EVP_DigestVerifyInit(context, None, None, None, made) == 1
-                        and self.EVP_DigestVerify(context, signature, len(signature), message, len(message)) == 1)
+                        and _is_one(self.EVP_DigestVerifyInit(context, None, None, None, made))
+                        and _is_one(self.EVP_DigestVerify(context, signature, len(signature), message, len(message))))
         finally:
             self.EVP_MD_CTX_free(context)                    # either may be NULL, which frees nothing
             self.EVP_PKEY_free(made)
@@ -118,7 +122,8 @@ def _sound(asked: Any) -> bool:
 _choosing = threading.Lock()
 #: Once chosen in this process: what is asked, or None for «not to be used here», and why not. Never chosen twice.
 _chosen: tuple[_OpenSSL | None, str] | None = None
-_said: set[str] = set()
+#: The same of `cryptography`, once it was asked about the known signature.
+_tried: tuple[Any, str] | None = None
 _last: dict[str, str] = {}
 
 #: Said of a process that had `cryptography` before the first question.
@@ -129,8 +134,8 @@ INSTEAD = "a Python that links OpenSSL as a shared library (most do) does withou
 
 def _in_a_child() -> None:
     """A forked child is another process, and asks for itself. Another thread may have held the lock as it was made."""
-    global _choosing, _chosen, _said
-    _choosing, _chosen, _said = threading.Lock(), None, set()
+    global _choosing, _chosen, _tried
+    _choosing, _chosen, _tried = threading.Lock(), None, None
     _last.clear()
 
 
@@ -153,58 +158,100 @@ def _choose() -> tuple[_OpenSSL | None, str]:
     return _chosen
 
 
-def _once(what: str, text: str) -> None:
-    if what not in _said:
-        _said.add(what)
-        logger.warning("%s", text)
+def _library() -> tuple[Any, str]:
+    """What asks `cryptography`, or (None, why it cannot be asked). TRIED ON THE KNOWN SIGNATURE TOO, once a process: under a rule of the system's that
+    allows no Ed25519 it loads and then refuses every signature, a good one like the rest, and «no» to all is no answer about any.
+
+    THAT IT COULD NOT BE LOADED IS NOT KEPT: its files are away for a moment while collab is updated, and the next question tries again."""
+    global _tried
+    if _tried is None:
+        try:
+            asked = _Cryptography()
+        except BaseException as exc:                         # noqa: BLE001 – a broken one may end in a panic of its own, no `Exception`
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+            return None, f"`cryptography` cannot be loaded ({type(exc).__name__})"
+        _tried = (asked, "") if _sound(asked) else (None, "`cryptography` gives a wrong answer about a known signature")
+    return _tried
+
+
+class _Cryptography:
+    def __init__(self) -> None:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        self.key, self.refused = Ed25519PublicKey, InvalidSignature
+
+    def verify(self, key: bytes, signature: bytes, message: bytes) -> bool:
+        try:
+            self.key.from_public_bytes(key).verify(signature, message)
+            return True
+        except (self.refused, ValueError, TypeError):
+            return False
+        except Exception:                                    # noqa: BLE001 – «not here» (`UnsupportedAlgorithm`) is no yes
+            return False
 
 
 def how() -> dict[str, str]:
-    """Which path answered here last, for whoever wonders at this process's size: {} before the first question. `by`: `openssl`, `cryptography` or
-    `nobody`; `why` where it is not the first."""
+    """Which path answered here last: {} before the first question. `by`: `openssl`, `cryptography` or `nobody`; `why` where it is not the first; `failed`
+    what a check ended with that gave no answer at all, once there was one.
+
+    THIS MODULE SAYS NOTHING BY ITSELF. It is reached by every command and by the dashboard, which set up no log: a warning from here came out on
+    the terminal of each command after a handoff, and across the dashboard's painted screen. The listener says it once, in its log (`for_the_log`), and
+    a command that could not have its host checked says so where it refuses (`cannot`)."""
     return dict(_last)
+
+
+def _parts(said: Any) -> tuple[str, str, str]:
+    return tuple(str(said.get(k) or "") for k in ("by", "why", "failed")) if isinstance(said, dict) else ("", "", "")
 
 
 def in_words(said: Any) -> str:
     """For a person, of the `how` of a LISTENER of theirs, read from a file; "" for the first path and for what says nothing."""
-    by, why = (str(said.get(k) or "") for k in ("by", "why")) if isinstance(said, dict) else ("", "")
+    by, why, _ = _parts(said)
     if by == "cryptography":
         return (f"by the `cryptography` library, about 7 MiB more for this listener: {why[:200] or 'no reason was given'}"
                 + ("" if why == ALREADY else f"; {INSTEAD}"))
     return f"by nothing, and no host is believed after a handoff: {why[:300]}" if by == "nobody" else ""
 
 
+def for_the_log(said: Any) -> list[str]:
+    """What a listener writes down of its `how`, each line once."""
+    by, why, failed = _parts(said)
+    lines = []
+    if by == "cryptography" and why != ALREADY:
+        lines.append("who hosts this session is checked by the `cryptography` library here, about 7 MiB more for this process as long as it "
+                     f"runs: {why}; {INSTEAD}. What is believed is the same")
+    if by == "nobody":
+        lines.append(f"no signature can be checked here, so no host is believed after a handoff: {why}")
+    if failed:
+        lines.append(f"a signature could not be checked and is not believed ({failed})")
+    return lines
+
+
+def cannot() -> str:
+    """Why this process could not check a host's signature, for the refusal that comes of it; "" where it can."""
+    by, why, failed = _parts(_last)
+    return why if by == "nobody" else f"the check failed ({failed})" if failed else ""
+
+
 def verified(key: bytes, signature: bytes, message: bytes) -> bool:
-    """Whether the holder of `key` signed `message`. Never raises: what cannot be checked is not believed."""
+    """Whether the holder of `key` signed `message`. What cannot be checked is not believed, and nothing is raised but what ends the program."""
     if _LIBRARY in sys.modules:
-        return _by_cryptography(key, signature, message, _chosen[1] if _chosen and _chosen[1] else ALREADY)
-    openssl, why = _choose()
-    if openssl is None:
-        _once("library", f"who hosts this session is checked by the `cryptography` library here, about 7 MiB more for this process as long as it "
-                         f"runs: {why}; {INSTEAD}. What is believed is the same")
-        return _by_cryptography(key, signature, message, why)
-    _last.update(by="openssl", why="")
+        asked, why = None, _chosen[1] if _chosen and _chosen[1] else ALREADY
+    else:
+        asked, why = _choose()
+    by = "openssl"
+    if asked is None:
+        by, (asked, not_this_either) = "cryptography", _library()
+        if asked is None:
+            _last.update(by="nobody", why=not_this_either if why == ALREADY else f"{why}; and {not_this_either}")
+            return False
+    _last.update(by=by, why=why)
     try:
-        return openssl.verify(key, signature, message) is True
+        return asked.verify(key, signature, message) is True
     except Exception as exc:                                 # noqa: BLE001 – no answer is no «yes»
-        _once("failed", f"a signature could not be checked and is not believed ({type(exc).__name__})")
+        _last["failed"] = type(exc).__name__
         return False
 
 
-def _by_cryptography(key: bytes, signature: bytes, message: bytes, why: str) -> bool:
-    try:
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-    except Exception as exc:                                 # noqa: BLE001 – a broken install raises more than ImportError
-        _last.update(by="nobody", why=f"{why}; and `cryptography` cannot be loaded ({type(exc).__name__})")
-        _once("nobody", f"no signature can be checked here, so no host is believed after a handoff: {_last['why']}")
-        return False
-    _last.update(by="cryptography", why=why)
-    try:
-        Ed25519PublicKey.from_public_bytes(key).verify(signature, message)
-        return True
-    except (InvalidSignature, ValueError, TypeError):
-        return False
-
-
-__all__ = ["ALREADY", "ED25519", "INSTEAD", "KNOWN", "how", "in_words", "verified"]
+__all__ = ["ALREADY", "ED25519", "INSTEAD", "KNOWN", "cannot", "for_the_log", "how", "in_words", "verified"]

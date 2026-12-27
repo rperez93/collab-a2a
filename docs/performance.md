@@ -320,8 +320,9 @@ What is believed is the same: 9,590 inputs, forged ones and keys made to deceive
 (`benchmarks/ed25519_paths.py`). Eight listeners at work after a handoff, over hours, were not measured with this.
 
 **Two listeners it does not reach.** One runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
-`uv tool install` may bring it, and those of Homebrew, Debian, Ubuntu, Alpine and pyenv that were tried do not. macOS and Windows were
-not tried. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`. The other is
+`uv tool install` may bring it. Those of Homebrew, Debian, Ubuntu and pyenv can be asked, and answered rightly where they were; of Alpine's it was only seen
+that the functions are there. Not tried: a whole listener on a real uv Python or with musl, macOS, Windows, a system held to FIPS, and other libraries in OpenSSL's
+place (LibreSSL, BoringSSL, AWS-LC, OpenSSL 1.1.1). What does not answer rightly about a known signature is not used there. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`. The other is
 the listener of the machine that keeps the session's copy (`collab standby`): it loads the hub's side of a copy, and stood at 62 to 63 MiB
 from the moment it became the standby, before any handoff (one session of eight, 2.5.0).
 

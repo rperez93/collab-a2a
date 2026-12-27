@@ -1964,7 +1964,7 @@ class Daemon:
             },
             # By what the host's signature is checked (`ed25519_check.how`), once it was: {} in a session that never moved. On some
             # Pythons that is a library of 7 MiB, and whoever wonders at this listener's size has nowhere else to look.
-            "host_check": ed25519_check.how(),
+            "host_check": self._host_check(),
             "version": __version__,
             # The hub's, under its own name, because the two are fixed by two
             # different people: a stale daemon is `collab daemon stop` then
@@ -1985,6 +1985,19 @@ class Daemon:
     #: (when computed, rows) for `pending_for_you`. A class-level default, so
     #: a Daemon built with `__new__` writes its status without it.
     _pending_cache: tuple = (0.0, [])
+
+    #: What was written down of it. Class-level, for a Daemon built with `__new__`.
+    _host_check_said: frozenset[str] = frozenset()
+
+    def _host_check(self) -> dict[str, str]:
+        """By what the host's signature is checked here, and a line in the log for what a person may want to know of it. HERE AND NOT WHERE IT IS CHECKED: there
+        every command would say it as well, on its terminal."""
+        said = ed25519_check.how()
+        for line in ed25519_check.for_the_log(said):
+            if line not in self._host_check_said:
+                self._host_check_said |= {line}
+                logger.warning("%s", line)
+        return said
 
     def _dashboard_figures(self) -> dict[str, Any]:
         """Never raises: a figure that fails reads as absent, not as a dead daemon."""

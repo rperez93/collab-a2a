@@ -76,6 +76,11 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
                  'no token was sent – if the session was handed over, ask its host for a fresh link')
 
 
+#: Said when it is this machine that could not check the proof.
+CANNOT_CHECK = ('a host at the saved address says it holds this session now, and this machine cannot check its signature: '
+                '{why}; no token was sent – reinstalling collab brings back what checks it')
+
+
 def named_term(answer: Any) -> int | None:
     """The host's term in an answer, or None. Bounded like any number a
     stranger sends; terms go up by one a handoff."""
@@ -139,7 +144,11 @@ class HostProof:
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
-        return UNPROVEN_HOST if self.fault == 'claimed' else SESSION_UNPROVEN
+        if self.fault != 'claimed':
+            return SESSION_UNPROVEN
+        from .ed25519_check import cannot
+        # NOT THE HOST'S FAULT, and a fresh link would not help: said here, since nothing else says it to whoever ran a command.
+        return CANNOT_CHECK.format(why=why) if (why := cannot()) else UNPROVEN_HOST
 
     @property
     def fault(self) -> str:
