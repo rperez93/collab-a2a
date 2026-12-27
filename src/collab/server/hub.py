@@ -90,8 +90,8 @@ class Hub:
     # --- subscriptions --------------------------------------------------------
 
     async def subscribe(self, participant: str) -> Subscription:
-        """A feed for `participant` — or, if it has been removed, one that is
-        already closed.
+        """A feed for `participant` — or, if it has been removed or the session has
+        gone to another host, one that is already closed.
 
         CHECKED UNDER THE SAME LOCK `revoke` pops under (review V1). The
         route authenticates, then hops to a thread, then subscribes; a kick
@@ -109,6 +109,14 @@ class Hub:
             # one); only a REMOVED participant is turned away here.
             if person is not None and person.revoked:
                 sub.close_reason = "revoked"
+                sub.queue.put_nowait(None)
+                return sub
+            # THE SAME OF A SESSION THAT WAS HANDED OVER. It is written first that this host has let go, and then every feed is ended, under
+            # this lock (`handoff._end_feeds`). One that opened a moment later was ended by nobody: its listener stood at a host where nothing is written
+            # any more, said «live» and heard nothing, until this hub ended – seconds as a rule, and as long as it cannot reach its
+            # successor. Seen once in 300 handoffs of twelve listeners (2026-12-27).
+            if self.store.authority()["state"] == "relinquished":
+                sub.close_reason = "handed-over"
                 sub.queue.put_nowait(None)
                 return sub
             self._subs.setdefault(participant, []).append(sub)
