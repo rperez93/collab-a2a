@@ -204,7 +204,7 @@ def _of_another_major(headers: bytes) -> str:
 
 
 #: How the answer of `another_major` begins, by which `handoff` tells it from an address that leads nowhere.
-OTHER_MAJOR = "it runs Collab "
+OTHER_MAJOR = "it runs "
 
 
 def another_major(url: str, *, deadline: float = 5.0) -> str:
@@ -213,14 +213,14 @@ def another_major(url: str, *, deadline: float = 5.0) -> str:
     from types import SimpleNamespace
 
     from .client.light_http import LightError, _get
-    from .compatibility import PROTOCOL_MAJOR, other_major
+    from .compatibility import PROTOCOL_MAJOR, other_major, spoken_by
     try:
         said = _get(SimpleNamespace(url=url, dir=None), f"{EXT_PREFIX}/compatibility", maximum=65536, token=None,
                     timeout=deadline, deadline=deadline)
     except LightError:
         return ""
     major = other_major(said)
-    return (f"{OTHER_MAJOR}{major}.x and this host {PROTOCOL_MAJOR}.x, which do not work together; update both, or "
+    return (f"{OTHER_MAJOR}{spoken_by(major)} and this host {spoken_by(PROTOCOL_MAJOR)}, which do not work together; update both, or "
             "neither" if major else "")
 
 

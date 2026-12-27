@@ -91,7 +91,7 @@ def test_peer_can_read_worker_snapshot_independently_of_its_own_coding_tool(clie
     from collab.compatibility import request_headers
     from collab import __version__
     response = client.post('/ext/collab/v1/join', json={'name': 'cursor-peer', 'invite': session['invite'],
-        'version': __version__, 'protocol_major': 2})
+        'version': __version__, 'protocol_major': int(__version__.split('.')[0])})
     assert response.status_code == 200
     guest = request_headers(response.json()['token'])
     store = worker.Store(tmp_path)

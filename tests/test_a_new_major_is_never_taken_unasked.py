@@ -185,7 +185,7 @@ def test_a_script_or_an_agent_stays_in_its_major_until_it_says_both_words(packag
     code, out = package.run(*argv)
     assert (code, package.installed()) == (1, __version__), out
     assert f"collab {ACROSS} is available (you have {__version__})" in out
-    assert f"{NEXT}.x does not work with {NEXT - 1}.x" in out
+    assert f"{NEXT}.x may not work with {NEXT - 1}.x" in out
     assert "The host and every guest of a session have to move together" in out
     assert f"Nothing was installed: {lacks} missing" in out and "`collab update --major --yes`" in out
 
@@ -201,7 +201,7 @@ def test_joining_a_session_never_takes_the_next_major_not_even_with_update(packa
 def test_only_looking_says_what_the_step_means(package):
     code, out = package.run("update", "--check")
     assert (code, package.installed()) == (0, __version__)
-    assert f"{NEXT}.x does not work with {NEXT - 1}.x" in out and "To come back" in out
+    assert f"{NEXT}.x may not work with {NEXT - 1}.x" in out and "To come back" in out
 
 
 def test_told_to_it_goes_and_the_way_back_it_named_works(package):
@@ -221,7 +221,7 @@ def test_told_to_it_goes_and_the_way_back_it_named_works(package):
 def test_at_a_terminal_it_asks_and_no_answer_is_no(package, answer, argv, goes):
     code, out = package.type(answer, *argv)
     assert f"go to {ACROSS} now? [y/N]" in out
-    assert out.index("does not work with") < out.index("[y/N]"), "it asked before it said what it means"
+    assert out.index("may not work with") < out.index("[y/N]"), "it asked before it said what it means"
     assert (code, package.installed()) == ((0, ACROSS) if goes else (1, __version__)), out
 
 
@@ -236,7 +236,7 @@ def test_an_update_inside_the_major_goes_by_itself_and_stops_before_the_next(pac
     releases.latest = WITHIN
     code, out = package.run("update")
     assert (code, package.installed()) == (0, WITHIN), out
-    assert "does not work with" not in out
+    assert "may not work with" not in out
 
 
 def test_the_sessions_open_on_this_machine_are_named_before_the_question(package):
@@ -314,7 +314,7 @@ def test_when_the_next_major_is_the_newest_release_the_newest_of_this_one_is_sti
     assert f"The newest {NEXT - 1}.x is {WITHIN}" in out and package.installed() == __version__
     code, out = package.run("update")
     assert (code, package.installed()) == (0, WITHIN), out
-    assert f"collab {ACROSS} is available" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out
+    assert f"collab {ACROSS} is available" in out and f"{NEXT}.x may not work with {NEXT - 1}.x" in out
 
 
 def test_a_join_takes_the_newest_of_this_major_and_names_the_next(package, releases):
@@ -392,7 +392,7 @@ def test_a_checkout_is_taken_to_the_next_major_only_by_both_words(checkout):
     checkout.branch_goes_to(ACROSS)
     before = checkout.head()
     code, out = checkout.run("update", "--yes")
-    assert (code, checkout.head()) == (1, before) and "does not work with" in out, out
+    assert (code, checkout.head()) == (1, before) and "may not work with" in out, out
     code, out = checkout.run("update", "--major")
     assert (code, checkout.head()) == (1, before) and "--yes missing" in out, out
     code, out = checkout.run("update", "--major", "--yes")
@@ -419,7 +419,7 @@ def test_the_major_of_the_branch_is_what_is_told_and_what_is_reported(checkout, 
     checkout.branch_goes_to(ACROSS)
     before = checkout.head()
     code, out = checkout.type("n", "update", "--major")
-    assert f"go to {ACROSS} now?" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out, out
+    assert f"go to {ACROSS} now?" in out and f"{NEXT}.x may not work with {NEXT - 1}.x" in out, out
     assert (code, checkout.head()) == (1, before)
     code, out = checkout.run("update", "--major", "--yes")
     assert (code, checkout.head()) == (0, checkout.there()) and f"updated to {ACROSS}" in out, out

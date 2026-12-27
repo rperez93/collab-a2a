@@ -43,6 +43,9 @@ def answered(fault: BaseException | None) -> str:
             return "another_session"
         if name in ("StaleHost", "Former") or said.startswith(STALE_HOST):
             return "moved"
+        if name == "OtherMajor":
+            from ..compatibility import PROTOCOL_MAJOR
+            return "older_host" if getattr(fault, "major", 0) < PROTOCOL_MAJOR else "newer_host"
         code = getattr(getattr(fault, "response", None), "status_code", 0)
         if code in (401, 403) or said.startswith("hub rejected our token"):
             return "refused"                    # of a request that carried the token
@@ -82,7 +85,7 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 
 
 #: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
-AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask")
+AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask", "older_host", "newer_host")
 
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
@@ -109,6 +112,9 @@ ANSWERS = {
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),
+    "older_host": ("the host runs an older collab, which does not work with this one", ""),
+    "newer_host": ("the host runs a newer collab, which does not work with this one",
+                   "`collab update` says what the step to it means"),
     "unreadable": ("something answers where the host was that this machine cannot read", "the versions may not fit, or something stands "
                                                                                         "in between: `collab update`, and ask the host"),
 }
@@ -145,11 +151,20 @@ def short(said: dict[str, Any], now: float) -> str:
         f"no connection to the session from here yet, since this listener began at {at}"
 
 
+def _older_host() -> str:
+    """With the command, which is this install's own: it is said on the machine it is for."""
+    from ..compatibility import UPGRADING
+    from ..first_run import BEFORE
+    from ..update import back_to
+    return (f"when its host has upgraded, this listener comes back by itself, at the same address, or ask it for the new link; to "
+            f"go back to {BEFORE}.x for this session: {back_to(BEFORE)}  ({UPGRADING})")
+
+
 def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
              f"held here up to event {said['last_seq']}; what is sent from here may not reach the others until there is one",
-             (ANSWERS[said["how"]][1] if said["how"] else
+             (_older_host() if said["how"] == "older_host" else ANSWERS[said["how"]][1] if said["how"] else
               "if its hub has stopped, the host brings it back with `collab resume ID` on its machine")
              + "; nobody takes the session over by itself"]
     if copy := said.get("copy"):

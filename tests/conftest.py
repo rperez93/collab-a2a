@@ -351,6 +351,9 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     # No automatic conversation worker in test sessions: real providers cost
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    # A test that writes a setting looks like a machine that had 2.x, and would be told so on
+    # stderr after a look at its sessions' hosts. The tests of that notice switch it on.
+    monkeypatch.setenv("COLLAB_FIRST_RUN", "0")
     # Nor a tunnel of this machine's (`_NGROK_FLOOR`): said at import for all, and again here for a test after one that wrote PATH anew.
     if _led_to("ngrok", _ENVIRON.get("PATH", "")) == THE_MACHINES_NGROK is not None:
         monkeypatch.setenv("PATH", _NGROK_FLOOR + os.pathsep + os.environ["PATH"])

@@ -281,8 +281,8 @@ def test_a_join_as_large_as_its_sender_likes_is_not_read(process, declared):
 
 def _join(live_server, **hello):
     return httpx.post(f"{live_server['base']}{V1}/join", timeout=20, headers=request_headers(), json={
-        "invite": live_server["invite"], "name": hello.pop("name", "newcomer"), "hello": hello, "protocol_major": 2,
-        "version": "2.0.0"})
+        "invite": live_server["invite"], "name": hello.pop("name", "newcomer"), "hello": hello,
+        "protocol_major": 2, "version": "2.0.0"})
 
 
 def test_the_largest_join_the_hub_keeps_anything_of_is_let_in(live_server):

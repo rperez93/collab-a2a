@@ -30,7 +30,7 @@ from test_a_restored_host_lists_what_it_alone_holds import CLI, V1, _id, _op, as
 from test_a_returning_host_does_not_republish import machine  # noqa: F401 – the fixture
 from test_an_agent_is_started_for_a_goal_only_where_its_owner_said_so import station, world  # noqa: F401 – fixtures
 from test_an_operation_waits_in_the_outbox_until_the_hub_answers import woken  # noqa: F401 – the fixture
-from test_older_clients_meet_this_hub import released  # noqa: F401 – the fixture
+from older import released  # noqa: F401 – the fixture
 from test_those_whose_requests_a_restored_host_took_are_told import ANOTHER, OLD, _profile, cal  # noqa: F401
 from whole_daemon import World, until
 

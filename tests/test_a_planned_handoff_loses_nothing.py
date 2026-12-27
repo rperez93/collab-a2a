@@ -8,6 +8,8 @@ raised at each step in turn; afterwards only what is on the disk goes on.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import argparse
 import asyncio
 import contextlib
@@ -92,7 +94,7 @@ class World:
 
     def ask(self, who, method, path, body=None, base=None, **params):
         return httpx.request(method, (base or self.old) + V1 + path, json=body, params=params or None, timeout=30,
-                             headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+                             headers={**OUR_HEADERS,
                                       "Authorization": f"Bearer {self.tokens[who]}"})
 
     def say(self, who, text, base=None):
@@ -278,7 +280,7 @@ def test_a_shared_file_and_a_used_approval_move_and_an_unused_one_does_not(world
     world.standby()
     raw = b"the plan" * 1000
     up = httpx.post(f"{world.old}{V1}/files", files={"file": ("plan.txt", raw)}, timeout=20, headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0", "Authorization": f"Bearer {world.tokens['cal']}"})
+        **OUR_HEADERS, "Authorization": f"Bearer {world.tokens['cal']}"})
     file_id = up.json()["file"]["id"] if "file" in up.json() else up.json()["id"]
     op = {"subject": "x", "destination": "y", "authority": "z", "payload": {}}
     waiting = world.app.state.approvals.create_request(world.tokens["alice"], target_id=world.ids["alice"], operation=op)
@@ -307,7 +309,7 @@ def test_the_new_host_is_a_host_and_its_link_lets_a_newcomer_in(world):
     assert (cfg.host_name, cfg.host_token, cfg.public_url) == ("bob", world.tokens["bob"], world.new)
     assert cfg.title == "the release"
     joined = httpx.post(f"{world.new}{V1}/join", timeout=10, json={
-        "protocol_major": 2, "version": "2.5.0", "invite": cfg.invite, "name": "dan", "hello": {"orchestration": 1}})
+        **OUR_JOIN, "invite": cfg.invite, "name": "dan", "hello": {"orchestration": 1}})
     assert joined.status_code == 200, joined.text
     assert SessionProfile(**json.loads((world.bob.dir / "profile.json").read_text())).is_host
     assert not (world.here / "replica.db").exists()
@@ -1220,7 +1222,7 @@ def test_a_file_only_the_host_has_is_not_offset_by_one_only_the_standby_has(worl
     fetch it any more."""
     def share(name):
         up = httpx.post(f"{world.old}{V1}/files", files={"file": (name, name.encode() * 50)}, timeout=20, headers={
-            "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+            **OUR_HEADERS,
             "Authorization": f"Bearer {world.tokens['cal']}"}).json()
         return up["file"]["id"] if "file" in up else up["id"]
     first = share("first")

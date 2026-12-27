@@ -69,6 +69,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
     import httpx
     from collab.client.asks_first import WrongHub
     from collab.client.hub_client import WRONG_SESSION
+    from collab.compatibility import PROTOCOL_MAJOR, OtherMajor
     ask = httpx.Request("GET", "http://127.0.0.1:1/")
 
     def status(code):
@@ -78,6 +79,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
     for fault, how in ((RuntimeError(WRONG_SESSION), "another_session"), (wrapped, "another_session"), (status(401), "refused"), (status(426), "unreadable"),
                        (RuntimeError("hub rejected our token (removed from the session?)"), "refused"),
                        (RuntimeError("host returned invalid health data"), "unreadable"),
+                       (OtherMajor("x", PROTOCOL_MAJOR - 1), "older_host"), (OtherMajor("x", PROTOCOL_MAJOR + 1), "newer_host"),
                        (httpx.ConnectError("refused"), ""), (httpx.ReadTimeout("x"), ""), (status(502), ""), (KeyError("a fault of ours"), ""),
                        (d.NoRoute("no authenticated session route is reachable"), ""), (RuntimeError("the hub closed our feed"), "")):
         assert away.answered(fault) == how, fault
@@ -87,10 +89,15 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
         assert first.startswith(what) and "connected until" in first and "no connection" not in first
         assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
         said.add(first)
+        if how == "older_host":
+            assert "collab-a2a<3" in third or "git checkout v2.5.1" in third, "with the way back, as this install takes it"
     assert len(said) == len(away.ANSWERS) and away.seen(_status(now, how="something else"))["how"] == ""
     one = _daemon(tmp_path, monkeypatch)
     one._away_how = "refused"
     assert one._away()["how"] == "refused"
+    # AT ONCE, not after a minute: this is no drop that mends itself.
+    for how, told in (("older_host", True), ("", False)):
+        assert (away.noted(tmp_path, gone=0.1, since=now, ever=False, seq=0, how=how) is not None) is told
 
 
 @pytest.mark.parametrize("head, body, how", [

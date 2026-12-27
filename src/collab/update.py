@@ -81,9 +81,10 @@ def major(version: str) -> int:
 def crosses_major(candidate: str, current: str = __version__) -> bool:
     """Would going to `candidate` leave everybody who stays on `current`?
 
-    A MAJOR IS NOT ONE MORE RELEASE. The package's major is the protocol's
-    (`compatibility.PROTOCOL_MAJOR`), and hosts and guests of two majors refuse
-    each other. Every 2.x up to 2.5.0 took the newest release as it came –
+    A MAJOR IS NOT ONE MORE RELEASE. It may speak another protocol
+    (`compatibility.PROTOCOL_MAJOR`), as 3.0 did after 2.x, and hosts and guests of
+    two protocols refuse each other. This one cannot know that of a release that is not made
+    yet, so it says «may» and asks. Every 2.x up to 2.5.0 took the newest release as it came –
     a package without a question, at the start of `collab host` or `collab
     join` – so the first 3.x would have carried people out of the session
     they were joining. From 2.5.1 on that step is taken only when asked for.
@@ -324,6 +325,31 @@ def _within_major() -> str:
     return f"{PACKAGE}<{major(__version__) + 1}"
 
 
+#: The 2.x that somebody goes back to, for a checkout, which goes to a tag. THE FIRST THAT
+#: STAYS WHERE IT IS PUT: 2.5.0 and older take the newest release at the next `collab
+#: join` – 3.x, again, by the very command that was to join the 2.x session.
+LAST_BEFORE = "2.5.1"
+
+
+def back_to(old: int) -> str:
+    """The command that puts this install on the newest release that speaks protocol `old`.
+    Known for 2 alone, whose releases are the 2.x."""
+    if old == major(LAST_BEFORE) and (how := installed_as()).kind == "checkout":
+        return f"cd {shlex.quote(str(how.where))} && git checkout v{LAST_BEFORE} && ./install.sh"
+    return _package_at(f"{PACKAGE}<{old + 1}")
+
+
+def _package_at(wanted: str, how: Install | None = None) -> str:
+    how, spec = how or installed_as(), shlex.quote(wanted)
+    if how.kind == "pipx":
+        return f"pipx install --force {spec}"
+    if how.kind == "uv":
+        return f"uv tool install --force {spec}"
+    # OUT OF THE REPOSITORY FIRST, for whoever types it in one: `python -m pip` looks for its modules there. Not by `-P`,
+    # which Python 3.10 does not know, and which leaves an empty entry of `PYTHONPATH` meaning that folder.
+    return f"cd / && {shlex.quote(sys.executable)} -m pip install {spec}"
+
+
 def _package_step(how: Install, across: bool, held: str) -> tuple[list[str], dict[str, str]]:
     """The command that upgrades a package, and its environment.
 
@@ -364,14 +390,7 @@ def way_back(how: Install | None = None) -> str:
     if how.kind == "checkout":
         # ITS OWN VERSION'S TAG: no branch is known to be of this major later. `ahead_of` takes it on from there.
         return f"cd {shlex.quote(str(how.where))} && git checkout v{__version__} && ./install.sh"
-    spec = shlex.quote(_within_major())
-    if how.kind == "pipx":
-        return f"pipx install --force {spec}"
-    if how.kind == "uv":
-        return f"uv tool install --force {spec}"
-    # OUT OF THE REPOSITORY FIRST, for whoever types it in one: `python -m pip` looks for its modules there. Not by `-P`,
-    # which Python 3.10 does not know, and which leaves an empty entry of `PYTHONPATH` meaning that folder.
-    return f"cd / && {shlex.quote(sys.executable)} -m pip install {spec}"
+    return _package_at(_within_major(), how)
 
 
 def apply_update(*, across: bool = False, target: str = "") -> tuple[bool, str]:
@@ -639,8 +658,8 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
     """Said before anybody is asked, and to whoever is not."""
     new, old = major(info.latest), major(info.current)
     lines = [f"collab {info.latest} is available (you have {info.current})",
-             f"{new}.x does not work with {old}.x: a {new}.x host refuses every {old}.x guest, "
-             f"and a {old}.x host every {new}.x one.",
+             f"{new}.x may not work with {old}.x: where the two speak different protocols, a host refuses "
+             "every guest of the other. Its release notes say.",
              "The host and every guest of a session have to move together; "
              f"while one of them stays on {old}.x, stay too."]
     if info.within:
@@ -656,7 +675,7 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
 
 def held_back(info: UpdateInfo) -> str:
     """One line, for the start of a session: a new major is never taken there."""
-    return (f"collab {info.latest} is available and was not installed: {major(info.latest)}.x does not "
+    return (f"collab {info.latest} is available and was not installed: {major(info.latest)}.x may not "
             f"work with {major(info.current)}.x. `collab update` says what the step means")
 
 

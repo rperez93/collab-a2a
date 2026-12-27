@@ -8501,6 +8501,11 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         return 0
     status = onboard.ensure_daemon(profile, follow=not _keeping(args))
     ok(f"daemon {_effective(profile, status)}")
+    from .client import away
+    if (seen := away.seen(read_status(profile))) and seen["how"] in ("older_host", "newer_host"):
+        # NOT LEFT TO `status`: «reconnecting» is what every start says for a second, and this one never ends.
+        for line in away.lines(seen, time.time()):
+            print(f"       {line}")
     return 0
 
 
@@ -11520,6 +11525,8 @@ def main(argv: list[str] | None = None) -> int:
             # are in `launch_cli.bare`.
             from . import launch_cli
             return launch_cli.bare(print_overview, terminal=args.terminal)
+        from . import first_run
+        first_run.notice(args.command)
         _decisions_banner(args)
         return int(args.func(args) or 0)
     except private_dirs.AnotherUsers as exc:

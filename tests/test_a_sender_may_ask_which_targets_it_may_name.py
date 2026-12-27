@@ -30,7 +30,7 @@ from collab.remote_requests import Inbox, make_offer
 from collab.server import remote_targets as asked
 from older import Older
 from test_a_remote_launch_is_the_machines_owners_to_allow import _one_session, _record, _set, station, world  # noqa: F401
-from test_older_clients_meet_this_hub import released  # noqa: F401  (fixture)
+from older import released  # noqa: F401  (fixture)
 from whole_daemon import until
 
 ROUTE = "/ext/collab/v1/remote-targets"

@@ -334,7 +334,7 @@ class HubClient:
         if not force and self._verified_url == self.base_url and (
                 not self.session or time.monotonic() - self._verified_at < VERIFIED_SECONDS):
             return
-        from ..compatibility import incompatibility
+        from ..compatibility import MINIMUM_VERSION, incompatibility, other_major, own_hub
         from .asks_first import ask_apart, ended_without_a_word
 
         def compatibility() -> Any:
@@ -360,8 +360,12 @@ class HubClient:
             from . import unreached
             if why := unreached.said(self.base_url, exc.__cause__):
                 raise HostAway(why + _passed_by(self.base_url)) from exc
-            raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
+            raise HubError(f'cannot establish host compatibility; a stable Collab {MINIMUM_VERSION} or newer is '
+                           'required on both sides — upgrade/restart the host or check its address. No invite or bearer was '
+                           'submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
+            if other_major(peer):
+                reason = own_hub(self.state_dir) or reason
             raise HubError(reason + '; no invite or bearer was submitted')
         if self.session:
             self._check_session()
@@ -520,6 +524,9 @@ class HubClient:
                 detail = r.json().get("detail") or r.text
             except ValueError:
                 detail = r.text
+            if r.status_code == 426:
+                from ..compatibility import refused_by_version
+                raise _with_status(HubError(refused_by_version(str(detail))), r)
             raise _with_status(HubError(f"{method} {path} failed ({r.status_code}): {detail}"), r)
         self._accepted()
         return r.json()

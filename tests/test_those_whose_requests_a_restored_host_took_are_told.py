@@ -30,7 +30,7 @@ from collab.server import held_here, tell_authors
 from older import Older
 from test_a_restored_host_lists_what_it_alone_holds import ask, listed, member, silent_successor, watched  # noqa: F401
 from test_a_returning_host_does_not_republish import machine  # noqa: F401 – the fixture
-from test_older_clients_meet_this_hub import released  # noqa: F401 – the fixture
+from older import released  # noqa: F401 – the fixture
 from whole_daemon import World, until
 
 WORDS = "the words are in no telling"

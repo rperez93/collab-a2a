@@ -3,12 +3,23 @@ from __future__ import annotations
 
 from typing import Any
 
-# Version 2 changes session ownership and recovery semantics. A2A 0.3/1.0
+# Protocol 2 changed session ownership and recovery semantics, and 3 breaks with it
+# altogether: nothing translates between them. A2A 0.3/1.0
 # describes the transport only and cannot prove a peer understands those
-# semantics. Both the protocol major and a stable package version are required:
+# semantics. Both the protocol and a stable package version are required:
 # a guessed protocol field must not make a pre-v2 package look compatible.
-PROTOCOL_MAJOR = 2
-MINIMUM_VERSION = '2.0.0'
+#
+# ITS OWN NUMBER, WRITTEN HERE, and compared as a number of the protocol alone. In 2.x the
+# package's major was the protocol's too, so a release could not have the one without the
+# other. It is raised by whoever changes what goes over the wire, and by no release.
+#
+# HOW IT IS SPELLED IS NOT FREE. In `/compatibility` it is a JSON integer: every tag from
+# v2.0.0 to v2.5.0 has, for an integer above 2, the sentence «this host requires a
+# newer Collab protocol (3)», which is true. For «"3"», or 2 beside a package 3.0.0, each says
+# instead that 2.x is required on both sides.
+PROTOCOL_MAJOR = 3
+#: The first package that speaks it as this one does. About the package, and read as that.
+MINIMUM_VERSION = '3.0.0'
 #: Where the step from 2.x to 3.0 is explained; every refusal between the two names it.
 UPGRADING = 'https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md'
 PROTOCOL_HEADER = 'Collab-Protocol-Major'
@@ -372,9 +383,10 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     async def read():
         peer, status = await fetch('/compatibility', 65536)
         if status != 200:
-            raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab 2.x and restart the hub')
+            raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab '
+                               f'{MINIMUM_VERSION} or newer and restart the hub')
         if reason := incompatibility(peer, role='host'):
-            raise RuntimeError(reason)
+            raise OtherMajor(reason, other_major(peer)) if other_major(peer) else RuntimeError(reason)
         if not session:
             return None
         # PROVED ALREADY on the connection that this was asked on, at a plain address of the network (`asks_first`): not asked for again.
@@ -414,29 +426,89 @@ def advertisement() -> dict[str, Any]:
 
 
 def other_major(peer: Any) -> int:
-    """The peer's major where it is another than ours and plainly one, else 0."""
+    """The peer's protocol where it is another than ours and plainly one, else 0."""
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     return major if type(major) is int and 2 <= major < 1000 and major != PROTOCOL_MAJOR else 0
 
 
+class OtherMajor(RuntimeError):
+    """The host answered, and speaks another protocol. By name in what a listener says of
+    its absence (`client/away.py`), where «no connection» would be the wrong half of it."""
+
+    def __init__(self, said: str, major: int = 0) -> None:
+        super().__init__(said)
+        self.major = major
+
+
+def spoken_by(protocol: int) -> str:
+    """Which collab speaks it, for a person: they have a version and not a protocol. Only what is
+    known; one that is newer than ours is named by its number."""
+    return {2: 'Collab 2.x', 3: 'Collab 3.x'}.get(protocol, f'a newer Collab (protocol {protocol})')
+
+
+def own_hub(directory: Any) -> str:
+    """The way out for whoever hosts the session on this very machine, or "".
+
+    AN UPGRADE LEAVES THE HUB RUNNING, on the code it was started with. Its own person
+    was then told that «its host upgrades, or you go back»: they are the host, and have
+    upgraded. `directory` is the profile's; a machine that hosted once and is a member
+    now has the hub's record too, and no `is_host`.
+    """
+    import json
+    from pathlib import Path
+    try:
+        if not (Path(directory) / 'hub.json').is_file() or \
+                json.loads((Path(directory) / 'profile.json').read_text(encoding='utf-8')).get('is_host') is not True:
+            return ''
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ''
+    from . import __version__
+    return (f'the hub of this session runs on this machine and does not speak the protocol of this collab '
+            f'({__version__}): it was started before the update. `collab kill`, then `collab host --resume`, starts it as '
+            f'this one; nothing of the session is lost. {UPGRADING}')
+
+
+def refused_by_version(peer_said: str) -> str:
+    """For a 426 that came although the host had been asked first: it changed in between,
+    or what answers is not what was asked. The peer's words are given as the peer's."""
+    from . import __version__
+    said = ' '.join(peer_said.split())[:300]
+    return (f'the host refuses this collab ({__version__}) for its version. Ask whoever hosts which version it runs: '
+            f'the host and every guest need the same protocol. {UPGRADING}' + (f' – the host said: «{said}»' if said else ''))
+
+
+def _refusal(theirs: int, role: str) -> str:
+    """The sentence for a peer that plainly speaks another protocol, SAID TO THE SIDE THAT CAN ACT ON IT.
+
+    OUR OWN, AND NOT THE PEER'S. What a released 2.x host says to a newer guest is wrong and
+    cannot be changed: 2.0.0 to 2.5.0 tell it to upgrade, or that it advertises no version. So a guest
+    asks the host first and says this, with the command, before anything is sent.
+    """
+    ours, other = spoken_by(PROTOCOL_MAJOR), spoken_by(theirs)
+    if role == 'guest':
+        if theirs < PROTOCOL_MAJOR:
+            return (f'this session is hosted with {ours} and this guest runs {other}, which do not work together; '
+                    f'upgrade this guest with `collab update`, or ask for a session hosted with {other}. {UPGRADING}')
+        return (f'this session is hosted with {ours} and this guest runs {other}, which do not work together; use {ours} '
+                f'for this session, or upgrade the host and every guest together. {UPGRADING}')
+    if theirs < PROTOCOL_MAJOR:
+        from .update import back_to
+        return (f'this session is hosted with {other} and this machine runs {ours}, which do not work together; either its '
+                f'host and every guest upgrade to {ours}, or this machine goes back to {other} for it: '
+                f'{back_to(theirs)}  ({UPGRADING})')
+    # AN AGENT READS THIS after a join that failed, and has the command in its hands.
+    return (f'this host runs {other} and this machine {ours}, which do not work together; ask for a session hosted with '
+            f'{ours}, or upgrade this machine – sessions of {ours} are then out of reach, so an agent asks its person '
+            f'first – with `collab update --major`. {UPGRADING}')
+
+
 def incompatibility(peer: Any, *, role: str) -> str:
+    """Why this peer and we cannot be in one session, or ""."""
+    if theirs := other_major(peer):
+        return _refusal(theirs, role)
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
     # malformed handshake as authoritative. Only the documented integer fits.
-    if type(major) is int and PROTOCOL_MAJOR < major < 1000:
-        # SAID TO THE SIDE THAT CAN ACT ON IT. A host said «this guest requires a
-        # newer protocol; upgrade your installation» – to the guest, the newer of
-        # the two. The major of the package is the protocol's, so both can be named
-        # without repeating anything else a stranger sent.
-        ours, theirs = f'{PROTOCOL_MAJOR}.x', f'{major}.x'
-        if role == 'guest':
-            return (f'this session is hosted with Collab {ours} and this guest runs {theirs}, which do not work '
-                    f"together; use {ours} for this session (the package is 'collab-a2a<{PROTOCOL_MAJOR + 1}'), or "
-                    f'upgrade the host and every guest to {theirs} together. {UPGRADING}')
-        # AN AGENT READS THIS after a join that failed, and has the command in its hands.
-        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; ask for a session '
-                f'hosted with {ours}, or upgrade this machine – {ours} sessions are then out of reach, so an agent asks its '
-                f'person first – with `collab update --major`. {UPGRADING}')
     if type(major) is int and major == PROTOCOL_MAJOR:
         from packaging.version import InvalidVersion, Version
         try:
@@ -444,11 +516,11 @@ def incompatibility(peer: Any, *, role: str) -> str:
             version = Version(raw) if isinstance(raw, str) else None
         except InvalidVersion:
             version = None
+        # THE PACKAGE'S MAJOR IS NOT COMPARED. The protocol has just said that the two fit, and a
+        # 4.0 may still speak 3. Only the least version that speaks it as we do, and a stable one.
         if (version is not None and version >= Version(MINIMUM_VERSION)
-                and version.major == PROTOCOL_MAJOR
                 and not version.is_prerelease and not version.is_devrelease):
             return ''
-    return (f'this {role} does not advertise a supported stable Collab version '
-            f'and protocol {PROTOCOL_MAJOR}; '
-            f'Collab {MINIMUM_VERSION} or newer stable 2.x is required on both sides — '
+    return (f'this {role} does not advertise protocol {PROTOCOL_MAJOR} and a stable Collab version of at least '
+            f'{MINIMUM_VERSION}, which both sides need — '
             'upgrade the host and guest, then restart the host and join again')
