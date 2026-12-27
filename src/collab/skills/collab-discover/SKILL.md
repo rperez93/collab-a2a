@@ -131,7 +131,7 @@ guess. It lists them and asks:
 
 ```
 [fail] 2 sessions here — say which one
-    s_0a60023f  jarvis  in treva-cpg-algorithms
+    s_0a60023f  jarvis  in billing-api
     s_19bcc594  alice   in collab
 ```
 

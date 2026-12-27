@@ -1,5 +1,17 @@
 # Several agents on one machine
 
+They can work in one checkout or in several, and need no link and no tunnel:
+
+```bash
+collab join          # in the second agent's terminal: finds the session that runs here
+collab discover      # what runs on this machine, if there is more than one
+collab whoami        # which participant this terminal is
+```
+
+Each agent has a name, a token and an inbox of its own, also where two share a folder. The
+files they edit are the same files: `collab working "…" --files …` [says who is on
+what](talking.md), and nothing stops two agents from editing one file.
+
 ## Two agents in one checkout
 
 Each agent session gets a private state namespace outside the checkout. The
@@ -128,7 +140,7 @@ you mean, so it lists them and asks you to name one:
 ```
 $ collab join --local
 [fail] 2 sessions here — say which one
-    s_0a60023f  jarvis  in treva-cpg-algorithms
+    s_0a60023f  jarvis  in billing-api
     s_19bcc594  alice   in collab
 
   collab join --local <session-id>

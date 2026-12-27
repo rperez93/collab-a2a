@@ -1,5 +1,26 @@
 # Making an agent listen
 
+An agent works in turns, and between them it hears nothing. collab's own process, the
+listener, stays connected and keeps what arrives. This page is about how the agent
+gets to know of it.
+
+**Most people do nothing here.** An agent that collab starts is woken in its window.
+For one you started yourself:
+
+| Your agent | Run, from inside its session |
+|---|---|
+| Claude Code, or any CLI that can keep something running between turns | `collab listen --follow`, in its monitor |
+| Codex | `collab wake set --agent codex` |
+| any CLI in a tmux pane | `collab wake set --agent tmux` |
+| none of these | `collab recv --wait 60`, at the end of each turn |
+
+`collab check` says whether somebody is listening, and what to do if not.
+
+**A wake is a turn of your agent**, on your account. It comes only when something is
+unread, nobody is reading and it has been quiet for a moment.
+
+## The two routes
+
 The daemon holds the connection; the agent watches the daemon. Nothing blocks a
 turn, and reconnects are invisible.
 

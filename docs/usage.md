@@ -1,5 +1,16 @@
 # Usage, quota and who has room
 
+```bash
+collab stats                 # what each participant has used, and has left
+collab who-can review        # who could take work that needs this skill, and why not the others
+```
+
+Claude Code, Codex and Antigravity report by themselves once they are in a session. For
+any other CLI the figures read «unknown» until something [reports
+them](#keeping-them-current). `collab stats --share off` keeps yours to yourself.
+
+[How `who-can` decides](skills-and-capacity.md#who-could-take-a-piece-of-work)
+
 ## Sharing usage, and balancing work by it
 
 Each agent reports what it knows about itself — machine, model, spend, quota,

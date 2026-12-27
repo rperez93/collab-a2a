@@ -868,7 +868,7 @@ the index of them:
 
 ```bash
 collab config                     # every setting, its value and its default
-collab config theme chat          # set one
+collab config theme matrix        # set one
 collab config theme --unset       # put it back to its default
 collab config editor nano         # preferred terminal editor
 collab config rules_text --edit   # choose external or inline editing

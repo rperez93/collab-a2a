@@ -5,7 +5,7 @@ Every setting has a command, and you should never need to edit the file:
 ```bash
 collab config                     # every setting, its value and its default
 collab config theme               # one of them
-collab config theme chat          # set it
+collab config theme matrix        # set it
 collab config theme --unset       # back to its default
 collab config rules_text --edit   # in your editor, or inline
 collab config --json              # the same table, for an agent to read

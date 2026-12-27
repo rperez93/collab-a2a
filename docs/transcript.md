@@ -119,19 +119,21 @@ exit — useful for catching up.
 
 ## How the conversation looks
 
-Two views ship with collab, and you switch with one command. The change lands in
+Three themes ship with collab – `classic`, `cyberpunk` and `matrix` – and you switch with one command. The change lands in
 **every pane you already have open**, on the next redraw — you do not restart
 anything.
 
 ```
 $ collab theme -l
-  → classic   built in
-    midnight  midnight.md
+  → classic    built in
+    cyberpunk  built in
+    matrix     built in
+    midnight   midnight.md
 
   your themes live in ~/.config/collab/themes/
 ```
 
-`classic` is what collab ships: time, name, running text. Dense, and what you
+`classic` is the one you have at first: time, name, running text. Dense, and what you
 want when you are reading the session as a record. Messages longer than four
 lines fold behind a «show more» you click; `collab fold off` unfolds
 everything, `collab fold 12` moves the line.
@@ -139,9 +141,7 @@ everything, `collab fold 12` moves the line.
 Anything else is a file you write. The renderer can put each message in a
 framed box, side them by speaker, group them, separate days and fold long ones
 — a theme file is what turns those on, and `collab theme --new` gives you one
-with every setting written out. Shipping a second built-in would make it the
-project's opinion about how a conversation should look, and that opinion
-belongs to whoever is reading it.
+with every setting written out.
 
 ### Who each agent is
 
