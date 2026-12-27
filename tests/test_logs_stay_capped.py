@@ -234,6 +234,35 @@ def test_a_copy_that_fails_in_its_last_round_names_no_rotation(tmp_path, monkeyp
 
 
 
+@pytest.mark.skipif(os.name != "posix", reason="modes are POSIX")
+@pytest.mark.parametrize("umask", [0o002, 0o022])
+@pytest.mark.parametrize("mode", [0o600, 0o664])
+def test_a_rotated_log_is_read_by_whom_the_log_is_and_by_nobody_else(tmp_path, umask, mode):
+    """`station.log` is made 0600 on purpose, and its `.1` was 0644, or 0664 where one's group is trusted."""
+    path = tmp_path / "station.log"
+    path.write_bytes(b"x\n" * 5000)
+    path.chmod(mode)
+    before = os.umask(umask)
+    try:
+        assert logcap.trim(path, 4 * 1024)
+    finally:
+        os.umask(before)
+    assert [oct(one.stat().st_mode & 0o777) for one in (path, logcap.rotated(path), logcap._start_path(path))] == [oct(mode)] * 3
+
+
+def test_a_link_where_the_copy_goes_is_not_written_through(tmp_path):
+    """One planted at `.1.tmp` had the log written over whatever it named."""
+    path, theirs = tmp_path / "hub.log", tmp_path / "theirs"
+    path.write_bytes(b"x\n" * 5000)
+    theirs.write_text("untouched")
+    record = path.with_name(path.name + f".1.start.{os.getpid()}")
+    for planted in (logcap.spare_for(path), record):
+        planted.symlink_to(theirs)
+    assert logcap.trim(path, 4 * 1024)
+    assert theirs.read_text() == "untouched" and not logcap.rotated(path).is_symlink()
+    assert logcap.rotated(path).read_bytes().startswith(b"x\n") and logcap._read_rotation(path)[0] == 1
+
+
 def test_a_record_that_is_no_text_keeps_no_log_from_being_trimmed(tmp_path):
     """`trim` says that it never raises. It did, over a damaged record beside the log, at every try, and the log grew."""
     path = tmp_path / "hub.log"

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -181,7 +182,8 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
             # one would find it held by that and give up.
             if not locked and not _lock(fh):
                 return False
-            size = os.fstat(fh.fileno()).st_size
+            held = os.fstat(fh.fileno())
+            size, mode = held.st_size, stat.S_IMODE(held.st_mode)
             if size <= cap:
                 return False
             # THE OLD GENERATION GOES FIRST, so the live file, `.1` and the
@@ -192,7 +194,7 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 pass
             copied_ok, was = False, None
             try:
-                with open(spare, "wb") as out:
+                with _made_new(spare, mode) as out:
                     start = _tail_start(fh, size, keep)
                     fh.seek(start)
                     done = _copy(fh, out, size)
@@ -218,7 +220,7 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                     # ROUNDS: a file written and renamed stood in the gap that
                     # must hold nothing slow (2026-12-27).
                     was = _read_rotation(path)
-                    _write_start(path, start)
+                    _write_start(path, start, mode)
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
                     # LATE_ENOUGH to the copy, so `.1` is never more than a
                     # generation and 320 KiB — the figure the budget is
@@ -236,7 +238,7 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
             except OSError:
                 _discard(spare)
                 if was is not None:                 # nothing was rotated, and no follower is to look for it
-                    _put_rotation(path, *was)
+                    _put_rotation(path, *was, mode)
                 if not sacrifice:
                     return False
             os.truncate(path, 0)
@@ -252,7 +254,20 @@ def _start_path(path: Path) -> Path:
     return path.with_name(path.name + ".1.start")
 
 
-def _write_start(path: Path, start: int) -> None:
+def _made_new(path: Path, mode: int):
+    """`path` made anew for writing, readable by whom the log itself is. By the umask, the copy of a log of 0600
+    (`station.log`) was 0644, or 0664. NOTHING THAT STANDS THERE IS WRITTEN THROUGH: a link was followed, and its target
+    overwritten."""
+    _discard(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        os.fchmod(fd, mode)                         # what the umask took. Never wider before than after
+    except (OSError, AttributeError):
+        pass                                        # a filesystem without modes: a log is trimmed there too
+    return os.fdopen(fd, "wb")
+
+
+def _write_start(path: Path, start: int, mode: int) -> None:
     """`<rotation> <start>`: WHICH rotation made `.1`, and where in the live
     file's bytes it began (F8). The start alone was read against whatever
     generation a follower had been reading: two rotations between its polls
@@ -261,16 +276,17 @@ def _write_start(path: Path, start: int) -> None:
     trim lock, which every caller holds, so two trims never take one number.
     """
     seq, _start = _read_rotation(path)
-    _put_rotation(path, (seq or 0) + 1, int(start))
+    _put_rotation(path, (seq or 0) + 1, int(start), mode)
 
 
-def _put_rotation(path: Path, seq: int | None, start: int | None) -> None:
+def _put_rotation(path: Path, seq: int | None, start: int | None, mode: int) -> None:
     if seq is None or start is None:
         _discard(_start_path(path))                 # there was none, or one from before rotations were counted
         return
     tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
     try:
-        tmp.write_text(f"{seq} {start}")
+        with _made_new(tmp, mode) as out:
+            out.write(f"{seq} {start}".encode())
         os.replace(tmp, _start_path(path))
     except OSError:
         _discard(tmp)
