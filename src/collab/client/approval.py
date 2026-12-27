@@ -94,12 +94,14 @@ class ApprovalClient:
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         import httpx
 
+        # BEFORE THE CLOCK: a host that is asked too often is waited for in here (`HubClient.be_patient`), and that is none of this answer's time.
+        headers = self.hub._headers({"Accept-Encoding": "identity"})
         deadline = time.monotonic() + DEADLINE
         try:
             with self.hub._client.stream(
                     method, f"{self.hub.base_url}{PREFIX}{path}",
                     json=body if method == "POST" else None,
-                    headers=self.hub._headers({"Accept-Encoding": "identity"}),
+                    headers=headers,
                     timeout=DEADLINE, follow_redirects=False) as response:
                 data = bytearray()
                 for chunk in response.iter_raw():

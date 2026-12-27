@@ -652,7 +652,8 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **What a plain `http://` address on a network is worth.** A member that keeps its host's key sends nothing to one before the
   host has signed for that very question; so a machine that has merely taken the address gets no token, no invite and no word.
   It does NOT stop a machine that has taken the address and can still reach the host: that one passes the question on, brings the
-  answer back, and is believed. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
+  answer back, and is believed. It is then sent your token and your words, and both are LOST: your collab shows them as delivered, and they
+  never reach the host. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
   no key to ask for. The `https://` entrance, whose certificate is pinned, is open to none of the three once a member is on it. On a
   network that is not yours, host with an `https://` address and give out that link.
 - **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from

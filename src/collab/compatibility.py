@@ -223,7 +223,7 @@ class HostProof:
 
     WHAT IT SHOWS, AND NO MORE: that whoever answers could get the real host to answer for it IN THAT MOMENT. A machine that has taken the host's old address
     and can still reach the host at its new one, for which a changed lease is enough, passes this one question on, is believed, and is sent
-    the token and the words (run between networks, 2026-12-27, within 45 seconds). The address that was asked is not in what is signed: a host behind a forwarded
+    the token and the words (run between networks, 2026-12-27, within 45 seconds); those are shown as delivered here, and the host never has them. The address that was asked is not in what is signed: a host behind a forwarded
     port does not know by which address it is reached, and would refuse its own members. Nor is anybody stopped who READS along on that
     network. Both are the work of TLS: at the https entrance, whose certificate is pinned, neither gets anything.
     """

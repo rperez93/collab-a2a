@@ -705,6 +705,63 @@ print([o("http://%s:7700" % h) for h in ("192.0.2.1", "192.0.2.7", "[2001:db8::1
 
 # -- what a person is told, and what no connection can be asked (the shoulds) ----------------------------
 
+class Sends(Host):
+    """The host itself, proved, that sends whoever comes with something of their own on to another address."""
+    on_to = ""
+
+    def answer(self, conn, data):
+        if data.split(b" ")[1].partition(b"?")[0].endswith((b"/compatibility", b"/identity", b"/health")):
+            return super().answer(conn, data)
+        conn.sendall(f"HTTP/1.1 307 X\r\nLocation: {self.on_to}/x\r\nContent-Length: 0\r\n\r\n".encode())
+
+
+@pytest.mark.parametrize("request_", ["_request", "_bounded_request", "submit_op", "_coded", "upload_file", "download_file", "approval", "composer"])
+def test_no_request_follows_the_host_to_another_address(at, member, tmp_path, request_):  # noqa: F811
+    """THE CLIENT FOLLOWS BY DEFAULT, so each request says that it does not, and `_request` could stop saying so with no test the wiser: a message's words went
+    where the answer pointed. The one that is pointed to is asked nothing at all."""
+    from collab.client import approval, composer
+    host, other = Sends("host"), at(STRANGER)
+    host.on_to = other.url
+    profile = member(host.url)
+    (tmp_path / "file").write_text(WORDS)
+    try:
+        with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+            assert hub._client.follow_redirects is True, "else this shows nothing"
+            with contextlib.suppress(Exception):                # each has a refusal of its own for it
+                {"_request": lambda: hub._request("POST", "/x", json={"text": WORDS}),
+                 "_bounded_request": lambda: hub._bounded_request("POST", "/x", body={"text": WORDS}, maximum=65536, label="it"),
+                 "submit_op": lambda: hub.submit_op({"op_id": "op_1", "text": WORDS}),
+                 "_coded": lambda: hub._coded("POST", "/x", {"text": WORDS}),
+                 "upload_file": lambda: hub.upload_file(tmp_path / "file"),
+                 "download_file": lambda: hub.download_file("f_1", tmp_path / "into"),
+                 "approval": lambda: approval.ApprovalClient(hub)._call("POST", "/x", {"text": WORDS}),
+                 "composer": lambda: composer._post(hub, "/x", {"text": WORDS})}[request_]()
+        assert "token" in _carried(host), "it did reach the host"
+        assert other.raw == []
+    finally:
+        host.close()
+
+
+def test_a_host_that_became_a_former_one_is_named_so_to_a_command(at, member):  # noqa: F811
+    """Not by its words alone: whoever catches `StaleHost` says how to undo it, and «nothing was joined» goes on from there."""
+    host = at("host")
+    profile = member(host.url, key="")
+    host_term.remember(profile.dir, succession.Term(2, ANOTHER[1]), "http://192.0.2.9:7700")
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub, pytest.raises(H.StaleHost):
+        hub.participants()
+
+
+@pytest.mark.parametrize("name", ["me", "another"])
+def test_of_several_memberships_kept_the_key_is_that_of_the_one_from_this_address(door, name):
+    """The present one is from elsewhere, where the session has another host's key; the one from here is kept beside. Held to the other's key, the honest host of this
+    address was refused."""
+    host = door("host", beside=True)
+    here = session_dir(MINE)
+    SessionProfile(session_id=MINE, url="http://192.0.2.9:7700", name="x", host_name="h", token="t", home=str(here.parent.parent)).save()
+    host_term.remember(here, succession.Term(1, ANOTHER[1]), "http://192.0.2.9:7700")
+    assert _join(host, name)[0].token == "new-token"
+
+
 @pytest.mark.parametrize("way", WAYS)
 def test_a_former_host_is_still_called_one(at, member, way):  # noqa: F811
     """«The host may be off» was said of a session that had moved, and how to undo it was gone."""

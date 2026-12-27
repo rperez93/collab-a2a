@@ -249,10 +249,11 @@ def test_a_wait_that_is_longer_than_it_has_is_not_begun(at, member):
     assert time.monotonic() - began < 2
 
 
-@pytest.mark.parametrize("asked", ["_bounded_get", "_coded", "submit_op"])
+@pytest.mark.parametrize("asked", ["_bounded_get", "_coded", "submit_op", "approval"])
 def test_the_wait_is_none_of_the_requests_own_time(at, member, monkeypatch, asked):
     """Each clock for a whole answer begins before the connection does: what had waited its fifteen seconds was then ended for being late, one of 70 messages to
     a 2.5.0 host, and the person was told to upgrade it. Here the time jumps by as much in the wait."""
+    from collab.client import approval
     host = _busy(at("host"), 1, 1)
     profile, real, ahead = member(host.url), time.monotonic, [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: real() + ahead[0])
@@ -260,9 +261,11 @@ def test_the_wait_is_none_of_the_requests_own_time(at, member, monkeypatch, aske
     monkeypatch.setattr(asks_first.random, "random", lambda: 39.0)
     with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
         hub.be_patient(60.0)
-        with contextlib.nullcontext() if asked != "submit_op" else pytest.raises(H.HubError, match="has no outcome"):       # one was had, and in time
+        # This host's answer is not what those two can read. That one was had, and in time, is what is asked here.
+        with {"submit_op": pytest.raises(H.HubError, match="has no outcome"), "approval": pytest.raises(approval.Uncertain, match="not a v1 answer")}.get(
+                asked, contextlib.nullcontext()):
             {"_bounded_get": lambda: hub._bounded_get("/x", params={}, maximum=65536, label="it"), "_coded": lambda: hub._coded("GET", "/x"),
-             "submit_op": lambda: hub.submit_op({"op_id": "op_1", "kind": "x"})}[asked]()
+             "submit_op": lambda: hub.submit_op({"op_id": "op_1", "kind": "x"}), "approval": lambda: approval.ApprovalClient(hub)._call("GET", "/x")}[asked]()
     assert ahead == [40.0] and host.leaked()
 
 
