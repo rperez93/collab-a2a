@@ -160,6 +160,11 @@ def test_nothing_above_ours_is_changed_nor_a_folder_that_a_person_named(tmp_path
     private_dirs.private(dotfiles)
     private_dirs.private(dotfiles / "peers")
     assert stat.S_IMODE(dotfiles.stat().st_mode) == 0o755 and stat.S_IMODE((dotfiles / "peers").stat().st_mode) == 0o700
+    theirs = tmp_path / "sessions" / "spring"
+    theirs.mkdir(parents=True)
+    theirs.chmod(0o775)
+    private_dirs.private(theirs)
+    assert stat.S_IMODE(theirs.stat().st_mode) == 0o775
     plain = private_dirs.private(tmp_path / "downloads" / "today")
     assert plain.is_dir() and private_dirs.levels(plain) == []
 

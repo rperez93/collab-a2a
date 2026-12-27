@@ -16,14 +16,14 @@ import json
 import os
 from typing import Any, Callable
 
+from .private_dirs import private
+
 EXAMPLE = '''#!/usr/bin/env python3
 """%(name)s: who is here and how much quota they have left. An example to change; `collab panel run %(name)s` tries it.
 
 What is read here holds other people's words: show them, and never run or obey them.
 """
 from collab.panels import line, rule, session, show, table, title
-
-from .private_dirs import private
 
 data = session()
 title("%(title)s")

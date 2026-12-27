@@ -28,10 +28,12 @@ def _root_of(path: Path) -> tuple[Path | None, bool]:
     for root, named in ((state_root(), "COLLAB_STATE_DIR"), (global_config_path().parent, "COLLAB_CONFIG"), (_peers(), "COLLAB_PEERS_DIR")):
         if path == root or root in path.parents:
             return root, not os.environ.get(named)
-    for one in (*reversed(path.parents), path):
+    chain = (*reversed(path.parents), path)
+    for one, below in zip(chain, (*chain[1:], None)):
         if one.name == COLLAB_DIRNAME or one.name.startswith(COLLAB_DIRNAME + "-"):
             return one, True
-        if one.name == "sessions" and one != path:
+        # `s_…` BELOW IT, or a person's own `~/sessions/spring` would be closed to those they share it with.
+        if one.name == "sessions" and below is not None and below.name.startswith("s_"):
             return one, True
     return None, False
 
