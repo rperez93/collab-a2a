@@ -29,6 +29,9 @@ show what its page says?
 - **What they do to the session is real**: their messages, tasks and activity go
   through the hub like anybody's. If collab refuses a command of a story, the
   script stops and names it.
+- **Figures of usage are invented.** A story gives them to `collab stats --report`, as
+  an agent without a source of its own would. Where a story gives none, the picture has a
+  «?».
 - **Nothing is retouched.** A screen that looks wrong is a fault to mend in
   collab, and then the picture is made again.
 - **Nobody's machine is in them.** The user is `demo`, the host is `workshop`,
@@ -39,7 +42,7 @@ show what its page says?
 | File in `docs/media/make/` | What it is |
 |---|---|
 | `Dockerfile` | The terminal recorder [vhs](https://github.com/charmbracelet/vhs), pinned by its digest, with tmux and what collab depends on |
-| `stories/*.json` | One clip each: what the person types, what each stand-in does at its start and when something reaches it, and where a picture is taken |
+| `stories/*.json` | One recording each, a clip or only pictures: what the person types, what each stand-in does at its start and when something reaches it, and where a picture is taken |
 | `world/record.py` | Records a story, and keeps the pictures it asks for |
 | `world/person.py` | Types the person's part, reading ids off the screen as a person would |
 | `world/stand_in.py` | The agents |

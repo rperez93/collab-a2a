@@ -23,7 +23,7 @@ for name in "$@"; do
     # A clip of 48 seconds was 1.76 MB as recorded, and 1.01 MB at eight frames a second in 64 colours: a terminal
     # has no more of either to lose. It is
     # shown at half the pixels of the stills, which stay at twice their size to be sharp.
-    "$docker" run --rm -v "$out":/out -w /out collab-docs-media sh -c "
+    [ ! -f "$out/raw-$name/$name.gif" ] || "$docker" run --rm -v "$out":/out -w /out collab-docs-media sh -c "
         ffmpeg -v error -y -i raw-$name/$name.gif -vf \
         'fps=8,scale=iw/2:-1:flags=area,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' \
         $name.gif"

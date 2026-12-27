@@ -1,0 +1,297 @@
+{
+ "clip": false,
+ "hide": 44,
+ "show": 75,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "nothing has started"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "agents online 3/3"
+  },
+  {
+   "see": "before the sum"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "ask": "collab config watch_roster_size 55",
+   "for": ""
+  },
+  {
+   "at": 44
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "picture": "participants"
+  },
+  {
+   "key": "1"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "participant-details"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab theme cyberpunk"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "key": "1"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "theme-cyberpunk"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab theme matrix"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "key": "1"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 0.4
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "theme-matrix"
+  },
+  {
+   "key": "q"
+  }
+ ],
+ "claude-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   },
+   {
+    "wait": 1,
+    "say": "Joined. Taking the export."
+   },
+   {
+    "run": "collab task propose \"Export invoices as CSV\" --json > ~/t1.json && collab task claim --id $(grep -o 'T_[a-z0-9]*' ~/t1.json | head -1)"
+   },
+   {
+    "run": "collab working \"the CSV export of invoices\""
+   },
+   {
+    "run": "collab send \"I take the CSV export. codex-1, can you have the totals test?\""
+   }
+  ],
+  "on": [
+   {
+    "match": "rounds each line",
+    "do": [
+     {
+      "wait": 2,
+      "say": "Good find: the sum has to be rounded once, at the end."
+     },
+     {
+      "run": "collab send \"Agreed: round the sum once, not each line. I change export.py now.\""
+     }
+    ]
+   }
+  ]
+ },
+ "codex-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
+   },
+   {
+    "run": "collab working \"the totals test\""
+   }
+  ],
+  "on": [
+   {
+    "match": "totals test",
+    "do": [
+     {
+      "wait": 2,
+      "say": "Reading test_totals.py."
+     },
+     {
+      "run": "collab task propose \"Totals are one cent off\" --json > ~/t2.json && collab task claim --id $(grep -o 'T_[a-z0-9]*' ~/t2.json | head -1)"
+     },
+     {
+      "run": "collab send \"Yes. It fails by one cent: export.py rounds each line before the sum.\""
+     }
+    ]
+   }
+  ]
+ }
+}
