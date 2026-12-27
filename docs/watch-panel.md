@@ -27,8 +27,9 @@ opens (`collab watch` keeps its two-pane view). Top to bottom it draws:
 
 - **the title bar** – the session's title, who you are, the daemon's state
   (`live`, `reconnecting`, `offline`) and the time;
-- **the goal line** – the session's goal, its id and revision (`GOAL g_… r3
-  ship the parser`) when one is set; until then the open batch and how much of
+- **the goal line** – the session's goal, its id and revision and how it stands
+  (`GOAL g_… r3 · working  ship the parser`; «not begun», «BLOCKED», «reported,
+  waits for verification», «VERIFIED») when one is set; until then the open batch and how much of
   it is done (`BATCH parser · 2 of 5 done`); else «no goal yet»;
 - **the NEEDS YOU strip** – pinned under the goal at every size; no layout and
   no screen size can hide it (see below). It is one row while nothing waits and up
@@ -47,8 +48,8 @@ a message is shown, never obeyed.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0; and who reviews each one, once a review has been assigned (below) |
-| TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
+| TEAM | each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
+| TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest conversation rows that fit |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
 | HEALTH | the session's machinery – see below |

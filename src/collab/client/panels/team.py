@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ... import parties
 from .. import orchestrator_name
-from . import Context, Line
+from . import Context, Line, flow
 
 
 def _place(person: dict, ctx: Context) -> str:
@@ -17,19 +17,36 @@ def _place(person: dict, ctx: Context) -> str:
     return "L" if machine == ctx.local_machine else "R"
 
 
+#: What the daemon says for an agent whose woken turn has ended (`daemon._said_idle_again`): no word of the agent's own.
+NOT_ITS_WORD = "waiting to be woken"
+
+
 def _state(person: dict, ctx: Context) -> tuple[str, str, str]:
-    """(dot, word, tone)."""
-    from ...activity import describe, is_working
+    """(dot, word, tone): what it says it is doing; else the last word there is of its goal, if that is the newer; else
+    that it has said nothing. An agent whose last progress was a minute old stood here as «idle · waiting to be woken»,
+    and one that works on a goal without `collab working` as «activity unknown»."""
+    from ...activity import QUIET, STALE_AFTER, describe, is_working
+    from . import work
     if not person.get("connected"):
         return "○", "offline", "dim"
     activity = person.get("activity")
     if is_working(activity):
         return "●", describe(activity) or "working", "good"
-    said = describe(activity)
-    return "◐", said or "activity unknown", "text"
+    said, activity = describe(activity), activity if isinstance(activity, dict) else {}
+    theirs = said and activity.get("state") != QUIET and activity.get("what") != NOT_ITS_WORD
+    when = next((activity[k] for k in ("stated_at", "since") if type(activity.get(k)) in (int, float)), 0)
+    goal = work.of(ctx, person.get("id"))
+    if goal is not None and not (theirs and when > goal.at):
+        busy = goal.word in ("started", "working")
+        return ("●" if busy and ctx.now - goal.at < STALE_AFTER else "◐", work.words(goal),
+                "warn" if goal.word in work.WANTS else "good" if busy else "text")
+    if said or person.get("id") == ctx.me_id:           # who looks at this knows what they are doing
+        return "◐", said, "text"
+    return "◐", "has not said what it is doing", "dim"
 
 
 def _figures(person: dict, ctx: Context) -> str:
+    """"" for the viewer themselves where nothing was ever reported: a person has no context to fill."""
     from ...stats import quota_summary, reported_age, is_stale, usable_pct
     stats = dict(person.get("stats") or {})
     if person.get("id") == ctx.me_id and ctx.own_stats:
@@ -37,6 +54,8 @@ def _figures(person: dict, ctx: Context) -> str:
     ctx_pct = usable_pct(stats.get("context_pct"))
     bits = [f"ctx {ctx_pct:.0f}%" if ctx_pct is not None else "ctx ?"]
     quota = quota_summary(stats)
+    if ctx_pct is None and not quota and person.get("id") == ctx.me_id:
+        return ""
     if quota:
         observed = {"reported_at": stats.get("quota_observed_at") or stats.get("reported_at")}
         bits.append(quota + (f" ({reported_age(observed)})" if is_stale(observed) else ""))
@@ -98,39 +117,36 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if gaps and height > 2:
         more = f" +{len(gaps) - 6}" if len(gaps) > 6 else ""
         # SHORT, because this panel is 24 columns wide at 80×24 and 38 at 120×40.
-        return [("nobody reviews: " + ", ".join(gaps[:6]) + more, "warn"),
-                *_rows(ctx, roster, height - 1)]
-    return _rows(ctx, roster, height)
+        return flow([("nobody reviews: " + ", ".join(gaps[:6]) + more, "warn"),
+                     *_rows(ctx, roster, height - 1)], width, height)
+    return flow(_rows(ctx, roster, height), width, height)
 
 
 def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
-    out: list[Line] = []
+    """Each participant over as many rows as there are: a row for each thing, else two for each, else one."""
     if not roster:
         return [("no roster yet – the daemon has not written a snapshot", "dim")]
-    compact = height < len(roster) * 2
     names = {p["id"]: str(p.get("name") or "?") for p in roster if isinstance(p.get("id"), str)}
-    #: Beside who reviews it, whose machine an agent came in from (S2.6): it is that member's.
-    reviews = {id(p): " · ".join(filter(None, (parties.tag(p.get("launched"), names), reviewed(p, ctx)))) for p in roster}
-    #: A row of its own for the reviewer where there is height for one each;
-    #: at the end of the figures it is cut off at the panel's usual widths.
-    apart = any(reviews.values()) and height >= len(roster) * 2 + sum(map(bool, reviews.values()))
+    apart: list[Line] = []
+    two: list[Line] = []
+    one: list[Line] = []
     for person in roster:
         dot, word, tone = _state(person, ctx)
         name = orchestrator_name.beside(str(person.get("name") or "?"), ctx.own_names.get(str(person.get("id")), ""))
         mark = "▸" if person.get("id") and person.get("id") == ctx.selected else " "
         you = " (you)" if person.get("id") == ctx.me_id else ""
         place = _place(person, ctx)
+        who = f"{mark}{dot} {name}{you}"
         where = {"L": "local", "R": "REMOTE", "?": "place ?"}[place]
-        review = reviews[id(person)]
-        tail = f" · {review}" if review and not apart else ""
-        if compact:
-            out.append((f"{mark}{dot} {name}{you} {place} {word} · {_figures(person, ctx)}{tail}", tone))
-        else:
-            out.append((f"{mark}{dot} {name}{you}  {where}  {word}", tone))
-            out.append((f"    {_figures(person, ctx)}{tail}", "dim"))
-            if review and apart:
-                out.append((f"    {review}", "dim"))
-    if len(out) > height:
-        hidden = len(roster) - (height - 1) // (1 if compact else 2)
-        out = out[:height - 1] + [(f"  +{hidden} more", "dim")]
-    return out
+        figures = _figures(person, ctx)
+        #: Beside who reviews it, whose machine an agent came in from (S2.6): it is that member's.
+        review = " · ".join(filter(None, (parties.tag(person.get("launched"), names), reviewed(person, ctx))))
+        beside = " · ".join(filter(None, (figures, review)))
+        apart.append((f"{who}  {where}" + ("  offline" if word == "offline" else ""), tone))
+        apart += [(f"    {text}", kind) for text, kind in ((word if word != "offline" else "", tone), (figures, "dim"), (review, "dim")) if text]
+        two += [(f"{who}  {where}  {word}".rstrip(), tone), (f"    {beside}", "dim")]
+        one.append((" · ".join(filter(None, (f"{who} {place} {word}".rstrip(), beside))), tone))
+    for rows in (apart, two, one):
+        if len(rows) <= height:
+            return rows
+    return [*one[:height - 1], (f"  +{len(one) - height + 1} more", "dim")]

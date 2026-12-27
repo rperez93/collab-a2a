@@ -10,6 +10,7 @@ verified – each only from its own operation event in this participant's inbox,
 from __future__ import annotations
 
 from . import Context, Line
+from .work import standing
 
 
 def goal_record(ctx: Context) -> dict | None:
@@ -21,7 +22,9 @@ def line(ctx: Context) -> Line:
     goal = goal_record(ctx)
     if goal is not None:
         rev = f" r{goal['revision']}" if goal.get("revision") else ""
-        return (f"GOAL {goal.get('id', '')}{rev}  {goal['objective']}", "accent")
+        # HOW IT STANDS BEFORE WHAT IT SAYS, which may be long: a goal that was verified looked like any other.
+        word, tone = standing(goal)
+        return (f"GOAL {goal.get('id', '')}{rev}" + (f" · {word}" if word else "") + f"  {goal['objective']}", tone)
     batch = ctx.snapshot.get("batch")
     if isinstance(batch, dict) and batch.get("name"):
         done, total = batch.get("done"), batch.get("total")

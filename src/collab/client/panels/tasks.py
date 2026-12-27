@@ -55,10 +55,30 @@ def title(ctx: Context) -> str:
     return f"TASKS · blocked ({len(blocked(ctx))})" if ctx.blocked_only else "TASKS"
 
 
+def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
+    """That there are none, and the goal with its checks where there is one: two agents at work on a goal that nobody cut
+    into tasks was an empty half of the screen."""
+    from . import flow
+    from .goal import goal_record
+    from .work import goals, standing
+    goal = goal_record(ctx)
+    if goal is None:
+        return [("no open tasks", "dim")]
+    word, tone = standing(goal)
+    known = goals(ctx).get(str(goal.get("id") or ""))
+    holder = next((str(p.get("name")) for p in ctx.snapshot.get("participants") or []
+                   if known and known.holder and isinstance(p, dict) and p.get("id") == known.holder and p.get("name")), "")
+    out: list[Line] = [("no tasks – the goal is worked on as one piece:", "dim"),
+                       (" · ".join(filter(None, (f"goal {goal.get('id') or '?'}", holder, word))), "text" if tone == "accent" else tone)]
+    out += [(f"  [{'x' if check.get('passed') else ' '}] {check.get('text', '')}", "text")
+            for check in goal.get("checks") or [] if isinstance(check, dict)]
+    return flow(out, width, height)
+
+
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     rows = blocked(ctx) if ctx.blocked_only else board(ctx)
     if not rows:
-        return [("nothing blocked" if ctx.blocked_only else "no open tasks", "dim")]
+        return [("nothing blocked", "dim")] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
     out: list[Line] = []
     for task in rows:
         state = state_of(task)

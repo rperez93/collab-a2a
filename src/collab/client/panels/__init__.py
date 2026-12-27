@@ -120,10 +120,10 @@ def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
     `indent`. A word wider than a row is broken: an id has no spaces, and one cut off cannot be typed."""
     from ...columns import width as columns
     from ...terminal_text import display_line
-    if width < 2 * len(indent) + 2:
+    if width < 2 * len(indent) + 2 or width < 2 * (len(text) - len(text.lstrip(" "))) + 2:
         return [fit(text, width)]           # narrower than its own indent, a row held nothing else and this never ended
     text = display_line(text)
-    out, line, room = [], text[:len(text) - len(text.lstrip(" "))][:len(indent)], width
+    out, line, room = [], text[:len(text) - len(text.lstrip(" "))], width
     for word in text.split():
         if line.strip() and columns(line) + 1 + columns(word) > room:
             out.append(line)
@@ -134,6 +134,23 @@ def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
             out.append(piece)
             line = indent + line[len(piece):]
     return [*out, line] if line.strip() or not out else out
+
+
+def flow(lines: list[Line], width: int, height: int) -> list[Line]:
+    """`lines` over the rows there are: a long one goes on in the next row while the panel has rows to spare, and is
+    cut only where it has none – what wants somebody first. TEAM and HEALTH cut theirs above half a panel of nothing."""
+    spare = height - len(lines)
+    if spare <= 0:
+        return lines
+    laid: dict[int, list[str]] = {}
+    for at in sorted(range(len(lines)), key=lambda at: lines[at][1] not in ("bad", "warn")):
+        text = lines[at][0]
+        rows = wrap(text, width, " " * (len(text) - len(text.lstrip(" ")) + 2))
+        if len(rows) > 1 and spare > 0:
+            if len(rows) - 1 > spare:
+                rows = [*rows[:spare], fit(" ".join([rows[spare], *(r.strip() for r in rows[spare + 1:])]), width)]
+            laid[at], spare = rows, spare - len(rows) + 1
+    return [(row, tone) for at, (text, tone) in enumerate(lines) for row in laid.get(at, [text])]
 
 
 def render(name: str, ctx: Context, width: int, height: int) -> list[Line]:
