@@ -1,6 +1,7 @@
-"""The suite's two guards for whoever runs it: their home folder, and their signed-in coding agents (`conftest.py`).
+"""The suite's guards for whoever runs it: their home folder, their signed-in coding agents and the collab they have installed
+(`conftest.py`).
 
-Both were broken in silence for weeks by tests that passed. So this runs a pytest of its own, with a home that has
+Each was broken in silence for weeks by tests that passed. So this runs a pytest of its own, with a home that has
 something in it and «real» agents on its path, over a file of tests that do what those tests did.
 """
 
@@ -47,6 +48,15 @@ def test_it_starts_one_through_a_login_shell_and_a_tmux_of_its_own(tmp_path):
         while not (tmp_path / "over").exists() and time.monotonic() < until:
             time.sleep(0.05)
 
+def test_a_bare_collab_is_the_trees(monkeypatch):
+    import collab
+    by_hand = os.environ["THEIRS"] + ":/usr/bin:/bin"
+    for env in (None, {"PATH": by_hand, "HOME": os.environ["HOME"]}):
+        done = subprocess.run(["collab", "--version"], capture_output=True, text=True, env=env)
+        assert done.stdout.split() == ["collab", collab.__version__], done
+    said = subprocess.run(["sh", "-c", "collab-statusline --help; command -v collab"], capture_output=True, text=True)
+    assert said.stdout.splitlines()[-1].startswith(os.environ["TESTS_HOME"])
+
 def test_it_brings_its_own_and_that_one_answers(tmp_path):
     own = tmp_path / "claude"
     own.write_text("#!/bin/sh\\necho mine\\n")
@@ -67,7 +77,7 @@ def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_mo
     kept.mkdir(parents=True)
     (kept / "SKILL.md").write_text("theirs")
     theirs.mkdir()
-    for name in ("claude", "codex"):
+    for name in ("claude", "codex", "collab", "collab-statusline"):
         (theirs / name).write_text(f"#!/bin/sh\necho started >> {tmp_path}/spent\n")
         (theirs / name).chmod(0o755)
     # BESIDE THE REAL conftest, in a folder of its own: a file among the tests would be collected by the run that wrote it.
@@ -78,7 +88,7 @@ def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_mo
             (suite / entry.name).symlink_to(entry)
     (suite / "test_naughty.py").write_text(NAUGHTY)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TESTS_", "COLLAB_"))}
-    past = [p for p in env["PATH"].split(os.pathsep) if not p.endswith("_floor")]
+    past = [p for p in env["PATH"].split(os.pathsep) if not p.endswith(("_floor", "tree-bin"))]
     env |= {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "THEIRS": str(theirs), "PATH": os.pathsep.join([str(theirs), *past]),
             "PYTHONPATH": str(HERE.parent / "src"), "COLLAB_TEST_LOCK": "off", "TESTS_MODEL_CLI_ASKED": str(tmp_path / "asked")}
     before = sorted((str(p), p.stat().st_mtime_ns) for p in home.rglob("*"))
@@ -91,4 +101,4 @@ def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_mo
     assert "ERROR test_naughty.py::test_it_starts_one_by_a_path_written_by_hand" in said and "codex exec hello" in said
     assert "codex exec by the process" in said and "claude by-a-login-shell" in said
     assert "claude in-a-pane" in said or not shutil.which("tmux")
-    assert "6 passed, 4 errors" in said, said[-3000:]
+    assert "7 passed, 4 errors" in said, said[-3000:]

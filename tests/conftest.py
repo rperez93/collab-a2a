@@ -80,11 +80,27 @@ os.environ["PATH"] = os.pathsep.join([_NGROK_FLOOR, os.environ.get("PATH", os.de
 # test that passed. So stand-ins that start nothing are first on PATH here too, and a test that reaches one FAILS,
 # whatever it made of the answer (`_no_model_was_started`): a refusal alone was swallowed as «the worker's turn failed».
 _MODEL_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_cli_floor")
-_MODEL_CLIS = tuple(sorted(os.listdir(_MODEL_FLOOR)))
-_PAST_THE_FLOOR = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.basename(p) != "model_cli_floor")
+
+# A BARE `collab` IS THE TREE'S. Left to the runner's PATH it was whatever they have installed: fourteen tests of
+# `test_a_sender_may_ask_which_targets_it_may_name` needed one there and had 2.4.4, and said nothing of the tree they stood
+# in. NOT ONE THAT REFUSES, as for the models: collab itself asks its PATH for the installed one, and takes a wake's command
+# only if it is that (`remote_delivery.destination`), so there has to be one. Written at each run, with this Python and this
+# tree in it, so that it is the same whatever environment a test gives it.
+_TREE_BIN = os.path.join(os.environ["TESTS_HOME"], "tree-bin")
+_TREE_SRC = os.path.dirname(os.path.dirname(os.path.abspath(config.__file__)))       # what is being tested, by where it was imported from
+if not os.path.isdir(_TREE_BIN):
+    import sys
+    os.makedirs(_TREE_BIN)
+    for _name, _module in (("collab", "collab.cli"), ("collab-statusline", "collab.statusline.entry")):
+        with open(os.path.join(_TREE_BIN, _name), "w", encoding="utf-8") as _script:
+            _script.write(f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {_TREE_SRC!r})\nfrom {_module} import main\nsys.exit(main())\n")
+        os.chmod(os.path.join(_TREE_BIN, _name), 0o755)
+_FLOOR_DIRS = [folder for folder in (_MODEL_FLOOR, _TREE_BIN) if os.path.isdir(folder)]
+_MODEL_CLIS = tuple(sorted(name for folder in _FLOOR_DIRS for name in os.listdir(folder)))
+_PAST_THE_FLOOR = os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if os.path.basename(p) not in ("model_cli_floor", "tree-bin"))
 #: This machine's own, by name; past the stand-ins of a run that started this one.
 THE_MACHINES_MODELS = {name: found for name in _MODEL_CLIS if (found := _shutil.which(name, path=_PAST_THE_FLOOR))}
-os.environ["PATH"] = os.pathsep.join([_MODEL_FLOOR, _PAST_THE_FLOOR])
+os.environ["PATH"] = os.pathsep.join([*_FLOOR_DIRS, _PAST_THE_FLOOR])
 if not os.environ.get("TESTS_MODEL_CLI_ASKED"):
     os.environ["TESTS_MODEL_CLI_ASKED"] = os.path.join(os.environ["TESTS_HOME"], "a-model-was-started")
 _MODELS_ASKED = os.environ["TESTS_MODEL_CLI_ASKED"]
@@ -121,7 +137,7 @@ def _with_the_model_floor(path):
     folders = path.split(os.pathsep)
     theirs = {os.path.dirname(real) for real in THE_MACHINES_MODELS.values()}
     at = next((n for n, folder in enumerate(folders) if folder in theirs), 0)
-    return os.pathsep.join([*folders[:at], _MODEL_FLOOR, *folders[at:]])
+    return os.pathsep.join([*folders[:at], *_FLOOR_DIRS, *folders[at:]])
 
 
 # AND ONE THAT IS GIVEN A PYTHONPATH OF ITS OWN, as some seventy places here do: the floor is put before it as it is
