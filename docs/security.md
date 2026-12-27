@@ -700,15 +700,24 @@ keep that from becoming «a teammate can run a command on my computer»:
   taken, and its connection is ended when the peer takes nothing for 20 seconds,
   or when the whole takes longer than a minute plus its size at 32 KiB a second:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
-  or a part of a file, is waited for as long as its peer takes any of it, and
-  no longer than 20 seconds when it takes nothing, or less than 1 KB a second.
-  A peer whose system has taken 256 KiB of the answer has 60: with that much room
-  of its own it tells the hub only now and then that a slow reader reads. The
-  cost: one that reads nothing and has a receive buffer of 1 MiB stays for 62
-  seconds and not 22, and the system under the hub holds up to 4 MB for each such
-  connection for as long (measured on Linux; the hub's own memory did not grow
-  with it). One
-  participant has at most 32 MiB
+  or a part of a file, has no such end: its peer has to take some of it, at least
+  1 KB a second, in every 20 seconds, or in every 80 once its system has taken
+  256 KiB of it. This is held until the peer has the whole answer.
+  **Who that keeps and who it cuts off.** The hub hears from the other system only
+  when there is room again, and one with much room says so seldom. Kept, of the
+  readers that were measured: 12 KB a second with the system's own receive buffer
+  or with one of 1 or 2 MiB, and 6 KB a second with 1 MiB. Cut off although they
+  read: 3 KB a second and less with the system's own buffer (6 where packets are
+  1,500 bytes), 4 KB a second with 1 MiB, 20 KB a second with 4 MiB.
+  **What it costs.** Somebody who asks, and reads nothing, is kept for 21 seconds
+  with a small buffer and for 82 with one of 1 MiB; behind a program that passes
+  the connection on, for the longer time whatever the buffer. The hub's own memory hardly grows with them (200:
+  60 MiB), but the system under it held 2.5 MiB for each: 1,019 MiB for 400. At the
+  1,000 connections a hub keeps at most that would be some 2.5 GiB, which is
+  reckoned and not measured. The system gives it back at the moment the connection is
+  ended. Measured on Linux; where the system does not say how much was taken, as
+  on macOS and Windows, everybody has the 20 seconds.
+  One participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
   past these is answered `429` with `Retry-After`, and `collab` asks again; a

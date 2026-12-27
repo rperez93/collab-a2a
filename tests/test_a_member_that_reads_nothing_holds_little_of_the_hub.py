@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +31,7 @@ import pytest
 
 from collab.server import paced
 from collab.server.connections import STALLED, STALLED_ROOMY
+from collab.server.unheard import UNHEARD_SECONDS
 from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED, HEADERS, V1, Hub,  # noqa: F401
                                                                          _connections, hub, pytestmark)
 
@@ -157,7 +161,7 @@ def test_the_forwarded_address_is_still_who_is_counted(hub):  # noqa: F811
 
 
 def _shared(hub, megabytes):  # noqa: F811
-    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * megabytes * 10 ** 6)}, timeout=60,
+    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * int(megabytes * 10 ** 6))}, timeout=60,
                    headers={**HEADERS, "Authorization": "Bearer bob-token"})
     assert r.status_code == 200, r.text
     return r.json().get("id") or r.json()["file"]["id"]
@@ -213,10 +217,12 @@ def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hu
     print(f"\n{rate} B/s: {got / 1e6:.1f} MB in {now:.0f} s, and the rest at once")
 
 
-def _asks_for_a_file(hub, path, buffer):  # noqa: F811
+def _asks_for_a_file(hub, path, buffer, segment=0):  # noqa: F811
     s = socket.socket()
     if buffer:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+    if segment:                                 # as on a line, and not the loopback's 64 KiB: a small buffer opens a little at a time
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, segment)
     s.connect(("127.0.0.1", hub.cfg.port))
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x"}.items())
     s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode())
@@ -224,71 +230,48 @@ def _asks_for_a_file(hub, path, buffer):  # noqa: F811
     return s
 
 
-def _still_there(hub, sockets):  # noqa: F811
-    port, ours = f":{hub.cfg.port:04X}", {f"0100007F:{s.getsockname()[1]:04X}" for s in sockets}
-    rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
-    return len({r[2] for r in rows if r[1].endswith(port) and r[2] in ours and r[3] == "01"})
+OWN_NETWORK = ("unshare", "--user", "--map-current-user", "--keep-caps", "--net")
 
 
-def test_a_slow_reader_is_kept_and_one_that_takes_next_to_nothing_is_not(hub):  # noqa: F811
+def _why_no_network_of_its_own():
+    try:
+        done = subprocess.run([*OWN_NETWORK, "true"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    return "" if done.returncode == 0 else done.stderr.strip() or "refused"
+
+
+def test_a_slow_reader_is_kept_and_one_that_takes_next_to_nothing_is_not(tmp_path):
     """A reader at 12 KB/s with 1 MiB of room of its own was cut off after 5 of 10 MB: its system tells of new room in
-    steps of up to 390 KB, 42 s apart, and the hub asked every 20 s. Longer for everybody would have kept those who
-    read nothing longer too; «took anything at all» would have kept for ever one that takes a byte every 19 s. At 8 KB/s
-    the silence is up to 50 s, and the system's own limit of 45 (`unheard`) ends a connection before our 60 does.
+    large steps, and the hub asked every 20 s. All side by side on one hub, IN A NETWORK OF THEIR OWN (`slow_readers.py`
+    says why), so this is SKIPPED where an ordinary user can have none: it would pass there with the mend taken out.
 
-    | peer, file of 10 MB | before | now |
+    | peer, a file of 10 MB where nothing else is said | before | now |
     |---|---|---|
-    | reads nothing, or a byte every 19 s; 4 KiB of room | ended at 22 s | 21 to 22 s |
-    | the same with 1 MiB: until then it looks like a slow one | 22 s | 62 s |
-    | 12 KB/s with 1 MiB | cut off at 4.7 MB | whole |
-    | 12 KB/s with the system's own room, or 4 MiB; 8 KB/s with 1 MiB | – | whole |
-    | the hub's memory, 40 silent ones beside the readers | 96 → 112 MiB | 98 → 116 MiB |
+    | 12, 8 and 6 KB/s with 1 MiB | cut off after some 2 MB | whole |
+    | 6 KB/s with 1 MiB, the tail of 3.5 MB | cut off after 2.07 MB | whole |
+    | reads nothing, 4 KiB | ended at 21 s | 21 s |
+    | reads nothing, 1 MiB: until then it looks like a slow one | 21 s, in the system until 47 | 82 s, in the system too |
+    | 3,000 bytes every 9 s, 4 KiB | after 46 s | 21 s |
+    | the hub's memory, 15 silent ones beside the readers | 97 → 106 MiB | 99 → 107 MiB |
 
-    Measured 2026-12-27 (Linux, Python 3.13.18; 3.12.3 the same), in a private network and on the machine.
-    All side by side on one hub. The readers go on for 130 s, through two of the longest silences."""
-    path, before = f"{V1}/files/{_shared(hub, 10)}/content", hub.mib
-    began, cut, stop = time.monotonic(), {}, 130
-
-    def reads(rate, buffer):
-        s, got = _asks_for_a_file(hub, path, buffer), 0
-        s.settimeout(30)
-        while (now := time.monotonic() - began) < stop:
-            if got < rate * now:
-                if not (piece := s.recv(4096)):
-                    cut[rate, buffer] = f"after {now:.0f} s and {got / 1e6:.1f} MB"
-                    return
-                got += len(piece)
-            else:
-                time.sleep(0.02)
-        s.settimeout(5)
-        while got < 10 * 10 ** 6:               # the whole file is there for it
-            if not (piece := s.recv(1 << 20)):
-                cut[rate, buffer] = f"at the end, with {got / 1e6:.1f} MB"
-                return
-            got += len(piece)
-    readers = [threading.Thread(target=reads, args=one)
-               for one in ((12_000, 0), (12_000, 1 << 20), (12_000, 4 << 20), (8_000, 1 << 20))]
-    [t.start() for t in readers]
-    quiet = {(what, buffer): [_asks_for_a_file(hub, path, buffer) for _ in range(10)]
-             for what in ("nothing", "a byte every 19 s") for buffer in (4096, 1 << 20)}
-    ended, most, bite = {}, 0, began + 19
-    while len(ended) < len(quiet) and time.monotonic() - began < 100:
-        if time.monotonic() >= bite:
-            bite += 19
-            for (what, _), sockets in quiet.items():
-                for s in sockets if what != "nothing" else ():
-                    with contextlib.suppress(OSError):
-                        s.recv(1, socket.MSG_DONTWAIT)
-        most = max(most, hub.mib)
-        for kind, sockets in quiet.items():
-            if kind not in ended and not _still_there(hub, sockets):
-                ended[kind] = round(time.monotonic() - began)
-        time.sleep(0.5)
-    [t.join(stop + 60) for t in readers]
-    print(f"\nended after: {ended}; cut though they read: {cut or 'none'}; the hub {before} -> {most} MiB")
-    assert not cut and len(ended) == len(quiet)
-    assert all(ended[what, 4096] < STALLED + 10 for what in ("nothing", "a byte every 19 s"))
-    assert all(ended[what, 1 << 20] < STALLED_ROOMY + 15 for what in ("nothing", "a byte every 19 s"))
+    Measured 2026-12-27 (Linux, Python 3.13.18). «Before» is one rule taken out at a time, and each of them fails here: the 80 s,
+    the floor, the system's limit raised and put back, the reset at the end, and the watch over the tail."""
+    if why := _why_no_network_of_its_own():
+        pytest.skip(f"the fault shows only in a private network, and there is none to be had here: {why}")
+    here = Path(__file__).resolve().parent
+    done = subprocess.run([*OWN_NETWORK, sys.executable, str(here / "slow_readers.py"), str(tmp_path)], capture_output=True, text=True,
+                          timeout=400, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(here), os.environ.get("PYTHONPATH", "")))})
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.splitlines()[-1])
+    print("\n" + json.dumps(said, indent=1))
+    assert set(said["readers"].values()) == {"whole"} and len(said["readers"]) == 6, said["readers"]
+    ended, (before, most) = said["ended"], said["hub_mib"]
+    assert STALLED <= ended["nothing, 4 KiB"] < STALLED + 10
+    # Not before our time, which the system's own 45 s would be; and gone from the system too, not only cut.
+    assert STALLED_ROOMY <= ended["nothing, 1 MiB"] < STALLED_ROOMY + 10
+    assert ended["3,000 bytes every 9 s, 4 KiB"] < STALLED + 10, "333 bytes a second are next to nothing"
+    assert said["limit"] == {"while it is silent": 1000 * (STALLED_ROOMY + STALLED), "when it has the answer": 1000 * UNHEARD_SECONDS}
     assert most - before < 60
 
 
