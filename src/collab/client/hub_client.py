@@ -40,6 +40,10 @@ class HostAway(HubError):
     (`unreached`), and the request that waited for it did not leave."""
 
 
+class TooLarge(HubError):
+    """An answer went past the bound of its reader and was not read to its end."""
+
+
 class NoSuchMember(HubError):
     """The hub answered with its roster, and nobody in it has that name. Every other failure of `resolve_recipient` leaves
     open whether somebody has: a hub out of reach was asked and said nothing."""
@@ -515,6 +519,11 @@ class HubClient:
     def participants(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/participants")
 
+    #: What `resolve_recipient` reads at the most. THE ANSWER IS NOT THE ROSTER ALONE: all open tasks come with it and every project, each
+    #: with its whole description. 50 members are 51 KB of it, and 1,000 ordinary tasks 890 KB more. At 512 KiB a private message was refused
+    #: from about 530 such tasks on, or 40 with long descriptions. This moves the edge eightfold and does not remove it.
+    ROSTER_MOST = 4 * 1024 * 1024
+
     def resolve_recipient(self, name: str) -> str:
         """Freeze a queue target before names can change during delivery.
 
@@ -522,8 +531,15 @@ class HubClient:
         Reuse the bounded reader: this response also comes from an untrusted
         hub, so neither one enormous roster nor a trickle can consume forever.
         """
-        data = self._bounded_request("GET", f"{EXT_PREFIX}/participants",
-                                     maximum=512 * 1024, label="recipient lookup")
+        try:
+            data = self._bounded_request("GET", f"{EXT_PREFIX}/participants",
+                                         maximum=self.ROSTER_MOST, label="recipient lookup")
+        except TooLarge as exc:
+            raise TooLarge(
+                f"nothing was sent: the hub's list of who is here was over {self.ROSTER_MOST // (1024 * 1024)} MiB and was not read. All open "
+                "tasks and all projects come with it, with their descriptions, so the board has most likely grown too large. Cancel or complete "
+                "open tasks that nobody needs any more (`collab task list --open` shows them), or write to the room, which needs no such list"
+            ) from exc
         rows = data.get("participants") if isinstance(data, dict) else None
         if not isinstance(rows, list) or len(rows) > 4096:
             raise HubError("cannot establish the intended recipient identity; nothing queued")
@@ -611,7 +627,7 @@ class HubClient:
                     if time.monotonic() > deadline:
                         raise HubError(f"{label} page exceeded its 15-second deadline")
                     if len(data) + len(chunk) > maximum:
-                        raise HubError(f"{label} page exceeded the {maximum // 1024} KiB response limit")
+                        raise TooLarge(f"{label} page exceeded the {maximum // 1024} KiB response limit")
                     data.extend(chunk)
                 import json
                 try:
