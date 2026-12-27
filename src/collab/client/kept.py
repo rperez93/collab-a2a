@@ -25,6 +25,9 @@ KIND = "chat.when_back"
 #: The words that a refusal and a receipt share, in the command and in the composer.
 NOTHING_SENT = "nothing was sent"
 
+#: How a reason says so already: ours, and the client's own.
+UNSENT = (NOTHING_SENT, "nothing of yours was sent", "this request was not sent")
+
 
 class CannotKeep(ValueError):
     """Why this message cannot be kept, in words for whoever typed it."""
@@ -54,8 +57,8 @@ def unreached(client: Any, exc: Exception) -> bool:
 def not_sent(exc: Exception) -> str:
     """A refusal before anything left, with that said once."""
     said = str(exc)
-    # The client's own reason ends with it by now, for a host that nobody can reach (`client/unreached.py`), in one word more.
-    return said if any(ending in said.lower() for ending in (NOTHING_SENT, "nothing of yours was sent")) else f"{said}; {NOTHING_SENT}"
+    # The client's own reason ends with it by now, for a host that nobody can reach (`client/unreached.py`), in words of its own.
+    return said if any(ending in said.lower() for ending in UNSENT) else f"{said}; {NOTHING_SENT}"
 
 
 def last_known_id(profile: Any, name: str) -> str:

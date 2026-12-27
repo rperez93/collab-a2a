@@ -85,7 +85,14 @@ def _told(world):
 
 def _said_unsent(text):
     """Once, and however the client's own reason puts it."""
-    return text.count("othing was sent") + text.count("othing of yours was sent") == 1
+    return sum(text.lower().count(ending) for ending in kept.UNSENT) == 1
+
+
+@pytest.mark.parametrize("reason", ["no answer", "the host refused it; nothing was sent", "cannot reach it. Nothing of yours was sent",
+                                    "cannot reach this session's host at http://h: nothing listens there. This request was not sent"])
+def test_that_nothing_was_sent_is_said_once(reason):
+    """The client says it itself of a host that nobody can reach, and has had three ways of putting it."""
+    assert _said_unsent(kept.not_sent(HubError(reason)))
 
 
 # -- without the choice ---------------------------------------------------------------------------------------------
