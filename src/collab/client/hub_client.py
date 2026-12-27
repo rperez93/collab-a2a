@@ -417,7 +417,11 @@ class HubClient:
                     if not again:
                         ask_apart(self._client, self._asks)
                         peer = compatibility()
-        except WrongSession:
+        except WrongSession as exc:
+            from ..compatibility import NOT_WHOLE
+            if str(exc) == NOT_WHOLE:
+                from .light_http import says_older
+                raise SessionUnproven(NOT_WHOLE + says_older(self.base_url)) from exc
             raise
         except HubError as exc:
             from . import unreached

@@ -146,6 +146,30 @@ def test_a_host_that_signs_that_it_has_none_is_served_by_its_proof(at, member, w
     assert _carried(host) == ["token"]
 
 
+@pytest.mark.parametrize("major, says", [(2, "It says that it runs Collab 2.x"), (compatibility.PROTOCOL_MAJOR, ""), (99, "")])
+def test_a_host_that_says_that_it_is_an_older_one_is_told_of_as_saying_so(both, member, monkeypatch, major, says):  # noqa: F811
+    """Right after an update that is the reason, as a rule. NOT with the protocol's advice to go back to the older collab: that is what somebody in between would like to be done on their word."""
+    from collab import protocol
+    plain, _, _ = both
+    plain.signs = "nobody"
+    peers = compatibility.advertisement()
+    usual = type(plain).answer
+
+    def answer(self, conn, data):
+        if data.split(b" ")[1].endswith(b"/compatibility"):
+            body = json.dumps({**peers, "protocol_major": major}).encode()
+            conn.sendall(b"HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        else:
+            usual(self, conn, data)
+    monkeypatch.setattr(type(plain), "answer", answer)
+    with pytest.raises(REFUSED) as end:
+        _by_a_command(member(plain.url))
+    said = str(end.value)
+    assert compatibility.NOT_WHOLE in said and (says in said if says else said.endswith(compatibility.NOT_WHOLE)) and _carried(plain) == []
+    assert not says or "Do not put an older collab on this machine" in said and "git checkout" not in said and protocol.EXT_PREFIX not in said
+    assert away.answered(end.value) == "not_whole" and "not_whole" in away.AT_ONCE
+
+
 def test_none_and_nothing_said_are_not_the_same():
     question = succession.Question(TOKEN)
     asked = dict(parse_qsl(question.query[1:]))

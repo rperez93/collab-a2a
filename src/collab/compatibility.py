@@ -166,6 +166,11 @@ NOT_WHOLE = ('whoever answers at the saved address, a plain one on the network, 
              'between changes its answers: join by the link that `collab url --pinned` prints there')
 
 
+#: Beside it, where whoever answers there SAYS that it speaks an older protocol: the likelier reason of the two, right after an update. AS ITS WORD AND NO MORE. The protocol's own refusal offers to go
+#: back to the older collab for such a host, and a machine in between that says so would have the member do just that, where nothing holds it to a signed word.
+SAYS_OLDER = ('. It says that it runs Collab {major}.x, which does not work with {ours}.x: if its person confirms that, have it updated. Do not put an older collab on this machine on that word')
+
+
 def cannot_check_it(otherwise: str) -> str:
     """`otherwise`, or that it is this machine that can check no signature."""
     from .ed25519_check import cannot

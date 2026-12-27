@@ -423,6 +423,20 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     return proof.proved
 
 
+def says_older(address: str) -> str:
+    """What whoever answers at `address` says of an older protocol of its own, as the sentence to stand behind `compatibility.NOT_WHOLE`; "" for nothing of the kind. One public question
+    on a connection of its own, 64 KiB, 2 s of silence and 4 s in all, and nobody's word is believed for it: it only says where to look."""
+    from types import SimpleNamespace
+
+    from ..compatibility import PROTOCOL_MAJOR, SAYS_OLDER, other_major
+    from ..protocol import EXT_PREFIX
+    try:
+        peer = _get(SimpleNamespace(url=address), f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None, timeout=2.0, deadline=4.0)
+    except LightError:
+        return ""
+    return SAYS_OLDER.format(major=other_major(peer), ours=PROTOCOL_MAJOR) if 0 < other_major(peer) < PROTOCOL_MAJOR else ""
+
+
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
          token: str | None, timeout: float, deadline: float, raw: bool = False) -> Any:
     from ..compatibility import request_headers

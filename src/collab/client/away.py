@@ -92,7 +92,7 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 
 
 #: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
-AT_ONCE = ("entrance", "by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
+AT_ONCE = ("entrance", "not_whole", "by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
 
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
