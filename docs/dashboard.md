@@ -34,6 +34,8 @@ wait, each command names the one it answers, and `a` takes the first.
 by an Enter inside it. If the hub does not take the answer yet, it is queued and goes out by itself, and NEEDS YOU says so
 until it has. [All the lines there can be](#every-line-of-needs-you) are listed below.
 
+![The answer being typed under NEEDS YOU, with the question and what the agent would do](media/answer.png)
+
 **Type the commands it names in the terminal of the dashboard, after `q`.** Closing it stops nothing, and `collab` brings it
 back. A terminal is a member of its own to collab: in another window the same command says «no active collab session», unless you
 first `export COLLAB_HOME=…` there, with the folder that `collab whoami` prints as «state» in the dashboard's own terminal.
@@ -96,6 +98,8 @@ had changed the layout in this dashboard before, the next `:` line still wants a
 
 ## Keys
 
+![The dashboard's keys: from panel to panel, every step with its id, an agent chosen, its window, and back](media/keys.gif)
+
 | Key | Does |
 |---|---|
 | `m` | write; `Ctrl-K` in it keeps a message that could not be sent until the host is back |
@@ -126,10 +130,14 @@ slowly as a hand, cannot be told from you.
 
 ### Pause, and lift it
 
+![The foot of the dashboard asks back before a pause: the reason in quotes, and only Ctrl-X says yes](media/pause-asked.png)
+
 `p` asks why, and Enter shows your reason back: «pause for everybody: “release freeze”? Ctrl-X: yes · Esc: no». Only **Ctrl-X**
 does it: no letter and no Enter is ever a yes. No new goal, launch or wake then starts for anybody, everybody's dashboard shows your
 name and the reason, and work under way goes on. Whoever asks for something new is refused with the same: «new work is paused by
 ann: “release freeze” – `collab unpause` lifts it, or `p` on the dashboard; work under way goes on».
+
+![The same dashboard while work is paused: NEEDS YOU says by whom, why and since when](media/paused.png)
 
 While the session is paused the key asks to lift that pause, with whose it is, since when and why, and Ctrl-X lifts that one and no
 other. With the host away it says «queued: pauses once the hub is back, within 5 min»; `p` again takes it back.
@@ -162,7 +170,7 @@ list, read every ten seconds; while the hub does not answer, the last one stays.
 warning, unless you have changed the layout; `5` opens it. What is wrong is hidden by no size: the
 panel comes back, and where it does not fit the foot of the screen says it.
 
-<!-- OPEN(r2/dashboard): the picture dashboard-80x24.png, of the story `small`, with the final render. -->
+![The dashboard in a window of 80 by 24](media/dashboard-80x24.png)
 
 ## The agents' windows
 

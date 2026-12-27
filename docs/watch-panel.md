@@ -43,11 +43,9 @@ The keys that arrange, pause, ask or answer (`:` `p` `?` `a`) are the dashboard'
 
 ## Reading the participants
 
-![Compact participants above the conversation in the current viewer](../assets/participant-panel.png)
+![Compact participants above the conversation, one line for each](media/participants.png)
 
-The screenshots use the released terminal renderer with synthetic participants
-and usage figures. The combined view above is 90 columns wide; the full
-[coding-agent and viewer window](../assets/demo.png) is 168×38.
+The participants and their figures in these pictures are made up; the screens are the viewer's own.
 
 Each collapsed participant keeps a padded, participant-coloured heading:
 identity, `m:` main model, `w` worker state/model, and working/idle duration.
@@ -121,10 +119,9 @@ Participant colours are dealt randomly without reuse while colours remain, and
 stay stable while present. Automatic colours adapt for contrast on known theme
 backgrounds; a terminal default background without COLORFGBG cannot be measured.
 
-![Expanded main and worker details in a 120-column pane](../assets/participant-details.png)
+![One participant opened: the main agent's figures on the left, the worker's on the right](media/participant-details.png)
 
-The [52-column capture](../assets/participant-panel-narrow.png) shows details
-stacked and wrapped in a narrow side panel. Expanded content defaults to three
+In a narrow side panel the two stand one above the other. Expanded content defaults to three
 spaces of left padding; short facts share rows with a visible separator.
 
 Expanded cards separate main and worker measurements, side by side at 88 content
@@ -195,7 +192,7 @@ that coding subagents are absent.
 
 ### Separate worker allowance and context
 
-![Main and worker usage in the actual terminal](../assets/worker-telemetry.png)
+![A worker with a budget, a cost, a quota and a context of its own beside its main agent's](media/worker-telemetry.png)
 
 The worker's quota, relationship to the main account, context, cache writes and
 measurement ages are independent rows. «Unknown» is distinct from zero. The
