@@ -170,6 +170,7 @@ def test_nothing_above_ours_is_changed_nor_a_folder_that_a_person_named(tmp_path
     assert stat.S_IMODE(theirs.stat().st_mode) == 0o775
     plain = private_dirs.private_folder(tmp_path / "downloads" / "today")
     assert plain.is_dir() and private_dirs.levels(plain) == []
+    assert stat.S_IMODE(plain.stat().st_mode) == 0o700, "new, and made for something of ours: a copy of a session in a folder that somebody named"
 
 
 def test_a_skill_copied_from_a_checkout_that_the_group_may_write_is_not_so_itself(tmp_path, monkeypatch):

@@ -68,7 +68,8 @@ def levels(path: Path) -> list[Path]:
 
 def private_folder(path: Path | str) -> Path:
     """Make `path` and whatever is missing above it, ours 0700 each and the rest as `mkdir` would; and put right those of ours that are
-    there. Raises what `mkdir` raises. A folder that is not ours by its place is made as before."""
+    there. Raises what `mkdir` raises. Where the place is none we know as ours, a folder that is NEW is 0700 all the same (many callers asked for that
+    themselves before), what is missing above it is as the umask has it, and one that is there stays as it is."""
     path = Path(path)
     if str(path) in _DONE and path.is_dir():
         return path
@@ -78,7 +79,7 @@ def private_folder(path: Path | str) -> Path:
             with contextlib.suppress(FileExistsError):
                 os.mkdir(one, 0o700)
         tighten(one)
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if ours:
         _DONE.add(str(path))
     return path
