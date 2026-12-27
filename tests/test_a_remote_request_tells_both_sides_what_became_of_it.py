@@ -112,6 +112,26 @@ def test_an_approval_cut_off_while_it_was_spent_asks_nobody_again(remote, monkey
     assert [told["state"] for told in _told(remote.world.store)] == ["declined"]
 
 
+def test_a_request_that_ended_by_itself_is_not_told_as_declined(remote, monkeypatch, capsys):
+    """The binding changed while the approval was being spent, and the hub never took it. Nobody declined: the sender hears nothing of a no that
+    was never said, and sees the request run out."""
+    real = strong.ApprovalClient._call
+
+    def call(self, method, path, body=None):
+        if path.endswith("/consume"):
+            raise strong.Uncertain(f"{path}: ReadTimeout")
+        return real(self, method, path, body)
+    monkeypatch.setattr(strong.ApprovalClient, "_call", call)
+    assert accept(remote) == 1
+    monkeypatch.setattr(strong.ApprovalClient, "_call", real)
+    inbox = remote_store.Inbox(remote.profile.dir)
+    inbox.invalidate("binding_changed")
+    assert [row["state"] for row in inbox.list()] == ["failed"]
+    with HubClient(remote.world.base, "bob-token") as hub:
+        remote_delivery.flush(remote.profile, hub)
+    assert _told(remote.world.store) == []
+
+
 def test_declining_what_the_hub_had_already_taken_tells_the_sender_that_it_failed(remote, monkeypatch, capsys):
     """The same cut a moment later: the hub took the approval and its answer was lost. The sender was told `approved`, and is told
     now that nothing reached the agent. The receiver's machine cannot tell this from the case above, and need not."""

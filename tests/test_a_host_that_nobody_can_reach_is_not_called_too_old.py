@@ -4,10 +4,12 @@ or newer stable 2.x is required on both sides — upgrade/restart the host». Se
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import socket
 import ssl
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -77,8 +79,8 @@ def _a_certificate_of_its_own(tmp_path):
 def test_each_way_of_not_reaching_a_host_is_said_as_what_it_is(tmp_path, ask, host, why):
     with host(tmp_path) as address:
         said = ask(address)
-    # A command that is held to its session asks for that first, and has a true word of its own for silence: «no answer within 5 seconds».
-    assert why in said and address in said and "nothing of yours was sent" in said.lower().replace("nothing was sent", "nothing of yours was sent")
+    # A command that is held to its session asks for that first, and has a word of its own for silence: «no answer within 5 seconds».
+    assert why in said and address in said and (said.endswith("This request was not sent") or "nothing was sent to it" in said)
     assert "compatibility" not in said and "upgrade" not in said and "2.0.0" not in said
 
 
@@ -99,6 +101,35 @@ def test_a_name_that_nobody_knows_is_said_too_and_what_cannot_be_told_is_left_al
     assert unreached.said("http://a.example", ValueError("not JSON")) == "" == unreached.said("http://a.example", None)
 
 
+@pytest.mark.parametrize("wraps", [lambda exc: exc, lambda exc: urllib.error.URLError(exc), lambda exc: _from(exc)], ids=["itself", "as urllib has it", "as httpx has it"])
+@pytest.mark.parametrize("ended_by, why", [
+    (ssl.SSLError(1, "wrong version number"), "no secure connection came about there"), (ConnectionResetError(104, "reset"), "was lost"),
+    (OSError(113, "No route to host"), "could not be made or was lost")])
+def test_the_rarer_ways_are_said_as_well(wraps, ended_by, why):
+    assert why in unreached.said("https://a.example", wraps(ended_by))
+
+
+def _from(exc):
+    wrapped = RuntimeError("what the library says")
+    wrapped.__cause__ = exc
+    return wrapped
+
+
+def test_a_host_that_had_begun_to_answer_is_not_called_silent(tmp_path):
+    """Half an answer is somebody: the light read ran out of time after bytes had come, and no word of being out of reach is said of it."""
+    with socket.create_server(("127.0.0.1", 0)) as listening:
+        def half():
+            with contextlib.suppress(OSError):
+                connection, _ = listening.accept()
+                with connection:
+                    connection.recv(65536)
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{")
+                    connection.recv(65536)
+        threading.Thread(target=half, daemon=True).start()
+        said = _by_a_light_read(f"http://127.0.0.1:{listening.getsockname()[1]}")
+    assert "cannot reach" not in said and "cannot establish host compatibility" in said
+
+
 @pytest.mark.parametrize("runs", [True, False], ids=["its hub runs", "a hub that has ended"])
 def test_a_hosts_own_listener_finds_the_hub_that_was_started_again_elsewhere(live_server, tmp_path, runs):
     """`collab host --resume --bind ADDRESS` takes another port, and the host's listener asked only those of before: «reconnecting» for
@@ -113,32 +144,47 @@ def test_a_hosts_own_listener_finds_the_hub_that_was_started_again_elsewhere(liv
     cfg.pid, cfg.pid_stamp = mine.pid, mine.encode() if runs else Stamp(pid=mine.pid, started="1", boot=mine.boot).encode()
     cfg.save()
     assert routes.for_resume(profile) == (live_server["base"] if runs else "")
+    # NOR WHILE IT STARTS: the port on record is then anybody's to take, and the token would go there.
+    cfg.ready_stamp = "starting"
+    cfg.save()
+    assert routes.for_resume(profile) == ""
+    cfg.ready_stamp = cfg.pid_stamp
+    cfg.save()
+    assert routes.for_resume(profile) == (live_server["base"] if runs else "")
     profile.is_host = False                             # a member with such a file beside it is no host, and asks as before
     assert routes.for_resume(profile) == ""
 
 
-@pytest.mark.parametrize("away, code, hint", [(True, "host_not_reached", "collab status"), (False, "route_not_reached", "leads to this machine's port")],
-                         ids=["the host is away", "the host did not find the address"])
-def test_a_standby_is_sent_to_the_end_that_failed(world, monkeypatch, capsys, away, code, hint):  # noqa: F811
-    """After any reason at all it was told to check that its address leads to its own port, also where its host had not answered and
-    nobody had looked at that address."""
-    import json
-
-    from collab import standby_main
-    world.standby(serve=False)
-    monkeypatch.setattr(standby_main, "spawn", lambda profile: None)
-    monkeypatch.setattr(standby_main, "last_said", lambda directory: {"state": "not published", "why": "because", "host_away": away})
+def _serves(world, capsys, url):
     capsys.readouterr()
-    assert world.run("bob", "standby", "serve", "--url", world.old, "--json") == 1
-    said = json.loads(capsys.readouterr().out)
-    assert said["code"] == code and hint in json.dumps(said)
-    assert ("leads to this machine's port" in json.dumps(said)) is not away
+    assert world.run("bob", "standby", "serve", "--url", url, "--json") == 1
+    return json.loads(capsys.readouterr().out)
+
+
+def test_a_standby_whose_own_address_says_nothing_is_sent_to_that_address(world, tmp_path, capsys):  # noqa: F811
+    """THE REAL COMMAND AND ITS PROCESS. The host is up and looks at the address for five seconds. The standby gave up a moment before it, and
+    said that nobody had looked at this machine's address yet."""
+    world.standby(serve=False)
+    with _silence(tmp_path) as address:
+        said = _serves(world, capsys, address)
+    assert said["code"] == "route_not_reached" and "leads to this machine's port" in said["detail"], said
+    assert "asked from the host, it cannot be reached" in said["detail"], "the host's own word for it"
+
+
+def test_a_standby_whose_host_is_away_is_sent_to_the_host(world, tmp_path, capsys):  # noqa: F811
+    """And the other end, through the same process: the profile that it reads names an address where nobody is."""
+    world.standby(serve=False)
+    with _nobody(tmp_path) as address:
+        SessionProfile(**{**vars(world.bob), "url": address}).save(make_current=False)
+        said = _serves(world, capsys, world.old)
+    assert said["code"] == "host_not_reached" and "collab status" in said["detail"], said
+    assert "leads to this machine's port" not in said["detail"]
 
 
 def test_the_process_at_a_standbys_address_says_which_end_failed(tmp_path, monkeypatch):
     """What the command above goes by, from a real refusal: a host that is not there, and its reason kept whole."""
     from collab import standby_main
-    from collab.client import standby
+    from collab.client import hub_client, standby
     with _nobody(tmp_path) as address:
         profile = SessionProfile(session_id="s_test", url=address, name="bob", host_name="alice", token="t", home=str(tmp_path))
         monkeypatch.setattr(SessionProfile, "load", classmethod(lambda cls, session: profile))
@@ -146,4 +192,7 @@ def test_the_process_at_a_standbys_address_says_which_end_failed(tmp_path, monke
         monkeypatch.setattr(standby_main, "signed_route", lambda *said: {})          # what it signs is not this test's
         publisher = standby_main.Publisher("s_test", tmp_path, "https://bob.example", None, lambda why: None)
         why = publisher.publish()
-    assert publisher.host_away and why.endswith("Nothing of yours was sent")
+        assert publisher.host_away and why.endswith("This request was not sent")
+        # A HOST THAT ANSWERS BADLY has the request, and may have looked. Nor does the word of the time before stand on.
+        monkeypatch.setattr(hub_client.HubClient, "standby", lambda self, step, body: (_ for _ in ()).throw(HubError("the hub failed while answering (500)")))
+        assert "500" in publisher.publish() and not publisher.host_away

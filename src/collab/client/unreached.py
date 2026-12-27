@@ -28,7 +28,8 @@ def _causes(exc: Any) -> list[BaseException]:
 def said(address: str, exc: Any) -> str:
     """Why nothing of the host at `address` was read, and what to do; "" where something answered, or where this cannot tell.
 
-    True only of a question that carried no token: it ends with «Nothing of yours was sent»."""
+    IT SPEAKS OF THIS REQUEST ALONE, at its end. A command that lasts asks the host again after fifteen seconds, and may have sent much before: «nothing
+    of yours was sent» stood behind the second of two queued messages whose first had been delivered."""
     causes = _causes(exc)
     names = {kind.__name__ for one in causes for kind in type(one).__mro__}
     if "SSLCertVerificationError" in names:
@@ -46,7 +47,7 @@ def said(address: str, exc: Any) -> str:
         why = "the connection could not be made or was lost. Its machine may be off or asleep, or the link to it down"
     else:
         return ""
-    return f"cannot reach this session's host at {address}: {why}. Nothing of yours was sent"
+    return f"cannot reach this session's host at {address}: {why}. This request was not sent"
 
 
 __all__ = ["said"]

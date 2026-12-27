@@ -35,6 +35,11 @@ class HubError(RuntimeError):
     pass
 
 
+class HostAway(HubError):
+    """The question that comes before every token was not answered: this session's host could not be reached or trusted
+    (`unreached`), and the request that waited for it did not leave."""
+
+
 class OpRefused(HubError):
     """The hub answered an operation and refused it, with a stable `code`.
 
@@ -319,7 +324,7 @@ class HubClient:
         except HubError as exc:
             from . import unreached
             if why := unreached.said(self.base_url, exc.__cause__):
-                raise HubError(why + _passed_by(self.base_url)) from exc
+                raise HostAway(why + _passed_by(self.base_url)) from exc
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
@@ -716,7 +721,7 @@ class HubClient:
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
 
     def _coded(self, method: str, path: str, body: dict[str, Any] | None = None, *,
-               maximum: int = MAX_OP_RESPONSE) -> dict[str, Any]:
+               maximum: int = MAX_OP_RESPONSE, waits: float = 5.0) -> dict[str, Any]:
         """A route that refuses with `{"detail": {"code", "detail"}}`, read with
         `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
         means no answer was had. Callers give up for good on a refusal, on an
@@ -731,7 +736,7 @@ class HubClient:
             with self._client.stream(
                 method, f"{self.base_url}{path}", json=body,
                 headers=self._headers({"Accept-Encoding": "identity"}),
-                timeout=5.0, follow_redirects=False,
+                timeout=waits, follow_redirects=False,
             ) as response:
                 data = bytearray()
                 for chunk in response.iter_raw():
@@ -887,7 +892,8 @@ class HubClient:
         """Who keeps a copy of this session, and how far behind (H6.2); with a
         `step` – offer, prepare, enrol or remove – that step (`replica_routes`)."""
         if step:
-            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {})
+            # FOR AN ADDRESS THE HOST LOOKS AT IT ITSELF, for five seconds (`standby_main.ask`): we gave up first, and its reason was lost.
+            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {}, waits=8.0 if step == "route" else 5.0)
         return self._coded("GET", f"{EXT_PREFIX}/replica")
 
     def handoff(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:

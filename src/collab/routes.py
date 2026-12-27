@@ -488,9 +488,15 @@ def _own_hub(profile):
     number, start and boot: a folder copied to another machine names no hub there, and its token goes nowhere by it."""
     if not getattr(profile, "is_host", False):
         return ""
-    from .server.session import HubConfig
+    from .server.session import HubConfig, hub_listens
     cfg = HubConfig.load(profile.session_id, profile.home)
-    return url(cfg.local_url) if cfg is not None and cfg.hub_stamp().alive() else ""
+    try:
+        # NOT WHILE IT STARTS, as in `Daemon._announce_locally`: the port on record is then anybody's to take.
+        if cfg is None or not cfg.hub_stamp().alive() or cfg.ready_stamp and not hub_listens(cfg):
+            return ""
+        return url(cfg.local_url)
+    except (TypeError, ValueError, AttributeError):         # a damaged record names no hub
+        return ""
 
 
 async def _preferred_local(profile, state):

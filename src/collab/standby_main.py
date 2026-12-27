@@ -401,7 +401,7 @@ class Publisher(threading.Thread):
         """"" once the host has checked and published it, else the reason."""
         self.host_away = False
         from . import routes
-        from .client.hub_client import HubClient, HubError, OpRefused
+        from .client.hub_client import HostAway, HubClient, HubError, OpRefused, WrongSession
         from .client.standby import Keys
         from .config import SessionProfile
         profile = SessionProfile.load(self.session)     # its address may have changed since
@@ -424,7 +424,9 @@ class Publisher(threading.Thread):
                 self.ended("this machine is no longer the session's standby")
             return exc.detail or exc.code
         except HubError as exc:
-            self.host_away = True
+            # ONLY WHERE THE REQUEST NEVER LEFT. A host that answers badly, or not in time, has it and may have looked: an address that
+            # took the connection and said nothing kept the host looking for five seconds, and its owner was told that nobody had.
+            self.host_away = isinstance(exc, (HostAway, WrongSession))
             return str(exc)[:400]                   # whole: `client/unreached` ends with what to do
         self.note(state="published", until=until)
         # It serves: what failed before says nothing about the next start.

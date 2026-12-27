@@ -455,7 +455,7 @@ class HubSource:
                           "rate_limited", "busy", "disk_full", "too_large"):
                 if exc.status and f'"{known}"' in str(exc):
                     code = known
-            raise ReplicaError(code, str(exc)[:300]) from None
+            raise ReplicaError(code, str(exc)[:400]) from None
 
     def manifest(self) -> dict[str, str]:
         from .light_http import get_json
@@ -636,7 +636,7 @@ def _status(profile: Any, seconds: float) -> dict[str, Any]:
     try:
         said = get_json(profile, f"{EXT_PREFIX}/replica", maximum=64 * 1024, deadline=min(seconds, 30.0))
     except LightError as exc:
-        raise ReplicaError("unreachable", str(exc)[:300]) from None
+        raise ReplicaError("unreachable", str(exc)[:400]) from None
     return said if isinstance(said, dict) else {}
 
 
