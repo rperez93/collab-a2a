@@ -10019,18 +10019,28 @@ def print_overview() -> None:
 
 
 class _CollabParser(argparse.ArgumentParser):
-    def parse_known_args(self, args=None, namespace=None):
-        parsed, remaining = super().parse_known_args(args, namespace)
-        # argparse stops its optional positional after «comment --id ID».
-        # Recover just that one comment, leaving unknown flags and additional
-        # arguments to the ordinary parser error instead of swallowing typos.
-        if (getattr(parsed, 'func', None) in (cmd_task, cmd_project)
-                and getattr(parsed, 'action', None) == 'comment'
-                and getattr(parsed, 'title', None) is None
-                and len(remaining) == 1 and not remaining[0].startswith('-')):
-            parsed.title = remaining[0]
-            remaining = []
-        return parsed, remaining
+    """`argparse`, reading a line the same way on every Python that collab supports.
+
+    AN OPTION BETWEEN TWO POSITIONALS LOST THE SECOND ONE. In
+    `collab wake set --yes -- COMMAND` an older argparse matches `set`, and
+    with it COMMAND – which may be empty – against the nothing that stands
+    before `--yes`. COMMAND is then used up, and the real one is refused:
+    «unrecognized arguments: -- …». A wake could not be armed with a command
+    of its own at all, nor `learn add --tags a TITLE`, `remind set --host TEXT`
+    or `task comment --id ID TEXT` be said. Python mended its own copy within
+    3.12 and 3.13 (3.12.5 still does it, 3.13.12 does not), so the
+    minor version alone does not say who has the fault. Its mend is repeated
+    here: what matched nothing in front of an option is not used up yet. Where
+    Python does it already, nothing is left to take off.
+    """
+
+    def _match_arguments_partial(self, actions, arg_strings_pattern):
+        counts = super()._match_arguments_partial(actions, arg_strings_pattern)
+        # In the pattern an option is an «O», any other word an «A», and «--» a «-».
+        if arg_strings_pattern[sum(counts):].startswith("O"):
+            while counts and not counts[-1]:
+                counts.pop()
+        return counts
 
 
 def subcommand_parsers(parser: argparse.ArgumentParser | None = None) -> dict[str, argparse.ArgumentParser]:
