@@ -33,6 +33,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .held import HELD_MAX
+
 #: The wire version of the operation envelope. Bumped only for a change an
 #: older reader would misread; a new optional field is not one.
 OP_VERSION = 1
@@ -390,6 +392,10 @@ def record(fields: dict[str, Check], required: tuple[str, ...] = ()) -> Check:
 
 
 REVISION = integer(0, 2**31 - 1)
+
+#: HOW LONG A REPORT WAITED on its sender's machine before it was made (`held.py`), a length and not a time of day; `held_least`: that
+#: is a minimum. The sender's word, for whoever gives the goal and whoever verifies it.
+HELD: dict[str, Check] = {"held_s": integer(0, HELD_MAX), "held_least": flag}
 GENERATION = integer(0, 2**31 - 1)
 
 #: Where an operation is aimed. `thread` is the SCOPED HANDLE the receiving
@@ -566,10 +572,10 @@ KINDS: dict[str, Spec] = {
     "goal.progress": Spec(_body({"goal_id": ident, "revision": REVISION,
                                  "stage": choice("started", "working", "blocked", "stopped",
                                                  "finished_anyway", "uncertain"),
-                                 "note": text(500), "evidence": many(EVIDENCE, 16)},
+                                 "note": text(500), "evidence": many(EVIDENCE, 16), **HELD},
                                 ("goal_id", "revision", "stage")), actor="target"),
     "goal.complete": Spec(_body({"goal_id": ident, "revision": REVISION,
-                                 "evidence": many(EVIDENCE, 16)},
+                                 "evidence": many(EVIDENCE, 16), **HELD},
                                 ("goal_id", "revision", "evidence")), actor="target"),
     # THE ASSIGNEE LETS GO. A goal changes hands only after whoever holds it
     # has released it, or has been removed; without a way to say «released»,

@@ -199,9 +199,10 @@ not see; `committed_seq` is where the log ended when the page was read.
 **What collab's own client does.** Every request that a command gets as far as
 making is written to the participant's outbox (`operations.db`) before it is sent.
 A command that first has to read the policy, the goal or the dispute from the hub –
-each `collab goal` command that sets, changes or reports, `collab dispute open` and
-`reopen`, `collab decide` – keeps nothing when the hub does not answer that, and says that
-the request was not sent, or that nothing was: run it again when the host is back. For a request that was made,
+each `collab goal` command that sets, changes, verifies or releases, `collab dispute open` and
+`reopen`, `collab decide` – keeps nothing when the hub does not answer that, and says
+that the request was not sent, or that nothing was: run it again when the host is back. A holder's
+[report](#a-report-typed-while-the-hub-does-not-answer) is the exception, and is kept. For a request that was made,
 the command makes one attempt; the participant's listener sends it again – the same op_id,
 backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
 the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.
@@ -563,6 +564,16 @@ The agent holding a goal reports on it with three commands. They refuse anyone w
 - `collab goal release ID [--reason TEXT]` lets the goal go.
 
 A former holder's report is kept as evidence and does not change the goal. All three take `--json`.
+
+#### A report typed while the hub does not answer
+
+`goal complete` and `goal progress` are then KEPT on the holder's machine (`operations.db`, table `kept_reports`), and the command says so: «KEPT, not reported». It exits 1, since whoever gave the goal does not know yet; with `--json` it answers `{"state": "kept", "goal_id", "revision"}`. `collab status` shows the report until the hub has it. `goal release`, `goal cancel`, `goal verify` and every request are refused as ever, and nothing of them is kept.
+
+- *Which revision:* the one that was put before the agent, or the first where no later one is known on this machine. Otherwise the command asks for `--revision N`. A goal that nothing here shows as yours is refused.
+- *How many:* the latest of each goal, 512 goals. Progress does not take the place of a kept report that the goal is done. There is no time after which one is dropped.
+- *When the hub answers,* the holder's listener reads the goal and makes the report if the goal is still open, still at that revision and still the holder's. A report that the hub has already is not made twice. This holds too for one that was sent and never answered.
+- *When it is not made,* the agent is told once which it was, and what to run: the goal was changed, cancelled, verified or given to somebody else, a report on it was sent back meanwhile, something later was reported, or the hub refused it. **Such a report does not reach the goal's giver by itself**: the agent has to report again.
+- *How old it is:* one that waited a minute or more carries `held_s`, the seconds it waited as its machine measured them, and `held_least: true` where that is only a minimum. The event's line and `collab goal show` say «[written 22 min before it reached the session]», and the goal's `report` has both fields. They are the sender's word.
 
 `collab goal give ID --to NAME [--reason TEXT]` hands a goal to another participant, unchanged. It sends a `goal.revise` that names the new holder and nothing else of the goal, which is the one revision accepted without a new request. The hub refuses it with `not_released` while the current holder still has the goal: a goal changes hands after its holder releases it or is removed from the session, never on silence. The new holder's daemon types it into their thread once.
 

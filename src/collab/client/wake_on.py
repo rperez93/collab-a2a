@@ -166,7 +166,7 @@ def line(row: dict[str, Any]) -> str:
     # THAT WORDS IT HAD SETTLED WERE CHANGED stands in nobody's way, and is none of the five: it was held back as a «blocker».
     if row.get("kind") in (notices.CANCELLED, notices.MOVED, notices.SPLIT, notices.CHANGED):
         return ""
-    return "review" if row.get("kind") == notices.SENT_BACK else "blocker"
+    return "review" if row.get("kind") in (notices.SENT_BACK, notices.NOT_MADE) else "blocker"
 
 
 def fresh(goal: dict[str, Any]) -> bool:

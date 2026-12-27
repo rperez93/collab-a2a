@@ -554,6 +554,10 @@ class Store:
                     "SELECT name FROM sqlite_master WHERE type='table'")} and \
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
+            # 3.0: how long a report waited before it was made. WITH A DEFAULT, for a 2.5 that opens this file again and names no such column.
+            if (reports := self._columns("goal_reports")) and "held_s" not in reports:
+                for column in ("held_s", "held_least"):
+                    self._db.execute(f"ALTER TABLE goal_reports ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA

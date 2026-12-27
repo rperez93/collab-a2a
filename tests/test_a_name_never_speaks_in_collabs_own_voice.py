@@ -82,6 +82,7 @@ OURS = {
     "a kept message not delivered": lambda: kept.describe({"to": _NAME[0], "text": "is it on main"}, "expired", {}),
     "what a goal waits for was cancelled": lambda: followup_notices._left_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7, "waited_for": "g_1"}),
+    "a kept message not delivered": lambda: kept.describe({"to": _NAME[0], "text": "is it on main"}, "expired", {}),
     "a goal cut into parts": lambda: followup_notices._split_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
     "a goal taken back": lambda: followup_notices._cancelled_line(
@@ -156,6 +157,7 @@ def test_a_name_that_only_has_some_of_those_letters_is_itself(name):
 #: Makers of a line whose sentence has nobody's name in it, and why that is so.
 NAMELESS = {
     "client/followup_notices.py:_line": "a fixed sentence of `followup.SENTENCES`, with an id",
+    "client/followup_notices.py:_not_made_line": "the agent's own report: its goal, revisions, one of our seven reasons, and the hub's code where it is one word",
     "client/goal_delivery.py:listen_line": "an id and a revision",
     "client/operations.py:describe_untold": "the agent's own request: its kind, its id and the hub's reason",
     "worker_notices.py:claim": "the worker's own decisions, by thread",
@@ -166,6 +168,7 @@ MADE_BY = {
     "client/intake_notices.py:handed_over": ("one claimed for you",), "client/goal_delivery.py:brief_line": ("a goal", "a goal of the user's"),
     "client/native_goal.py:text": ("a goal given natively",), "client/followup_notices.py:_sent_back_line": ("a rejection",),
     "client/followup_notices.py:_left_line": ("what a goal waits for was cancelled",),
+    "client/kept.py:describe": ("a kept message not delivered",),
     "client/followup_notices.py:_moved_line": ("a goal given to somebody else",),
     "client/followup_notices.py:_split_line": ("a goal cut into parts",),
     "client/followup_notices.py:_cancelled_line": ("a goal taken back",),

@@ -43,6 +43,7 @@ nothing is known to have happened yet.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Any
 
@@ -95,6 +96,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     progress.add_argument("goal_id", metavar="ID")
     progress.add_argument("stage", choices=STAGES)
     progress.add_argument("--note", default="", metavar="TEXT")
+    progress.add_argument("--revision", type=int, default=None, metavar="N",
+                          help="the revision it is about, where the hub does not answer and nothing here shows it")
     complete = g_sub.add_parser("complete", help="the goal's holder: report it done, with"
                                                  " evidence; someone else verifies it")
     complete.add_argument("goal_id", metavar="ID")
@@ -318,6 +321,9 @@ def run(args: Any, profile: Any) -> int:
         return _refuse(_explained(exc.code, exc.detail, getattr(args, "goal_id", "")),
                        as_json, fail, code=exc.code)
     except HubError as exc:
+        from .client.kept import away
+        if action in ("progress", "complete") and away(exc):
+            return _keep_report(args, profile, as_json, fail)
         from .client.intake import unsent
         said = f"no answer from the hub: {exc}"
         return _refuse(said if action == "show" else unsent(said), as_json, fail, code="no_answer")
@@ -448,19 +454,70 @@ def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str
                     f"does; only its holder reports on it (`collab goal show {goal['id']}`)")
     base = {"goal_id": goal["id"], "revision": goal["revision"]}
     if args.goal_action == "progress":
-        return _op("goal.progress", {**base, "stage": args.stage,
+        return _op("goal.progress", {**base, **({"revision": args.revision} if getattr(args, "revision", None) is not None else {}), "stage": args.stage,
                                      **({"note": args.note} if args.note else {})})
     if args.goal_action == "release":
         return _op("goal.release", {**base, **({"reason": args.reason} if args.reason else {}),
                                     **({"leave": True} if getattr(args, "leave", False) else {})})
+    evidence = _evidence(args, goal["id"], notes)
+    return _op("goal.complete", {**base, "revision": _worked_on(args, profile, goal), "evidence": evidence})
+
+
+def _evidence(args: Any, goal: str, notes: list[str]) -> list[dict[str, Any]]:
     evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
     if not evidence:
-        raise _Said(f"a report needs evidence: `collab goal complete {goal['id']} --pr NUMBER` or "
-                    f"`--commit SHA` (if there is none, `collab goal progress {goal['id']} "
+        raise _Said(f"a report needs evidence: `collab goal complete {goal} --pr NUMBER` or "
+                    f"`--commit SHA` (if there is none, `collab goal progress {goal} "
                     "finished_anyway --note …` says what happened instead)")
     if len(evidence) > 16:
         raise _Said("at most 16 pieces of evidence in one report")
-    return _op("goal.complete", {**base, "revision": _worked_on(args, profile, goal), "evidence": evidence})
+    return evidence
+
+
+def _keep_report(args: Any, profile: Any, as_json: bool, fail) -> int:
+    """The hub gives no answer: the report is kept here, and the listener makes it when the hub is back (`client/kept_reports.py`). EXIT 1:
+    it is not reported, and `collab goal complete … && …` must not go on as though it were."""
+    from .client import kept_reports
+    from .client.goal_delivery import Deliveries
+    from .orchestration_schema import Invalid
+    goal, box, notes = args.goal_id, Deliveries(profile.dir), []
+    try:
+        if not box.path.exists() or not box.holding(goal):
+            raise _Said(f"no answer from the hub, and nothing here shows that you hold {goal}; nothing was sent, and nothing is kept")
+        revision = _worked_on_here(args, box, goal)
+        if why := box.ended(goal, revision):
+            raise _Said(f"no answer from the hub, and revision {revision} of {goal} is over by what is known here ({why}); nothing was sent, and nothing is kept")
+        if args.goal_action == "progress":
+            kind, body = "goal.progress", {"goal_id": goal, "revision": revision, "stage": args.stage, **({"note": args.note} if args.note else {})}
+        else:
+            kind, body = "goal.complete", {"goal_id": goal, "revision": revision, "evidence": _evidence(args, goal, notes)}
+        validate({**_op(kind, body), "session": profile.session_id})
+        kept_reports.keep(profile, kind, body)
+    except _Said as said:
+        return _refuse(str(said), as_json, fail, code="refused_here")
+    except Invalid as bad:
+        return _refuse(f"not sent: {bad}", as_json, fail, code="invalid")
+    except kept_reports.Full as full:
+        return _refuse(f"no answer from the hub; nothing was sent, and nothing is kept: {full}", as_json, fail, code="outbox_full")
+    if as_json:
+        import json
+        print(json.dumps({"state": "kept", "goal_id": goal, "revision": revision}))
+        return 1
+    fail(f"KEPT, not reported: the hub does not answer. Your report on {goal} revision {revision} is on this machine, and whoever gave you the goal "
+         "does not know of it yet. The listener here makes it when the hub is back, and you are told if it could not be made. `collab status` shows "
+         "it until then; you need not run this again" + "".join(f"\n  {note}" for note in notes))
+    return 1
+
+
+def _worked_on_here(args: Any, box: Any, goal: str) -> int:
+    """`_worked_on` with no hub to ask: the revision named, else the one whose words came before the agent, if no later one is known here."""
+    if (named := getattr(args, "revision", None)) is not None:
+        return named
+    typed, newest = box.typed_last(goal), int((box.latest(goal) or {}).get("revision") or 0)
+    if newest and (typed == newest or (not typed and newest == 1)):
+        return newest
+    raise _Said(f"no answer from the hub, and nothing here shows which revision of {goal} you worked on" + (f" (the newest known here is {newest})" if newest else "")
+                + "; nothing was sent, and nothing is kept. Name it, and the report is kept until the hub is back: --revision N")
 
 
 def _worked_on(args: Any, profile: Any, goal: dict[str, Any]) -> int:
@@ -782,6 +839,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
                 print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
                           "and will not be sent"))
     outcome = _send_from_outbox(profile, box, op["op_id"])
+    kept = _settle_kept(profile, op, outcome)
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
         # RECORDED IS NOT APPLIED (review C16): a cancel, a revise or a set
@@ -811,8 +869,25 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
     if as_json:
         print(json.dumps({"state": "queued", "op_id": op["op_id"]}))
     else:
-        fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
+        fail(f"not answered yet: it stays {'here until the hub answers' if kept else 'queued on this machine'} and is sent again   {tag}")
     return 1
+
+
+def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any]) -> bool:
+    """A goal's report went to the outbox. ANSWERED, an earlier one that is kept here is over. NOT ANSWERED, this one is kept too: the outbox
+    gives it five minutes, and its agent may be gone by then. Never in the way of the answer to the person."""
+    from .client import kept_reports
+    if op["kind"] not in kept_reports.KINDS:
+        return False
+    try:
+        if outcome["state"] == "queued":
+            kept_reports.keep(profile, op["kind"], op["body"], op_id=op["op_id"])
+            return True
+        if outcome["state"] == "recorded":
+            kept_reports.drop(profile, op["body"]["goal_id"], op["kind"])
+    except (kept_reports.Full, OSError, sqlite3.Error):
+        pass
+    return False
 
 
 def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
@@ -1021,6 +1096,10 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
+        from .held import mark
+        report = goal.get("report") if isinstance(goal.get("report"), dict) else {}
+        if waited := mark(report.get("held_s") or 0, report.get("held_least") is True):
+            print(dim(f"  the report: {waited}"))
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
                   f"`collab goal verify {goal['id']} --result verified|rejected`"))
     if goal.get("same_machine") is True:

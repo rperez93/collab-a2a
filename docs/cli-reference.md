@@ -765,7 +765,8 @@ options:
 ## goal progress
 
 ```text
-usage: collab goal progress [-h] [--note TEXT] [--json] [--session SESSION]
+usage: collab goal progress [-h] [--note TEXT] [--revision N] [--json]
+                            [--session SESSION]
                             ID
                             {started,working,blocked,stopped,finished_anyway,uncertain}
 
@@ -776,6 +777,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --note TEXT
+  --revision N          the revision it is about, where the hub does not
+                        answer and nothing here shows it
   --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
 ```

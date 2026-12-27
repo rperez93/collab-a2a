@@ -227,7 +227,9 @@ def op_line(body: dict[str, Any]) -> str:
         if outcome.get("same_machine") is True:
             from .parties import LABEL
             said += f" ({LABEL})"
-        return f"{kind} {goal}{rev}{said}{short}"
+        from .held import mark
+        waited = mark(inner.get("held_s") or 0, inner.get("held_least") is True)
+        return f"{kind} {goal}{rev}{said}{f' {waited}' if waited else ''}{short}"
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     who = str(target.get("participant") or inner.get("slot")
               or inner.get("agent_kind") or "")

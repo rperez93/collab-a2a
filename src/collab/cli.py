@@ -6804,7 +6804,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         # expired. The person who asked was not in front of that attempt, so
         # until this line a request could be refused an hour later and the
         # only trace was a row in a file (the review's C5).
-        if waiting["queued"] or waiting["full"] or waiting.get("not_run") or waiting.get("former_host") or waiting.get("notices"):
+        if waiting["queued"] or waiting["full"] or waiting.get("not_run") or waiting.get("former_host") or waiting.get("notices") \
+                or waiting.get("reports"):
             payload["operations"] = waiting
     # GOALS HELD ON THIS MACHINE that somebody must act on. A goal whose
     # delivery may or may not have typed something is held as «uncertain» and
@@ -6987,6 +6988,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"  {'message kept':<16} {scrub(kept_line(kept_one))}")
         if (more := int(waiting.get("messages_waiting") or 0) - len(waiting.get("messages") or ())) > 0:
             print(f"  {'':<16} and {more} more: collab send --kept")
+        for report in waiting.get("reports") or ():
+            from .client.kept_reports import line as report_line
+            print(f"  {'report kept':<16} {c(scrub(report_line(report)), '33')}")
         if waiting.get("full"):
             op_line += " · " + c("FULL", "33")
         print(f"  {'operations':<16} {op_line}")

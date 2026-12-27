@@ -127,6 +127,12 @@ def _same_request(old: dict[str, Any], new: dict[str, Any]) -> bool:
         return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
 
 
+def _not_kept(db: sqlite3.Connection) -> str:
+    """Leaves out the entry of a report that `kept_reports` still has: it is not over with that entry, and is not told as not run."""
+    return (" AND op_id NOT IN (SELECT op_id FROM kept_reports)" if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='kept_reports'").fetchone() else "")
+
+
 def _family(kind: str) -> frozenset | None:
     return next((f for f in ORDERED_FAMILIES if kind in f), None)
 
@@ -457,7 +463,7 @@ class Outbox:
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
                               " background=1 AND told=0 AND state IN ('refused','expired',?)"
-                              " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
+                              f"{_not_kept(db)} ORDER BY finished_at", (FORMER_HOST,)).fetchall()
             others = db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall() if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone() else []
             away = db.execute("SELECT op_id, name, said, said_at FROM launches_away WHERE said<>'' AND said_at<? ORDER BY said_at",
@@ -604,7 +610,7 @@ class Outbox:
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0, "messages": [], "messages_waiting": 0}
+                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0, "messages": [], "messages_waiting": 0, "reports": []}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
@@ -626,7 +632,7 @@ class Outbox:
             with contextlib.suppress(sqlite3.Error):     # a file from before the columns
                 not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
                     "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
-                    " ('refused','expired') ORDER BY finished_at LIMIT 10")]
+                    f" ('refused','expired'){_not_kept(db)} ORDER BY finished_at LIMIT 10")]
             waiting = db.execute("SELECT COUNT(*) FROM ops WHERE state='queued' AND op LIKE ?", (f'%"kind":"{MESSAGE}"%',)).fetchone()[0]
             # A quote inside somebody's words is escaped in JSON: nothing but the kind itself reads like this.
             for (text,) in db.execute("SELECT op FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at LIMIT 10",
@@ -642,6 +648,8 @@ class Outbox:
             return empty
         finally:
             db.close()
+        from .kept_reports import shown as reports_shown
+        reports = reports_shown(self.path.parent)
         return {"queued": count, "queued_bytes": size,
                 "oldest_age_s": round(now - oldest) if oldest else 0,
                 "deferred_until": deferred if deferred and deferred > now else None,
@@ -651,7 +659,9 @@ class Outbox:
                 # What else a former host had taken, not said yet: where the wake starts a new agent each time it waits for `listen`.
                 "notices": notices,
                 # What somebody asked to have said when the host is back (`client/kept.py`).
-                "messages": messages, "messages_waiting": waiting}
+                "messages": messages, "messages_waiting": waiting,
+                # And what an agent has done and its giver does not know yet (`client/kept_reports.py`).
+                "reports": reports}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:

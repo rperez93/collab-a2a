@@ -113,7 +113,9 @@ def _said(case: Case) -> dict[str, Any]:
                      "stage": goal.get("stage") or "", "holder": goal.get("holder") or "",
                      "objective": whole(scrub(words)[:OBJECTIVE_MAX]) if isinstance(words, str) else ""},
             "condition": found.condition, "evidence_revision": found.evidence_revision, "why": case.why,
-            "evidence": evidence[-EVIDENCE_MAX:], "candidates": list(case.candidates[:CANDIDATES_MAX]),
+            "evidence": evidence[-EVIDENCE_MAX:],
+            # HOW OLD ITS EVIDENCE WAS when it arrived, where it waited out a cut on its holder's machine.
+            **({"report_waited_s": report["held_s"]} if type(report.get("held_s")) is int and report["held_s"] > 0 else {}), "candidates": list(case.candidates[:CANDIDATES_MAX]),
             # NO REVISION OF A TASK. Its is the time it last changed, a number with a fraction,
             # and an action's is an integer: a model that was shown one gave it back, as it
             # should, and the contract refused every handoff there could be (found by the

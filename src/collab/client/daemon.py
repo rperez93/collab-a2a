@@ -703,8 +703,14 @@ class Daemon:
             from .hub_client import HubClient
             from .operations import send
             from .goal_delivery import pay_owed
+            from . import kept_reports
             pay_owed(self.profile)          # what had no room, now that some may have gone
-            due, self._outbox_back = box.due(back=self._outbox_back), False
+            back, self._outbox_back = self._outbox_back, False
+            try:
+                kept_reports.make(self.profile, back=back)      # what was typed while the hub did not answer
+            except Exception as exc:                          # noqa: BLE001 – the outbox is sent all the same
+                logger.warning("a kept report could not be looked at (%s)", type(exc).__name__)
+            due = box.due(back=back)
             if not due:
                 return 0
             with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
