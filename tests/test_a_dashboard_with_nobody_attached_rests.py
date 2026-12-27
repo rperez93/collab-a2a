@@ -588,7 +588,11 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
         time.sleep(2)
         tmux("select-window", "-t", ":0")                   # the other pane is the active one: this one is told nothing
         rename("zq-again")
-        assert shown("zq-again", 3) is not None
+        # NEVER RESTING HERE, so within some 1.1 s in 120 runs at a load of 37 (2026-12-27). Not there after 3 s once in about 150, and those
+        # words alone did not say whether it came with the next question to tmux, with the next minute, or not at all.
+        late = shown("zq-again", 70)
+        assert late is not None and late < 3, (late, tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_active} #{window_active}"),
+                                               tmux("capture-pane", "-p", "-t", dash))
         tmux("kill-pane", "-t", beside)
 
         def quiet() -> None:
