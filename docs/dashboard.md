@@ -56,7 +56,7 @@ reason. It never says «read». [The details](#the-composer-in-detail)
 
 ## Arrange it
 
-![Two agents work; one panel is hidden and the team's is higher](media/layout.png)
+![The same dashboard with HEALTH hidden and TASKS moved below the conversation](media/layout.png)
 
 `:` takes a line of words, and saves the result for the next time:
 

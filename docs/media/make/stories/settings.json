@@ -37,7 +37,28 @@
    "pause": 0.5
   },
   {
-   "type": "/worker_instructions"
+   "type": "/"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "key": "BSpace"
+  },
+  {
+   "type": "worker_instructions"
   },
   {
    "key": "Enter"
@@ -50,6 +71,9 @@
   },
   {
    "pause": 1
+  },
+  {
+   "see": "external"
   },
   {
    "picture": "settings-editor"

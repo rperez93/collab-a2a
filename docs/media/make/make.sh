@@ -19,7 +19,7 @@ for name in "$@"; do
         -v "$src":/collab/src:ro -v "$here":/make:ro -v "$out/raw-$name":/out -w /out collab-docs-media \
         /opt/py/bin/python /opt/world/record.py "$name"
     # What a stand-in ran and collab refused is a story that is not true: stop.
-    if grep -E 'rc=[1-9]' "$out/raw-$name/$name.log"; then echo "$name: a command in the story failed" >&2; exit 1; fi
+    if grep -E 'rc=[1-9]' "$out/raw-$name/$name.log" 2>/dev/null; then echo "$name: a command in the story failed" >&2; exit 1; fi
     # A clip of 48 seconds was 1.76 MB as recorded, and 1.01 MB at eight frames a second in 64 colours: a terminal
     # has no more of either to lose. It is
     # shown at half the pixels of the stills, which stay at twice their size to be sharp.

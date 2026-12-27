@@ -148,7 +148,7 @@ the panels about, and a script of yours can be one of them.
 [Panels, scenes and layouts of your own](docs/panels.md) ·
 [Themes](docs/theme-engine.md)
 
-![Writing to one agent from the dashboard, then hiding a panel and resizing another](docs/media/steer.gif)
+![Writing to one agent from the dashboard, then hiding a panel and moving another](docs/media/steer.gif)
 
 ### A session that remembers
 
