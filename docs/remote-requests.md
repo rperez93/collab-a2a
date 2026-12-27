@@ -178,6 +178,11 @@ Expired records are compacted after another hour, except ambiguous in-flight
 records, which remain non-replayable. Pending/show expose current states and
 hashes without terminal control sequences from peer content.
 
+**When one ends is judged by the hub's time**, on every machine: the listener keeps it from the roster, in `hub-time.json`, and
+a clock that is wrong here ends none early. Where the hub's time is not known yet, a request stays until it is; the hub refuses
+to have one approved that is over. One that was over as it was heard is named in `daemon.log` with both times. The approval
+window still goes by this machine's clock: with that wrong by minutes, `collab remote accept` says by how much, and the request waits.
+
 The private shared consent audit records offer receipt and quota refusal,
 local decline, strong attempt and consumption, requested acceptance and
 dispatch, observed adapter results, and revocation reasons (expiry, changed

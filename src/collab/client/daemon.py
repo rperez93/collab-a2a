@@ -3613,13 +3613,15 @@ class Daemon:
                               share=round(share))
 
     async def _receive_remote_offer(self, env: Envelope) -> None:
-        from ..remote_requests import OFFER_PREFIX, RemoteQueueFull, receive_envelope
+        from ..remote_requests import OFFER_PREFIX, OfferOver, RemoteQueueFull, receive_envelope
         if env.kind != 'chat' or not env.text.startswith(OFFER_PREFIX):
             return
         try:
             await asyncio.to_thread(receive_envelope, self.profile, env)
         except RemoteQueueFull:
             logger.warning('remote offer intake refused: receiver queue or sender limit reached')
+        except OfferOver as over:
+            logger.warning('%s', over.said())
         except (ValueError, OSError, sqlite3.Error) as exc:
             # No peer content or local paths in diagnostics. Receipt never
             # authorizes or starts delivery; the human accepts locally.
@@ -4886,6 +4888,8 @@ class Daemon:
                     # NOTHING HAS CHANGED BUT THE TIME. Below it is written that this roster was read now; with the hub's time still
                     # of the first reading, whoever reckons by the two (`unheard.hub_now`) had a clock that stood still.
                     self.snapshot["server_time"] += max(0.0, time.time() - self.snapshot["fetched_at"])
+                from .. import hub_time
+                hub_time.note(self.paths.root, r.headers, self.snapshot if r.status_code == 200 else None)
                 review = getattr(self, "_review", None)
                 if review is not None:
                     review.note_clock(r.headers, self.snapshot if r.status_code == 200 else None,

@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-27 (3.0: the end of a request is the hub's to time)
+* **Not yet in the bundle, later than the pin**: whether a remote request is over is judged by the hub's time as the listener last read it, against a clock that nobody sets (`hub_time`, `hub-time.json`), and never by the receiver's own date (`remote_requests.Inbox`). Not known, nothing is over. The pin and verification stamps are unchanged.
+
 ## 2026-12-27 (3.0: what was learned is there once the command says so)
 * **Not yet in the bundle, later than the pin**: `collab learn add` writes the learning to the store itself (`learnings.record`) and leaves its name for the daemon, which sends it; `learn list` had it up to three seconds later, and not at all while no listener ran. The pages on [the state directory](architecture/state-directory.md) and on the CLI describe the way before. A file name is taken by making the file, since the command and the daemon both write. The pin and verification stamps are unchanged.
 

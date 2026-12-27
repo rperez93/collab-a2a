@@ -491,7 +491,7 @@ def waiting_offers(profile: Any, *, keep: int = OFFERS_KEEP) -> dict[str, Any]:
         return {}
     rows = [{k: row.get(k) for k in ("id", "sender_id", "kind", "expires_at")}
             for row in waiting() if isinstance(row, dict)]
-    rows.sort(key=lambda row: (row["expires_at"] if type(row["expires_at"]) in (int, float) else 0, str(row["id"])))
+    # THE SOONEST TO END FIRST, as the inbox gives them: where the hub's time is not known there is no end to show, and the order stands.
     return {"waiting": rows[:keep], "more": max(len(rows) - keep, 0)}
 
 

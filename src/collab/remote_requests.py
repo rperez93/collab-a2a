@@ -163,6 +163,24 @@ def binding_digest(target, command, cwd=None):
     return hashlib.sha256(raw).hexdigest()
 
 
+class OfferOver(ValueError):
+    """It had ended when it was heard. `ended` and `hub` are the hub's times."""
+
+    def __init__(self, ended, hub):
+        super().__init__('offer is expired')
+        self.ended, self.hub = ended, hub
+
+    def said(self):
+        """With both times and this machine's own: nobody could see from «refused» that a clock was at fault."""
+        def at(moment):
+            try:
+                return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(moment))
+            except (OverflowError, OSError, ValueError):
+                return 'a time that cannot be read'
+        return (f"a remote request was over before it was heard here: it ended at {at(self.ended)} and it is {at(self.hub)} now, both by the hub's clock; "
+                f"by this machine's it is {at(time.time())}")
+
+
 class Inbox:
     """Private bounded queue. Call synchronous IO off the daemon event loop.
 
@@ -173,6 +191,19 @@ class Inbox:
     def __init__(self, root):
         self.root = Path(root) / 'remote-requests'
         self.path = self.root / 'inbox.sqlite'
+
+    def _hub_now(self, now=None):
+        """The time by which the END of an offer is judged: the hub's, whose times it carries (`hub_time`), never this machine's. None where the hub's is not
+        known: nothing has ended then, as far as anybody here can tell, and the hub refuses an approval of what is over. `now`: a caller's that knows it."""
+        if now is not None:
+            return now
+        from . import hub_time
+        return hub_time.now(self.root.parent)
+
+    def over(self, offer, *, now=None):
+        """Has it ended, by the hub's time? No where that is not known."""
+        hub = self._hub_now(now)
+        return hub is not None and offer['expires_at'] <= hub
 
     def _audit(self, event, offer, *, binding='', details=None):
         from . import consent
@@ -270,14 +301,15 @@ class Inbox:
         db.execute('INSERT OR IGNORE INTO outcomes(id,state,key,sent,updated) VALUES (?,?,?,0,?)',
                    (request_id, state, secrets.token_urlsafe(24), now))
 
-    def _expire(self, db, now):
+    def _expire(self, db, now, hub):
+        """`hub`: `_hub_now`. `now` is this machine's, for what it wrote down itself."""
         for row in list(db.execute('SELECT * FROM offers')):
             expires = json.loads(row['payload'])['expires_at']
             # Keep expired tombstones for one maximum offer lifetime. Receipt
             # independently rejects expired offers, so compaction cannot turn
             # the original content into a valid fresh approval. Never discard
             # an ambiguous in-flight dispatch as a side effect of intake.
-            if row['state'] in ('pending', 'accepted', 'approving') and expires <= now:
+            if row['state'] in ('pending', 'accepted', 'approving') and hub is not None and expires <= hub:
                 self._revoke(db, [row], now=now, reason='expired', state='expired')
             # A launch whose process died never finished: past any adapter
             # timeout it is uncertain, reported once, and never relaunched.
@@ -290,7 +322,7 @@ class Inbox:
             keep = REPLY_WINDOW if row['consumption_id'] is not None else MAX_TTL
             # An unsent report or reply goes with it: past this window the hub
             # refuses it anyway (remote_reply_window_closed).
-            if row['state'] != 'dispatching' and expires + keep <= now:
+            if row['state'] != 'dispatching' and hub is not None and expires + keep <= hub:
                 db.execute('DELETE FROM offers WHERE id=?', (row['id'],))
                 db.execute('DELETE FROM outcomes WHERE id=?', (row['id'],))
                 db.execute('DELETE FROM replies WHERE id=?', (row['id'],))
@@ -310,13 +342,15 @@ class Inbox:
             raise ValueError('invalid authenticated source sequence')
         fingerprint = digest(offer)
         with self._db() as db:
+            hub = self._hub_now(now)
             now = time.time() if now is None else now
-            if offer['created_at'] > max(now, arrived or 0) + 30:
+            if offer['created_at'] > max(now, arrived or 0, hub or 0) + 30:
                 self._audit('offer_refused', offer, details={'reason': 'from_the_future'})
                 raise ValueError("offer is from the future: the sender's clock is ahead of the hub's")
-            if offer['expires_at'] <= now:
-                raise ValueError('offer is expired')
-            self._expire(db, now)
+            if hub is not None and offer['expires_at'] <= hub:
+                self._audit('offer_refused', offer, details={'reason': 'expired'})
+                raise OfferOver(offer['expires_at'], hub)
+            self._expire(db, now, hub)
             old = db.execute('SELECT digest,source_seq FROM offers WHERE id=?', (offer['id'],)).fetchone()
             if old:
                 if old['digest'] != fingerprint:
@@ -343,9 +377,9 @@ class Inbox:
         return True
 
     def list(self, *, now=None):
-        now = time.time() if now is None else now
+        hub, now = self._hub_now(now), time.time() if now is None else now
         with self._db() as db:
-            self._expire(db, now)
+            self._expire(db, now, hub)
             return [{**json.loads(row['payload']), 'sha256': row['digest'],
                      'state': row['state'], 'source_seq': row['source_seq']} for row in db.execute('SELECT * FROM offers ORDER BY updated,id')]
 
@@ -393,7 +427,7 @@ class Inbox:
         raise ValueError('strong hub approval is required; terminal receipts are not accepted')
 
     def _strong_review(self, db, row, *, reviewed_digest, session_id, recipient_id,
-                       target, command, cwd, now):
+                       target, command, cwd, hub):
         binding = binding_digest(target, command, cwd)
         selected = db.execute('SELECT target,digest FROM local_binding WHERE singleton=1').fetchone()
         if not selected or (selected['target'], selected['digest']) != (target, binding):
@@ -405,7 +439,7 @@ class Inbox:
             raise ValueError('local destination does not match the reviewed offer')
         if reviewed_digest != row['digest'] or digest(offer) != row['digest']:
             raise ValueError('reviewed content changed')
-        if offer['expires_at'] <= now:
+        if hub is not None and offer['expires_at'] <= hub:
             raise ValueError('offer is expired')
         if type(row['source_seq']) is not int or row['source_seq'] <= 0:
             raise ValueError('offer has no authenticated source sequence')
@@ -420,14 +454,14 @@ class Inbox:
         verified hub consumption response; there is no automatic retry path.
         """
         with self._db() as db:
-            moment = time.time() if now is None else now
-            self._expire(db, moment)
+            hub, moment = self._hub_now(now), time.time() if now is None else now
+            self._expire(db, moment, hub)
             row = db.execute('SELECT * FROM offers WHERE id=?', (request_id,)).fetchone()
             if not row or row['state'] != 'pending':
                 raise ValueError('request is not pending')
             offer, binding = self._strong_review(db, row, reviewed_digest=reviewed_digest,
                 session_id=session_id, recipient_id=recipient_id, target=target,
-                command=command, cwd=cwd, now=moment)
+                command=command, cwd=cwd, hub=hub)
             attempt = secrets.token_urlsafe(32)
             self._audit('strong_attempt_requested', offer, binding=binding)
             db.execute("UPDATE offers SET state='approving',receipt=?,binding=?,updated=? WHERE id=?",
@@ -440,7 +474,7 @@ class Inbox:
         """Record a verified strong hub consumption; never substitute a local receipt."""
         failure = None
         with self._db() as db:
-            moment = time.time() if now is None else now
+            hub, moment = self._hub_now(now), time.time() if now is None else now
             row = db.execute("SELECT * FROM offers WHERE id=? AND state='approving'", (request_id,)).fetchone()
             if (not row or type(attempt) is not str or len(attempt) > 128
                     or re.fullmatch(r'[A-Za-z0-9_-]{43}', attempt) is None
@@ -450,7 +484,7 @@ class Inbox:
                 _identifier(consumption_id, 'consumption id')
                 offer, binding = self._strong_review(db, row, reviewed_digest=reviewed_digest,
                     session_id=session_id, recipient_id=recipient_id, target=target,
-                    command=command, cwd=cwd, now=moment)
+                    command=command, cwd=cwd, hub=hub)
                 if row['binding'] != binding:
                     raise ValueError('local delivery binding changed during approval')
                 if db.execute('SELECT 1 FROM offers WHERE consumption_id=?', (consumption_id,)).fetchone():
@@ -486,8 +520,8 @@ class Inbox:
         """Reserve at most one delivery; never reissue a dispatching request."""
         binding = binding_digest(target, command, cwd)
         with self._db() as db:
-            now = time.time() if now is None else now
-            self._expire(db, now)
+            hub, now = self._hub_now(now), time.time() if now is None else now
+            self._expire(db, now, hub)
             selected = db.execute('SELECT target,digest FROM local_binding WHERE singleton=1').fetchone()
             if not selected or (selected['target'], selected['digest']) != (target, binding):
                 self._revoke(db, db.execute("SELECT * FROM offers WHERE (state IN ('accepted','approving') OR (state='dispatching' AND delivery_started=0))"),
@@ -585,9 +619,16 @@ class Inbox:
 
     def waiting(self, *, now=None):
         """The requests waiting for this person, for a panel or a notice: ids
-        and times. None of the sender's words, which are for `show`."""
+        and times. None of the sender's words, which are for `show`.
+
+        `expires_at` IN THIS MACHINE'S TIME, None where the hub's is not known: whoever draws it holds it against their own
+        clock, and a machine that is ahead did not show a request that still waited."""
+        hub, mine = self._hub_now(now), time.time() if now is None else now
+        # TO THE HALF MINUTE: worked out anew each time to the microsecond, the same request was another one at every look, and its panel was drawn again.
+        ahead = 30 * round((mine - hub) / 30) if hub is not None else 0
         return [{'id': row['id'], 'sender_id': row['sender_id'], 'kind': row['kind'],
-                 'expires_at': row['expires_at']} for row in self.list(now=now) if row['state'] == 'pending']
+                 'expires_at': None if hub is None else row['expires_at'] + ahead}
+                for row in sorted(self.list(now=now), key=lambda row: row['expires_at']) if row['state'] == 'pending']
 
     def remember_sent(self, offer, *, now=None):
         """`expires` is kept in THIS machine's time: the offer's own times are

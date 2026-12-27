@@ -5,6 +5,7 @@ import re
 import time
 
 from . import approval as strong
+from .. import hub_time
 from ..consent_hello import unb64url
 from ..remote_requests import (FIELDS, validate, digest, binding_digest, REMOTE_AUTHORITY,
                                reply_policy, delivery_sha256)
@@ -45,6 +46,11 @@ def verify_review(answer, prepared, row, binding, profile):
         # clocks disagree, which «invalid expiry» did not say (S2.7, A8).
         raise strong.Mismatch(f"this machine's clock is about {int(expires - time.time() - 600)} s behind "
                               "the hub's; set it and accept again")
+    hub = hub_time.now(getattr(profile, 'dir', None))
+    if type(expires) is int and hub is not None and hub < expires <= time.time():
+        # THE OTHER WAY, which was «an invalid expiry»: the review still stands at the hub, and the window of this machine would call it over as it opens.
+        raise strong.Mismatch(f"this machine's clock is about {int(time.time() - hub)} s ahead of the hub's; "
+                              "set it and accept again. The request still waits")
     if type(expires) is not int or not time.time() < expires <= min(offer['expires_at'], time.time() + 630):
         raise strong.Mismatch('the remote review has an invalid expiry')
     return strong.Reviewed(strong._path(answer['request_id']), computed, raw, parsed, expires)
@@ -112,11 +118,7 @@ def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: No
     # could not be shown called for different actions, and both read 'not
     # approved'. Either way the request stays pending.
     if outcome.get('choice') == 'expired':
-        try:
-            offer_gone = float(row.get('expires_at') or 0) <= time.time()
-        except (TypeError, ValueError):
-            offer_gone = False
-        if offer_gone:
+        if inbox.over(row):
             # Accepting again would only be refused (prepare answers 410).
             raise strong.Mismatch('expired: the offer itself has expired; ask the sender to offer it again')
         raise strong.Mismatch('expired: nobody chose within the approval window; '

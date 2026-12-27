@@ -78,7 +78,8 @@ def pending_for_you(profile: Any, inbox: Any, *, now: float | None = None) -> li
         from ..remote_requests import Inbox as Offers
         offers = Offers(profile.dir)
         if offers.path.exists():
-            for offer in offers.list(now=now):
+            # NOT BY THIS MACHINE'S CLOCK: read with it, every status let what still waited expire on one that is ahead (`hub_time`).
+            for offer in offers.list():
                 state = str(offer.get("state") or "")
                 updated = float(offer.get("created_at") or 0)
                 if state not in _OFFER_WAITING and now - updated > ANSWERED_FOR:
