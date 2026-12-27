@@ -831,7 +831,6 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
     return None
 
 
-@_preserve_cwd()
 def _who_reaches(cfg: Any, local_ip: Any) -> str:
     """Under the link of a session with no public address: who can use it. FROM WHAT THE HUB LISTENS ON. The computer's
     own address was printed whatever that was: for a hub that hears this machine alone, which is the default, an address
@@ -846,6 +845,7 @@ def _who_reaches(cfg: Any, local_ip: Any) -> str:
     return f"local only: from your network at http://{address}:{cfg.port}"
 
 
+@_preserve_cwd()
 def cmd_host(args: argparse.Namespace) -> int:
     """`collab host`, with at most one resume of a session under way at a time.
 

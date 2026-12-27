@@ -6,6 +6,7 @@ at `http://127.0.0.1:PORT` (seen between two hosts, on 2.5.0).
 """
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -24,3 +25,18 @@ def test_the_host_names_an_address_only_where_it_can_be_joined_by(bind, mine, sa
     host = bind if bind != "0.0.0.0" else "127.0.0.1"
     line = cli._who_reaches(SimpleNamespace(bind=bind, port=9000, local_url=f"http://{host}:9000"), lambda: mine)
     assert said in line and never not in line
+
+
+def test_hosting_from_inside_another_program_leaves_its_folder_where_it_was(tmp_path, monkeypatch):
+    """The words above were first put between `@_preserve_cwd()` and `cmd_host`: the helper had the decorator, and
+    whoever hosted by calling collab stood in another folder afterwards, with another COLLAB_HOME."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COLLAB_HOME", "as it was")
+
+    def host(*args, **how):
+        os.chdir("/")
+        os.environ["COLLAB_HOME"] = "another"
+        return 0
+    monkeypatch.setattr(cli, "_cmd_host", host)
+    assert cli.cmd_host(cli.build_parser().parse_args(["host", "--no-tunnel"])) == 0
+    assert (os.getcwd(), os.environ["COLLAB_HOME"]) == (str(tmp_path), "as it was")
