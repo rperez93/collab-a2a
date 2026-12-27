@@ -172,7 +172,8 @@ class ApprovalTransport:
         self.client = httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
             timeout=SECONDS, **routes.options(profile))
-        self._asks = asks_first.install(self.client, lambda: self.base, lambda: self.identity[0])
+        self._asks = asks_first.install(self.client, lambda: self.base, lambda: self.identity[0],
+                                         lambda: host_term.known(getattr(self.profile, "dir", None)))
         self.slots = asyncio.Semaphore(8)
         self._verified_at: float | None = None
         self._term: int | None = None

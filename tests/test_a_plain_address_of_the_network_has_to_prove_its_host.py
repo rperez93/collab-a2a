@@ -1,0 +1,222 @@
+"""At a plain address that crosses a network, a member that keeps its host's key sends nothing of its own before the key is shown there.
+
+Run between hosts on 2.5.0: the host's machine left the network, another took its address and answered with the session's id, which every
+hub tells to anybody. The member's listener sent it the token sixteen times in 75 seconds. The proof was asked for only in a
+session that had been handed over once. Here the address is loopback and is SAID to be of the network (`in_the_open`)."""
+from __future__ import annotations
+
+import json
+import time
+from urllib.parse import parse_qsl
+
+import httpx
+import pytest
+
+from collab import compatibility, succession
+from collab.client import asks_first, host_term, light_http
+from collab.client import hub_client as H
+from collab.compatibility import advertisement
+from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN, StandIn, _profile
+
+KEY = succession.new_signing_key()
+ANOTHER = succession.new_signing_key()
+
+
+class Host(StandIn):
+    """Whoever answers at the address: `how` it speaks for the session is the case's."""
+
+    def __init__(self, how="host"):
+        self.how, self.said_before = how, None
+        super().__init__(identity=MINE, health=MINE, served=True)
+
+    def identity_for(self, query):
+        asked = dict(parse_qsl(query))
+        real = {"session_id": MINE, "term": 1, **succession.answer(asked, session=MINE, term=1, key=KEY)}
+        if self.how == "host":
+            self.said_before = real
+            return 200, real
+        return {"names no key": (200, {"session_id": MINE, "term": 1}),
+                "names the key, which anybody can read": (200, {"session_id": MINE, "term": 1, "key": KEY[1]}),
+                "signs with a key of its own": (200, {**real, **succession.answer(asked, session=MINE, term=1, key=ANOTHER)}),
+                "names the key and signs with its own": (200, {**real, "signature": succession.answer(asked, session=MINE, term=1, key=ANOTHER)["signature"]}),
+                "says again what the host said before": (200, self.said_before or {}),
+                "says that it knows of no such question": (404, {"detail": "Not Found"}),
+                "is asked too often": (429, {"detail": "slow down"})}[self.how]
+
+    def _one(self, conn):
+        with conn:
+            data = self.whole(conn)
+            if not data:
+                return
+            self.raw.append(data)
+            path, _, query = data.split(b" ")[1].decode().partition("?")
+            status, body = 200, {"participants": [], "tasks": []}
+            if path.endswith("/compatibility"):
+                body = {**advertisement(), "orchestration": {"versions": [1], "kinds": []}}
+            elif path.endswith("/identity"):
+                status, body = self.identity_for(query)
+            elif path.endswith("/health"):
+                body = {"status": "ok", "session_id": MINE}
+            out = json.dumps(body).encode()
+            conn.sendall(f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {len(out)}\r\nConnection: close\r\n\r\n".encode() + out)
+
+
+NO_PROOF = ["names no key", "names the key, which anybody can read", "signs with a key of its own", "names the key and signs with its own",
+            "says again what the host said before", "says that it knows of no such question", "is asked too often"]
+
+
+@pytest.fixture
+def at():
+    """`at(how)`: somebody at an address."""
+    made = []
+
+    def one(how="host"):
+        made.append(Host(how))
+        return made[-1]
+    yield one
+    for host in made:
+        host.close()
+
+
+@pytest.fixture
+def member(tmp_path, monkeypatch):
+    """`member(address)`: a profile that keeps the host's key, at an address of the network."""
+    monkeypatch.setattr(compatibility, "in_the_open", lambda address: address.startswith("http://"))
+    monkeypatch.setattr(asks_first, "PAUSE", 0.01)
+
+    def one(address, key=KEY[1]):
+        profile = _profile(tmp_path, address)
+        if key:
+            host_term.remember(profile.dir, succession.Term(1, key), address)
+        return profile
+    return one
+
+
+def _by_a_command(profile):
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+        hub.participants()
+
+
+def _by_the_status_line(profile):
+    light_http.check(profile)
+    light_http.get_json(profile, "/ext/collab/v1/participants", maximum=65536)
+
+
+def _by_the_listener(profile):
+    """Its own two steps (`Daemon._connect_forever`): the question to the host, and then a request with the token."""
+    import asyncio
+
+    async def go():
+        async with httpx.AsyncClient() as client:
+            asks = asks_first.install(client, lambda: profile.url, lambda: MINE, lambda: host_term.known(profile.dir))
+            await asks_first.prove(client, profile.url, MINE, asks, lambda c, base: compatibility.check_host(
+                c, base, session=MINE, known_term=host_term.known(profile.dir), token=profile.token))
+            await client.get(profile.url + "/ext/collab/v1/participants", headers={"Authorization": f"Bearer {profile.token}"})
+    asyncio.run(go())
+
+
+WAYS = [_by_a_command, _by_the_status_line, _by_the_listener]
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("how", NO_PROOF)
+def test_nothing_of_the_members_goes_to_one_that_does_not_show_the_key(at, member, way, how):
+    somebody = at("host")
+    profile = member(somebody.url)
+    if how.startswith("says again"):
+        way(profile)                                    # the host was here once, and was overheard
+        assert somebody.leaked()
+        somebody.raw.clear()
+    somebody.how = how
+    with pytest.raises((H.HubError, light_http.LightError, httpx.HTTPError, RuntimeError)) as end:
+        way(profile)
+    assert not somebody.leaked() and somebody.raw, "it was asked, and given nothing"
+    said = str(end.value)
+    assert ("asked too often" in said) if how == "is asked too often" else said.startswith("whoever answers at the saved address"), said
+    assert "fresh link" not in said, "the first thing to try would be a plain link again"
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_the_host_itself_is_served_as_before(at, member, way):
+    """Every host that gave its key signs, from 2.5.0 on: nobody is shut out of a session by this."""
+    host = at("host")
+    way(member(host.url))
+    assert host.leaked(), "the token went to the host"
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_member_that_keeps_no_key_goes_on_as_it_did(at, member, way):
+    """The first contact, or a host from before keys: there is nothing to hold it to."""
+    host = at("names no key")
+    way(member(host.url, key=""))
+    assert host.leaked()
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_elsewhere_the_first_term_is_served_without_proof(at, member, monkeypatch, way):
+    """Loopback here; https alike. Held to 2.5.0's sixty questions a minute, eight listeners would have locked each other out."""
+    monkeypatch.setattr(compatibility, "in_the_open", lambda address: False)
+    host = at("names no key")
+    way(member(host.url))
+    assert host.leaked()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["a command", "the listener"])
+def test_each_new_connection_is_asked_and_not_the_first_alone(at, member, asynchronous):
+    """The host goes while a client is in use, and another machine has its address: the stream has not noticed yet, and what the listener asks
+    beside it goes out on connections of its own. ASKED ON THE CONNECTION, so without `check_host` at all."""
+    import asyncio
+    somebody = at("host")
+    profile = member(somebody.url)
+    known = lambda: host_term.known(profile.dir)            # noqa: E731
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    async def listener():
+        async with httpx.AsyncClient() as client:
+            asks_first.install(client, lambda: profile.url, lambda: MINE, known)
+            assert (await client.get(profile.url + "/x", headers=headers)).status_code == 200
+            somebody.how = "names the key, which anybody can read"
+            somebody.raw.clear()
+            await client.get(profile.url + "/x", headers=headers)
+
+    def command():
+        with httpx.Client() as client:
+            asks_first.install(client, lambda: profile.url, lambda: MINE, known)
+            assert client.get(profile.url + "/x", headers=headers).status_code == 200
+            somebody.how = "names the key, which anybody can read"
+            somebody.raw.clear()
+            client.get(profile.url + "/x", headers=headers)
+    with pytest.raises(httpx.ConnectError, match="whoever answers"):
+        asyncio.run(listener()) if asynchronous else command()
+    assert len(somebody.raw) == 1 and not somebody.leaked(), "one question, not put again, and nothing else"
+
+
+@pytest.mark.parametrize("address, open_", [
+    ("https://192.168.1.50:7700", False), ("http://127.0.0.1:7700", False), ("http://localhost:7700", False), ("http://[::1]:7700", False),
+    ("http://192.0.2.7:7700", True), ("HTTP://192.0.2.7:7700", True), ("http://hub.example:7700", True), ("http://0.0.0.0:7700", True)])
+def test_what_crosses_the_network_in_the_open(address, open_):
+    """192.0.2.0/24 is nobody's, and so not this machine's either (RFC 5737)."""
+    assert compatibility.in_the_open(address) is open_
+
+
+def test_an_address_of_this_machines_own_is_not_the_network():
+    """A hub bound to the network is gone to there by its own host as well, and by every agent beside it: that never leaves the machine."""
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+        try:
+            out.connect(("192.0.2.1", 9))                   # sends nothing: it only has the system choose the address it would use
+        except OSError:
+            pytest.skip("this machine has no address on a network")
+        mine = out.getsockname()[0]
+    assert compatibility.in_the_open(f"http://{mine}:7700") is False
+
+
+def test_a_command_costs_two_questions_and_a_moment(at, member):
+    """Against the number that a host answers in a minute (60 to an address on 2.5.0): one on the connection, one for the session's term."""
+    host = at("host")
+    profile = member(host.url)
+    began = time.monotonic()
+    _by_a_command(profile)
+    asked = sum(b"/identity" in raw.split(b"\r\n")[0] for raw in host.raw)
+    print(f"\n{asked} questions, {(time.monotonic() - began) * 1000:.0f} ms, {len(host.raw)} requests")
+    assert asked <= 6, "this host ends every connection after its answer, so each request has one of its own"

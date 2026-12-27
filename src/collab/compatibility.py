@@ -95,6 +95,33 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
                  'no token was sent – if the session was handed over, ask its host for a fresh link')
 
 
+#: Said when a plain address of the network is answered by somebody who does not show the key that this session's host has (`HostProof`).
+#: NOT «ask for a fresh link» FIRST: the host is off or its link is down, as a rule, and a new link would be a plain one again.
+NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, does not prove to be the host of this session, so nothing '
+             'was sent. The host may be off or out of reach, and something else be answering in its place; this is tried again by itself. '
+             'If it stays so, ask its person whether the session runs there')
+
+
+def in_the_open(address: str) -> bool:
+    """Does what is sent to `address` cross a network where anybody can read it, and answer in its place?
+
+    http, and neither loopback nor an address of this machine's own: a hub bound to the network is gone to there by its own host too, and that
+    never leaves the machine. WHETHER IT IS OUR OWN is asked of the system, which lets nobody listen at an address that is not."""
+    from .peers import is_loopback
+    if address[:7].lower() != 'http://' or is_loopback(address):
+        return False
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = ipaddress.ip_address((urlsplit(address).hostname or '').partition('%')[0])
+        with socket.socket(socket.AF_INET6 if host.version == 6 else socket.AF_INET, socket.SOCK_STREAM) as own:
+            own.bind((str(host), 0))
+        return host.is_unspecified
+    except (OSError, ValueError):           # not ours, or a name, or not known: then it is asked for a proof
+        return True
+
+
 #: Said when it is this machine that could not check the proof.
 CANNOT_CHECK = ('a host at the saved address says it holds this session now, and this machine cannot check its signature: '
                 '{why}; no token was sent – reinstalling collab brings back what checks it')
@@ -131,14 +158,21 @@ class HostProof:
     go on without proof: term 1, which every session starts at and older hubs
     serve; and a caller with neither a term kept nor a token to be shown, that
     could not tell.
+
+    NOT AT A PLAIN ADDRESS OF THE NETWORK (`base`, `in_the_open`), for whoever keeps the host's key: there it has to be shown under term 1 too.
+    A member whose host was gone sent its token sixteen times in 75 seconds, and the words of a message, to another machine that had taken
+    the address and knew nothing but the session's id, which every hub tells to anybody (run between hosts, 2.5.0). Every host that
+    gave us a key signs this answer, so an honest one loses nothing. NOT ASKED FOR ELSEWHERE: a certificate vouches for the others, and a host of
+    2.5.0 answers sixty such questions a minute to one address. Whoever READS along on that network is not stopped by it.
     """
 
-    def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None) -> None:
+    def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None, base: str = '') -> None:
         from .succession import Question
         # A term without its host's key is one that was only ever claimed.
         self.session, self.known = session, known if getattr(known, 'key', '') else 0
         self.named, self.term, self.silent = '', None, False
         self.question, self.token, self.said = Question(token), token, {}
+        self.must_show = bool(self.known) and in_the_open(base)
         #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
         self.refused_for_number, self.named_wait = False, None
         #: The try before this one, whose refusal is still the reason where this one had no answer at all.
@@ -196,19 +230,23 @@ class HostProof:
             return SESSION_UNPROVEN
         from .ed25519_check import cannot
         # NOT THE HOST'S FAULT, and a fresh link would not help: said here, since nothing else says it to whoever ran a command.
-        return CANNOT_CHECK.format(why=why) if (why := cannot()) else UNPROVEN_HOST
+        return CANNOT_CHECK.format(why=why) if (why := cannot()) else NOT_SHOWN if self.must_show and (self.term or 1) == 1 else UNPROVEN_HOST
 
     @property
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
-        if self.silent and (not self.named or (self.term is None and self.known > 1)):
+        if self.silent and (not self.named or (self.term is None and (self.known > 1 or self.must_show))):
             return 'unproven'
+        if self.term is None and self.must_show and self.known == 1:
+            return 'claimed'                    # it gave us a key once, and says now that it knows of none
         if self.term is None:
             return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named else ''
         if self.term < self.known:
             return 'stale'
         if self.term > 1 and (self.known or self.token) and self.proved is None:
+            return 'claimed'
+        if self.must_show and not self.question.shown(self.said, self.session, self.term, self.known):
             return 'claimed'
         return ''
 
@@ -268,7 +306,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             return None
         nonlocal proof
         for tried in range(3):
-            proof = HostProof(session, known_term, token, proof)
+            proof = HostProof(session, known_term, token, proof, base_url)
             for path, maximum in SESSION_ROUTES:
                 try:
                     answer, status = await fetch(proof.asked(path), maximum)

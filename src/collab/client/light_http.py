@@ -171,6 +171,7 @@ class _Question(NamedTuple):
     base: str
     session: str
     apart: bool = False
+    known: Any = None               # what is kept of its host (`host_term.known`), to be shown at a plain address of the network
 
 
 class _Asked:
@@ -197,10 +198,16 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import SESSION_ROUTES, SESSION_UNPROVEN, named_session, request_headers
+        from ..compatibility import (ASKED_TOO_OFTEN, NOT_SHOWN, SESSION_ROUTES, SESSION_UNPROVEN, in_the_open, named_session, named_term,
+                                     request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
         path, maximum = SESSION_ROUTES[-1]
+        proof = None
+        if getattr(self.question.known, "key", "") and in_the_open(self.question.base):
+            from ..succession import Question
+            proof = Question()
+            path, maximum = "/identity" + proof.query, SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on
             where = "/" + where.partition("://")[2].partition("/")[2]
@@ -211,16 +218,21 @@ class _Asked:
                 extra={**shown, "Accept": "application/json", "Accept-Encoding": "identity"}))
             with self.getresponse() as response:
                 status, answer = response.status, response.read(maximum + 1)
-            named = named_session(status, json.loads(answer) if status == 200 and len(answer) <= maximum else None)
+            said = json.loads(answer) if status == 200 and len(answer) <= maximum else None
+            named = named_session(status, said)
         except Exception as exc:  # noqa: BLE001 – unreachable, silent, too large, not JSON: nobody said
             why = str(exc) if isinstance(exc, LightError) else type(exc).__name__
             raise _Unsaid(f"{SESSION_UNPROVEN} ({why})") from None
         finally:
             self.response_class = usual
+        if proof is not None and status in (404, 429):
+            raise LightError(NOT_SHOWN if status == 404 else ASKED_TOO_OFTEN)
         if not named:
             raise _Unsaid(f"{SESSION_UNPROVEN} ({f'it answered {status}' if status != 200 else 'its answer names no session'})")
         if named != self.question.session:
             raise LightError(WRONG_SESSION)
+        if proof is not None and ((term := named_term(said)) is None or not proof.shown(said, named, term, self.question.known)):
+            raise LightError(NOT_SHOWN)
 
 
 class _Plain(_Asked, http.client.HTTPConnection):
@@ -371,7 +383,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
         return None
     proof = None
     for tried in range(3):
-        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""), proof)
+        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""), proof, str(profile.url))
         for path, maximum in SESSION_ROUTES:
             named = ""
             try:
@@ -413,7 +425,8 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         if not isinstance(context, ssl.SSLContext):
             context = _system_trust()
     session = str(getattr(profile, "session_id", "") or "")
-    question = _Question(base, session) if token and session else None
+    from . import host_term
+    question = _Question(base, session, known=host_term.known(getattr(profile, "dir", None))) if token and session else None
 
     def opened() -> Any:
         # A new one each time: urllib rewrites a request that goes through a proxy.

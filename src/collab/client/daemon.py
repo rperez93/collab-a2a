@@ -5553,13 +5553,13 @@ class Daemon:
                     # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
                     # when a hub ends goes out on new ones, before the stream's end is seen
                     # here, to whoever has the port by then.
+                    from . import host_term
                     session = getattr(self.profile, "session_id", "") or ""
-                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session)
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session, lambda: host_term.known(self.profile.dir))
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     # And refuse one the session has moved away from: it names a
                     # lower term than this profile has been served under (H6.1).
-                    from . import host_term
                     # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's,
                     # it is asked once more by a request (`asks_first.prove`).
                     self._term_offered = await asks_first.prove(client, self.profile.url, session, asks, functools.partial(

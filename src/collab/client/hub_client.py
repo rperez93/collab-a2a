@@ -284,7 +284,11 @@ class HubClient:
         # connections of its own that nobody could ask whose hub they lead to.
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
                                     verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
-        self._asks = install(self._client, lambda: self.base_url, lambda: self.session)
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known)
+
+    def _known(self) -> Any:
+        from . import host_term
+        return host_term.known(self.state_dir)
 
     def close(self) -> None:
         self._client.close()
@@ -424,7 +428,7 @@ class HubClient:
         # One clock for all of it, once it is asked again; the first time each read has its own, as every read here.
         until, deadline, proof = time.monotonic() + 15, None, None
         for tried in range(3):
-            proof = HostProof(self.session, known, self.token or "" if self.session else "", proof)
+            proof = HostProof(self.session, known, self.token or "" if self.session else "", proof, self.base_url)
             for path, maximum in SESSION_ROUTES:
                 named = ""
                 try:
@@ -447,7 +451,9 @@ class HubClient:
     def _failed(self, exc: Exception, said: str) -> HubError:
         """An httpx failure as what it is here: on a connection that did not say it is this session's hub's nothing was
         sent, and an operation waits for the next try (`WrongSession`)."""
-        from .asks_first import NotSaid, WrongHub
+        from .asks_first import NotShown, NotSaid, WrongHub
+        if isinstance(exc.__cause__, NotShown):
+            return SessionUnproven(str(exc.__cause__))
         if isinstance(exc.__cause__, NotSaid):
             return SessionUnproven(f"the hub at {self.base_url} did not say which session it is ({exc.__cause__}), and nothing was sent "
                                    "to it. If it is only away for a moment, try again")

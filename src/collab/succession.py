@@ -211,6 +211,13 @@ class Question:
             return Term(term, key)
         return Term(term, key) if signed_by(key, "identity", asked, said.get("signature")) else None
 
+    def shown(self, said: dict[str, Any], session: str, term: int, known: int) -> bool:
+        """Does this answer show the key that `known` came with, or one it handed on? UNDER TERM 1 TOO, where `believed` takes the key's name for
+        it: that name is told to whoever asks, and the signature over our own number is not."""
+        if self.believed(said, session, term, known) is None:
+            return False
+        return signed_by(said["key"], "identity", self._said(session, term, said["key"]), said.get("signature"))
+
 
 def _believed_at(question: Question, said: dict[str, Any], session: str, term: int, known: int) -> list[str]:
     key, at = said.get("key"), said.get("at")
