@@ -380,7 +380,7 @@ def run(args: Any, profile: Any) -> int:
         if note and not as_json:
             print(dim(f"  {note}"))
     status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused, known=getattr(args, "known_rejections", 0),
-                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
+                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done), *_without_help(done)))
                      + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
                                                   *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
     if paused and status == 0 and not as_json and action in REPORTS:
@@ -778,6 +778,11 @@ def _parts(source: str, profile: Any, names: dict[str, str]) -> list[dict[str, A
     return out
 
 
+def _without_help(done: dict[str, Any]) -> list[str]:
+    """For a goal that may use sub-agents, given to an agent whose CLI is not known to have any (R3.10)."""
+    return ["sub-agents: unsupported, collab knows of none that its holder's CLI could start; it does the work itself"] if done.get("subagents") == "unsupported" else []
+
+
 def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
     """What became of each part, for whoever split the goal."""
     from .names import label
@@ -788,6 +793,7 @@ def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
                else f", with nobody: `collab goal give {p.get('goal_id')} --to NAME`")
             + (" · its report is kept and no longer counts" if p.get("was") == "reported" else "")
             + (" · held" if p.get("waits_for") else "")
+            + (" · sub-agents: unsupported by its holder's CLI" if p.get("subagents") == "unsupported" else "")
             for p in done.get("parts") or [] if isinstance(p, dict)]
 
 

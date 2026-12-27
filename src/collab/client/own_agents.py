@@ -10,6 +10,9 @@ CLI's own defaults hold: the owner wants every agent to use its sub-agents if it
 For codex there is a setting of its own, not used yet: a CLI may refuse to start over a setting it does not know, and
 only a real start shows that. For the Antigravity CLI none is documented. An agent its person started is left alone.
 
+A BOUND THAT DOES NOT HOLD IS SAID (`state`): whoever set it reads in `collab mode`, and everybody in `collab who`, of which
+agents it is «unsupported» and of which it is not applied. It was stated, shown, and in codex silently nothing.
+
 THE COUNT is by the CLI's own hooks (`SubagentStart`, `SubagentStop`), each of which hands its event here on stdin; and by
 `Stop`, at the end of each turn, which lists the sub-agents still running: for one that its person stops from `/tasks` no
 `SubagentStop` came, and it counted for good (measured with 2.1.355 and a stand-in for the API, 2026-12-22). An agent
@@ -51,6 +54,17 @@ HOOKS, HOOK_SECONDS = "own-agents-hooks.json", 5
 #: The environment variables that bound Claude Code's own: how many at once, and how deep.
 CLAUDE = {"children_per_agent": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "delegation_depth": "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"}
 
+#: The bounds that an agent was launched with, in its participant's folder: what holds for it, whatever is said since.
+BOUND = "own-agents-bound.json"
+
+#: The CLIs that are known to start sub-agents of their own: Claude Code by a real turn, codex by its documentation, the
+#: Antigravity CLI by its tool list; not tried. Of every other collab knows no way, and a goal that asks for some is answered so.
+NATIVE = frozenset({"claude-code", "codex", "antigravity"})
+
+#: What becomes of a bound that somebody stated: it holds; there is no way to hand it to that CLI; or there is one and this
+#: agent did not get it, since its person started it or it was started before the bound was.
+APPLIED, UNSUPPORTED, NOT_APPLIED = "applied", "unsupported", "not_applied"
+
 
 def bounds(agent: str, limits: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, str]:
     """The environment that bounds the sub-agents of an agent collab launches. What its person set themselves is
@@ -61,6 +75,47 @@ def bounds(agent: str, limits: Mapping[str, Any], env: Mapping[str, str]) -> dic
     return {name: env[name] for name in CLAUDE.values() if env.get(name)} | {
         name: str(limits[key]) for key, name in CLAUDE.items()
         if type(limits.get(key)) is int and limits[key] > 0 and not env.get(name)}
+
+
+def note_bounds(home: Any, env: Mapping[str, str]) -> None:
+    """Keep what this agent is launched with, by the figures that are in its environment."""
+    from ..atomic import discard, scratch
+    path, held = Path(home) / BOUND, {}
+    for key, name in CLAUDE.items():
+        if str(env.get(name) or "").isdecimal():
+            held[key] = int(env[name])
+    with contextlib.suppress(OSError):
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps(held), encoding="utf-8")
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+
+
+def stated(limits: Any) -> dict[str, int]:
+    """The bounds on an agent's own sub-agents that somebody said; a 0 says nothing (`bounds`)."""
+    limits = limits if isinstance(limits, dict) else {}
+    return {key: n for key in CLAUDE if type(n := limits.get(key)) is int and n > 0}
+
+
+def state(cli: str, home: Any, limits: Any) -> str:
+    """What becomes of the bounds that are stated now for this agent; "" where nobody stated one."""
+    wanted = stated(limits)
+    if not wanted:
+        return ""
+    if cli != "claude-code":
+        return UNSUPPORTED
+    held = _read(Path(home) / BOUND) if home else {}
+    # AS TIGHT OR TIGHTER: its person's own figure is handed on, and one that is wider than the session's is not the session's.
+    return APPLIED if all(0 < held.get(key, 0) <= n for key, n in wanted.items()) else NOT_APPLIED
+
+
+def words(limits: Any) -> str:
+    """The stated bounds for a person; "" for none."""
+    said = stated(limits)
+    return ", ".join([*([f"at most {said['children_per_agent']} at once"] if "children_per_agent" in said else []),
+                      *([f"at most {said['delegation_depth']} deep"] if "delegation_depth" in said else [])])
 
 
 def hook_command(home: Any) -> str:
@@ -208,7 +263,8 @@ def main(argv: list[str], stdin: Any) -> int:
     return 0
 
 
-__all__ = ["alive", "bounds", "forget", "hook_command", "hooked", "line", "main", "running", "said", "take"]
+__all__ = ["APPLIED", "NATIVE", "NOT_APPLIED", "UNSUPPORTED", "alive", "bounds", "forget", "hook_command", "hooked", "line", "main",
+           "note_bounds", "running", "said", "state", "stated", "take", "words"]
 
 
 if __name__ == "__main__":

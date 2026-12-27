@@ -80,9 +80,28 @@ def _names(hub) -> dict[str, str]:
 def _own_agents(limits: Any) -> str:
     """The session's bound on an agent's own sub-agents, "" where its policy says none. Nothing else showed it: a
     session made by a development build has 2 and 1 stored, which bind since `client/own_agents.bounds` reads them."""
-    limits = limits if isinstance(limits, dict) else {}
-    many, deep = (n if type(n := limits.get(k)) is int and n > 0 else 0 for k in ("children_per_agent", "delegation_depth"))
-    return ", ".join([*([f"at most {many} at once"] if many else []), *([f"at most {deep} deep"] if deep else [])])
+    from .client.own_agents import words
+    return words(limits)
+
+
+def _for_whom(hub) -> list[str]:
+    """Of whose agents the stated bound does not hold, a line for each kind of reason. FROM WHAT EACH PUBLISHED: one that says
+    nothing (nobody is there, or its CLI is not known) is not vouched for either."""
+    from .names import label
+    try:
+        people = hub.capabilities(since=0, limit=200).get("participants") or []
+    except Exception:                                         # noqa: BLE001
+        return ["whether it holds for each agent here could not be asked of the hub"]
+    found: dict[str, list[str]] = {}
+    for one in people:
+        doc = one.get("capabilities") if isinstance(one, dict) and one.get("state") != "withdrawn" else None
+        if isinstance(doc, dict):
+            held = (doc.get("delegation") or {}).get("bound")
+            found.setdefault(str(held or "not known"), []).append(f"{label(str(one.get('name') or ''))} ({doc.get('cli') or 'unknown'})")
+    return [f"{why}: {', '.join(found[key])}" for key, why in (
+        ("unsupported", "unsupported, collab has no way to hand it to that CLI, so it does NOT hold for"),
+        ("not_applied", "not applied, started by their person or before it was set, so it does NOT hold for"),
+        ("not known", "not known whether it holds for")) if key in found]
 
 
 def _show(current: dict[str, Any], hub, ok, dim) -> int:
@@ -110,6 +129,8 @@ def _show(current: dict[str, Any], hub, ok, dim) -> int:
         "they may enter, one for each launch there (`collab mode agents deny` ends it)")))
     if held := _own_agents((current.get("policy") or {}).get("limits")):
         print(dim(f"  sub-agents of a Claude Code agent that collab launches: {held}"))
+        for line in _for_whom(hub):
+            print(f"    {line}")
     return 0
 
 

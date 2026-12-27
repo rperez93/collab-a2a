@@ -2856,6 +2856,7 @@ def cmd_who(args: argparse.Namespace) -> int:
         return 0
     _print_snapshot(snapshot, profile.name, _own_names(profile))
     _thread_sharing_notice(profile, snapshot)
+    _bounds_that_do_not_hold(profile, snapshot)
     print()
     return 0
 
@@ -2867,6 +2868,18 @@ def _called(client: HubClient, ids: Any) -> str:
         names = {p["id"]: str(p["name"]) for p in client.participants().get("participants") or []
                  if isinstance(p, dict) and isinstance(p.get("id"), str) and p.get("name")}
     return ", ".join(said(names.get(one, one)) for one in map(str, ids if isinstance(ids, (list, tuple)) else ()))
+
+
+def _bounds_that_do_not_hold(profile: SessionProfile, snapshot: dict[str, Any]) -> None:
+    """Under the roster: whose agents a stated bound on sub-agents does not hold for (R3.10), as each published it."""
+    from .client import capabilities
+    from .names import label
+    cached = capabilities.cached(profile.dir)["participants"]
+    for held, why in (("unsupported", "unsupported by their CLI"), ("not_applied", "not applied: started by their person, or before it was set")):
+        names = [label(scrub(str(p.get("name") or ""))) for p in snapshot.get("participants") or [] if isinstance(p, dict)
+                 and (((cached.get(p.get("id")) or {}).get("capabilities") or {}).get("delegation") or {}).get("bound") == held]
+        if names:
+            print(dim(f"  the session's bound on sub-agents does not hold for {', '.join(names)} ({why})"))
 
 
 def cmd_rooms(args: argparse.Namespace) -> int:

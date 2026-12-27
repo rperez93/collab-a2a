@@ -480,6 +480,18 @@ def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], no
                    " at=excluded.at, seq=excluded.seq", (goal_id, revision, kind, now, last_seq(db)))
 
 
+def said_of_subagents(db: sqlite3.Connection, goal_id: str) -> dict[str, Any]:
+    """`{"subagents": "unsupported"}` for a goal that asks for some, held by a participant whose CLI is not known to have any
+    (R3.10): said to whoever gives it, by what that participant published. Its holder does the work itself, as ever."""
+    row, held = _row(db, goal_id), _assignment(db, goal_id)
+    if held is None or held["state"] != "active" or json.loads(row["record"]).get("subagents") is not True:
+        return {}
+    found = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (held["assignee_id"],)).fetchone()
+    doc = json.loads(found["doc"] or "{}") if found is not None else {}
+    native = (doc.get("delegation") or {}).get("native") if isinstance(doc, dict) else None
+    return {"subagents": "unsupported"} if native is False else {}
+
+
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
     current = _assignment(db, goal_id)
     generation = (int(current["generation"]) + 1) if current else 1
@@ -1015,7 +1027,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         create(db, goal_id, record, issuer_id, op["op_id"], now)
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
-        return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id)}
+        return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id), **said_of_subagents(db, goal_id)}
 
     row = _row(db, body["goal_id"])
     goal_id, current = row["goal_id"], int(row["revision"])
@@ -1219,7 +1231,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
-        return {"goal_id": goal_id, "revision": current + 1, "result": "committed", **past, **_said_of_waiting(db, goal_id)}
+        return {"goal_id": goal_id, "revision": current + 1, "result": "committed", **past, **_said_of_waiting(db, goal_id), **said_of_subagents(db, goal_id)}
 
     holder = owner(db, goal_id, record)
     held = _assignment(db, goal_id)

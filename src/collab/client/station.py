@@ -1384,6 +1384,8 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         # A PERSON'S, whose station died before it had written the window down. Not started by itself, and so not ended by
         # itself. BEFORE IT IS OPENED: cut off in that, the slot said `auto` of a person's agent, which was then ended.
         _is_somebodys(station, name)
+    # HERE, where its home is there: at a first launch the enrolment makes it, and noted before that it was noted nowhere.
+    own_agents.note_bounds(home, env if slot["agent"] == "claude-code" else {})
     identity, _made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
     if not station.slots.alive({"stamp": identity.stamp}):
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")

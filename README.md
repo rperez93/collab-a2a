@@ -532,7 +532,8 @@ here yet is said at the end.
   nothing is said. A sub-agent is nobody to the session: its work is its
   holder's to check and to report. A session whose policy sets
   `children_per_agent` or `delegation_depth` bounds the Claude Code agents collab
-  launches; one that sets neither is unchanged.
+  launches; one that sets neither is unchanged. For every other agent such a bound is
+  `unsupported`, and `collab mode` and `collab who` say so by name.
 - **A goal nobody holds can be handed on without you – if you switch it on.**
   `collab config orchestration_assign running`, or the session's policy: two
   minutes after a goal is released, the daemon that reviews it gives it to an

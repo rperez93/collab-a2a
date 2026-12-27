@@ -1234,7 +1234,9 @@ class Store:
                                             # holder's side; and whose the checks are that somebody verified by.
                                             "was", "checks_changed", "by_holder", "checks_by",
                                             # What is settled otherwise now; and whose report a goal's giving on took back.
-                                            "altered", "taken_from")
+                                            "altered", "taken_from",
+                                            # That its holder's CLI is not known to have the sub-agents it asks for: one closed word.
+                                            "subagents")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

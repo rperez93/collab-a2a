@@ -58,6 +58,18 @@ def _cli(profile: Any) -> str:
     return kind if kind in schema.AGENT_KINDS or kind == "nested" else "unknown"
 
 
+def _bounds(profile: Any) -> dict[str, Any]:
+    """The narrowest of what the session's policy and this machine state (`execution_policy`), as an agent launched now would
+    get them. Nothing where neither can be read: then nothing is claimed of a bound."""
+    try:
+        from . import station_ipc
+        from .execution_policy import limits_now
+        from .station_forward import session_policy
+        return limits_now(station_dir=station_ipc.station_dir(str(profile.session_id), create=False), session_policy=session_policy(profile))
+    except Exception:                                         # noqa: BLE001
+        return {}
+
+
 def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | None = None) -> dict[str, Any]:
     """This participant's capability document, without its `rev`."""
     import os
@@ -101,6 +113,12 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
             doc["skills"]["count"] = max(0, min(int(skills_count), 10_000))
     # WHAT OF ITS CONVERSATIONS IT MAY GIVE (S2.8): none unless its owner said so, and then only what they name.
     doc["share_threads"] = get("share_threads")
+    # WHETHER A BOUND ON ITS SUB-AGENTS HOLDS (R3.10), where one is stated: whoever stated it has to know that it does not.
+    from . import own_agents
+    if cli != "unknown":
+        doc["delegation"] = {"native": cli in own_agents.NATIVE}
+        if held := own_agents.state(cli, getattr(profile, "home", ""), _bounds(profile)):
+            doc["delegation"]["bound"] = held
     # WHETHER THIS DAEMON REVIEWS (R3.1), from the setting its schedule keeps to:
     # what makes the participant a reviewer in the rule everybody computes.
     from .review_loop import interval

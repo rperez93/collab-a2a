@@ -853,7 +853,10 @@ CAPABILITIES = record({
     "binding": record({"handle": ident, "generation": GENERATION}, ("handle", "generation")),
     "conversation": record({"handler": choice("worker", "daemon", "none"),
                             "provider": choice("codex", "claude", "agy", "opencode", "cursor", "none")}),
-    "delegation": record({"native": flag, "max_children": integer(0, 64)}),
+    # R3.10: does its CLI start sub-agents of its own, as far as is known; and, where the session's policy or its machine
+    # states a bound on them, whether that bound holds for it (`client/own_agents.state`).
+    "delegation": record({"native": flag, "max_children": integer(0, 64),
+                          "bound": choice("applied", "unsupported", "not_applied")}),
     "limits": record({"goal_bytes": integer(0, MAX_OP_BYTES)}),
     "skills": record({"count": integer(0, 10_000), "rev": REVISION, "page_size": integer(1, 200)}),
     "share_threads": choice("none", "work", "excerpt"),
