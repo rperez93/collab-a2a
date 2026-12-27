@@ -353,6 +353,11 @@ def options(profile):
     return {}
 
 
+def vouched(profile):
+    """Is this profile's address the pinned entrance of its host, so that what answers there is the host's word? Of its own certificate, and of no public one: a name can pass to somebody else."""
+    return "verify" in options(profile)
+
+
 def _trust(state, address):
     """The context for the entrance at `address`. NOT AN ERROR WHERE NOTHING IS KEPT TO TRUST: one that trusts nobody, so that the connection fails, nothing is sent, and a person
     reads why; a command ended in a traceback."""

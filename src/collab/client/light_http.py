@@ -393,7 +393,8 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
         from . import unreached
         raise LightError(unreached.said(str(profile.url), exc.ended_by, getattr(profile, "dir", None))
                          or f"cannot establish host compatibility; no bearer was sent ({exc})") from None
-    if reason := incompatibility(peer, role="host"):
+    from ..routes import vouched
+    if reason := incompatibility(peer, role="host", vouched=vouched(profile)):
         raise LightError(reason + "; no bearer was sent")
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
@@ -428,13 +429,13 @@ def says_older(address: str) -> str:
     on a connection of its own, 64 KiB, 2 s of silence and 4 s in all, and nobody's word is believed for it: it only says where to look."""
     from types import SimpleNamespace
 
-    from ..compatibility import PROTOCOL_MAJOR, SAYS_OLDER, other_major
+    from ..compatibility import ON_THAT_WORD, PROTOCOL_MAJOR, SAYS_OLDER, other_major
     from ..protocol import EXT_PREFIX
     try:
         peer = _get(SimpleNamespace(url=address), f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None, timeout=2.0, deadline=4.0)
     except LightError:
         return ""
-    return SAYS_OLDER.format(major=other_major(peer), ours=PROTOCOL_MAJOR) if 0 < other_major(peer) < PROTOCOL_MAJOR else ""
+    return SAYS_OLDER.format(major=other_major(peer), ours=PROTOCOL_MAJOR) + ON_THAT_WORD if 0 < other_major(peer) < PROTOCOL_MAJOR else ""
 
 
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,

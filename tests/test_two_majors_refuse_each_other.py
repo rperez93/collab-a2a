@@ -19,7 +19,11 @@ TOKEN = "a-token-that-stays-here-0123456789"
 
 #: The sentence every release since 2.0.0 has for a newer host. It is theirs, and cannot be changed.
 THEIRS = "this host requires a newer Collab protocol (3); upgrade your Collab installation before joining"
-OURS = "this session is hosted with Collab 2.x and this machine runs Collab 3.x, which do not work together"
+OURS = "says that this session is hosted with Collab 2.x; this machine runs Collab 3.x, and the two do not work together"
+
+
+def _names_a_way_back(said):
+    return "collab-a2a<3" in said or "git checkout v" in said or "go back to" in said or "goes back to" in said
 
 
 @pytest.fixture(scope="module")
@@ -90,8 +94,9 @@ def test_a_2x_member_with_a_saved_token_keeps_it_from_a_host_that_has_moved_on(t
 
 
 @pytest.mark.parametrize("tag", RELEASED)
-def test_a_3x_guest_of_a_released_host_says_its_own_sentence_with_the_way_back(trees, tmp_path, tag):  # noqa: F811
-    """What a released host says to a newer guest is wrong – «upgrade your Collab installation» – and nobody is shown it."""
+def test_a_3x_guest_of_a_released_host_says_its_own_sentence_and_names_no_way_back(trees, tmp_path, tag):  # noqa: F811
+    """What a released host says to a newer guest is wrong – «upgrade your Collab installation» – and nobody is shown it. HELD UNTIL NOW: «with the way back». The version is the word of
+    whoever answers, and the command it brought put an older collab on the machine."""
     alice, tree, three = Person(tmp_path / "alice"), trees.of(tag), trees.three()
     link = alice.hosts(tree, port(), "--name", "alice")
     invite, recorder = link.split("#")[1].split("&")[0], Recorder(link)
@@ -100,7 +105,7 @@ def test_a_3x_guest_of_a_released_host_says_its_own_sentence_with_the_way_back(t
         done = bob.run(three, "join", link.replace(link.split("#")[0].rstrip("/"), recorder.url), "--name", "bob", "--no-daemon")
         said = done.stdout + done.stderr
         assert done.returncode == 1 and OURS in said, said
-        assert "collab-a2a<3" in said or "git checkout v2.5.1" in said, "the command for this install"
+        assert not _names_a_way_back(said) and "Do not put an older collab on this machine on that word" in said
         assert compatibility.UPGRADING in said and "your Collab installation" not in said
         _sent_nothing(recorder, invite)
 
@@ -108,7 +113,7 @@ def test_a_3x_guest_of_a_released_host_says_its_own_sentence_with_the_way_back(t
         kept = dict(_kept(tmp_path / "carol", three / "src", recorder.url, session, send=("send", "for the old host")))
         assert kept["send"].returncode != 0 and OURS in kept["send"].stdout + kept["send"].stderr
         assert "live" not in kept["listener"][1]
-        assert kept["status"]["away"]["how"] == "older_host", "said at once: this is no drop that mends itself"
+        assert kept["status"]["away"]["how"] == "says_older", "said at once: this is no drop that mends itself"
         _sent_nothing(recorder, invite, TOKEN, "for the old host")
     finally:
         recorder.close()
@@ -164,7 +169,8 @@ def test_a_machine_that_had_2x_is_told_once_and_which_kept_session_is_still_ther
         first = bob.run(three, "status", "--json", COLLAB_FIRST_RUN="1")
         json.loads(first.stdout)                                          # a program reads this one
         assert "3.x does not work with 2.x" in first.stderr and compatibility.UPGRADING in first.stderr
-        assert f"{session}, hosted by alice, still answers as 2.x" in first.stderr
+        assert f"{session}, hosted by alice, still answers as 2.x, by its own word: ask alice, by another way than that address" in first.stderr
+        assert "go back with" not in first.stderr and "To go back to the 2.x that was here: " in first.stderr, "of this installation, whatever a host answers"
         assert bob.run(three, "status", COLLAB_FIRST_RUN="1").stderr == "", "said once"
         own = alice.run(three, "status", COLLAB_FIRST_RUN="1").stderr
         assert f"{session} is yours, and its hub still runs as 2.x: `collab kill`, then `collab resume {session}`" in own
@@ -200,6 +206,7 @@ def test_a_member_whose_host_stayed_on_2x_is_told_by_start_by_check_and_by_the_s
         bob.ok(three, "daemon", "stop")
         started = bob.ok(three, "daemon", "start")
         until(lambda: (bob.status(three).get("away") or {}).get("how") == "older_host")
+        assert bob.status(three)["url"].startswith("https://"), "at the entrance whose certificate it holds, so that this is the host's own word, and the way back is named"
         assert "older collab, which does not work with this one" in started, "said by the command that started it"
         code, said = check(bob)
         assert code == 1 and "runs Collab 2.x and this machine 3." in said["detail"] and "waiting mends nothing" in said["detail"]
@@ -210,6 +217,7 @@ def test_a_member_whose_host_stayed_on_2x_is_told_by_start_by_check_and_by_the_s
         import collab
         if status["version"] == collab.__version__:
             assert hub_note(status) == "the host runs collab 2.x — it has to update"
+            assert hub_note({**status, "away": {**status["away"], "how": "says_older"}}) == "the host says it runs collab 2.x — ask its person"
             assert hub_note({**status, "is_host": True}) == "your hub is still 2.x — collab kill, then collab resume ID"
             assert "newer" in hub_note({**status, "away": {**status["away"], "how": "newer_host"}})
     finally:
@@ -299,7 +307,7 @@ def test_the_notice_asks_five_hosts_at_most_for_two_seconds_and_says_whom_it_did
     assert time.monotonic() - began < 4.0, "two seconds for all of them, and what a busy machine adds"
     assert 0 < len(host.asked) <= 5 and all(token is None for _path, token in host.asked)
     assert "7 kept sessions of another host's could not be asked now" in out.getvalue()
-    assert "To go back to 2.x: " in out.getvalue()
+    assert "To go back to the 2.x that was here: " in out.getvalue()
     assert "collab-a2a<3" in out.getvalue() or "git checkout v2.5.1" in out.getvalue()
 
 

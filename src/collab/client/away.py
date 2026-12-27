@@ -26,7 +26,7 @@ from typing import Any
 AFTER = 60.0
 
 #: The host is there and speaks another protocol. No drop: it never mends itself.
-OTHER_MAJOR = ("older_host", "newer_host")
+OTHER_MAJOR = ("older_host", "says_older", "newer_host")
 
 
 def answered(fault: BaseException | None) -> str:
@@ -48,7 +48,9 @@ def answered(fault: BaseException | None) -> str:
             return "moved"
         if name == "OtherMajor":
             from ..compatibility import PROTOCOL_MAJOR
-            return "older_host" if getattr(fault, "major", 0) < PROTOCOL_MAJOR else "newer_host"
+            if getattr(fault, "major", 0) >= PROTOCOL_MAJOR:
+                return "newer_host"
+            return "older_host" if getattr(fault, "vouched", False) else "says_older"
         code = getattr(getattr(fault, "response", None), "status_code", 0)
         if code in (401, 403) or said.startswith("hub rejected our token"):
             return "refused"                    # of a request that carried the token
@@ -126,6 +128,7 @@ ANSWERS = {
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),
     "older_host": ("the host runs an older collab, which does not work with this one", ""),
+    "says_older": ("whoever answers for the host says that it runs an older collab, which does not work with this one", ""),
     "newer_host": ("the host runs a newer collab, which does not work with this one",
                    "`collab update` says what the step to it means"),
     "unreadable": ("something answers where the host was that this machine cannot read", "the versions may not fit, or something stands "
@@ -173,10 +176,19 @@ def _older_host() -> str:
             f"go back to {BEFORE}.x for this session: {back_to(BEFORE)}  ({UPGRADING})")
 
 
+def _on_that_word() -> str:
+    """No way back is named: nobody signed that word (`compatibility.ON_THAT_WORD`)."""
+    from ..compatibility import ON_THAT_WORD, UPGRADING
+    return f"{ON_THAT_WORD}; this listener comes back by itself once it has been  ({UPGRADING})"
+
+
 def which_runs_what(how: str) -> str:
     """For whoever has to act on it, an agent mostly: both sides, and that waiting is no way out."""
     from .. import __version__
     from ..first_run import BEFORE
+    if how == "says_older":
+        return (f"whoever answers for the host of this session says that it runs Collab {BEFORE}.x, and this machine runs {__version__}, which do not work together: "
+                "waiting mends nothing")
     theirs = f"{BEFORE}.x" if how == "older_host" else "a newer major version"
     return (f"the host of this session runs Collab {theirs} and this machine {__version__}, which do not work together: "
             "waiting mends nothing")
@@ -188,6 +200,8 @@ def way_on(how: str, *, own: str = "") -> str:
         return own
     if how == "older_host":
         return f"tell your person, and ask the host to upgrade; {_older_host()}"
+    if how == "says_older":
+        return f"tell your person: {_on_that_word()}"
     return "tell your person; `collab update` says what the step to the host's version means"
 
 
@@ -195,7 +209,7 @@ def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
              f"held here up to event {said['last_seq']}; what is sent from here may not reach the others until there is one",
-             (_older_host() if said["how"] == "older_host" else ANSWERS[said["how"]][1] if said["how"] else
+             (_older_host() if said["how"] == "older_host" else _on_that_word() if said["how"] == "says_older" else ANSWERS[said["how"]][1] if said["how"] else
               "if its hub has stopped, the host brings it back with `collab resume ID` on its machine")
              + "; nobody takes the session over by itself"]
     if copy := said.get("copy"):

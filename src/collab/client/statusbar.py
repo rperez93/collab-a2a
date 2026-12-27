@@ -504,7 +504,7 @@ def hub_note(status: Any) -> str:
         if seen["how"] == "newer_host":
             return "the host runs a newer major — collab update here"
         return ("your hub is still 2.x — collab kill, then collab resume ID" if status.get("is_host") else
-                "the host runs collab 2.x — it has to update")
+                "the host says it runs collab 2.x — ask its person" if seen["how"] == "says_older" else "the host runs collab 2.x — it has to update")
     hub = status.get("hub_version")
     if hub is not None and str(hub) == __version__:
         return ""

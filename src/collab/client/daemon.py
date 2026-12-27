@@ -5817,7 +5817,7 @@ class Daemon:
                         check_host, session=session, known_term=host_term.known(self.profile.dir),
                         stale_said=host_term.said(self.profile.dir),
                         # Never sent: what a first host's proof is checked with.
-                        token=self.profile.token, shown=asks.shown if asks is not None else None))
+                        token=self.profile.token, shown=asks.shown if asks is not None else None, vouched=routes.vouched(self.profile)))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     if self.profile.url != selected:

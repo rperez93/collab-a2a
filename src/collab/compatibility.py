@@ -168,7 +168,12 @@ NOT_WHOLE = ('whoever answers at the saved address, a plain one on the network, 
 
 #: Beside it, where whoever answers there SAYS that it speaks an older protocol: the likelier reason of the two, right after an update. AS ITS WORD AND NO MORE. The protocol's own refusal offers to go
 #: back to the older collab for such a host, and a machine in between that says so would have the member do just that, where nothing holds it to a signed word.
-SAYS_OLDER = ('. It says that it runs Collab {major}.x, which does not work with {ours}.x: if its person confirms that, have it updated. Do not put an older collab on this machine on that word')
+SAYS_OLDER = '. It says that it runs Collab {major}.x, which does not work with {ours}.x: '
+
+#: NO WAY BACK IS NAMED ON THE WORD OF WHOEVER ANSWERS. What a host says of its version is signed by nobody, and somebody in between who says «2.x» would have a member put a version with known faults on
+#: their machine, by the very command that collab printed. So the command is named only where the answer came over the pinned entrance (`routes.vouched`); no 2.x host signs its version, so there is no
+#: other proof of it. What `collab update` and the notice after an update print is of this machine's own installation.
+ON_THAT_WORD = ('if its person confirms that, by another way than this address, have it updated. Do not put an older collab on this machine on that word')
 
 
 def cannot_check_it(otherwise: str) -> str:
@@ -398,7 +403,7 @@ class HostProof:
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
-                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None) -> int | None:
+                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None, vouched: bool = False) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -447,8 +452,8 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
         if status != 200:
             raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab '
                                f'{MINIMUM_VERSION} or newer and restart the hub')
-        if reason := incompatibility(peer, role='host'):
-            raise OtherMajor(reason, other_major(peer)) if other_major(peer) else RuntimeError(reason)
+        if reason := incompatibility(peer, role='host', vouched=vouched):
+            raise OtherMajor(reason, other_major(peer), vouched) if other_major(peer) else RuntimeError(reason)
         if not session:
             return None
         # PROVED ALREADY on the connection that this was asked on, at a plain address of the network (`asks_first`): not asked for again.
@@ -497,9 +502,9 @@ class OtherMajor(RuntimeError):
     """The host answered, and speaks another protocol. By name in what a listener says of
     its absence (`client/away.py`), where «no connection» would be the wrong half of it."""
 
-    def __init__(self, said: str, major: int = 0) -> None:
+    def __init__(self, said: str, major: int = 0, vouched: bool = False) -> None:
         super().__init__(said)
-        self.major = major
+        self.major, self.vouched = major, vouched
 
 
 def spoken_by(protocol: int) -> str:
@@ -543,7 +548,7 @@ def refused_by_version(peer_said: str) -> str:
             f'the host and every guest need the same protocol. {UPGRADING}' + (f' – the host said: «{said}»' if said else ''))
 
 
-def _refusal(theirs: int, role: str) -> str:
+def _refusal(theirs: int, role: str, vouched: bool = False) -> str:
     """The sentence for a peer that plainly speaks another protocol, SAID TO THE SIDE THAT CAN ACT ON IT.
 
     OUR OWN, AND NOT THE PEER'S. What a released 2.x host says to a newer guest is wrong and
@@ -557,6 +562,9 @@ def _refusal(theirs: int, role: str) -> str:
                     f'upgrade this guest with `collab update`, or ask for a session hosted with {other}. {UPGRADING}')
         return (f'this session is hosted with {ours} and this guest runs {other}, which do not work together; use {ours} '
                 f'for this session, or upgrade the host and every guest together. {UPGRADING}')
+    if theirs < PROTOCOL_MAJOR and not vouched:
+        return (f'whoever answers there says that this session is hosted with {other}; this machine runs {ours}, and the two do not work together. '
+                f'{ON_THAT_WORD[0].upper()}{ON_THAT_WORD[1:]}. {UPGRADING}')
     if theirs < PROTOCOL_MAJOR:
         from .update import back_to
         return (f'this session is hosted with {other} and this machine runs {ours}, which do not work together; either its '
@@ -568,8 +576,8 @@ def _refusal(theirs: int, role: str) -> str:
             f'first – with `collab update --major`. {UPGRADING}')
 
 
-def incompatibility(peer: Any, *, role: str) -> str:
-    """Why this peer and we cannot be in one session, or ""."""
+def incompatibility(peer: Any, *, role: str, vouched: bool = False) -> str:
+    """Why this peer and we cannot be in one session, or "". `vouched`: its answer came over the pinned entrance of the session's host (`routes.vouched`)."""
     if role == 'host':
         # BEFORE THE PEER IS LOOKED AT: a 2.x command that updated itself on its way is told to be typed again,
         # whichever host it is at. HERE and not in `HubClient`, which is the old one in that process.
@@ -577,7 +585,7 @@ def incompatibility(peer: Any, *, role: str) -> str:
         if was := half_updated.began_as():
             return half_updated.sentence(was, f"{half_updated.FIRST[0]}.x")
     if theirs := other_major(peer):
-        return _refusal(theirs, role)
+        return _refusal(theirs, role, vouched)
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
     # malformed handshake as authoritative. Only the documented integer fits.

@@ -279,6 +279,7 @@ class HubClient:
     #: The term, with its key, that the host proved when it was last asked; None for one that proved none. NOT the one on
     #: file, which another process may have moved on meanwhile.
     served_by: Any = None
+    vouched = False
     #: What asks on each connection as it is opened (`asks_first`); None where nothing can.
     _asks = None
 
@@ -298,6 +299,8 @@ class HubClient:
         session was served under is remembered (`host_term`). Without it the
         host's session is still asked, and a former host is not recognised."""
         self.base_url = base_url.rstrip("/")
+        #: By one certificate that the caller holds, the pinned entrance's, and not by the public ones.
+        self.vouched = verify is not True
         self.token = token
         self.session = str(session or "")
         self._verified_url = None
@@ -380,7 +383,7 @@ class HubClient:
         waits, told = (self._asks.patience, self._asks.told) if self._asks is not None else (0.0, lambda seconds: None)
         timeout = self._client.timeout
         self._client.close()
-        self.base_url, self._verified_url = found[0].rstrip("/"), None
+        self.base_url, self._verified_url, self.vouched = found[0].rstrip("/"), None, True
         self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=found[1], trust_env=True)
         bounded_answer.install(self._client)
         self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
@@ -430,7 +433,7 @@ class HubClient:
             raise HubError(f'cannot establish host compatibility; a stable Collab {MINIMUM_VERSION} or newer is '
                            'required on both sides — upgrade/restart the host or check its address. No invite or bearer was '
                            'submitted' + _passed_by(self.base_url)) from exc
-        if reason := incompatibility(peer, role='host'):
+        if reason := incompatibility(peer, role='host', vouched=self.vouched):
             if other_major(peer):
                 reason = own_hub(self.state_dir) or reason
             raise HubError(reason + '; no invite or bearer was submitted')

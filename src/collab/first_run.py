@@ -93,14 +93,13 @@ def lines(version: str) -> list[str]:
         older, unheard = [], 0
     for session, host in older:
         said.append(f"  {session} is yours, and its hub still runs as {old}.x: `collab kill`, then `collab resume {session}`" if not host else
-                    f"  {session}, hosted by {host}, still answers as {old}.x: {host} upgrades too, or for that session go back with: "
-                    f"{back_to(old)}")
+                    f"  {session}, hosted by {host}, still answers as {old}.x, by its own word: ask {host}, by another way than that address, and have it updated.")
     if unheard:
         said.append(f"  {unheard} kept session{'s' if unheard > 1 else ''} of another host's could not be asked now: whether "
                     f"{'they still run' if unheard > 1 else 'it still runs'} {old}.x is not known.")
-    if not any(host for _session, host in older):
-        # WHOEVER WAS CARRIED HERE UNASKED needs it most, and has perhaps nobody up to ask: it was a link only.
-        said.append(f"  To go back to {old}.x: {back_to(old)}")
+    # WHOEVER WAS CARRIED HERE UNASKED needs it most, and has perhaps nobody up to ask: it was a link only. SAID WHATEVER A HOST ANSWERS, once, of this installation: with a host's word for its
+    # version as the reason, somebody in its place could have an older collab put here (`compatibility.ON_THAT_WORD`).
+    said.append(f"  To go back to the {old}.x that was here: {back_to(old)}")
     return [*said, f"  {UPGRADING}"]
 
 

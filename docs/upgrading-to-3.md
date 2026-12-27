@@ -57,7 +57,7 @@ Bob's earlier messages stay in the session; tasks and direct messages of the old
 old one. By an `https://` link, a guest that has the host's key is meant to come back as itself, as in 2.5; that
 was not run across this step.
 
-The first command on 3.x that looks at a session says all this once, with the way back. It asks the hosts of up to five kept
+The first command on 3.x that looks at a session says all this once, with the way back to the version that was on this machine. It asks the hosts of up to five kept
 sessions, for two seconds, names each that still runs 2.x, and says how many it did not hear. `COLLAB_FIRST_RUN=0` turns that off.
 
 ## What each side says
@@ -66,10 +66,11 @@ sessions, for two seconds, names each that still runs 2.x, and says how many it 
 |---|---|
 | A guest of 2.5.0 or older at a 3.x host | «this host requires a newer Collab protocol (3); upgrade your Collab installation before joining» |
 | A guest of 2.5.1 at a 3.x host | «this host runs Collab 3.x and this machine 2.x, which do not work together; ask for a session hosted with 2.x, or upgrade this machine – 2.x sessions are then out of reach, so an agent asks its person first – with `collab update --major`» |
-| A 3.x guest at a 2.x host | «this session is hosted with Collab 2.x and this machine runs Collab 3.x, which do not work together; either its host and every guest upgrade to Collab 3.x, or this machine goes back to Collab 2.x for it: …», with the command for that install |
+| A 3.x guest at a 2.x host | «whoever answers there says that this session is hosted with Collab 2.x; this machine runs Collab 3.x, and the two do not work together. If its person confirms that, by another way than this address, have it updated. Do not put an older collab on this machine on that word» |
+| A 3.x member at the protected entrance of its 2.x host | «this session is hosted with Collab 2.x and this machine runs Collab 3.x, which do not work together; either its host and every guest upgrade to Collab 3.x, or this machine goes back to Collab 2.x for it: …», with the command for that install |
 | The host's own person, while the old hub still runs | «the hub of this session runs on this machine and does not speak the protocol of this collab» and the two commands above |
-| `collab status` of a listener at a 2.x host | «the host runs an older collab, which does not work with this one» |
-| `collab check` there, which an agent runs on a loop | «the host of this session runs Collab 2.x and this machine 3.0.0, which do not work together: waiting mends nothing», and it ends with status 1 |
+| `collab status` of a listener at a 2.x host | «whoever answers for the host says that it runs an older collab, which does not work with this one»; at its protected entrance «the host runs …» |
+| `collab check` there, which an agent runs on a loop | «whoever answers for the host of this session says that it runs Collab 2.x, and this machine runs 3.0.0, which do not work together: waiting mends nothing», and it ends with status 1 |
 | `collab check` where the listener was started before the update | «the listener still runs as 2.5.0, and this collab is 3.0.0: what you send is refused» |
 
 Run with 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0 to 2.5.0, each from its tag, as host and as guest, on
@@ -81,7 +82,11 @@ do, it is given as what the host said.
 
 ## Going back to 2.x
 
-For a session whose host stays on 2.x, go back to it with the command that the refusal prints. It is one of these:
+**First make sure that the host does run 2.x, from its person and by another way than the address you reach it at.** Which version a host runs is signed by
+nobody, and somebody in between who says «2.x» would have you install a version with known faults. So a refusal names the command only
+where the answer came over the host's [protected entrance](local-routes.md).
+
+For a session whose host stays on 2.x, go back to it with the command for your install:
 
 ```bash
 cd / && python -m pip install 'collab-a2a<3'
