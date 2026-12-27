@@ -1,8 +1,8 @@
-"""The demo — and so every screenshot — shows what collab draws today.
+"""The demo shows what collab draws today.
 
-The screenshots are captured from `collab watch --demo` (scripts/capture-docs.py),
-so a feature the demo's fixture does not carry is a feature no picture of collab
-shows. These tests hold the fixture to the features merged since 2.1.2: a batch
+Whoever takes a picture of their own takes it from `collab watch --demo`, and until 2.5
+so did the pages; a feature the demo's fixture does not carry is one that such a picture
+does not show. These tests hold the fixture to the features merged since 2.1.2: a batch
 with its ETA, shared skill counts, a peer's worker waiting on its human, a
 worker pacing its budget, a setting's layer — and names that are an agent's,
 never a person's.

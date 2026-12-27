@@ -70,10 +70,3 @@ A clip runs as it was, but for this: where nothing moves for longer than a secon
 
 The terminal is 120 columns wide. tmux takes one row for its bar, so the dashboard
 has 40.
-
-## The pictures of 2.1.2
-
-`assets/*.png` were made by `scripts/capture-docs.py`, which draws the viewer over
-invented data and needs `rich` and `cairosvg`. The pages that still show them are
-[the participant panel](watch-panel.md), [themes](theme-engine.md) and [the settings
-editor](settings-panel.md).
