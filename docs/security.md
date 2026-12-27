@@ -849,11 +849,12 @@ Be clear-eyed about the limits.
   working immediately.
 - Review an armed wake with `collab wake show`, and keep to the reviewed recipes
   unless you have a reason not to.
-- Keep empty entries and the folders of other people's repositories out of your
-  `PYTHONPATH`. Python looks for its own modules there too, so in such a folder a file
-  called `json.py` runs as part of any Python program you start, `collab` included, before
-  it has read a line of its own. `export PYTHONPATH="$PYTHONPATH:/x"` makes an empty entry,
-  which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
+- Keep empty and relative entries (`.`, `src`) and the folders of other people's
+  repositories out of your `PYTHONPATH`. Python looks for its own modules there too, so in
+  such a folder a file called `json.py` runs as part of any Python program you start, before
+  it has read a line of its own. Collab leaves those entries out for what it runs in the
+  background; for the `collab` you type it cannot. `export PYTHONPATH="$PYTHONPATH:/x"` makes an
+  empty entry, which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
 - Host without a tunnel (`--no-tunnel`) when everyone is on one network and you
   do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
@@ -863,7 +864,7 @@ Be clear-eyed about the limits.
   way, and wins over `--tunnel` for as long as it is set. Where the record is from before
   2.2.0 and does not say, both start nothing until you say `--no-tunnel` or `--tunnel`. A
   shared machine proxy — started by `collab host` when the `proxy` setting or
-  `--tunnel proxy` asks for it, or by hand (`python -P -m collab.proxy_main`) — routes the
+  `--tunnel proxy` asks for it, or by hand (`cd / && python -m collab.proxy_main`) — routes the
   hosted sessions on the machine, but never one kept local: it reads each
   session's own record and skips `--no-tunnel` ones, revived hubs included. A
   host older than 2.2.0 records no such choice, so its local-only

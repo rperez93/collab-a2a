@@ -83,18 +83,33 @@ def _repository(folder: str) -> str:
     return folder
 
 
+def _tree() -> str:
+    """The folder this collab was loaded from where that is a tree of its own – a checkout, an editable install, an
+    unpacked archive – and "" for an installed copy, which every Python of that install finds by itself."""
+    ours = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    return "" if os.path.basename(ours) in ("site-packages", "dist-packages") else ours
+
+
+#: What this process was itself started without: not for the next one either, which may stand somewhere else.
+_left_out: set[str] = set()
+
+
 def environment(base: Mapping[str, str] | None = None, folder: object = None) -> dict[str, str]:
     """`base` for a process of ours that starts in `folder`: `PYTHONPATH` without what is empty, relative, that folder
-    or the one we stand in ourselves, or in the repository around either. The place this collab was loaded from stays,
-    wherever it lies, by its whole path. What was there is handed on (`HANDED`), and the process puts it back for what
-    it starts itself (`restore`).
+    or the one we stand in ourselves, or in the repository around either. What was there is handed on (`HANDED`), and
+    the process puts it back for what it starts itself (`restore`).
 
-    BOTH FOLDERS: the station is given one of its own, and its `PYTHONPATH` is still that of whoever typed in a repository."""
+    BOTH FOLDERS: the station is given one of its own, and its `PYTHONPATH` is still that of whoever typed in a repository.
+
+    A TREE NAMES ITSELF, by its whole path, wherever it lies and however it was found. `cd src && python -m collab.cli
+    host` found collab in the folder that is taken away here, and its hub ended with «No module named 'collab'»; and a
+    listener, which stands elsewhere and has put the environment back, has to find it for a hub again. An installed copy
+    is not named: its folder holds everything else that is installed, and would come before Python's own modules."""
     env = dict(os.environ if base is None else base)
     for name in (HANDED, SAFE):
         env.pop(name, None)
-    was = env.get("PYTHONPATH")
-    if not was:
+    was, tree = env.get("PYTHONPATH"), _tree()
+    if not was and not tree:
         return env
     try:
         stands = os.getcwd()
@@ -102,18 +117,19 @@ def environment(base: Mapping[str, str] | None = None, folder: object = None) ->
         stands = None
     here = {os.path.realpath(str(one)) for one in (stands, folder) if one is not None}
     around = [one.rstrip(os.sep) + os.sep for one in map(_repository, here) if one]
-    ours = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    kept = []
-    for entry in was.split(os.pathsep):
-        real = os.path.realpath(os.path.join(stands or os.sep, entry))
-        if real == ours:
-            kept.append(entry if os.path.isabs(entry) else ours)
-        elif os.path.isabs(entry) and real not in here and not any((real + os.sep).startswith(one) for one in around):
+    kept = [tree] if tree else []
+    for entry in (was or "").split(os.pathsep):
+        if not os.path.isabs(entry) or entry in _left_out:
+            continue
+        real = os.path.realpath(entry)                      # a link into the repository is a way into it
+        if (real not in (tree, *here)
+                and not any((real + os.sep).startswith(one) for one in around)):
             kept.append(entry)
-    if kept != was.split(os.pathsep):
-        env[HANDED] = was
-        env["PYTHONPATH"] = os.pathsep.join(kept)
-        if not kept:
+    said = os.pathsep.join(kept)
+    if said != (was or ""):
+        env[HANDED] = was or ""
+        env["PYTHONPATH"] = said
+        if not said:
             del env["PYTHONPATH"]
     return env
 
@@ -123,7 +139,10 @@ def restore() -> None:
     if os.environ.pop(SAFE, None) is not None:
         os.environ.pop("PYTHONSAFEPATH", None)
     was = os.environ.pop(HANDED, None)
-    if was is not None:
+    if was is None:
+        return
+    _left_out.update(set(was.split(os.pathsep)) - set(os.environ.pop("PYTHONPATH", "").split(os.pathsep)))
+    if was:                                                 # an empty one was none
         os.environ["PYTHONPATH"] = was
 
 

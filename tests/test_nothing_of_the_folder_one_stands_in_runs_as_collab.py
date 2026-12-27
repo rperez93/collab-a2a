@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from collab import cli, config, logcap, own_python, proxy_host, standby_main, update
-from collab.client import onboard, station, station_ipc
+from collab.client import auto_start, onboard, station, station_ipc
 from collab.config import SessionProfile
 from collab.server import session
 
@@ -224,16 +227,23 @@ def test_collab_run_as_a_module_again_is_no_way_in_either(whose, way, repo, tmp_
 
 # --- PYTHONPATH -------------------------------------------------------------------------------
 
-def test_what_is_left_out_of_the_persons_pythonpath_and_what_is_not(tmp_path, monkeypatch):
+@pytest.fixture
+def installed(monkeypatch):
+    """As from `pip install`: collab lies among everything else that is installed, and is found by itself."""
+    monkeypatch.setattr(own_python, "_tree", lambda: "")
+
+
+def test_what_is_left_out_of_the_persons_pythonpath_and_what_is_not(installed, tmp_path, monkeypatch):
     here = tmp_path / "repository" / "deep"
     here.mkdir(parents=True)
     (tmp_path / "repository" / ".git").mkdir()
     monkeypatch.chdir(here)
-    elsewhere = str(tmp_path / "tools")
-    was = os.pathsep.join(["", ".", "../lib", str(here), str(tmp_path / "repository" / "lib"), elsewhere,
-                           str(tmp_path / "repository-2"), SRC])
+    elsewhere, link = str(tmp_path / "tools"), tmp_path / "a link"
+    link.symlink_to(here)
+    was = os.pathsep.join(["", ".", "../lib", str(here), str(tmp_path / "repository" / "lib"), str(link), elsewhere,
+                           str(tmp_path / "repository-2")])
     env = own_python.environment({"PYTHONPATH": was, "X": "1"})
-    assert env["PYTHONPATH"].split(os.pathsep) == [elsewhere, str(tmp_path / "repository-2"), SRC]
+    assert env["PYTHONPATH"].split(os.pathsep) == [elsewhere, str(tmp_path / "repository-2")]
     assert env[own_python.HANDED] == was and env["X"] == "1"
     assert own_python.environment({"PYTHONPATH": elsewhere}) == {"PYTHONPATH": elsewhere}, "nothing to leave out, nothing said"
     assert own_python.environment({"X": "1"}) == {"X": "1"}
@@ -252,13 +262,134 @@ def test_a_folder_that_was_deleted_under_somebody_stops_no_start(tmp_path, monke
     assert own_python.environment({"PYTHONPATH": f".{os.pathsep}{SRC}"}, tmp_path)["PYTHONPATH"] == SRC
 
 
-def test_collab_is_found_where_it_was_found_though_that_is_in_the_repository(monkeypatch):
-    """Whoever works on collab stands in its repository, with `PYTHONPATH=src`: left out, no hub of theirs would start."""
-    monkeypatch.chdir(Path(SRC).parent)
-    for said in ("src", SRC, f"src{os.pathsep}tests"):
-        assert own_python.environment({"PYTHONPATH": said})["PYTHONPATH"] == SRC
+def test_what_an_older_start_left_in_the_environment_is_not_handed_on(installed, monkeypatch):
+    """A 2.5.x that knows nothing of these names passes them on to all it starts; put back, they would be somebody's
+    `PYTHONPATH` of an hour ago."""
+    stale = {own_python.HANDED: "/an/hour/ago", own_python.SAFE: "1", "X": "1"}
+    assert own_python.environment(stale) == {"X": "1"}
+    monkeypatch.setattr(own_python, "_tree", lambda: "/a tree")
+    assert own_python.environment(stale) == {"X": "1", "PYTHONPATH": "/a tree", own_python.HANDED: ""}
+
+
+@pytest.mark.parametrize("said", [None, "", "src", SRC, f"src{os.pathsep}tests", f"/elsewhere{os.pathsep}{SRC}"])
+@pytest.mark.parametrize("stands", ["the checkout", "src"])
+def test_a_tree_is_found_by_what_it_starts_however_it_was_found_itself(said, stands, monkeypatch):
+    """Whoever works on collab stands in its repository, with `PYTHONPATH=src` or in `src` itself, with nothing said."""
+    monkeypatch.chdir(SRC if stands == "src" else Path(SRC).parent)
+    env = own_python.environment({} if said is None else {"PYTHONPATH": said})
+    assert env["PYTHONPATH"].split(os.pathsep) == [SRC, *(["/elsewhere"] if "/elsewhere" in (said or "") else [])]
+    monkeypatch.setattr(os, "environ", dict(env))
+    monkeypatch.setattr(own_python, "_left_out", set())
+    own_python.restore()
+    assert os.environ == ({"PYTHONPATH": said} if said else {}), "what was there; and an empty one is none, to Python"
+
+
+def test_an_installed_copy_is_not_put_before_pythons_own_modules(monkeypatch):
+    """What else is installed lies in the same folder: a `typing.py` or an `enum.py` of some old package among it."""
+    for folder in ("site-packages", "dist-packages"):
+        monkeypatch.setattr(own_python, "__file__", f"/venv/lib/python3/{folder}/collab/own_python.py")
+        assert own_python._tree() == "" and own_python.environment({"X": "1"}) == {"X": "1"}
+
+
+def test_collab_typed_in_its_own_src_hosts_as_before(tmp_path, monkeypatch):
+    """`cd src && python -m collab.cli host`, not installed and nothing said: found by the folder that is taken away."""
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.chdir(SRC)
-    assert own_python.environment({"PYTHONPATH": ""}) == {"PYTHONPATH": ""}, "not set, to Python"
+    argv, env = own_python.detached("-m", "collab.hub_main", "s_none", env=dict(os.environ))
+    done = REAL_RUN(argv, env=env, capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert done.returncode in (0, 1, 2) and "No module named" not in done.stderr, done.stderr
+
+
+def test_what_the_station_was_started_without_a_slots_join_is_too(installed, tmp_path, monkeypatch):
+    """The person typed in one repository, and their `PYTHONPATH` names it; the station stands in its own folder and the
+    slot will work in another repository. Neither of those two is the one whose files would run."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    for one in (first, second):
+        (one / ".git").mkdir(parents=True)
+    monkeypatch.chdir(first)
+    monkeypatch.setattr(own_python, "_left_out", set())
+    was = f"{first / 'lib'}{os.pathsep}/elsewhere"
+    monkeypatch.setattr(os, "environ", own_python.environment({"PYTHONPATH": was}, tmp_path))
+    own_python.restore()                                    # in the station
+    monkeypatch.chdir(tmp_path)
+    assert os.environ["PYTHONPATH"] == was
+    assert own_python.environment(folder=second)["PYTHONPATH"] == "/elsewhere"
+
+
+@pytest.mark.parametrize("start", ["the listener", "a slot's join", "the station"])
+def test_the_folder_a_process_is_given_counts_where_the_person_stands_elsewhere(start, repo, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(own_python, "_left_out", set())
+    given, seen = repo, []
+    if start == "the station":
+        given = Path(station_ipc.station_dir("s_none"))
+    monkeypatch.setenv("PYTHONPATH", f"{given}{os.pathsep}{SRC}")
+    if start == "a slot's join":
+        monkeypatch.setattr(station, "run_bounded", lambda argv, *, env, cwd, timeout: seen.append(env) or (1, b""))
+        with pytest.raises(station._Outcome):
+            station._enrol(SimpleNamespace(session_id="s_none", dir=tmp_path), "one", tmp_path / "home" / "slot", "x", dict(os.environ), str(given))
+    else:
+        def popen(argv, **how):
+            if argv[0] != sys.executable:
+                return REAL_POPEN(argv, **how)
+            seen.append(how["env"])
+            return SimpleNamespace(pid=0)
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        onboard.spawn_daemon(_profile(tmp_path, repo)) if start == "the listener" else station_ipc.spawn("s_none")
+    assert [env["PYTHONPATH"] for env in seen] == [SRC]
+
+
+def test_the_check_after_an_update_loads_nothing_of_the_repository(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", f"{repo}{os.pathsep}{SRC}")
+    assert update._version_now(), "it says which version is there now"
+    assert not (tmp_path / "it ran").exists()
+
+
+def test_the_installer_typed_by_its_path_runs_nothing_of_the_folder_one_stands_in(repo, tmp_path):
+    """`~/collab/install.sh`, typed in somebody's repository. A copy of the script beside a package of nothing, with an
+    index of nothing: it makes its venv, and gets no further than pip."""
+    ours = tmp_path / "collab"
+    ours.mkdir()
+    shutil.copy2(Path(SRC).parent / "install.sh", ours)
+    (ours / "pyproject.toml").write_text('[project]\nname = "nothing"\nversion = "0"\n')
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for name in ("python3.13", "python3.12", "python3.11", "python3.10", "python3", "python"):
+        (commands / name).symlink_to(getattr(sys, "_base_executable", sys.executable))
+    done = REAL_RUN([str(ours / "install.sh")], cwd=repo, capture_output=True, text=True, timeout=120, env={
+        "HOME": str(tmp_path / "home"), "PATH": f"{commands}:/usr/bin:/bin", "PIP_NO_INDEX": "1", "PIP_NO_CACHE_DIR": "1", "NO_COLOR": "1"})
+    assert "[ok]   python 3." in done.stdout and (ours / ".venv" / "bin" / "python").exists(), done.stdout + done.stderr
+    assert not (tmp_path / "it ran").exists(), (tmp_path / "it ran").read_text()
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="what an agent began is seen by /proc")
+def test_a_listener_that_an_agent_holds_is_not_the_agents_own_work(way, tmp_path, monkeypatch):
+    """Taken for a job of the agent's, it kept the agent's one place for up to four hours. The words are a listener's;
+    the module is one of nothing."""
+    (tmp_path / "collab_stands_still.py").write_text("import time\ntime.sleep(60)\n")
+    monkeypatch.setattr(auto_start, "JOB_AFTER", 0.0)
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+
+    def works(module):
+        words = own_python.argv("-m", module)
+        agent = REAL_POPEN([sys.executable, "-c", "import subprocess, sys; print('on', flush=True); subprocess.run(sys.argv[1:])", *words],
+                           env=env, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            agent.stdout.readline()
+            until = time.monotonic() + 10
+            while not (kids := Path(f"/proc/{agent.pid}/task/{agent.pid}/children").read_text().split()) and time.monotonic() < until:
+                time.sleep(0.02)
+            until = time.monotonic() + 10
+            while module.encode() not in Path(f"/proc/{kids[0]}/cmdline").read_bytes() and time.monotonic() < until:
+                time.sleep(0.02)
+            return auto_start._jobs({"window": {"pid": agent.pid}})
+        finally:
+            os.killpg(agent.pid, signal.SIGKILL)            # ours, in a group of its own
+            agent.wait()
+            agent.stdout.close()
+    assert works("collab_stands_still") is False
+    (tmp_path / "a_test_run.py").write_text("import time\ntime.sleep(60)\n")
+    assert works("a_test_run") is True, "the control: a run of the agent's own"
 
 
 def test_what_a_process_of_ours_starts_for_the_person_has_their_own_pythonpath(repo, monkeypatch):
@@ -279,6 +410,7 @@ def test_what_keeps_the_folder_out_is_not_inherited_by_the_persons_agents(theirs
     """With `PYTHONSAFEPATH` in its environment an agent's `python3 tools/report.py` finds no module beside it. Whoever
     has set it themselves keeps it."""
     monkeypatch.setattr(own_python, "KNOWS_P", True)
+    monkeypatch.setattr(own_python, "_tree", lambda: "")
     _, env = own_python.detached("-m", "x", env={"PYTHONPATH": SRC} | ({"PYTHONSAFEPATH": theirs} if theirs else {}))
     assert env["PYTHONSAFEPATH"] == "1"
     monkeypatch.setattr(os, "environ", dict(env))
@@ -310,10 +442,10 @@ def test_a_process_of_ours_is_known_by_its_words_on_every_python(way):
     assert not owner._is_a_daemon(["/usr/bin/python3", "-m", "pytest", "collab.daemon_main"])
 
 
-def test_the_line_that_leads_back_to_2x_is_safe_in_a_repository(way, monkeypatch):
+def test_the_line_that_leads_back_to_2x_is_safe_in_a_repository():
     how = update.Install("pip", Path(sys.prefix), [])
     said = update.way_back(how)
-    assert " -P -m pip " in said if own_python.KNOWS_P else said.startswith("(cd / && ")
+    assert said.startswith("cd / && ") and " -P " not in said, "the one form that every Python and every shell takes"
 
 
 def test_every_start_of_our_python_goes_through_one_place():

@@ -365,11 +365,9 @@ def way_back(how: Install | None = None) -> str:
         return f"pipx install --force {spec}"
     if how.kind == "uv":
         return f"uv tool install --force {spec}"
-    # `-P`, for whoever types it in a repository: `python -m pip` looks for its modules there first. Python 3.10 has no
-    # such word, so there it is typed in a folder that nobody else writes to.
-    if own_python.KNOWS_P:
-        return f"{shlex.quote(sys.executable)} -P -m pip install {spec}"
-    return f"(cd / && {shlex.quote(sys.executable)} -m pip install {spec})"
+    # OUT OF THE REPOSITORY FIRST, for whoever types it in one: `python -m pip` looks for its modules there. Not by `-P`,
+    # which Python 3.10 does not know, and which leaves an empty entry of `PYTHONPATH` meaning that folder.
+    return f"cd / && {shlex.quote(sys.executable)} -m pip install {spec}"
 
 
 def apply_update(*, across: bool = False, target: str = "") -> tuple[bool, str]:
