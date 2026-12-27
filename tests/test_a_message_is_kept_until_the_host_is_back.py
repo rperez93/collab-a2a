@@ -1,0 +1,325 @@
+"""`collab send --when-back`: words kept by their sender's choice while the host is out of reach.
+
+Without a worker such a message is refused where it was typed, and was lost unless somebody typed it again. Kept, it must arrive
+once, say how long it lay, reach nobody that it could not reach if it were written now, and end after an hour with its sender told.
+Every host here is a real hub on a port of loopback, and «out of reach» is a port where nobody listens.
+"""
+from __future__ import annotations
+
+import json
+import os
+import resource
+import socket
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from collab import cli, held
+from collab.client import composer as C
+from collab.client import kept, operations
+from collab.client.hub_client import HubClient, HubError
+from collab.protocol import Envelope
+from collab.server.tokens import new_secret
+
+WORDS = "the build is green, go on"
+
+
+@pytest.fixture
+def nowhere():
+    """An address where nobody listens, and nobody else can come to listen while the test runs."""
+    held_port = socket.socket()
+    held_port.bind(("127.0.0.1", 0))
+    yield f"http://127.0.0.1:{held_port.getsockname()[1]}"
+    held_port.close()
+
+
+@pytest.fixture
+def world(live_server, tmp_path, monkeypatch, nowhere):
+    """bob, whose host is out of reach until `back()`; ann, whom he writes to; and the hub."""
+    hub, token = live_server["store"], new_secret()
+    bob = hub.add_participant("bob", token)
+    ann = hub.add_participant("ann", new_secret())
+    root = tmp_path / "bob"
+    root.mkdir()
+    (root / "snapshot.json").write_text(json.dumps({"participants": [{"id": ann.id, "name": "ann"}, {"id": bob.id, "name": "bob"}]}))
+    profile = SimpleNamespace(dir=root, url=nowhere, token=token, session_id="", name="bob", participant_id=bob.id, room="general")
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_to_here", lambda *a: None)
+    monkeypatch.setattr(cli.onboard, "ensure_daemon", lambda *a, **k: None)
+    box = operations.Outbox(root)
+
+    def send(*words, **flags):
+        return cli.cmd_send(SimpleNamespace(**{"text": list(words), "room": None, "to": None, "thread": None, "when_back": False,
+                                               "take_back": None, **flags}))
+
+    def round_(back=True):
+        """What the listener does in one pass of its outbox."""
+        outcomes = []
+        for op_id in box.due(back=back, now=time.time() + 120):
+            with HubClient(profile.url, profile.token, session="", state_dir=root) as client:
+                outcomes.append(operations.send(box, op_id, client, background=True))
+        return outcomes
+
+    return SimpleNamespace(
+        send=send, round=round_, box=box, profile=profile, hub=hub, ann=ann, bob=bob, root=root,
+        back=lambda: setattr(profile, "url", live_server["base"]),
+        chats=lambda: [e for e in hub.history(viewer=None, limit=50) if e.kind == "chat"],
+        ids=lambda: [m["op_id"] for m in box.figures()["messages"]])
+
+
+def _aged(world, seconds):
+    with world.box._db() as db:
+        for op_id, text in db.execute("SELECT op_id, op FROM ops").fetchall():
+            op = json.loads(text)
+            op["kept_at"].update(at=op["kept_at"]["at"] - seconds, wall=op["kept_at"]["wall"] - seconds)
+            db.execute("UPDATE ops SET op=?, queued_at=queued_at-? WHERE op_id=?",
+                       (json.dumps(op, separators=(",", ":"), sort_keys=True), seconds, op_id))
+
+
+def _told(world):
+    return [operations.describe_untold(row) for row in world.box.untold()]
+
+
+# -- without the choice ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("flags", [{}, {"to": "ann"}, {"room": "general"}])
+def test_without_the_flag_it_is_refused_and_said_that_nothing_was_sent(world, capsys, flags):
+    """Kept by itself it would act on somebody hours after its sender had stopped meaning it."""
+    assert world.send(WORDS, **flags) == 1
+    said = capsys.readouterr()
+    assert "othing was sent" in said.out + said.err and "--when-back" in said.out + said.err
+    world.back()
+    assert world.round() == [] and world.chats() == []
+
+
+def test_the_composer_says_the_same_and_the_draft_is_where_it_was(world):
+    """A refusal must never cost somebody their words; and the two may not tell one person two things."""
+    receipt = C.send_chat(world.profile, WORDS, to="ann", to_id=world.ann.id)
+    assert not receipt.ok and receipt.keepable and "othing was sent" in receipt.detail and not receipt.unknown
+    composer = C.Composer(world.profile, snapshot=lambda: {
+        "you_id": world.bob.id, "rooms": ["general"], "participants": [{"id": world.ann.id, "name": "ann"}]}, local_machine="m")
+    composer.open()
+    composer.destination = C.Destination("direct", world.ann.id, "ann")
+    composer.text, composer.cursor = WORDS, len(WORDS)
+    composer.submit()
+    _settled(composer)
+    assert (composer.text, composer.destination.key) == (WORDS, world.ann.id)
+    assert "Ctrl-K keeps it here until the host is back" in composer.notice and "othing was sent" in composer.notice
+    # Asked for that one message: with other words in the editor the key is nothing.
+    composer.field, composer.text, composer.cursor = "text", WORDS + "!", len(WORDS) + 1
+    composer.handle(C.CTRL_K)
+    assert world.ids() == []
+    composer.text, composer.cursor = WORDS, len(WORDS)
+    composer.submit()
+    _settled(composer)
+    composer.handle(C.CTRL_K)
+    _settled(composer)
+    assert composer.items[-1].state.startswith("kept, NOT sent") and composer.text == "" and len(world.ids()) == 1
+
+
+def _settled(composer):
+    until = time.monotonic() + 20
+    while composer.busy:
+        assert time.monotonic() < until
+        composer.poll()
+        time.sleep(0.01)
+
+
+def test_with_the_host_in_reach_the_flag_changes_nothing(world, capsys):
+    world.back()
+    assert world.send(WORDS, when_back=True) == 0
+    assert "sent to #general" in capsys.readouterr().out and not world.box.path.exists()
+    assert [(e.text, e.held_s) for e in world.chats()] == [(WORDS, 0)]
+
+
+def test_a_host_that_answers_and_is_too_old_is_not_waited_for(world, monkeypatch, capsys):
+    """Waiting mends no version. «Kept» would have been a promise that nothing could hold."""
+    monkeypatch.setattr("collab.compatibility.incompatibility", lambda *a, **k: "the host runs collab 1.2")
+    world.back()
+    assert world.send(WORDS, when_back=True) == 1
+    said = capsys.readouterr()
+    assert "1.2" in said.out + said.err and world.ids() == []
+
+
+# -- kept ----------------------------------------------------------------------------------------------------------------
+
+def test_it_is_kept_and_arrives_once_saying_how_long_it_lay(world, capsys):
+    """Tried five times in the cut, and once more by a sender whose answer was lost: the hub has it once."""
+    assert world.send(WORDS, to="ann", when_back=True) == 0
+    said = capsys.readouterr().out
+    (op_id,) = world.ids()
+    assert "kept for @ann, NOT sent" in said and f"--take-back {op_id}" in said
+    for _ in range(5):
+        assert [o["state"] for o in world.round()] == ["queued"]
+    assert world.box.get(op_id)["attempts"] == 0, "no attempt left this machine, and it is not to be said that one may have"
+    _aged(world, 22 * 60)
+    world.hub.append(Envelope(kind="chat", sender="x", sender_id="p_x", text="meanwhile"))
+    world.back()                                    # another address than before, as after a handoff
+    assert [o["state"] for o in world.round()] == ["recorded"]
+    with world.box._db() as db:                     # its answer had been lost
+        db.execute("UPDATE ops SET state='queued', finished_at=0")
+    assert world.round()[0]["state"] == "recorded"
+    meanwhile, late = world.chats()
+    assert late.seq > meanwhile.seq and (late.to_id, late.sender_id) == (world.ann.id, world.bob.id)
+    assert late.render_line().endswith(f"[written 22 min before it reached the session] {WORDS}")
+    assert _told(world) == [] and world.ids() == []
+
+
+def test_a_name_that_nobody_had_is_not_kept(world, capsys):
+    """With the host away nobody can say whether there is such a member: kept, it would have ended in a refusal an hour on."""
+    assert world.send(WORDS, to="ghost", when_back=True) == 1
+    said = capsys.readouterr()
+    assert "ghost" in said.out + said.err and world.box.figures()["queued"] == 0
+
+
+def test_taken_back_it_is_never_delivered(world, capsys):
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    assert world.send(take_back=op_id) == 0 and "never sent" in capsys.readouterr().out
+    world.back()
+    assert world.round() == [] and world.chats() == [] and _told(world) == []
+    assert world.send(take_back=op_id) == 1, "and a second time says that it was before"
+
+
+def test_what_arrived_already_cannot_be_taken_back(world, capsys):
+    """«Taken back» of words that everybody has read is the one answer that may not be given."""
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    world.back()
+    world.round()
+    assert world.send(take_back=op_id) == 1
+    said = capsys.readouterr()
+    assert "too late" in said.out + said.err
+
+
+def test_after_an_hour_it_is_dropped_and_its_sender_told(world):
+    """And while the host is still away: at that moment its sender stops believing that it is on its way."""
+    world.send(WORDS, when_back=True)
+    _aged(world, held.TYPED_LIFETIME)
+    assert [o["state"] for o in world.round()] == ["expired"]
+    (told,) = _told(world)
+    assert "waited 1 h and was NOT delivered" in told and WORDS in told
+    world.back()
+    assert world.round() == [] and world.chats() == []
+
+
+def test_one_whose_answer_was_lost_is_not_called_undelivered(world, monkeypatch):
+    world.send(WORDS, when_back=True)
+    world.back()
+    monkeypatch.setattr(HubClient, "_submit", lambda *a: (_ for _ in ()).throw(HubError("the answer was lost")))
+    assert world.round()[0]["state"] == "queued"
+    _aged(world, held.TYPED_LIFETIME)
+    assert world.round()[0]["state"] == "expired"
+    (told,) = _told(world)
+    assert "may or may not be in the session" in told and "NOT delivered" not in told
+
+
+# -- is what it was written to still so? -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("meanwhile, why", [
+    (lambda w: w.hub.rename(w.ann.id, "anna"), "another name"),
+    (lambda w: w.hub.revoke(w.ann.id), "not in the session any more"),
+    (lambda w: (w.hub.rename(w.ann.id, "anna"), w.hub.add_participant("ann", new_secret())), "another name"),
+])
+def test_a_member_who_is_not_that_member_any_more_gets_nothing(world, meanwhile, why):
+    """Whoever has the name by now would have read words that were meant for another."""
+    world.send(WORDS, to="ann", when_back=True)
+    meanwhile(world)
+    world.back()
+    assert world.round()[0]["state"] == "refused"
+    (told,) = _told(world)
+    assert "NOT delivered" in told and why in told and WORDS in told
+    assert world.chats() == []
+
+
+def test_a_room_that_is_not_there_gets_nothing(world):
+    """The hub stores a message for a room that nobody made, where nobody listens, and answers «stored»."""
+    world.send(WORDS, room="design", when_back=True)
+    world.back()
+    assert world.round()[0]["state"] == "refused" and world.chats() == []
+    assert "room is not there any more" in _told(world)[0]
+
+
+def test_a_sender_who_is_not_in_the_session_any_more_says_nothing(world):
+    world.send(WORDS, when_back=True)
+    world.hub.revoke(world.bob.id)
+    world.back()
+    assert world.round()[0]["state"] == "refused" and world.chats() == []
+    assert "you are not in the session any more" in _told(world)[0]
+
+
+def test_one_that_had_arrived_is_not_refused_for_what_changed_since(world):
+    """Its answer was lost, then ann took another name. Refused now, bob was told «NOT delivered» of what she had read."""
+    world.send(WORDS, to="ann", when_back=True)
+    world.back()
+    world.round()
+    with world.box._db() as db:
+        db.execute("UPDATE ops SET state='queued', finished_at=0")
+    world.hub.rename(world.ann.id, "anna")
+    assert world.round()[0]["state"] == "recorded" and len(world.chats()) == 1 and _told(world) == []
+
+
+# -- where it is seen, and what it costs ------------------------------------------------------------------------------------------
+
+def test_its_sender_sees_it_wait_and_how_to_take_it_back(world):
+    """What nobody can see waiting, nobody takes back when it is not true any more."""
+    from collab.client.panels import Context, health
+    world.send(WORDS, to="ann", when_back=True)
+    (op_id,) = world.ids()
+    figures = world.box.figures()
+    (row,) = figures["messages"]
+    assert row["target"] == "@ann" and abs(row["until"] - time.time() - 3600) < 60
+    text, tone = health._outbox(Context(snapshot={}, events=[], me_id="", me_name="", now=0.0, status={"operations": figures}))
+    assert "waiting for the host" in text and f"--take-back {op_id}" in text and tone == "warn"
+
+
+def test_kept_messages_stay_inside_the_outboxs_bounds(world):
+    """THE BOUNDS ARE THE OPERATIONS' (256 of them, 1 MiB) AND THE MESSAGES TAKE FROM THEM. The longest message is 8,000
+    characters, and 96 KB in JSON if each is an emoji: by number alone 256 of those would be 24 MiB.
+    Measured at load 20: 256 of a hundred characters are 148 KiB on disk; of the longest, 10 fit, 980 KiB; 266 kept in 5.7 s of wall
+    and 0.33 s of processor."""
+    began, cpu = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
+    for n in range(300):
+        try:
+            world.box.enqueue(kept.message(f"{n} " + "x" * 100, room="general"))
+        except operations.Backpressure as full:
+            assert "256 request(s)" in str(full) and "Nothing was dropped" in str(full)
+            break
+    assert n == operations.MAX_QUEUED
+    small = os.path.getsize(world.box.path)
+    with world.box._db() as db:
+        db.execute("DELETE FROM ops")
+    for n in range(300):
+        try:
+            world.box.enqueue(kept.message("\U0001f6a7" * 8000, room="general"))
+        except operations.Backpressure:
+            break
+    figures = world.box.figures()
+    assert figures["queued"] == n and figures["queued_bytes"] <= operations.MAX_QUEUED_BYTES
+    size, used = os.path.getsize(world.box.path), resource.getrusage(resource.RUSAGE_SELF)
+    print(f"\nFIGURES 256 short: {small / 1024:.0f} KiB; {n} of the longest: {size / 1024:.0f} KiB, wall {time.monotonic() - began:.1f} s, "
+          f"cpu {used.ru_utime + used.ru_stime - cpu.ru_utime - cpu.ru_stime:.2f} s")
+    assert size < 1.5 * 1024 * 1024
+
+
+def test_a_host_that_stays_away_is_asked_ever_more_seldom(world):
+    """An attempt that is known to have reached nobody is not counted, and the wait grew with the count: one was made every
+    three seconds, for the whole hour: 1,166. Now by its age, 69 in all, up to one a minute; and at once when the hub is reached again."""
+    world.send(WORDS, when_back=True)
+    (op_id,) = world.ids()
+    began, now, tries = time.time(), time.time(), 0
+    while now - began < 3500:
+        if op_id in world.box.due(now=now):
+            world.box.unanswered(op_id, now=now, may_be_recorded=False)
+            tries += 1
+        now += operations_every()
+    assert tries < 90
+    print(f"\nFIGURES {tries} tries in the hour")
+    world.box.unanswered(op_id, now=now, may_be_recorded=False)
+    assert world.box.due(now=now + 1) == [] and world.box.due(now=now + 1, back=True) == [op_id]
+
+
+def operations_every():
+    from collab.client.daemon import OUTBOX_EVERY
+    return OUTBOX_EVERY

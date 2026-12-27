@@ -994,20 +994,7 @@ class Store:
             return self._append_keyed(env)
 
         def recorded(db: sqlite3.Connection) -> Envelope | None:
-            row = db.execute(
-                "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
-                "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
-            ).fetchone()
-            if not row:
-                return None
-            # The ORIGINAL as stored — perhaps by a hub before this
-            # release, with the sender's machine in its stats. The
-            # acknowledgements send only seq and ts, but whatever a
-            # caller does with this object, it is the clean copy
-            # (review of #178, friday).
-            stored = Envelope.from_dict(json.loads(row[0]))
-            stored.stats = public_stats(stored.stats)
-            return stored
+            return self._delivered(db, env.sender_id, key)
 
         def remember(db: sqlite3.Connection, seq: int) -> Envelope:
             db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
@@ -1015,6 +1002,28 @@ class Store:
             return env
 
         return self._append_keyed(env, recorded=recorded, remember=remember)
+
+    @staticmethod
+    def _delivered(db: sqlite3.Connection, sender_id: str, key: str) -> Envelope | None:
+        row = db.execute(
+            "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
+            "WHERE d.sender_id=? AND d.delivery_key=?", (sender_id, key),
+        ).fetchone()
+        if not row:
+            return None
+        # The ORIGINAL as stored — perhaps by a hub before this
+        # release, with the sender's machine in its stats. The
+        # acknowledgements send only seq and ts, but whatever a
+        # caller does with this object, it is the clean copy
+        # (review of #178, friday).
+        stored = Envelope.from_dict(json.loads(row[0]))
+        stored.stats = public_stats(stored.stats)
+        return stored
+
+    def delivered(self, sender_id: str, key: str) -> Envelope | None:
+        """What this sender delivered under this key, or None if nothing yet."""
+        with self._lock:
+            return self._delivered(self._db, sender_id, key)
 
     def _append_keyed(self, env: Envelope, *,
                       recorded: Callable[[sqlite3.Connection], Any] | None = None,

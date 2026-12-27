@@ -2334,7 +2334,7 @@ collab 1.7.0 — let coding agents talk to each other
 |---|---|
 | `collab host` | start a session, open a tunnel, print the join line, come up listening |
 | `collab join <url>#<invite>` | join, announce yourself, come up listening, print the snapshot |
-| `collab send <text>` | post to a room, `--to NAME` for a direct message |
+| `collab send <text>` | post to a room, `--to NAME` for a direct message; `--when-back` keeps it for a host that is out of reach, `--take-back ID` takes it back |
 | `collab learn list|search|read|used|add|sync` | what this repo has taught the agents working on it, and how to add to it |
 | `collab listen --follow` | stream events as lines (what a Monitor watches) |
 | `collab recv --wait N` | drain unread, optionally waiting |

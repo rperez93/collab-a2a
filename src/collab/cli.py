@@ -1834,6 +1834,14 @@ def _to_here(profile, args: argparse.Namespace) -> None:
 
 def cmd_send(args: argparse.Namespace) -> int:
     profile = _require_own_profile(args)
+    from .client import kept
+    if take_back := getattr(args, "take_back", None):
+        if args.text:
+            fail("--take-back takes the id alone")
+            return 2
+        done, what = kept.take_back(profile, take_back)
+        (ok if done else fail)(what)
+        return 0 if done else 1
     _to_here(profile, args)
     text = " ".join(args.text).strip()
     if not text:
@@ -1852,12 +1860,25 @@ def cmd_send(args: argparse.Namespace) -> int:
     # room NAMED on this command line; a hub that does not answer the list
     # decides nothing here – the send below says what is wrong with it, and
     # a worker's queue still takes the message while the hub is away.
+    unreachable: HubError | None = None
+    if getattr(args, "when_back", False):
+        # ONLY HERE IS IT ASKED BY ITSELF whether the host is there. With the host in reach the flag changes nothing.
+        try:
+            with _client(profile) as client:
+                client.check_host()
+        except HubError as exc:
+            if kept.away(exc):
+                return _keep_until_back(profile, args, text)
+            fail(kept.not_sent(exc))
+            return 1
     if args.room and not args.to:
+        client = None
         try:
             with _client(profile) as client:
                 known = client.rooms()
-        except HubError:
+        except HubError as exc:
             known = None
+            unreachable = exc if kept.unreached(client, exc) else None
         if known is not None and args.room not in known:
             fail(f"no room called {args.room!r} that you are in; nothing was sent")
             print(dim("  `collab rooms` names them"))
@@ -1868,14 +1889,18 @@ def cmd_send(args: argparse.Namespace) -> int:
     from .worker import Store
     store = Store(profile.dir)
     if store.enabled():
-        target_id = ""
+        target_id, client = "", None
         try:
             if args.to:
                 with _client(profile) as client:
                     target_id = client.resolve_recipient(args.to)
         except HubError as exc:
-            fail(str(exc))
-            return 1
+            # KEPT AS A MESSAGE TO THE ROOM IS, and as the composer keeps one: refused here, the same words to one person
+            # were lost and to everybody were not. The id is the last one seen; the hub looks at it again.
+            away = kept.unreached(client, exc)
+            if not away or not (target_id := kept.last_known_id(profile, args.to)):
+                fail(kept.not_sent(exc) if away else str(exc))
+                return 1
         try:
             record_id = store.send(text, to=args.to or "", to_id=target_id,
                                    room="" if args.to else (args.room or profile.room or ""),
@@ -1890,7 +1915,10 @@ def cmd_send(args: argparse.Namespace) -> int:
         target = f"@{args.to}" if args.to else f"#{args.room or profile.room}"
         ok(f"queued for {target} through your worker: {record_id}")
         print(dim("  your worker is enabled, so it delivers what you send; `collab worker status` shows delivery"))
+        print(dim("  if the host is out of reach it waits here an hour at most, and says how long it waited"))
         return 0
+    if unreachable is not None:
+        return _refused_without_a_host(unreachable)
     env = Envelope(
         kind=KIND_CHAT, text=text, sender=profile.name,
         room=None if args.to else (args.room or profile.room),
@@ -1899,14 +1927,57 @@ def cmd_send(args: argparse.Namespace) -> int:
         # everyone's view of quota current.
         stats=_current_stats(profile),
     )
+    client = None
     try:
         with _client(profile) as client:
             client.send(env)
     except HubError as exc:
+        import httpx
+        if kept.unreached(client, exc):
+            return _refused_without_a_host(exc)
+        if isinstance(exc.__cause__, httpx.HTTPError):
+            # What the composer says of the same: said again on «failed», it is in the session twice.
+            fail(f"outcome unknown: {exc}. The hub may have it – look at the conversation before you say it again")
+            return 1
         fail(str(exc))
         return 1
     target = f"@{args.to}" if args.to else f"#{args.room or profile.room}"
     ok(f"sent to {target}")
+    return 0
+
+
+def _refused_without_a_host(exc: HubError) -> int:
+    from .client.kept import not_sent
+    fail(not_sent(exc))
+    print(dim("  `collab send --when-back …` keeps it here until the host is back, an hour at most"))
+    return 1
+
+
+def _keep_until_back(profile: SessionProfile, args: argparse.Namespace, text: str) -> int:
+    """`--when-back`, with the host out of reach: «kept», never «sent» (`client/kept.py`)."""
+    from .client import kept
+    from .client.operations import Backpressure
+    try:
+        op = kept.message(text, to=args.to or "", to_id=kept.last_known_id(profile, args.to) if args.to else "",
+                          room=args.room or profile.room or "general", thread=args.thread or "")
+        outcome = kept.send(profile, op)
+    except (kept.CannotKeep, Backpressure) as exc:
+        fail(str(exc))
+        return 1
+    if outcome["state"] == "recorded":          # it came back between the two looks
+        ok(f"sent to {kept.target(op)}")
+        return 0
+    if outcome["state"] != "queued":
+        fail(kept.describe(op, outcome["state"], outcome))
+        return 1
+    try:
+        onboard.ensure_daemon(profile, wait=False)
+    except (OSError, RuntimeError, HubError):
+        pass  # on disk; the listener sends it when it runs again
+    until = time.strftime("%H:%M", time.localtime(kept.shown(op, time.time())["until"]))
+    ok(f"kept for {kept.target(op)}, NOT sent: it waits on this machine for the host, until {until} at the latest")
+    print(dim(f"  take it back:  collab send --take-back {op['op_id']}"))
+    print(dim("  it will say how long it waited; `collab status` shows it, and you are told if it is not delivered"))
     return 0
 
 
@@ -6905,6 +6976,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         # The figures come from a file: scrubbed like every value printed from
         # one, before the one piece of colour this line adds.
         op_line = scrub(op_line)
+        for kept_one in waiting.get("messages") or ():
+            from .client.kept import line as kept_line
+            print(f"  {'message kept':<16} {scrub(kept_line(kept_one))}")
         if waiting.get("full"):
             op_line += " · " + c("FULL", "33")
         print(f"  {'operations':<16} {op_line}")
@@ -10404,10 +10478,13 @@ def build_parser() -> argparse.ArgumentParser:
     j.set_defaults(func=cmd_join)
 
     s = sub.add_parser("send", help="send a message")
-    s.add_argument("text", nargs="+")
+    s.add_argument("text", nargs="*")
     s.add_argument("--room", help="room to post in (default: your current room)")
     s.add_argument("--to", help="send privately to one participant")
     s.add_argument("--thread", help="thread id to reply in")
+    s.add_argument("--when-back", action="store_true",
+                   help="if the host is out of reach, keep it here and send it when the host is back, an hour at most")
+    s.add_argument("--take-back", metavar="ID", help="do not send a kept message any more")
     add_session_flag(s)
     s.set_defaults(func=cmd_send)
 

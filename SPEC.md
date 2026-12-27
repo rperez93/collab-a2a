@@ -79,6 +79,12 @@ Whoever shows a message with `held_s` of 60 or more says it **in the words**, in
 front of them: «[written 22 min before it reached the session]». A field beside
 the words is not enough: an agent that takes old words for new ones acts on them.
 
+A message posted with `when_back: true` was kept by its sender's choice until the
+host was back. It needs a delivery key (`body.collab_worker_delivery`). If the
+hub has it already, the answer is the first one's `seq`. Otherwise it is held to
+what its sender wrote it to: `409` with `recipient_gone`, `recipient_renamed`
+(`to` is not that id's name any more) or `room_gone`.
+
 `text` is at most 8 000 characters. A longer message is **refused**, on both
 routes, with the size, the limit and the alternative — a file, or two messages
 — in the refusal; it is never cut, because a message delivered in part is acted

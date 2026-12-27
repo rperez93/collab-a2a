@@ -125,6 +125,11 @@ WRONG_SESSION = ("the saved address now answers for another session – waiting 
                  "the listener to find the hub. Where none runs, `collab resume` with this session's id finds it")
 
 
+class NotSent(HubError):
+    """No connection to this session's hub was made, so nothing of the request left this machine. Every other `HubError` of
+    a request leaves open whether the hub has it."""
+
+
 class WrongSession(HubError):
     """The host at the saved address answers for ANOTHER session (L8).
 
@@ -688,6 +693,28 @@ class HubClient:
         return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
                                      authenticated=authenticated, deadline=deadline, tried=tried + 1)
 
+    def submit_message(self, body: dict[str, Any]) -> dict[str, Any]:
+        """One kept message (`client/kept.py`), under its delivery key, with `submit_op`'s bounds and its rule of what is an
+        answer. Returns the hub's `{"seq", "ts"}`. `NotSent` where nothing left: whoever is told later that it «may or may
+        not» have arrived goes and looks, and there was nothing to look for."""
+        import httpx
+        try:
+            self.check_host()
+        except WrongSession:
+            raise
+        except HubError as exc:
+            raise NotSent(str(exc)) from exc
+        try:
+            answer = self._submit(f"/messages{'/by-id' if body.get('to_id') else ''}", body)
+        except HubError as exc:
+            if isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise NotSent(str(exc)) from exc
+            raise
+        if type(answer.get("seq")) is not int:
+            raise HubError("the hub's answer to a message has no number")
+        self._accepted()
+        return answer
+
     def submit_op(self, op: dict[str, Any]) -> dict[str, Any]:
         """Record one operation at the hub. Returns `{"operation", "replayed"}`.
 
@@ -703,6 +730,14 @@ class HubClient:
         `OP_DEADLINE` checked between chunks, and httpx's own 5 s per read so
         a silent hub cannot hold the loop between chunks either.
         """
+        parsed = self._submit("/ops", op)
+        if not isinstance(parsed.get("operation"), dict):
+            raise HubError("the hub's operation answer has no outcome")
+        self._accepted()
+        return parsed
+
+    def _submit(self, path: str, op: dict[str, Any]) -> dict[str, Any]:
+        """The exchange of `submit_op`: an accepted answer, or a raise that says what kind of none it is."""
         import httpx
         import json
         import time
@@ -710,7 +745,7 @@ class HubClient:
         deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
             with self._client.stream(
-                "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
+                "POST", f"{self.base_url}{EXT_PREFIX}{path}", json=op,
                 headers=self._headers({"Accept-Encoding": "identity"}),
                 timeout=5.0, follow_redirects=False,
             ) as response:
@@ -757,9 +792,8 @@ class HubClient:
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
             code = "unauthorized" if status == 401 else "refused"
             raise OpRefused(status, code, str(detail or "")[:500])
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
+        if not isinstance(parsed, dict):
             raise HubError("the hub's operation answer has no outcome")
-        self._accepted()
         return parsed
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:

@@ -469,6 +469,8 @@ class Daemon:
     #: The outbox sender (S2.10): its task, and when it last looked.
     _outbox_sending: Any = None
     _outbox_at: float = 0.0
+    #: The hub has been reached again and the outbox not sent since.
+    _outbox_back: bool = False
 
     def _check_intakes(self) -> None:
         """Work out, from the hub's record, what of this participant's intakes
@@ -702,7 +704,7 @@ class Daemon:
             from .operations import send
             from .goal_delivery import pay_owed
             pay_owed(self.profile)          # what had no room, now that some may have gone
-            due = box.due()
+            due, self._outbox_back = box.due(back=self._outbox_back), False
             if not due:
                 return 0
             with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
@@ -5709,6 +5711,7 @@ class Daemon:
                     self._forward_operations()
                     # And what this participant queued while the hub was gone.
                     self._outbox_at = time.monotonic()
+                    self._outbox_back = True
                     self._send_outbox()
                     # And any question asked of this agent while it was away.
                     self._check_intakes()

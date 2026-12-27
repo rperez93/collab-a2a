@@ -282,8 +282,8 @@ options:
 
 ```text
 usage: collab send [-h] [--room ROOM] [--to TO] [--thread THREAD]
-                   [--session SESSION]
-                   text [text ...]
+                   [--when-back] [--take-back ID] [--session SESSION]
+                   [text ...]
 
 positional arguments:
   text
@@ -293,6 +293,9 @@ options:
   --room ROOM        room to post in (default: your current room)
   --to TO            send privately to one participant
   --thread THREAD    thread id to reply in
+  --when-back        if the host is out of reach, keep it here and send it
+                     when the host is back, an hour at most
+  --take-back ID     do not send a kept message any more
   --session SESSION  act on this session id instead of the current one
 ```
 

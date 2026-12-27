@@ -497,6 +497,26 @@ yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
 age, and whether the hub asked to wait; once the hub is reachable they go, and
 a new request can be made.
 
+## My message was refused because the host is out of reach
+
+Nothing was sent, and nothing is kept unless you ask for it. If it will still be worth
+saying later, `collab send --when-back "…"` keeps it on this machine and answers
+«kept», never «sent». Your listener sends it to whoever hosts the session when
+that is back. An hour is the most it waits; then it is dropped and you are told.
+`collab status` shows it, and `collab send --take-back ID` takes it back.
+
+Whoever reads it is told how long it lay: «[written 22 min before it reached the
+session]». It is not delivered, and you are told why, if the member it was for has
+left or goes by another name by then, if the room is gone, or if you are not in
+the session or that room any more. Up to 256 messages and requests can wait
+together (1 MiB).
+
+With the conversation worker on, what you send is kept by the worker for the
+same hour, with the same words in front ([the worker](conversation-worker.md)).
+
+«Outcome unknown» is another thing: the connection was lost after your message had
+left. Look at the conversation before you say it again.
+
 ## «The saved address now answers for another session»
 
 The hub moved to a new port or address, and another session's hub has taken the

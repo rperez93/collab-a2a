@@ -109,6 +109,10 @@ Messages and task details over 8,000 characters are refused, not silently cut.
 Routine acknowledgements do not need another acknowledgement. Tie disagreement
 to the goal's acceptance check, propose a concrete test, and stop repeating an
 unchanged argument. Escalate a required decision when evidence cannot settle it.
+With the host out of reach a message is refused and nothing is sent. `collab send
+--when-back` keeps it here for an hour at most. Do not keep a go-ahead, an approval or a
+stop for later: it acts when it is read, not when you wrote it. When the host is
+back, read what was said meanwhile before you say it again.
 
 A scoped conversation worker can maintain the exchange while the main agent
 codes. It uses an explicitly selected provider/default model and supplied facts;

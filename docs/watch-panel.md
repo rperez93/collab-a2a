@@ -243,6 +243,11 @@ may take them and their Enter for one paste. If something other than that agent 
 line says what is there, and your draft stays. Where the agent is there and only another program seems to have its keys, or
 the agent's own seems to read none, Ctrl-G types that draft all the same, once.
 
+With the host out of reach your message is refused, nothing is sent and the draft comes
+back. Ctrl-K then keeps that one message on this machine until the host is back, an hour
+at the most – what `collab send --when-back` does. While it waits, the HEALTH panel
+and `collab status` show it with the command that takes it back.
+
 `m` opens the composer at the foot of the viewer. Its first line always names
 who you speak as and where the message goes – `to: room general`,
 `to: codex-1 (local) · direct`, `to: friday (REMOTE machine-3f2a91) · direct` –

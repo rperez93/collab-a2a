@@ -621,6 +621,32 @@ def create_app(
             raise HTTPException(status_code=400, detail=reason)
         return {"held_s": int(value), "held_least": said.get("held_least") is True}
 
+    def _as_it_was(user: Any, body: dict[str, Any], to_id: str | None) -> dict[str, Any] | None:
+        """A message that its sender had kept until the host was back (`client/kept.py`): is what they wrote it to still so?
+
+        IS IT HERE ALREADY, FIRST. Its answer may have been lost, and the world have changed since: refused then, its
+        sender was told «not delivered» of words that everybody had read.
+
+        BY THE NAME THEY WROTE TO as well as the id, which is closer than any other message is looked at: they could not see
+        what became of it. And a room is looked for, since a message for one that is not there is stored where nobody listens."""
+        key = (body.get("body") or {}).get("collab_worker_delivery") if isinstance(body.get("body"), dict) else None
+        if not isinstance(key, str) or not key:
+            raise HTTPException(status_code=400, detail="a kept message needs its delivery key")
+        if (before := store.delivered(user.id, key)) is not None:
+            return {"seq": before.seq, "ts": before.ts}
+
+        def refuse(code: str, said: str) -> None:
+            raise HTTPException(status_code=409, detail={"code": code, "detail": said})
+        if to_id is not None or body.get("to"):
+            person = store.participant_by_id(to_id) if to_id else None
+            if person is None or person.revoked:
+                refuse("recipient_gone", "the member it was for is not in the session any more")
+            if person.name != body.get("to"):
+                refuse("recipient_renamed", "the member it was for goes by another name now")
+        elif (room := body.get("room") or DEFAULT_ROOM) not in (store.rooms(user.id) or [DEFAULT_ROOM]):
+            refuse("room_gone", f"the room #{room} is not there any more, or you are not in it")
+        return None
+
     def resolve_target(name: str | None, participant_id: str | None = None) -> tuple[str, str]:
         """Turn a DM target into ``(display_name, participant_id)``.
 
@@ -909,6 +935,9 @@ def create_app(
         if ("to_id" in body or "toId" in body) and not isinstance(explicit_target, str):
             raise HTTPException(status_code=400, detail="invalid target participant ID")
         waited = _held(body)
+        if body.get("when_back") is True:
+            if (there := await asyncio.to_thread(_as_it_was, user, body, explicit_target)) is not None:
+                return there
         to_name, to_id = resolve_target(body.get("to"), explicit_target)
         env = Envelope(
             kind=kind,
