@@ -75,12 +75,21 @@ def by_the_shell(home, raw, **how):
     return subprocess.run(["sh", "-c", entry["command"]], input=raw, capture_output=True, timeout=30, **how)
 
 
-def test_the_hook_counts_when_it_is_run_as_the_host_runs_it(tmp_path):
+@pytest.fixture(params=["this Python's own way", "without -P"])
+def started(request, monkeypatch):
+    """Both ways to keep a folder off the path, whichever Python this is: the one for 3.10 is run on every other too."""
+    if request.param == "without -P":
+        monkeypatch.setattr(O.own_python, "KNOWS_P", False)
+    return request.param
+
+
+def test_the_hook_counts_when_it_is_run_as_the_host_runs_it(tmp_path, started):
     """In a folder with a `json.py` of the person's own, a home with a blank and a quote in its name, and the last words
     of a sub-agent that are longer than 64 KiB: cut there, it counted as running for good."""
     home, work = tmp_path / "it's a home", tmp_path / "work"
     home.mkdir(), work.mkdir()
-    (work / "json.py").write_text("raise SystemExit(2)")
+    for name in ("json", "runpy", "contextlib", "collab"):  # what is imported first differs by the way it is started
+        (work / f"{name}.py").write_text(f"open({str(tmp_path / 'it ran')!r}, 'a').write(__name__)\nraise SystemExit(2)")
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(Path(O.__file__).parents[2])}
     for one in ("a1", "a2"):
         done = by_the_shell(home, event("SubagentStart", one), cwd=work, env=env)
@@ -88,6 +97,7 @@ def test_the_hook_counts_when_it_is_run_as_the_host_runs_it(tmp_path):
     assert O.running(home) == 2
     by_the_shell(home, event("SubagentStop", "a1", last_assistant_message="x" * 300_000), cwd=work, env=env)
     assert O.running(home) == 1
+    assert not (tmp_path / "it ran").exists(), "code from the folder the agent works in ran inside the hook"
 
 
 @pytest.mark.parametrize("raw", [b"", b"no", event("SubagentStop", "x"), b'{"hook_event_name": 3}'.replace(b"3", b'"SubagentStop"')])
