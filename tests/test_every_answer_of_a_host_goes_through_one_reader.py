@@ -31,6 +31,7 @@ ALLOWED = {
     ("client/daemon.py", "_fetch_skills_once"): "the skill lists: capped as they come, ten seconds for the whole",
     ("client/worker_service.py", "acknowledge"): "reads the head alone, within `wait_for`",
     ("client/worker_service.py", "send"): "capped as it comes, within `wait_for`",
+    ("client/worker_service.py", "read"): "the sentence of a refusal: `WHY_MOST` of it as it comes, `WHY_SECONDS` for the whole, and nothing that is packed",
     ("client/passkey_adapter.py", "exchange"): "capped as it comes, five seconds for the whole",
     ("client/asks_first.py", "ask"): "who the host is: capped, five seconds for the whole",
     ("compatibility.py", "fetch"): "who the host is: capped, fifteen seconds for the whole",
