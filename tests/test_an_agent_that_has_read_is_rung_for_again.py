@@ -642,15 +642,21 @@ def test_an_agent_whose_read_broke_off_is_rung_for_again_with_nothing_new(table,
                 raise sqlite3.OperationalError("database is locked")
             broken.setattr(store.Inbox, "take_unread", locked)
             assert _command()[0] == 1
-        before, began = len(team.typed("bob")), team.clock.ahead
-        while len(team.typed("bob")) == before and team.clock.ahead < began + 7_200:
+        # COUNTED FROM RING TO RING ON THE LISTENER'S CLOCK, and moved in small steps once it is near: the second that typing a line takes is ten minutes of
+        # theirs at 30 seconds in 0.05, and the ring seemed to come after 39 to 47.
+        waker = daemons["bob"].waker
+        first = waker.last_delivery
+        while team.clock.time() < first + 1_700:
             _passes(team, "bob", 30)
-        kept["minutes"] = (team.clock.ahead - began) / 60
+        assert waker.last_delivery == first
+        while waker.last_delivery == first and team.clock.time() < first + 7_200:
+            team.clock.ahead += 2
+            time.sleep(0.1)
+        kept["minutes"] = (waker.last_delivery - first) / 60
         kept["in thirteen hours more"] = _passes(team, "bob", 13 * 3_600, 60)
         say(team, "ann", "new")
         kept["a new message"] = _passes(team, "bob", 3_600)
         status = json.loads((d.DaemonPaths(team.profiles["bob"].dir).root / "status.json").read_text())
         kept["said"] = status["wake"]["unanswered"]["times"]
     team.run_all(list(team.profiles.values()), life, 400)
-    # Half an hour, and the beats that it takes: a loaded machine moves their clock by some minutes between two of them.
-    assert 29 <= kept.pop("minutes") <= 50 and kept == {"in thirteen hours more": 0, "a new message": 1, "said": 3}, kept
+    assert 30 <= kept.pop("minutes") <= 32 and kept == {"in thirteen hours more": 0, "a new message": 1, "said": 3}, kept

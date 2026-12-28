@@ -2949,7 +2949,7 @@ class Daemon:
         # past the window above, and then the next message lay for ten minutes (622 s measured, and 87 to 107 after a prompt read). The pages that it
         # reads after the first are the same turn's.
         from .. import attention
-        answered = attention.read_at(self.paths.root)
+        answered = attention.read_at(self.waker.root)
         if answered and polled_at < answered + wake.POLL_COUNTS_AS_LISTENING:
             return False
         noticed = self._notice_delivered_at
