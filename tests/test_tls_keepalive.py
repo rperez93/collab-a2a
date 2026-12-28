@@ -151,7 +151,8 @@ async def run(directory, transport, mode):
         await asyncio.gather(*list(handlers),return_exceptions=True)
         await asyncio.gather(job,return_exceptions=True)
     result['proxy_tasks_after_cleanup']=len(proxy.tasks) if proxy else 0
-    result['backend_tasks_after_cleanup']=len(handlers)
+    # THOSE THAT RUN STILL. One that was ended while it waited for its connection to close never took itself off the list, and was counted.
+    result['backend_tasks_after_cleanup']=sum(not task.done() for task in handlers)
     print(json.dumps(result))
 
 with TemporaryDirectory(prefix='collab-owned-tls-probe-') as temp:
