@@ -468,6 +468,7 @@ def test_resume_remembers_that_a_session_served_the_root_before_clearing_its_add
     monkeypatch.setattr(session, "save_keeping_invite", lambda c: saved.append((c.public_url, c.root_published)))
     from collab.server import host_role         # there is no session behind this one to ask about
     monkeypatch.setattr(host_role, "settle", lambda c: host_role.Role("active"))
+    monkeypatch.setattr(session, "finish_making", lambda c: False)          # and no store that could be half made
     session.resume_session(cfg, 0)
     assert saved == [("", True)], "written down after both, by the resume and not by the rotation"
     assert (cfg.public_url, cfg.tunnel, cfg.root_published) == ("", "none", True)
