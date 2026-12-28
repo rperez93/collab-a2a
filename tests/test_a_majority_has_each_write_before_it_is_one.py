@@ -7,6 +7,7 @@ section 13 of the design says what has to be met first. Nothing in collab gives 
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import shutil
 import sqlite3
@@ -976,17 +977,23 @@ def test_a_store_without_a_record_is_as_it_was(tmp_path):
 
 def test_the_store_lock_and_the_voters_thread_never_wait_for_each_other(three):
     """Four writers and four readers on the leader, a line that is cut and mended: all of them end. The voter's thread takes
-    no lock of the store's, which a committer holds while it waits for that thread."""
+    no lock of the store's, which a committer holds while it waits for that thread.
+
+    THEY WRITE UNTIL ONE IS STORED AFTER EACH CUT, and only then comes the next. With fifteen tries each they were through at
+    the first: one write without a majority in 0.3 s has every other refused at once until it is settled. The other cuts met
+    no writer that waits, and on a slow machine, where that was the very first write, none was told «stored»: the one event
+    there was that of a writer who had been told «not known», as it may be (2026-12-28)."""
     t = three(wait=0.3)
     a = t.lead("a")
-    done, told = threading.Event(), []
+    done, told, stored = threading.Event(), [], []
 
     def writes(k):
-        for n in range(15):
-            try:
+        for n in itertools.count():
+            if done.is_set():
+                return
+            with contextlib.suppress(NotKnown, Paused):
                 told.append(say(a, f"{k}-{n}"))
-            except (NotKnown, Paused):
-                time.sleep(0.02)
+            time.sleep(0.02)
 
     def reads():
         while not done.is_set():
@@ -1000,14 +1007,21 @@ def test_the_store_lock_and_the_voters_thread_never_wait_for_each_other(three):
         t.cut |= {"b", "c"}
         time.sleep(0.5)
         t.cut.clear()
-    for one in writers:
-        one.join(60)
+        t.records["a"].wait, before, until = 6.0, len(told), time.monotonic() + 60      # one that has to succeed, as in `Three`
+        while len(told) == before and time.monotonic() < until:
+            time.sleep(0.02)
+        stored.append(len(told) - before)
+        t.records["a"].wait = 0.3
+        if not stored[-1]:
+            break
     done.set()
-    for one in readers:
-        one.join(10)
+    until = time.monotonic() + 60                       # for all of them: eight that wait for each other took 60 s each
+    for one in readers + writers:
+        one.join(max(0, until - time.monotonic()))
     assert not any(one.is_alive() for one in readers + writers)
     assert t.records["a"].ready(10) and t.level()[0]
-    assert set(told) <= {e.seq for e in a.history(limit=200)} and len(told) == len(set(told)) > 0     # how many depends on the machine's load
+    assert all(stored), f"after a cut nothing was stored in 60 s: {stored}; {t.records['a'].why}"
+    assert set(told) <= {e.seq for e in a.history(limit=10_000)} and len(told) == len(set(told))
 
 
 # --- the tests above, with one rule taken out ------------------------------------------------------------------------
