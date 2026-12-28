@@ -252,6 +252,23 @@ def test_a_home_with_a_name_of_its_persons_own_has_its_sessions_closed_and_no_mo
     assert (_mode(home / "f0"), _mode(home / "sessions" / "s_0badc0de" / "f0")) == (0o664, 0o600)
 
 
+def test_a_home_that_was_named_once_is_closed_though_no_command_names_it_now(person):  # noqa: F811
+    """An agent keeps the home that COLLAB_HOME gave it (`selection.json`), and later commands use it with nothing said. Fourteen files stayed open, the inbox among them."""
+    own = person.home / "elsewhere" / ".collab"
+    person.env |= {"COLLAB_AGENT_ID": "ann", "COLLAB_HOME": str(own)}
+    assert person(0o022, "host", "--name", "ann", "--keep").returncode == 0
+    person(0o022, "kill")
+    (own / private_dirs.FILES_CLOSED).unlink(missing_ok=True)
+    box = next(own.rglob("inbox.db"))
+    box.chmod(0o644)
+    del person.env["COLLAB_HOME"]
+    done = person(0o022, "who")
+    assert str(own) in done.stdout + done.stderr, "or this command did not mean that home"
+    assert _mode(box) == 0o600 and f"in {own} could be read by others" in done.stderr
+    (own / "sessions").rename(own / "gone")
+    assert "Traceback" not in person(0o022, "config").stderr, "a home that is not there any more"
+
+
 def test_a_link_is_not_followed_and_what_a_file_may_do_for_its_owner_stays(state, tmp_path):
     """A panel's script is run by its owner; and nothing outside is changed by a link that lies in ours."""
     outside = tmp_path / "outside"

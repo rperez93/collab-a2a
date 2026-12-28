@@ -301,7 +301,7 @@ FILES_CLOSED = ".files-closed"
 def _with_our_files() -> list[tuple[Path, list[Path]]]:
     """(where the mark goes, the folders in which every file is collab's). Of a folder that COLLAB_STATE_DIR names only the repositories' own; of one that
     COLLAB_CONFIG names nothing: the file it names is closed as it is written."""
-    from .config import global_config_path, state_root
+    from .config import HomeSelectionError, bound_home, global_config_path, state_root
     state, config = state_root(), global_config_path().parent
     found = []
     if is_ours(state):
@@ -311,8 +311,12 @@ def _with_our_files() -> list[tuple[Path, list[Path]]]:
             found.append((state / "repositories", [one / "agents" for one in (state / "repositories").iterdir() if _REPOSITORY.fullmatch(one.name)]))
     if is_ours(config):
         found.append((config, [config]))
-    if home := os.environ.get("COLLAB_HOME"):
-        found.append((path := Path(os.path.abspath(os.path.expanduser(home))), [path] if _is_home(path.name) else [path / "sessions"]))
+    homes = [os.environ.get("COLLAB_HOME")]
+    with contextlib.suppress(HomeSelectionError, OSError):  # whoever needs that home says what is wrong with it
+        homes.append(bound_home())                          # one that this agent was given once, and that no command names any more
+    for path in dict.fromkeys(Path(os.path.abspath(os.path.expanduser(home))) for home in homes if home):
+        if state not in path.parents or not is_ours(state):
+            found.append((path, [path] if _is_home(path.name) else [path / "sessions"]))
     return found
 
 
