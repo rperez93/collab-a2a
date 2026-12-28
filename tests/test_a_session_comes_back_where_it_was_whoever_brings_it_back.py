@@ -238,6 +238,29 @@ def test_an_address_that_is_gone_refuses_only_a_session_whose_guests_come_by_it(
     assert ("nothing was started" in said and "--bind 127.0.0.1`" in said) if on is None else "public address as before" in said
 
 
+def test_a_tls_port_that_the_hub_before_is_still_letting_go_of_is_waited_for(tmp_path, caplog):
+    """Asked for once, it was lost to the session's own hub of a moment ago, and a firewall that was opened for it kept everybody out."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from collab.server.app import create_app
+    from collab.server.session import HubConfig
+    from collab.server.store import Store
+    theirs = socket.create_server(("127.0.0.1", 0))
+    was = theirs.getsockname()[1]
+    cfg = HubConfig(session_id="s", host_name="h", port=12345, bind="127.0.0.1", invite="i", host_token="t", home=str(tmp_path), secure_port_was=was)
+    cfg.save()
+    store = Store(cfg.db_path)
+    app = create_app(store=store, session_id="s", host_name="h", public_url="", local_url=cfg.local_url, local_tls_config=cfg)
+    threading.Timer(0.6, theirs.close).start()
+    with caplog.at_level(logging.WARNING), TestClient(app):
+        now = HubConfig.load("s", tmp_path)
+        assert now.secure_port == now.secure_port_was == was
+    store.close()
+    assert "is taken by another program" not in caplog.text
+
+
 def test_the_hubs_log_names_both_ports_of_a_tls_entrance_that_moved(tmp_path, caplog):
     from fastapi.testclient import TestClient
 
