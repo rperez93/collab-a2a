@@ -740,7 +740,7 @@ def test_a_file_that_somebody_else_could_have_written_is_refused(fork, capsys, n
     fork.lets_go()
     path = fork.dir / name
     path.touch()
-    before = path.stat().st_mode & 0o777
+    before = path.stat().st_mode & 0o777 & ~0o022           # of a file made here the umask has decided, and under Ubuntu's the group may write to it
     home = Path(fork.profiles["alice"].home)
     for bit, door in ((0o002, 0o755), (0o020, 0o755), (0o020, 0o710), (0o002, 0o701)):
         path.chmod(before | bit)
