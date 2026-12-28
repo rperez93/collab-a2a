@@ -442,7 +442,7 @@ def test_a_failed_write_leaves_no_scratch_file_behind(tmp_path, monkeypatch):
     def refuse(*_a, **_k):
         raise OSError("no space left on device")
 
-    monkeypatch.setattr(s.Path, "write_text", refuse)
+    monkeypatch.setattr(s, "private_text", refuse)
     for _ in range(5):
         with pytest.raises(OSError):
             cfg.save()
