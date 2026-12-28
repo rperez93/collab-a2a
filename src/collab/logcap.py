@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import own_python
-from .private_dirs import private_folder
+from .private_dirs import private_fd, private_folder
 
 try:                                    # POSIX; without it two trimmers could
     import fcntl                        # race, which costs lines, not the cap
@@ -414,7 +414,7 @@ class CappedFile:
             return self._fd
         self.close()
         private_folder(self.path.parent)
-        self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        self._fd = private_fd(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         st = os.fstat(self._fd)
         self._ino = (st.st_dev, st.st_ino)
         self._torn = True

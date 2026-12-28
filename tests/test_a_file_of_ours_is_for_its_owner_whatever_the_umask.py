@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from collab import private_dirs
+from collab import logcap, private_dirs
 
 def _open(top):
     """What `find TOP -type f -perm /077` lists."""
@@ -109,6 +109,18 @@ def test_closing_a_database_lets_go_of_no_lock_on_it(tmp_path):
                            capture_output=True, text=True)
     assert "database is locked" in other.stderr and _mode(path) == 0o600
     db.close()
+
+
+def test_a_log_that_is_cut_leaves_an_older_one_as_closed_as_itself(tmp_path, umask):
+    log = tmp_path / "daemon.log"
+    capped = logcap.CappedFile(log)
+    capped.write(b"x\n")
+    assert _mode(log) == 0o600
+    with log.open("a") as out:
+        out.write("a line\n" * 1000)
+    assert logcap.trim(log, 100)
+    assert (tmp_path / "daemon.log.1").exists() and _open(tmp_path) == {}
+    capped.close()
 
 
 def test_what_a_person_asked_for_at_a_place_of_their_own_is_as_they_have_their_files(state, tmp_path):

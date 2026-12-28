@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import own_python
+from ..private_dirs import private_open
 
 PROTOCOL = 1
 
@@ -679,9 +680,8 @@ def spawn(session_id: str) -> int:
     directory = station_dir(session_id)
     env = scrubbed_environment(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
-    log = open(directory / "station.log", "ab", buffering=0)
+    log = private_open(directory / "station.log", "ab", buffering=0)
     try:
-        os.chmod(directory / "station.log", 0o600)
         argv, env = own_python.detached("-m", "collab.station_main", session_id, env=env, folder=directory)
         proc = subprocess.Popen(
             argv,

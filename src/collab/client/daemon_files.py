@@ -37,7 +37,7 @@ from typing import Any
 from .. import lockfile, logcap
 from ..config import SessionProfile
 from . import exclusive
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open, private_text
 
 
 @dataclass
@@ -408,7 +408,7 @@ def open_log(path: Path, cap: int = LOG_CAP, *, trim: bool = True):
     private_folder(path.parent)
     if trim:
         logcap.trim(path, cap)  # never raises: a log that cannot be rolled is
-    return path.open("a")       # still appended to
+    return private_open(path, "a")       # still appended to
 
 
 def is_running(profile: SessionProfile) -> int | None:
@@ -479,7 +479,7 @@ def watching(profile: SessionProfile):
         # says yes and a session with nothing reading it looks perfectly
         # healthy. The start time makes the record answer «this exact process»
         # rather than «some process with this number».
-        mine.write_text(_started_at(os.getpid()))
+        private_text(mine, _started_at(os.getpid()))
     except OSError:
         mine = None                       # unwritable state dir: still stream
     try:
@@ -504,7 +504,7 @@ def polled(profile: SessionProfile) -> None:
     and the difference between them is worth showing rather than flattening.
     """
     try:
-        (DaemonPaths(profile.dir).root / POLL_FILE).write_text(str(time.time()))
+        private_text(DaemonPaths(profile.dir).root / POLL_FILE, str(time.time()))
     except OSError:
         pass
 
