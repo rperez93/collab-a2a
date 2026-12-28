@@ -80,9 +80,15 @@ unread. `--peek` answers nothing, nor does a `recv` that could not read: it says
 read» and ends with status 1, and the agent runs it again.
 
 An agent that was rung and has not read is rung once more, though nothing new has come:
-half an hour later, or up to a minute after that (30 minutes and 22 seconds measured). After that only a new message rings, and never twice within half an
-hour: each ring is a turn that you pay for. From the second ring on `collab check` and
-NEEDS YOU say so on that agent's machine. A read begins it all anew.
+half an hour later, or up to a minute after that (30 minutes and 22 seconds measured).
+After that only a new message rings, and never twice within half an hour: each ring is a
+turn that you pay for. From the second ring on `collab check` and NEEDS YOU say so on that
+agent's machine. A read begins it all anew.
+
+An agent that is started again in its tmux pane may have seen no notice of what waits: the
+one before it was rung, and never read. `collab start`, run in that pane, says it in its
+own output: «41 messages wait unread, the oldest since 10:34: read with `collab recv`». It
+marks nothing and rings for nothing, and the second ring comes as it would have.
 A monitor in notice mode and a worker-driven agent never mark rows read, so the
 daemon keeps the backlog bounded: past 500 unread rows it marks read the old
 room chatter, activity, presence and hello lines that a delivered notice or the
@@ -196,6 +202,18 @@ declining, rather than failing — a pane left in tmux's copy mode, a pager
 nobody quit — is timed instead of counted, and an hour of it says the same
 thing.
 
+What the retries have slowed down to is over as soon as the wake is armed again: by
+`collab start` in the pane that the wake types into, by `collab wake set`, by a join, or
+where the dashboard starts the agent. A new message or request then reaches the agent that
+is there now within the ordinary seconds (18 measured, where it had been 120). An agent
+that you type again and that does not run `collab start` waits out the rest as before:
+nothing tells the listener that another one is there. The pane is compared by its number
+alone, and `collab start` typed at the bare shell costs one more try, which is put off. A
+wake that is no tmux pane is armed again by `collab wake set` alone.
+
+The count toward the word to the room goes on over all of these, until something has
+arrived. `collab check` says so, and that nothing was tried since, where that is so.
+
 The tmux route types only into the process it was armed against, checked by
 both the pane's process id and the command running in it. A pane whose agent
 has since exited, or one tmux has handed the same id to on a new server, is
@@ -246,10 +264,10 @@ Collab: 3 new event(s), through sequence 98. Conversation is waiting in your inb
 | `right now   notice already delivered; waiting for collab recv` | the agent was told, and has not read its inbox. It is told once more after half an hour, or up to a minute later, and then only of something new | in the agent: `collab recv --notice` |
 | `not read: the inbox could not be opened (database is locked)` | its listener or another `collab recv` was writing for longer than a few seconds. Nothing is lost | the same command again |
 | `bob has 41 message(s) waiting and has not read since 10:34; rung twice` in `collab check` | the line arrived in the agent's window, and no `collab recv` followed | look at that window: it may stand at a question. Then tell the agent to run `collab recv --notice` |
-| `backoff   120s pause, 82s left (1 failures)` | the last wake failed. The pause grows with each failure in a row | `collab logs` has the reason: `wake failed (exit 1) …` |
+| `backoff   120s pause, 82s left (1 failures)` | the last wake failed. The pause grows with each failure since the wake was armed the last time; the number beside it counts all since something last arrived | `collab logs` has the reason: `wake failed (exit 1) …` |
 | `not armed: pass --yes if this is what you meant` | a command of your own is armed only with `--yes` | read the command that it prints, then add `--yes` |
 | «codex needs to be told which session to reach», and the same for tmux | the wake was armed from outside the agent's session. Nothing is armed | run it inside that session, or give `--target` |
-| «pane %0 is process … now, not … — this id belongs to a different terminal» | the agent that the wake was armed for is gone, or runs in another tmux server | `collab wake set --agent tmux` again, inside the pane |
+| «pane %0 is process … now, not … — this id belongs to a different terminal» | the agent that the wake was armed for is gone, or runs in another tmux server | `collab start`, or `collab wake set --agent tmux`, by the agent that is in the pane now |
 
 **A tmux server of your own.** The listener asks the tmux server that it finds by itself: the default one, or that of
 `TMUX_TMPDIR`. An agent in a server started with `tmux -L` or `-S` is not found there, and the wake fails with the last line of the table.

@@ -829,11 +829,76 @@ def test_the_room_hears_of_a_slot_that_is_armed_again_and_again_and_never_reache
     assert w.aimed_anew() and w.broken and w.alarmed, "until something has arrived"
     w.succeeded(None)
     assert not w.broken and not w.alarmed and w.failures == 0
-    # The hour of «not now» likewise.
-    w.try_again_later(None)
-    clock[0] += wake.DEFERRED_TOO_LONG + 1
+    assert not w.untried
+    # The hour of «not now» likewise, where somebody goes on trying.
+    for beat in range(40):
+        if beat % 7 == 0:
+            arm(str(beat))
+        w.aimed_anew()
+        w.write_prompt(None, "a word")
+        w.try_again_later(None)
+        clock[0] += 100
+    assert w.broken and not w.untried
     arm("3")
-    assert w.aimed_anew() and w.broken
+    assert w.aimed_anew() and w.broken and w.untried, "armed anew, and nobody knows yet"
+    w.write_prompt(None, "a word")
+    w.failed(None)
+    assert w.broken and not w.untried
+
+
+def test_one_not_now_yesterday_and_one_today_are_no_hour(profile):
+    """The room was told «for over an hour nothing could be typed to it … Assume I have not seen anything since», of an agent that had read all of it itself."""
+    daemon, said = a_daemon(profile), []
+
+    class Http(Told):
+        async def post(self, url, **kwargs):
+            if url.endswith("/messages"):
+                said.append(kwargs.get("json", {}).get("text", ""))
+    daemon._http = Http()
+    clock = [time.time()]
+    w = daemon.waker = wake.Waker(daemon.paths.root, "s", attended=lambda: False, now=lambda: clock[0])
+    for how in ("one", "two"):
+        wake.write_config(daemon.paths.root, wake.WakeConfig(command=[how]))
+        w.aimed_anew()
+        assert not w.broken, "nor while nobody tried"
+        w.write_prompt(None, "a word")
+        w.try_again_later(None)
+        asyncio.run(daemon._wake_is_broken("not now"))
+        clock[0] += 86_400
+    assert said == [] and not w.broken
+    clock[0] += wake.DEFERRED_TOO_LONG                          # an hour of trying is one
+    for _ in range(40):
+        w.try_again_later(None)
+        clock[0] += 100
+    asyncio.run(daemon._wake_is_broken("not now"))
+    assert len(said) == 1 and "for over an hour" in said[0]
+
+
+def test_a_mark_of_the_arming_that_is_no_text_stops_no_wake(tmp_path):
+    """Neither the delivery nor its failure came about, and nothing was counted."""
+    w, clock = waker(tmp_path)
+    wake.write_config(tmp_path, wake.WakeConfig(command=["one"]))
+    wake.armed_path(tmp_path).write_bytes(b"\xff\xfe\x80")
+    w.write_prompt(None, "a word")
+    w.failed(None)
+    w.write_prompt(None, "a word")
+    w.try_again_later(None)
+    assert w.failures == 1 and _rests(w, clock) and not w.aimed_anew()
+    wake.armed_now(tmp_path)
+    assert w.aimed_anew()
+
+
+@pytest.mark.parametrize("untried", [False, True])
+def test_the_check_does_not_repeat_its_advice_to_whoever_has_followed_it(profile, monkeypatch, capsys, untried):
+    from collab import cli
+    (profile.dir / "status.json").write_text(json.dumps({"state": "live", "heartbeat": time.time(), "unread_messages": 1, "wake": {
+        "armed": True, "broken": True, "failures": 5, **({"untried": True} if untried else {})}}))
+    monkeypatch.setattr(cli, "is_running", lambda p: 4242)
+    monkeypatch.setattr(cli, "watchers", lambda p: [])
+    row = {r["check"]: r for r in cli._checks(profile)}["wake"]
+    assert "failed 5 times" in row["detail"]
+    assert (row["verdict"], "re-arm" in row["fix"], "armed anew since, and nothing tried yet" in row["detail"]) == (
+        (cli.CHECK_WARN, False, True) if untried else (cli.CHECK_FAIL, True, False))
 
 
 def test_a_delivery_that_was_put_off_before_it_had_a_prompt_is_of_what_is_armed_now(tmp_path):
@@ -1084,9 +1149,10 @@ def test_a_pane_declining_for_hours_is_the_same_silence_under_a_politer_name(
     batch = w.take()
     w.try_again_later(batch)
     assert not w.broken and w.failures == 0
-    clock[0] += wake.DEFERRED_TOO_LONG + 1
-    w.try_again_later(batch)
-    assert w.broken, "declining for an hour is a fault, however politely"
+    for _ in range(int(wake.DEFERRED_TOO_LONG // wake.RETRY_PAUSE) + 1):
+        clock[0] += w.retry_pause + 1           # as it is tried: with an hour between two tries nobody has tried for an hour
+        w.try_again_later(batch)
+    assert w.broken and w.deferred_for > wake.DEFERRED_TOO_LONG, "declining for an hour is a fault, however politely"
 
 
 def test_one_delivery_ends_the_run_of_declines(tmp_path):

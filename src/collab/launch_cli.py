@@ -1183,6 +1183,12 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
         # person starting it is the only one who can do anything about it.
         out(f"collab: could not check whether this agent replaced another in its pane "
             f"({type(fault).__name__}); if messages do not reach it, `collab wake set` re-arms it")
+    try:
+        from .client.thread_binding import what_waits
+        if said := what_waits(profile):
+            out(f"collab: {said}")
+    except Exception:                                        # noqa: BLE001 – a start goes on without this line
+        pass
     kind = hosttool.detect()
     team = runtime_settings.get("team")
     line, automation, context = _terminal_or_none(

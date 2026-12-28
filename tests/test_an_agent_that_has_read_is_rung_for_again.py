@@ -404,6 +404,55 @@ def test_a_person_is_told_from_the_second_ring_on(rung, monkeypatch):
             assert found["verdict"] == cli.CHECK_OK and lines == []
 
 
+@pytest.mark.parametrize("before", ["rung for and not read", "read a page, long after its ring"])
+def test_a_start_says_what_waits_and_changes_nothing(rung, monkeypatch, before):
+    """The agent before was rung and never read; this one has seen no notice. It is told in the output of its own `collab start`. THE LATCH, THE QUEUE and who
+    counts as reading are what they were: a start that made a ring owed kept a new message waiting nine minutes, and pushed the hub's alarm out of the queue."""
+    from types import SimpleNamespace
+    from collab.client import daemon_files, thread_binding
+    real, ahead = time.time, [0.0]
+    monkeypatch.setattr(attention.time, "time", lambda: real() + ahead[0])
+    wake.write_config(rung.root, wake.WakeConfig(command=wake.recipe("tmux").command(target="%1", pid=str(__import__("os").getpid()), running="claude",
+                                                                                     collab="/x/collab"), settle=0, min_gap=0))
+    waker = wake.Waker(rung.root, "s", attended=lambda: False, now=lambda: real() + ahead[0])
+    daemon = d.Daemon.__new__(d.Daemon)
+    daemon.profile, daemon.waker, daemon.bridge, daemon._notice_delivered_at = rung.profile, waker, SimpleNamespace(clients=0), 0.0
+    if before.startswith("read"):
+        ahead[0] += 900
+        rung.recv()
+    for seq in range(481, 483):
+        rung.inbox.record(_event(seq))
+        waker.note(_event(seq))
+    rung.inbox.record(Envelope(kind="chat", sender=rung.profile.name, sender_id=rung.profile.participant_id or "", text="mine", seq=483, room="general"))
+    rung.inbox.record(_event(484, "presence"))
+
+    def as_it_stands():
+        return ((rung.root / "attention.json").read_text(), waker.pending.read_text(), daemon._somebody_reads(), rung.inbox.unread_count(),
+                attention.pending(rung.root), daemon_files.last_poll(rung.profile), sorted(p.name for p in rung.root.rglob("*") if p.name != "armed"))
+    was = as_it_stands()
+    waits = 482 if before.startswith("rung") else 382
+    for _ in range(2):
+        assert thread_binding.rearm_if_replaced(rung.profile, pane="%1") == ""
+        said = thread_binding.what_waits(rung.profile, pane="%1")
+        assert said.startswith(f"{waits} messages wait unread, the oldest since ") and said.endswith(": read with `collab recv`")
+    assert as_it_stands() == was
+    # Not in another pane, not where nothing waits, and not where it cannot be read: that takes a second at the most.
+    assert thread_binding.what_waits(rung.profile, pane="%2") == "" == thread_binding.what_waits(rung.profile, pane="")
+    rung.inbox.mark_read(list(range(2, 485)))
+    if before.startswith("rung"):
+        assert thread_binding.what_waits(rung.profile, pane="%1").startswith("1 message waits unread")
+        rung.inbox.mark_read([1])
+    assert thread_binding.what_waits(rung.profile, pane="%1") == ""
+    rung.inbox.record(_event(485))
+    assert thread_binding.what_waits(rung.profile, pane="%1").startswith("1 message waits")
+    if before.startswith("rung"):                               # after a `recv` in this process the file is not to be had alone
+        rung.inbox.close()
+        began = time.monotonic()
+        with _held(rung.profile):
+            assert thread_binding.what_waits(rung.profile, pane="%1") == ""
+        assert time.monotonic() - began < 4
+
+
 def test_with_a_worker_only_what_is_the_agents_own_is_rung_for_again(rung, monkeypatch):
     """The worker has the talk. The hub's alarm is the main agent's, and it is what comes back."""
     alarm = Envelope(kind="system", sender="collab", seq=481, text="SECURITY", room="general", body={"event": "approval-security"})

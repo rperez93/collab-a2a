@@ -2420,22 +2420,30 @@ class Waker:
         attempts are not counted, and long enough is its own alarm.
         """
         now = self.now()
-        began = self._state["deferred_since"] or now
+        began = now - self.deferred_for
         self._set(failed_aim=self._aimed or self._aim(), attempted_at=now, failed_at=now, deferred_since=began,
                   **self._gap_spent_by(batch, now))
         self._aimed = ""
 
     @property
     def deferred_for(self) -> float:
-        """How long deliveries have been answering «not now», unbroken."""
-        began = self._state["deferred_since"]
-        return (self.now() - began) if began else 0.0
+        """How long deliveries have been answering «not now», unbroken. AN HOUR OF TRYING, and not from one «not now» to the next whatever lay between: one
+        yesterday and one today told the room that for over an hour nothing could be typed. Whoever goes on trying does so within the longest rest,
+        and across an arming too; where the last try is twice as long ago as that, the run is over."""
+        began, now = self._state["deferred_since"], self.now()
+        return now - began if began and now - self.last_attempt <= 2 * RETRY_PAUSE * BACKOFF_STEPS else 0.0
+
+    @property
+    def untried(self) -> bool:
+        """Broken, and armed anew since: whether that has mended it nobody knows yet."""
+        return self.broken and not self.failed_at
 
     def _aim(self) -> str:
         """What is armed now, as a mark to compare: the command, and which arming of it (`armed_now`). Its words stay in the config."""
         import hashlib
         with contextlib.suppress(OSError):
-            return hashlib.sha256((json.dumps(list(self.config().command)) + armed_path(self.root).read_text()).encode()).hexdigest()[:32]
+            # Bytes: a file that is no text ended every delivery before it began, and none of them was counted.
+            return hashlib.sha256(json.dumps(list(self.config().command)).encode() + armed_path(self.root).read_bytes()).hexdigest()[:32]
         return hashlib.sha256(json.dumps(list(self.config().command)).encode()).hexdigest()[:32]
 
     def aimed_anew(self) -> bool:

@@ -566,6 +566,8 @@ def test_6e_nor_does_one_that_is_typed_again_at_the_prompt_of_its_shell(world):
                "the wake put off, with nobody but a shell there", 150)
     second = typed()
     runs(second, "collab start")
+    # And what came meanwhile is said in the output of its own command.
+    assert re.search(r"collab: \d+ messages? waits? unread, the oldest since [0-9: -]+: read with `collab recv`", world.stub_logs()[second]), world.stub_logs()[second][-1500:]
     assert (folder / "config.json").read_text() == armed, "the command was to be the same"
     began = time.monotonic()
     made = re.search(r"request (\S+) recorded", run(world, "intake", "new", "a seventh request", "--to", "builder").stdout)[1]

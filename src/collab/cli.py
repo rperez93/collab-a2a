@@ -5967,9 +5967,13 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         why = (f"deliveries have been declined for {_span(deferred)}"
                if deferred > wake_module_deferred_limit()
                else f"the wake has failed {woken.get('failures')} times")
-        add("wake", CHECK_FAIL, f"{why} — nothing is reaching you",
-            f"{exe} wake show   (then re-arm from inside the session you want"
-            " woken; its id changes when you restart it)")
+        if woken.get("untried"):
+            # WHOEVER HAS DONE WHAT IT SAYS must not read the same advice again.
+            add("wake", CHECK_WARN, f"{why}; armed anew since, and nothing tried yet", f"{exe} wake show")
+        else:
+            add("wake", CHECK_FAIL, f"{why} — nothing is reaching you",
+                f"{exe} wake show   (then re-arm from inside the session you want"
+                " woken; its id changes when you restart it)")
     elif (rung := woken.get("unanswered") or {}).get("times", 0) > 1:
         # «LAST DELIVERED 7h AGO» WAS AN OK HERE, with 41 messages waiting for an agent that did not read.
         times = "twice" if rung["times"] == 2 else f"{rung['times']} times"
@@ -6746,7 +6750,9 @@ def cmd_wake(args: argparse.Namespace) -> int:
         print(f"  notify    {shlex.join(config.notify)}")
     print(f"  waiting   {live.get('pending', 0)} unread,"
           f" {live.get('batches', 0)} undelivered")
-    if live.get("broken"):
+    if live.get("broken") and live.get("untried"):
+        print(dim("  failing   it had before it was armed anew; nothing tried since"))
+    elif live.get("broken"):
         fail(f"  failing   {live.get('failures')} times in a row —"
              " nothing is reaching you")
         print(dim("  re-arm from inside the session you want woken; a thread id"

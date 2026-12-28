@@ -574,6 +574,39 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
             f"{bound['generation']}; goals addressed to the replaced one are refused")
 
 
+def what_waits(profile: Any, *, pane: str | None = None) -> str:
+    """For an agent that starts in the pane its wake types into: how many messages wait unread, or "". It may have seen no notice of them, since the agent
+    before it was rung for them and never read. IT IS ONLY SAID: nothing is written, marked or rung for here. A ring that a start made owed was tried,
+    and three ways were found in which an agent then heard later or less than without it. An inbox that cannot be read within a second says nothing."""
+    import contextlib
+    import sqlite3
+    import time
+    from .. import wake
+    from ..atomic import to_read
+    from .daemon_figures import _epoch
+    from .daemon_files import DaemonPaths
+    from .inbox import _not_mine
+    try:
+        armed = decode(list(wake.read_config(DaemonPaths(profile.dir).root).command))
+    except Unsupported:
+        return ""
+    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
+    if armed["adapter"] != "tmux-pane" or not here or here != armed["pane"]:
+        return ""
+    others, args = _not_mine(getattr(profile, "name", None), getattr(profile, "participant_id", None))
+    kinds = ",".join("?" for _ in wake.WAKE_KINDS)
+    count, oldest = 0, None
+    with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(
+            sqlite3.connect(to_read(profile.dir / "inbox.db"), uri=True, timeout=1)) as db:
+        count, oldest = db.execute(f"SELECT COUNT(*), MIN(ts) FROM inbox WHERE read=0 AND kind IN ({kinds}){others}", (*wake.WAKE_KINDS, *args)).fetchone()
+    if not count:
+        return ""
+    at = _epoch(oldest)
+    today = at is not None and time.localtime(at)[:3] == time.localtime()[:3]
+    since = "" if at is None else ", the oldest since " + time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", time.localtime(at))
+    return f"{count} message{' waits' if count == 1 else 's wait'} unread{since}: read with `collab recv`"
+
+
 def bind_from_wake(profile: Any) -> dict[str, Any]:
     """Bind from the wake this participant has armed."""
     from .. import wake
@@ -624,4 +657,4 @@ def _wake_command(profile: Any) -> list[str]:
 
 
 __all__ = ["SUPPORTED", "Unsupported", "bind", "bind_from_wake", "decode", "load", "public",
-           "rearm_if_replaced", "revalidate"]
+           "rearm_if_replaced", "revalidate", "what_waits"]

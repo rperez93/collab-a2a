@@ -2115,6 +2115,7 @@ class Daemon:
                 "deferred_for": self.waker.deferred_for or None,
                 "failures": self.waker.failures,
                 "broken": self.waker.broken,
+                **({"untried": True} if self.waker.untried else {}),
                 "note": self._wake_note,
                 # Rung, and not read since: a person was told of it nowhere.
                 **({"unanswered": rung} if (rung := attention.unanswered(self.paths.root)) else {}),
