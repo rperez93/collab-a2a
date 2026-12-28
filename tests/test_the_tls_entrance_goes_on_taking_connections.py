@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import errno
 import gc
+import json
 import logging
 import os
 import shutil
@@ -27,19 +28,30 @@ import pytest
 
 from collab.server import local_tls as tls
 
+#: How long one of the next clients may take over each of its steps, and the entrance over its handshake with it. A LATE ONE IS NOT ONE THAT WAS TURNED AWAY:
+#: with 0.5 s for each, one halt of the machine for longer than that was «19 of 20» (once, on GitHub, Python 3.13, 2026-12-28; and here in 10 of 10 with a halt
+#: of 0.7 s put in, on either side). The fault that these tests are about turns them away within 6 ms, all twenty.
+PATIENCE = 15.0
+
 #: The next clients, from ANOTHER PROCESS, as they come: their own ends would take the freed number here. Begun before the first one, for the same reason.
+#: Says what became of each that was not served, and when: without that nobody could tell the two apart.
 NEXT = """
-import os, socket, ssl, sys, time
+import json, socket, ssl, sys, time
 context = ssl.create_default_context(cafile=sys.argv[1]); context.check_hostname = False
 print("ready", flush=True)
-port, served = int(sys.stdin.readline()), 0
-for _ in range(20):
+port, patience = json.loads(sys.stdin.readline())
+lost = []
+for n in range(20):
+    began = time.monotonic()
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as raw, context.wrap_socket(raw) as end:
-            end.sendall(b"hello\\n"); served += end.recv(9) == b"ok\\n"
-    except OSError:
-        pass
-print(served, flush=True)
+        with socket.create_connection(("127.0.0.1", port), timeout=patience) as raw, context.wrap_socket(raw) as end:
+            end.sendall(b"hello\\n"); got = end.recv(9)
+        got = "" if got == b"ok\\n" else f"answered {got!r}"
+    except OSError as failed:
+        got = f"{type(failed).__name__}: {failed}"
+    if got:
+        lost.append(f"the {n + 1}. after {time.monotonic() - began:.3f} s: {got}")
+print(json.dumps(lost), flush=True)
 """
 
 
@@ -101,7 +113,10 @@ async def entrance(tmp_path, monkeypatch):
     await asyncio.to_thread(others.stdout.readline)
 
     async def the_next_twenty():
-        return int((await asyncio.to_thread(others.communicate, f"{made.port}\n"))[0])
+        """20, or what became of those that were not served."""
+        monkeypatch.setattr(tls, "HANDSHAKE_SECONDS", PATIENCE)
+        said, _ = await asyncio.to_thread(others.communicate, json.dumps([made.port, PATIENCE]) + "\n", 60)
+        return json.loads(said) or 20
     made.the_next_twenty = the_next_twenty
     try:
         yield made
@@ -131,6 +146,7 @@ async def test_a_handshake_that_ends_as_its_time_is_up_is_served_and_so_are_the_
 @pytest.mark.parametrize("ends", [RuntimeError, asyncio.CancelledError])
 async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_asyncio(entrance, monkeypatch, caplog, ends):
     """The client does not answer the farewell: a polite one would wait for it, for 30 s."""
+    monkeypatch.setattr(tls, "HANDSHAKE_SECONDS", PATIENCE)      # this one's handshake is to come through, however late
     forward, given_up = tls.LocalTLS._forward, []
 
     async def once(self, reader, writer):
@@ -141,7 +157,9 @@ async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_as
     monkeypatch.setattr(tls.LocalTLS, "_forward", once)
     before, first = len(caplog.records), Slow(entrance.port, entrance.certificate)
     first.raw.sendall(await asyncio.to_thread(first.handshake_but_for_its_last_word))
+    until = time.monotonic() + PATIENCE
     while not given_up:
+        assert time.monotonic() < until, "its handshake never came through"
         await asyncio.sleep(0.01)
     assert await entrance.the_next_twenty() == 20 and entrance.errors == []
     # A refusal of asyncio's is said; that somebody gave up is not.
