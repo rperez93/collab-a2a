@@ -209,10 +209,12 @@ def test_the_listener_writes_it_as_it_reads_the_roster(bob):
 
 
 @pytest.mark.parametrize("wrong, left, says", [(1200, 600, "1200 s ahead of"), (-1200, 600, "1200 s behind"), (-1200, 120, "1200 s behind"), (-840, 60, "840 s behind"), (1200, 120, "1200 s ahead of"),
-                                               (0, 600, None), (300, 600, None)])
+                                               (0, 600, None), (45, 600, None), (115, 600, None), (116, 600, "116 s ahead of"), (300, 600, "300 s ahead of"),
+                                               (-30, 600, None), (-31, 600, "31 s behind"), (-45, 600, "45 s behind"), (-45, 300, "45 s behind")])
 def test_whoever_accepts_with_a_wrong_clock_reads_by_how_much(bob, monkeypatch, wrong, left, says):
     """The approval window is this machine's own and goes by its date. «An invalid expiry» was all that one that is ahead said, and «about 720 s behind» what one read whose clock was 1200 s
-    behind: it was worked out from a review that was taken to have its whole ten minutes left."""
+    behind: it was worked out from a review that was taken to have its whole ten minutes left. A review with less than that left passed on a machine 45 s behind, and every one at 300 s ahead: the
+    window opened, the person approved, and only then the hub's challenge was refused, for 30 s behind and 115 s ahead are its bounds."""
     bob.wrong = wrong
     bob.reads_the_roster()
     from collab.consent_hello import b64url
@@ -232,11 +234,35 @@ def test_whoever_accepts_with_a_wrong_clock_reads_by_how_much(bob, monkeypatch, 
     if says is None:
         assert remote_approval.verify_review(answer, prepared, offer, binding, bob.profile).request_id == "r_1"
         return
-    with pytest.raises(Mismatch, match=says):
+    with pytest.raises(Mismatch, match=says) as said:
         remote_approval.verify_review(answer, prepared, offer, binding, bob.profile)
+    assert "nothing was approved and nothing ran" in str(said.value) and "the request still waits" in str(said.value)
     (bob.profile.dir / hub_time.FILE).unlink()
+    if 0 < left - wrong <= 630:
+        return                                          # by this machine's date alone nothing is wrong with it, and `accept` ends before this where the hub's time is not known
     with pytest.raises(Mismatch, match="does not fit this machine's clock"):
         remote_approval.verify_review(answer, prepared, offer, binding, bob.profile)
+
+
+@pytest.mark.parametrize("wrong", [-1200, -45, -31, -30, 0, 45, 115, 116, 300, 1200])
+def test_no_window_is_opened_that_would_refuse_the_hubs_challenge(monkeypatch, wrong):
+    """The bounds are the Hello window's own, asked of that window here, so that the two cannot part. PowerShell and the key are stand-ins."""
+    from collab import consent_hello as hello
+    from collab.server.approval_challenge import CHALLENGE_SECONDS
+    monkeypatch.setattr(time, "time", lambda: HUB + wrong)
+    monkeypatch.setattr(hello, "_run", lambda *args, **how: {"choice": "approve"})
+    monkeypatch.setattr(hello, "_checked", lambda answer: answer)
+    signed = []
+
+    def sign(credential, challenge, deadline):
+        signed.append(deadline)
+        raise hello.Refused("Refused")
+    monkeypatch.setattr(hello, "sign", sign)
+    request = {"request_id": "r_1", "requester_id": "p_ann", "digest": "a" * 64, "credential_id": "collab-k", "review_text": "{}", "expires_at": HUB + 600}
+    outcome = hello.open_window(request, lambda: {"api_version": 1, "request_id": "r_1", "credential_id": "collab-k", "digest": "a" * 64, "method": "hello", "challenge_id": "c_1",
+                                                  "expires_at": int(HUB) + CHALLENGE_SECONDS, "challenge": hello.b64url(b"x" * 32)})
+    assert bool(signed) is not remote_approval._too_far(wrong), outcome
+    assert signed or outcome["choice"] in ("expired", "unavailable")
 
 
 # -- approved, claimed and run ---------------------------------------------------------------------------

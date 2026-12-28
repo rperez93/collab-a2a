@@ -184,7 +184,7 @@ through late. **Where the hub's time is not known, a request is kept and shown, 
 roster, after a restart of this machine, five minutes after the last roster, and where this machine's date and its uptime disagree on how
 long it has been, as after a sleep. The next roster ends that; `collab remote accept` asks the hub itself. If the queue is full then, the
 oldest request that waits gives way, and `daemon.log` says so. One that was over as it was heard is named there with both times.
-The approval window still goes by this machine's clock: with that wrong by minutes, `collab remote accept` says by how much, and the request waits.
+The approval window still goes by this machine's clock: with that more than 30 s behind the hub's or 115 s ahead, `collab remote accept` says by how much and opens no window. Nothing is approved, and the request waits.
 `collab remote pending` and `show`, and `status.json`, give the times of a request as the hub gave them; the dashboard holds them against this machine's clock.
 
 The private shared consent audit records offer receipt and quota refusal,

@@ -6,10 +6,27 @@ import time
 
 from . import approval as strong
 from .. import hub_time
-from ..consent_hello import unb64url
+from ..consent_hello import CHALLENGE_HORIZON, SIGN_FLOOR, unb64url
 from ..remote_requests import (FIELDS, NOT_KNOWN, validate, digest, binding_digest, REMOTE_AUTHORITY,
                                reply_policy, delivery_sha256)
 AUTHORITY = REMOTE_AUTHORITY
+#: For how long the hub's challenge is good (`server.approval_challenge.CHALLENGE_SECONDS`).
+CHALLENGE = 120
+
+
+def _too_far(off):
+    """Would the window refuse the hub's challenge with this machine's clock `off` seconds ahead of the hub's? The challenge is asked for after «Approve» and held against the date here: more than
+    30 s behind, or 115 ahead, the window opened, the person approved, and then read that it «could not be shown (BadChallenge)»."""
+    return not SIGN_FLOOR <= CHALLENGE - off <= CHALLENGE_HORIZON
+
+
+#: What the window answers where it was the challenge that failed, after «Approve».
+CHALLENGED = {'BadChallenge': "the hub's challenge is not one that this machine takes", 'ChallengeFailed': 'the hub gave no challenge for it'}
+
+
+def _wrong_clock(off):
+    return strong.Mismatch(f"this machine's clock is about {abs(round(off))} s {'ahead of' if off > 0 else 'behind'} the hub's, and an approval does not pass with that: "
+                           "nothing was approved and nothing ran. Set the clock and accept again; the request still waits")
 
 
 def verify_review(answer, prepared, row, binding, profile):
@@ -43,12 +60,10 @@ def verify_review(answer, prepared, row, binding, profile):
     expires = prepared.get('expires_at')
     hub = hub_time.now(getattr(profile, 'dir', None))
     if (type(expires) is int and hub is not None and hub < expires <= min(offer['expires_at'], hub + 630)
-            and not time.time() < expires <= time.time() + 630):
-        # The review is good at the hub, and the window of this machine, which goes by its date, would call it over or invalid. BY HOW MUCH is asked of the two times: worked out from the review,
+            and (_too_far(off := time.time() - hub) or not time.time() < expires <= time.time() + 630)):
+        # The review is good at the hub, and the window of this machine, which goes by its date, would call it or its challenge over or invalid. BY HOW MUCH is asked of the two times: worked out from the review,
         # which was taken to have its whole ten minutes, it was wrong by all that had passed of it (S2.7, A8).
-        off = int(time.time() - hub)
-        raise strong.Mismatch(f"this machine's clock is about {abs(off)} s {'ahead of' if off > 0 else 'behind'} the hub's; "
-                              "set it and accept again. The request still waits")
+        raise _wrong_clock(off)
     if type(expires) is int and hub is None and not time.time() < expires <= time.time() + 630:
         raise strong.Mismatch(f"{NOT_KNOWN}, and the review's end does not fit this machine's clock: look whether that is right, and accept again")
     if type(expires) is not int or not time.time() < expires <= min(offer['expires_at'], time.time() + 630):
@@ -121,6 +136,15 @@ def accept(hub, profile, inbox, row, binding, ensure_current, opening=lambda: No
         api.decline(reviewed.request_id)
         inbox.decline(row['id'])
         return False
+    if outcome.get('choice') == 'expired' or outcome.get('reason') in CHALLENGED:
+        # A clock that was set while the window was open: known too far off before, none is opened (`verify_review`). Not of a request that is over, which no longer waits.
+        known = hub_time.learn(profile.dir, hub)
+        if known is not None and not inbox.over(row) and _too_far(off := time.time() - known):
+            raise _wrong_clock(off)
+    if outcome.get('reason') in CHALLENGED:
+        # The window WAS shown, and the person approved in it.
+        raise strong.Mismatch(f"unavailable: you approved, and {CHALLENGED[outcome['reason']]} ({outcome['reason']}): nothing was approved at the hub and nothing ran; "
+                              'the request is still pending, accept it again')
     # SAID APART (live Hello test): nobody choosing in time and a window that
     # could not be shown called for different actions, and both read 'not
     # approved'. Either way the request stays pending.
