@@ -222,7 +222,7 @@ def private_fd(path: Path | str, flags: int) -> int:
         if stat.S_ISREG(info.st_mode) and hasattr(os, "getuid"):
             if info.st_uid == os.getuid():
                 if info.st_mode & 0o077:
-                    _chmod(path, info.st_mode & 0o700)
+                    _close(str(path))                       # not what a link leads to: that is written, and its mode is its person's
             elif info.st_uid != 0 and not _writes_anywhere():
                 raise AnotherUsers(f"{path} belongs to another user of this machine: nothing of yours is written there")
         if flags & os.O_TRUNC:

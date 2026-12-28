@@ -281,6 +281,29 @@ def test_a_link_is_not_followed_and_what_a_file_may_do_for_its_owner_stays(state
     assert (_mode(outside / "f0"), _mode(state / "script")) == (0o664, 0o700)
 
 
+def test_another_users_folder_in_ours_is_not_entered(state, monkeypatch):
+    """What lies in there is not looked at, whosever it is."""
+    theirs, ours = state / "theirs", state / "ours"
+    for one in (theirs, ours):
+        _left_open(one, 1)
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda what, *a, **kw: os.stat_result((*(found := real(what, *a, **kw))[:4], os.getuid() + 1, *found[5:10]))
+                        if str(what) == str(theirs) else real(what, *a, **kw))
+    monkeypatch.setattr(private_dirs, "_writes_anywhere", lambda: False)
+    private_dirs.close_files_from_before()
+    assert (_mode(theirs / "f0"), _mode(ours / "f0")) == (0o664, 0o600)
+
+
+def test_what_a_link_leads_to_is_written_and_keeps_its_mode(tmp_path):
+    """Somebody may keep one of our files on another disk, or share it, by a link: it was written through before, with the mode that they gave it."""
+    target = tmp_path / "theirs"
+    target.write_text("a")
+    target.chmod(0o664)
+    (tmp_path / "ours").symlink_to(target)
+    private_dirs.private_text(tmp_path / "ours", "b")
+    assert (target.read_text(), _mode(target)) == ("b", 0o664)
+
+
 # --- the four ways of making one ------------------------------------------------------------------
 
 @pytest.fixture(params=[0o002, 0o022, 0o077])
