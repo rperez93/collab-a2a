@@ -468,7 +468,8 @@ Both versions side by side on one Linux machine, their time made to run 15 times
 | The listener of the standby that became the host | 61.4 | **57.9** |
 
 **The last is over the bound,** since four and a half hours after the start. The first of the other seven had 0.3 MiB left; it was reckoned to pass the bound at about six and a half hours, and most of them by about eight and a half, unless they slow down
-as those of 2.5.1 did after the sixth hour. One run each, beside different loads. A listener that is started again begins at about 50.
+as those of 2.5.1 did after the sixth hour. One run each, beside different loads. A listener that is started again begins anew: side by side, one of 3.0 stood at about
+47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
 **A hub that has taken a session over is not explained yet.** After the handoff its highest was 170 MiB, against 152 for one of 2.5.1, in one run each. It does not climb. There is no bound for what a hub holds as a whole, neither in the plan nor in
 a test; tests hold what one member can make it hold.
