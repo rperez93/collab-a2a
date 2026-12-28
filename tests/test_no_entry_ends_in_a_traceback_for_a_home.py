@@ -74,7 +74,9 @@ def test_every_command_of_the_parser_says_it_through_the_one_guard(monkeypatch, 
             for action in one._actions:
                 action.required = False
                 if not action.option_strings and not isinstance(action, argparse._SubParsersAction):
-                    action.nargs, action.default = "*", None
+                    # WITHOUT ITS CHOICES TOO: given nothing, the argparse of Python 3.10 looks for the empty list among them and ends the command,
+                    # «argument action: invalid choice: []» at `collab lock`, where that of 3.12.3 and 3.13.18 does not (3.10.14, a whole suite of 3.0.0).
+                    action.nargs, action.default, action.choices = "*", None, None
             for group in one._mutually_exclusive_groups:
                 group.required = False
     monkeypatch.setattr(cli, "build_parser", lambda: parser)
