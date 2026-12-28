@@ -57,7 +57,14 @@ NAMED = {
     ("skills.py", "install_shared"): THEIRS, ("skills.py", "_install_locked"): THEIRS, ("skills.py", "_install_instructions"): THEIRS, ("skills.py", "_uninstall_instructions"): THEIRS,
     ("skills.py", "_install_skills_dir"): THEIRS, ("skills.py", "_drop_legacy_block"): THEIRS, ("statusline/install.py", "_backup"): THEIRS,
     ("private_dirs.py", "write_as_owner"): THEIRS, ("private_dirs.py", "private_open"): "the one place",
+    ("server/local_tls.py", "_read_record"): "for reading: its flags are worked out a line above", ("consent.py", "request"): "a terminal",
+    # AN `open` THAT IS NO FILE'S: an address, a member of a zip, a page, an agent.
+    ("client/light_http.py", "opened"): "an address", ("update.py", "get"): "an address", ("client/thread_binding.py", "member"): "out of a zip, to read it",
+    ("client/passkey.py", "open"): "a page", ("client/station.py", "_open"): "an agent",
 }
+#: How many there are in one function, where it is not one.
+SEVERAL = {("statusline/watchdog.py", "arm"): 2, ("setting_edit.py", "edit_text"): 2, ("worker_runtime.py", "_prepare"): 4, ("skills.py", "_install_locked"): 3,
+           ("skills.py", "_install_skills_dir"): 2, ("client/station.py", "_open"): 2}
 
 
 BESIDE = "directly in a folder that COLLAB_CONFIG or COLLAB_STATE_DIR names: closed, it would stop the second of two users who named one folder. It holds nobody's words"
@@ -69,55 +76,78 @@ OPEN_WHERE_A_PERSON_SAID = {
 }
 
 
-def _makes_a_file(node):
-    """Whether this call can make a file with the umask's mode."""
-    name, last = ast.unparse(node.func), ast.unparse(node.func).rsplit(".", 1)[-1]
+MAKERS = frozenset({"open", "ZipFile", "connect", "write_text", "write_bytes", "touch", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler",
+                    "copy", "copy2", "copyfile", "copytree", "move", "basicConfig"})
 
-    def mode(place):
-        given = next((k.value for k in node.keywords if k.arg == "mode"), node.args[place] if len(node.args) > place else None)
-        return "r" if given is None else given.value if isinstance(given, ast.Constant) else "w"
+
+def _calls():
+    """(file, the function around it, the node) for every call and every text in the source."""
+    for path in sorted(SRC.rglob("*.py")):
+        here = str(path.relative_to(SRC))
+
+        def below(node, inside):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.Call, ast.Constant, ast.ImportFrom)):
+                    yield here, inside, child
+                yield from below(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else inside)
+        yield from below(ast.parse(path.read_text(encoding="utf-8")), "")
+
+
+def _makes_a_file(node):
+    """Whether this call can make a file with the umask's mode, or may, for all that is written here.
+
+    WHAT IT CANNOT SEE: a way of writing under another name (`w = Path.write_text`, `getattr(os, "open")`), a mode or a path worked out elsewhere for a method that
+    is not called `open`, and what ANOTHER PROGRAM makes for us (git, tar, tmux, an agent's CLI), which has the umask of the process."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value.lstrip().lower().startswith("vacuum into")
+    last = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+    if last not in MAKERS:
+        return False                                        # most of some ten thousand calls: they are not written out
+    name, text = ast.unparse(node.func), ast.unparse(node)
     if name == "os.open":
         given = node.args[2] if len(node.args) > 2 else None
-        return "O_CREAT" in ast.unparse(node) and not (isinstance(given, ast.Constant) and not given.value & 0o077)
-    if name in ("open", "io.open"):
-        return set(str(mode(1))) & set("wax+") and not ast.unparse(node.args[0]).startswith("os.open(")
+        return "O_RDONLY" not in text and not (isinstance(given, ast.Constant) and not given.value & 0o077) or "O_CREAT" in text and given is None
+
+    def may_write(place):
+        if any(k.arg is None for k in node.keywords):
+            return True                                     # `**how`
+        given = next((k.value for k in node.keywords if k.arg == "mode"), node.args[place] if len(node.args) > place else None)
+        return given is not None and (not isinstance(given, ast.Constant) or bool(set(str(given.value)) & set("wax+")))
+    if name in ("open", "io.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open", "tarfile.open", "zipfile.ZipFile", "ZipFile"):
+        return may_write(1) and not ast.unparse(node.args[0]).startswith("os.open(")
     if last == "open" and isinstance(node.func, ast.Attribute):
-        # A PATH'S: a mode in so many letters. An image, an address and a zip have an `open` too, and give it something else.
-        given = [a.value for a in (*node.args[:1], *(k.value for k in node.keywords if k.arg == "mode")) if isinstance(a, ast.Constant) and isinstance(a.value, str)]
-        return any(len(g) < 4 and set(g) & set("wax+") for g in given)
-    if name == "sqlite3.connect":
-        text = ast.unparse(node)
+        # A PATH'S: its mode in so many letters, or by a name. What else has an `open` and is given a name is in NAMED.
+        first = node.args[0] if node.args else None
+        return may_write(0) and (first is None or isinstance(first, ast.Name) or isinstance(first, ast.Constant) and len(str(first.value)) < 4)
+    if last == "connect" and "sqlite3" in name:
         return "private_db(" not in text and "mode=ro" not in text and "mode='ro'" not in text and "mode=rw'" not in text
     return last in ("write_text", "write_bytes", "touch", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler") or (
-        name.startswith("shutil.") and last in ("copy", "copy2", "copyfile", "copytree", "move"))
+        name.startswith("shutil.") and last in ("copy", "copy2", "copyfile", "copytree", "move")) or last == "basicConfig" and any(k.arg in ("filename", None) for k in node.keywords)
 
 
 def test_every_place_that_can_make_a_file_goes_through_the_one_or_is_named():
-    """The next `write_text` would be right on this machine, in the folder it is written in, and open in a copy of it."""
-    found = {}
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _makes_a_file(node):
-                inside = [f for f in functions if f.lineno <= node.lineno <= f.end_lineno]
-                where = (str(path.relative_to(SRC)), max(inside, key=lambda f: f.lineno).name if inside else "")
-                found.setdefault(where, []).append(f"{path.relative_to(SRC)}:{node.lineno} {ast.unparse(node)[:100]}")
+    """The next `write_text` would be right on this machine, in the folder it is written in, and open in a copy of it. AND NO MORE OF THEM in a function that is named
+    than it is named for: the second one there has a reason of its own or none."""
+    found, under_other_names = {}, []
+    for here, inside, node in _calls():
+        if isinstance(node, ast.ImportFrom):
+            if node.module in ("shutil", "sqlite3", "codecs", "zipfile", "tarfile", "gzip") or node.module in ("os", "io") and any(a.name in ("open", "fdopen") for a in node.names):
+                under_other_names.append(f"{here}:{node.lineno} from {node.module} import {', '.join(a.name for a in node.names)}")
+        elif _makes_a_file(node):
+            found.setdefault((here, inside), []).append(f"{here}:{node.lineno} {ast.unparse(node)[:100]}")
+    assert under_other_names == [], "called by its module's name, this test sees it"
     assert {k: v for k, v in found.items() if k not in NAMED} == {}, "through `private_dirs`, or into NAMED with its reason"
-    assert set(NAMED) - set(found) == set(), "named, and not there any more"
+    assert {k: len(found.get(k, ())) for k in NAMED} == {k: SEVERAL.get(k, 1) for k in NAMED}, "more or fewer than are named"
 
 
 def test_what_stays_open_in_a_place_that_a_person_named_is_a_list_and_grows_by_nobodys_oversight():
     """One more here is somebody's decision, with its reason: a file with words in it would lie open in a folder that others read."""
     found = set()
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and (ast.unparse(node.func).rsplit(".", 1)[-1] in ("open_a_person_named", "text_a_person_named") or "0o666" in (ast.get_source_segment(path.read_text(), node) or "")
-                                               and ast.unparse(node.func) == "open"):
-                inside = max((f for f in functions if f.lineno <= node.lineno <= f.end_lineno), key=lambda f: f.lineno)
-                found.add((str(path.relative_to(SRC)), inside.name))
+    for here, inside, node in _calls():
+        if isinstance(node, ast.Call):
+            last = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if last in ("open_a_person_named", "text_a_person_named") or last == "open" and any(isinstance(n, ast.Constant) and n.value == 0o666 and type(n.value) is int for n in ast.walk(node)):
+                found.add((here, inside))
     assert found - {("private_dirs.py", "text_a_person_named")} == set(OPEN_WHERE_A_PERSON_SAID)
 
 
@@ -214,7 +244,7 @@ def _left_open(folder, count, mode=0o664):
 
 
 def test_what_closing_a_large_home_costs_the_command_that_does_it(state):
-    """MEASURED (2026-12-27, load 8): 5,000 files in 50 folders took 0.03 s of processor, and the look at each command after it 0.2 ms.
+    """MEASURED (2026-12-27, load 8): 5,000 files in 50 folders took 0.03 s of processor, and the look at each command after it 0.5 ms.
     The bounds are far above both: they are for a walk that would read the files, or go round at every command."""
     for n in range(50):
         _left_open(state / "repositories" / ("a" * 64) / "agents" / "k" / ".collab" / "sessions" / f"s_{n:08x}", 100)
