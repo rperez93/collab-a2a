@@ -44,13 +44,21 @@ class AnotherUsers(PermissionError):
 #: Set for a command that draws in another program many times a minute, the status line: it closes what it finds, and says nothing.
 quiet = False
 _said: list[Path] = []
+#: Disks that took a `chmod` and did nothing: not asked again by this process.
+_KNOW_NO_MODES: set[int] = set()
 
 
 def _chmod(path: Path | str, mode: int) -> bool:
     """EVERY chmod of this module. ONE THAT IS REFUSED ENDS NO COMMAND: a Windows drive under WSL and some network mounts take none, and `collab skills
-    install` ended there with no skill installed. It is said once on a machine, by a mark in the state folder, and the command goes on."""
+    install` ended there with no skill installed. It is said once on a machine, by a mark in the state folder, and the command goes on.
+    AND LOOKED AT AFTERWARDS: such a drive may answer that all went well and leave 0777 as it was, and at every command a person read «it is for you alone now»."""
     try:
+        if (device := os.stat(path).st_dev) in _KNOW_NO_MODES:
+            return False
         os.chmod(path, mode)
+        if left := os.stat(path).st_mode & 0o777 & ~mode:
+            _KNOW_NO_MODES.add(device)
+            raise PermissionError(0, f"it still has {left:04o} of what was taken away")
         return True
     except OSError as exc:
         from .config import state_root

@@ -451,3 +451,37 @@ def test_a_home_that_cannot_be_entered_ends_no_command(person):  # noqa: F811
     finally:
         closed.chmod(0o700)
     assert done.returncode == 0 and "participant_refresh_interval" in done.stdout and "Traceback" not in done.stderr, done.stdout[-500:] + done.stderr
+
+
+@pytest.fixture
+def windows_drive(monkeypatch):
+    """`chmod` answers that all went well, and every mode stays 0777: a drive of Windows under WSL without `metadata`. Its calls."""
+    asked, real = [], {name: getattr(os, name) for name in ("stat", "lstat", "fstat")}
+
+    def shows(name):
+        def of(what, *a, **kw):
+            found = real[name](what, *a, **kw)
+            return os.stat_result((stat.S_IFMT(found.st_mode) | 0o777, *found[1:10]))
+        return of
+    for name in real:
+        monkeypatch.setattr(os, name, shows(name))
+    monkeypatch.setattr(os, "chmod", lambda path, mode, **kw: asked.append(str(path)))
+    monkeypatch.setattr(private_dirs, "_KNOW_NO_MODES", set())
+    monkeypatch.setattr(private_dirs, "_said", [])
+    monkeypatch.setattr(private_dirs, "_DONE", set())
+    return asked
+
+
+def test_where_a_change_of_mode_does_nothing_nobody_is_told_that_it_is_closed(state, windows_drive, monkeypatch, capsys):
+    """«501 files … are for you alone now (0600)», with all of them 0777; and the like of the folder at every command."""
+    (state / "words").write_text("x")
+    assert private_dirs.put_right_from_before() == private_dirs.close_files_from_before() == []
+    said = capsys.readouterr().err
+    assert said.count("could not make") == 1 and "it still has 0077 of what was taken away" in said and "This is said once" in said
+    for name in ("_KNOW_NO_MODES", "_said"):                    # the next command
+        monkeypatch.setattr(private_dirs, name, type(getattr(private_dirs, name))())
+    assert private_dirs.put_right_from_before() == private_dirs.close_files_from_before() == [] and capsys.readouterr().err == ""
+    asked = len(windows_drive)
+    for _ in range(20):
+        private_dirs.private_text(state / "words", "y")
+    assert len(windows_drive) == asked and (state / "words").read_text() == "y", "such a drive is slow, and is not asked at each write"
