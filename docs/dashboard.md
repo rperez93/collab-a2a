@@ -114,7 +114,7 @@ your screen yet, and behind a layout «for this session», yours is refused: `:r
 | `z` | the panel you are in over the whole view, and back |
 | ↑ ↓, `j` `k` | in TEAM, choose somebody |
 | `c` | go to the window of the agent you chose, if collab opened it. «pane … no longer exists»: it was closed |
-| `b` | in TASKS, only the tasks and goals that are blocked, and back |
+| `b` | in TASKS, only the tasks and goals that are blocked, and back; «blocked (8+)» and «900 open tasks not looked through» mean that the hub has tasks that it did not list |
 | `s` | give a waiting goal to its agent, or start the agent for it, where NEEDS YOU offers that ([only if you switched it on](settings.md#an-agent-started-by-itself)) |
 | `r` | run a panel of your own again |
 | `p` | [pause new work for everybody](#pause-and-lift-it), or lift the pause |
@@ -146,7 +146,7 @@ other. With the host away it says «queued: pauses once the hub is back, within 
 | panel | what it shows |
 |---|---|
 | TEAM | whom you expect from another machine (`collab config team_remote`) and who is not here yet, last; and each participant, local or REMOTE by machine; what they are doing; and their context and quota – «?» where nothing was reported, never 0. One whose machine has said nothing for a minute is [«not heard from»](concepts.md#online-not-heard-from-offline). What they are doing is what they say themselves; where they say nothing newer, the last word there is of the goal they hold and when it was said («goal: … · working, said 06:16», «BLOCKED», «given, not begun»), from the events you received and no others; else «has not said what it is doing». Who settles a request is seen to, by the two it is between and nobody else: «settling a request of yours», «asked about a request of yours, waits for the answer». The goal line, TASKS and TEAM say how a goal stands from one source, the later of the hub's list and the events you received. A long line goes on in the next row while the panel has rows to spare; and who reviews each one, once a review has been assigned (below) |
-| TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
+| TASKS | owner, state and the last evidence; while there are no tasks and there is a goal, who holds it, how it stands and its checks; a task whose dependencies are not verified yet says «waits for T_a, T_b». With many open tasks the hub lists only some, the last changed first and your own before them; the last line counts the others and names `collab task list --open` |
 | CONVERSATION | the newest that fit of what was said and, in words, of what was done: «asked claude-1 for something», «set a goal for codex-1: “…”», «is working on the goal: “…”», «verified the goal». What somebody wrote stands in “…”. What needs somebody always has a row, in the colour of a warning: blocked, stopped, rejected, cancelled, paused, a launch that did not happen. Steps that only carry another along – a launch on its way, a request taken up or settled, a goal's delivery, who reviews whom – have none: key `4` has each of them, with its id |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
 | HEALTH | the session's machinery – see below |
@@ -218,7 +218,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 
 | On the screen | It means | Do |
 |---|---|---|
-| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest nothing: it comes back by itself. **If you host**, your hub has ended: `collab` and Enter, or `collab resume ID` with the id in the title. It comes back on the address and port it had, and its members find it by themselves. «port … is taken» means that somebody else has that port now: free it, end the session with `collab kill` and bring it back, and they find it again |
+| title `reconnecting` | the host is out of reach; the panels keep what they had read | as a guest, `collab check`: it says why. Mostly there is nothing to do, and it comes back by itself; where waiting mends nothing it says so, and what to do. **If you host**, your hub has ended: `collab` and Enter, or `collab resume ID` with the id in the title. It comes back on the address and port it had, and its members find it by themselves. «port … is taken» means that somebody else has that port now: free it, end the session with `collab kill` and bring it back, and they find it again |
 | title `offline` | your listener is stopped; nothing arrives, and the panels are old | `collab daemon start` |
 | the clock in the title stands still | tmux has nobody attached, or a slow terminal; at rest it paints once a minute | attach, or press a key |
 | «not sent: Ctrl-K keeps it here until the host is back» | your message went to nobody, and is still in the line | Ctrl-K, or Esc and send it later. HEALTH then shows it, with the command that takes it back |
@@ -227,6 +227,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 | `GOAL … BLOCKED`, and the agent's reason in CONVERSATION | whoever holds the goal cannot go on | `m` and answer what is missing. NEEDS YOU lists it only once a review has asked and got nowhere |
 | an agent «has not said what it is doing» for long, or `c` says that its pane «no longer exists» | its window may be closed or its program ended. TEAM can go on showing it as idle for a while | `q`, then `collab`: the plan says «launch» beside those that are not there, and Enter starts them |
 | `○ … offline` in TEAM | that member's listener is not connected | they see why with `collab check` |
+| `◌ … not heard from for 75 s` in TEAM | its connection is open and nothing comes over it. It is given no new work meanwhile and loses none ([the three words](concepts.md#online-not-heard-from-offline)) | nothing at first: the first thing that comes from it ends this. If it stays, look at that agent's machine |
 | `my:NAME · old, from 16:41 · …` | a script panel of yours fails; under it is what it last printed | `collab panel run NAME` prints the reason |
 | «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere, and your screen did not show that yet | `:merge` keeps both, `:reload` takes theirs |
 | «+3 more · key 5» in HEALTH | not all of it fits | `5`, then `z` |
@@ -334,7 +335,7 @@ at its end says that there are others.
 
 It says where each figure came from, and «not reported» for what nobody reports. Where it does not all fit, what is wrong comes first:
 
-- the host, and the daemon's state; how many members are online, you among them; the tunnel of this
+- the host, and the daemon's state; how many members are online, you among them, and how many were not heard from; the tunnel of this
   machine, as «none», «up», «no address yet» or «failed» with the class of the error;
 - for the HOST only, the hub's own check of the public route: «public route:
   verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is

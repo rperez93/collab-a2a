@@ -37,6 +37,7 @@ The keys that arrange, pause, ask or answer (`:` `p` `?` `a`) are the dashboard'
 | «older above» in the conversation's heading, and nothing new comes | you have scrolled up | End |
 | `reconnecting`, `offline` at the top | the host, or your listener, is away | [as on the dashboard](dashboard.md#when-something-is-wrong) |
 | `× offline` beside somebody | their listener is not connected | they see why with `collab check` |
+| `◌ … not heard from for 75 s` beside somebody | its connection is open and nothing comes over it | [as on the dashboard](dashboard.md#when-something-is-wrong) |
 | «unknown» for a model, a context, a quota | nobody reported it; it is not zero | [how an agent reports it](usage.md) |
 | «no collab session in this terminal» | another terminal than the one you started or joined in | the command that it prints under it |
 | «no active collab session» | none of yours runs from this folder | go to its folder, or `collab discover` |
@@ -250,7 +251,9 @@ seconds (default 30), it shows connectivity as unknown rather than leaving an
 old online badge looking current. A successful fetch or conditional 304
 revalidation restores current status.
 Working/idle describes reported activity, while online/offline describes the
-connection. Missing activity remains unknown.
+connection, and «not heard from for 75 s» says that nothing has come over an open one
+([what the three mean](concepts.md#online-not-heard-from-offline)). Missing activity
+remains unknown.
 
 For reproducible CPU/RAM checks of the combined sidebar, separate roster and
 chat, run `PYTHONPATH="$PWD/src" python benchmarks/panel_refresh.py --seconds 20`
