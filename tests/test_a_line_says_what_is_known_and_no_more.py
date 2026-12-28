@@ -202,6 +202,33 @@ def test_a_task_that_the_other_side_took_is_over_here_too(at_work, capsys, heard
     assert "but only here, not on the roster" not in _checked(capsys)
 
 
+@pytest.mark.parametrize("ends", ["she lets it go", "the other side takes it"])
+def test_a_private_rooms_task_is_over_too_and_its_title_was_told_to_nobody_outside(at_work, capsys, ends):
+    """WHERE TWO MENDS MEET: the claim sends no title of a private room's task, and its words are known as hers all the same. The hub shows the others no
+    task, so a listener that went by that would not have known what to ask about."""
+    from collab import activity
+    bob = at_work.bob.participants()["participants"]
+    at_work.bob.create_room("quiet", private=True, members=[p["id"] for p in bob if p["name"] == "ann"])
+    at_work.bob.task_action("propose", title="move the vault", room="quiet")
+    hidden = next(t["id"] for t in at_work.bob.tasks() if t["title"] == "move the vault")
+    _runs(capsys, "task", "release", "--id", at_work.task)
+    at_work.said()
+    status, out, _ = _runs(capsys, "task", "claim", "--id", hidden)
+    assert status == 0 and "shows you at private work" in out and activity.of_our_task(at_work.profile) == hidden
+    at_work.later()
+    at_work.beat()
+    assert at_work.roster()["what"] == "move the vault" and at_work.said()[-1] == ("working", None)
+    assert "vault" not in str([e.to_dict() for e in at_work.store.history(limit=200) if e.kind == "activity"])
+    if ends == "she lets it go":
+        assert "and you are shown as idle again" in _runs(capsys, "task", "release", "--id", hidden)[1]
+    else:
+        _runs(capsys, "task", "handoff", "--id", hidden, "--to", "bob")
+        at_work.bob.task_action("claim", task_id=hidden)
+        at_work.later()
+    at_work.beat()
+    assert activity.read_local(at_work.profile)["state"] == "idle" and at_work.said()[-1] == ("idle", None) and at_work.roster()["state"] == "idle"
+
+
 @pytest.mark.parametrize("said", ["the claim's words, and no listener had said them yet", "words of her own, said since"])
 def test_whichever_words_were_said_of_a_task_that_was_hers_are_over_with_it(at_work, capsys, said):
     """KNOWN TO HAVE BEEN HERS by the claim, where nobody asked the board before it was gone; and by the board, where `collab working --task` came after."""
