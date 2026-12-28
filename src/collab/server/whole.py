@@ -14,8 +14,8 @@ from typing import Any
 from ..client import own_files
 
 #: What the server's functions import and nothing has loaded once the application is made. A TEST FINDS THE NEXT ONE.
-PARTS = ("activity", "client.host_term", "client.station_forward", "consent", "ed25519_check", "process_reads", "proxy_host", "quotas", "resources",
-         "routes", "runtime_settings", "server.host_role", "server.local_tls", "server.task_proposals", "stats", "telemetry")
+PARTS = ("activity", "client.bounded_answer", "client.host_term", "client.station_forward", "consent", "ed25519_check", "hub_time", "process_reads", "proxy_host", "quotas", "resources",
+         "routes", "runtime_settings", "server.host_role", "server.local_tls", "server.private_activity", "server.stood_still", "server.task_proposals", "stats", "telemetry")
 
 #: What the files were as this hub began.
 files: Any = None

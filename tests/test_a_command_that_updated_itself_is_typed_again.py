@@ -19,6 +19,9 @@ from collab import half_updated
 from collab.compatibility import MINIMUM_VERSION
 from majors import RELEASED, THREE, Person, Recorder, port, trees  # noqa: F401
 
+#: 2.5.1 never takes another major there: `test_the_last_of_2x_stays_what_it_is_and_says_so`.
+TAKES_IT = tuple(tag for tag in RELEASED if tag != "v2.5.1")
+
 #: The released command as its `collab` script starts it. The question and the installer are stand-ins, and nothing else.
 COMMAND = """
 import os, sys
@@ -67,7 +70,7 @@ def _stopped(code, said, tag):
     assert "upgrade the host and guest" not in said
 
 
-@pytest.mark.parametrize("tag", RELEASED)
+@pytest.mark.parametrize("tag", TAKES_IT)
 def test_a_join_and_a_host_that_updated_themselves_say_so_and_do_nothing(trees, hosts, tmp_path, tag):  # noqa: F811
     """The join to a 2.x host was a traceback, the one to a 3.x host posted the invite; a host before 2.5.0 left its hub
     running behind a traceback, and typed again it was refused by that hub."""
@@ -87,7 +90,7 @@ def test_a_join_and_a_host_that_updated_themselves_say_so_and_do_nothing(trees, 
         code, said, site = _updates_itself(eve, old, new, *argv)
         _stopped(code, said, tag)
         assert not list((eve.home / "state").rglob("hub.json")), "no session was begun"
-        if tag == RELEASED[-1]:
+        if tag == TAKES_IT[-1]:
             eve.ok(site, *argv)                                     # …and typed again, it is 3.x and hosts
     finally:
         eve.over(site)

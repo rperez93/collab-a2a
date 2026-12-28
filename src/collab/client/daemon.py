@@ -353,10 +353,16 @@ def _forget_why(profile: SessionProfile) -> None:
     status = DaemonPaths(profile.dir).status
     with contextlib.suppress(OSError, ValueError):
         said = json.loads(status.read_text())
-        if isinstance(said, dict) and said.pop("ended", None) and is_running(profile) is None:
+        if not isinstance(said, dict) or not said.pop("ended", None):
+            return
+        # ITS LOCK IS HELD A MOMENT LONGER THAN IT LIVES: a process counts as gone with its first thread, and its files are closed with the last.
+        until = time.monotonic() + 2.0
+        while is_running(profile) is not None and time.monotonic() < until:
+            time.sleep(0.02)
+        if is_running(profile) is None:
             tmp = scratch(status)
             try:
-                tmp.write_text(json.dumps({**said, "state": "stopped"}))
+                private_text(tmp, json.dumps({**said, "state": "stopped"}))
                 tmp.replace(status)
             finally:
                 discard(tmp)

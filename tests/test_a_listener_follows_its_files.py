@@ -179,6 +179,23 @@ def test_the_connection_is_lost_at_any_moment_around_the_change(two, seconds):
     assert two.listener.is_the_same() and _mixed(two.listener.log()) == []
 
 
+def test_the_lock_is_held_from_the_one_program_to_the_next(tmp_path):
+    """GIVEN BACK FOR A SIXTH OF A SECOND, it was free for whoever asked then. Here the next program takes its time before it looks for its lock."""
+    second = ("import pathlib, sys, time; from collab.client.exclusive import DaemonLock\nprint('SECOND', flush=True); sys.stdin.readline()\n"
+              "print(DaemonLock(pathlib.Path(sys.argv[1])).acquire(), flush=True); sys.stdin.readline()")
+    first = ("import pathlib, sys; from collab import own_python; from collab.client import exclusive, own_files\n"
+             f"own_python.detached = lambda *a, env: ([sys.executable, '-c', {second!r}, sys.argv[1]], env)\n"
+             "lock = exclusive.DaemonLock(pathlib.Path(sys.argv[1])); assert lock.acquire()\nown_files.again('s_1', lock=lock)")
+    one = subprocess.Popen([sys.executable, "-c", first, str(tmp_path)], env={**os.environ, "HOME": str(tmp_path)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert one.stdout.readline() == "SECOND\n" and exclusive.taken(tmp_path) is True, "nobody else can have it in between"
+        one.stdin.write("\n"), one.stdin.flush()
+        assert one.stdout.readline() == "True\n" and exclusive.taken(tmp_path) is True
+    finally:
+        one.communicate("\n", timeout=30)
+    assert exclusive.taken(tmp_path) is False, "and it goes with the last of them"
+
+
 def test_new_files_that_do_not_load_leave_it_as_it_is(two):
     was = two.listener.says()["version"]
     two.site.replaced(("client/daemon.py", "import asyncio\n", "import asyncio\nthis is no python\n"))
@@ -312,6 +329,18 @@ def test_told_to_stop_while_it_changes_over_it_stops(two, seconds):
     time.sleep(1)
     assert _listeners(two.bob.home) == [] and _mixed(two.listener.log()) == []
     assert "ended" not in two.listener.says(), "it was told to: that is no version that did not come up"
+
+
+def test_the_sentence_is_taken_back_though_the_lock_is_held_a_moment_longer(tmp_path, monkeypatch):
+    """The process that was stopped counted as gone, its lock was yet to be, and `collab check` went on saying that the new version had not come up."""
+    profile = SessionProfile(session_id="s_1", url="http://127.0.0.1:9", name="bob", host_name="alice", token="t", home=str(tmp_path))
+    status = Path(profile.dir) / "status.json"
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"ended": "it did not come up", "name": "bob"}))
+    held = [4711, 4711, 4711]
+    monkeypatch.setattr(daemon, "is_running", lambda profile: held.pop() if held else None)
+    daemon._forget_why(profile)
+    assert json.loads(status.read_text()) == {"name": "bob", "state": "stopped"}
 
 
 @pytest.mark.parametrize("when", ["while it asks what is there", "after it has decided"])
