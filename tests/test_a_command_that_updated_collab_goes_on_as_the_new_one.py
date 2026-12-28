@@ -120,14 +120,20 @@ proc = pytest.mark.skipif(sys.platform != "linux", reason="what runs is read fro
 
 @pytest.fixture
 def machine(tmp_path):
-    made = []
+    made, umask = [], os.umask(0o022)
+    os.umask(umask)
 
     def make(tag: str, name: str = "m") -> Machine:
+        if tag == "v2.5.0":
+            # IT DOES NOT FIND ITS OWN SESSION UNDER UBUNTU'S 0002: its folders were open to the group, and it trusts none that are. 2.5.1 mended that, and it is
+            # not what these tests ask.
+            os.umask(umask | 0o022)
         made.append(Machine(tmp_path / name, tag))
         return made[-1]
     yield make
     for one in made:
         one.over()
+    os.umask(umask)
 
 
 def _until(what, seconds: float = ENDING_WAIT) -> None:
