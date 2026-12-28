@@ -6,6 +6,8 @@ at 24 columns, stood where the plan has none. The danger in giving them away is 
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from collab.client import dashboard as D
@@ -62,7 +64,8 @@ def test_a_task_goes_on_in_the_next_row_and_never_loses_its_owner():
     assert not any("…" in text for text, _ in P.render("tasks", ctx, 53, 12))
 
 
-def test_at_80_by_24_health_is_not_there_while_nothing_is_wrong_and_5_opens_it(tmp_path):
+def test_at_80_by_24_health_is_not_there_while_nothing_is_wrong_and_5_opens_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW)         # with `now` alone the activity's age goes by the machine's clock
     viewer = _viewer(tmp_path)
     screen = _paint(viewer, 80, 24, now=NOW)
     assert "HEALTH" not in screen and "SINCE YOU LEFT" in screen and "TEAM" in screen
@@ -84,7 +87,8 @@ def test_no_size_hides_a_warning_of_healths(tmp_path, size):
     assert tones and tones <= {"warn", "bad"}
 
 
-def test_a_warning_that_comes_and_goes_brings_the_panel_and_takes_it_away(tmp_path):
+def test_a_warning_that_comes_and_goes_brings_the_panel_and_takes_it_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(time, "time", lambda: NOW)         # with `now` alone the activity's age goes by the machine's clock
     viewer = _viewer(tmp_path)
     before = _paint(viewer, 80, 24, now=NOW)
     viewer.dash.station = dict(FAULT)

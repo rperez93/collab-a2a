@@ -205,8 +205,9 @@ def _with_steps(tmp_path):
 
 
 @pytest.mark.parametrize("size", [(120, 40), (80, 24)])
-def test_4_opens_every_step_over_the_panels_and_esc_closes_it(tmp_path, size):
+def test_4_opens_every_step_over_the_panels_and_esc_closes_it(tmp_path, size, monkeypatch):
     """What left the first screen is one key away, all of it, whatever the layout and the size."""
+    monkeypatch.setattr(time, "time", lambda: NOW)         # with `now` alone the activity's age goes by the machine's clock
     viewer = _with_steps(tmp_path)
     before = _paint(viewer, *size, now=NOW)
     assert "hello there" in before and "op_" not in before and "TIMELINE" not in before
