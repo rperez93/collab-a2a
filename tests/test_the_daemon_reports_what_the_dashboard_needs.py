@@ -62,6 +62,70 @@ def test_an_answered_request_stays_briefly_with_its_answer_then_leaves(profile):
         inbox.close()
 
 
+def _filled(profile, count, *, asks=()):
+    """An inbox of `count` events as a session at work has them, with a request at each of `asks`."""
+    inbox = Inbox(profile.dir)
+    for seq in range(1, count + 1):
+        if seq in asks:
+            _ask(inbox, seq, f"sr_{seq:012x}")
+        else:
+            inbox.record(Envelope(kind=KIND_CHAT, sender="bob", sender_id="p_bob", seq=seq, text=f"note {seq}: the work goes on",
+                                  body={"files": [f"src/{seq}.py"], "of": {"n": seq}}))
+    return inbox
+
+
+def test_a_status_makes_events_only_of_what_speaks_of_a_skill(profile):
+    """ALL FIVE HUNDRED WERE MADE, TWICE, FOR EVERY STATUS: some 20,000 objects alive at once every three seconds, to find what is nearly never there, and a listener keeps
+    the room for the most it ever needed (2026-12-28; the same in 2.5.1). Measured on Python 3.13: 1.3 MiB at the most and 10 ms
+    of processor for each status before, 5 KiB and 0.5 ms now."""
+    import tracemalloc
+    from collab import skill_requests                         # loaded before it is measured  # noqa: F401
+    inbox = _filled(profile, 620, asks=(100, 400))
+    try:
+        figures.pending_for_you(profile, inbox)
+        tracemalloc.start()
+        try:
+            rows = figures.pending_for_you(profile, inbox)
+            most = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    finally:
+        inbox.close()
+    print(f"\n{most / 1024:.0f} KiB at the most")
+    assert [row["id"] for row in rows] == ["sr_000000000190"], "of the last 500 events, as `collab skills requests` reads them"
+    assert most < 200 * 1024
+
+
+def test_what_the_search_finds_is_what_reading_everything_finds(profile):
+    """The answers too, of both strengths: one that the search passed over would leave a request «pending» that was answered."""
+    from types import SimpleNamespace
+
+    from collab.protocol import KIND_SYSTEM
+    from collab.skill_requests import _skill_requests
+    strong = {"skill_request": {"id": "sr_00000000aaaa", "skill": "deploy", "args": "", "required_strength": "strong"}}
+    inbox = _filled(profile, 30, asks=(3, 5, 9))
+    try:
+        inbox.record(Envelope(kind=KIND_CHAT, sender="bob", sender_id="p_bob", to="alice", to_id="p_alice", seq=31, text="please", body=strong))
+        inbox.record(Envelope(kind=KIND_SYSTEM, sender="alice", sender_id="p_alice", to="bob", to_id="p_bob", seq=32, text="",
+                              body={"event": "skill-approval", "strong_skill_response": {"id": "sr_00000000aaaa", "state": "accepted", "strength": "strong",
+                                                                                         "source_seq": 31, "digest": "0" * 64}}))
+        inbox.record(Envelope(kind=KIND_CHAT, sender="alice", sender_id="p_alice", to="bob", to_id="p_bob", seq=33, text="done",
+                              body={"skill_response": {"id": "sr_000000000005", "state": "declined"}}))
+        # THE WORDS ALONE ARE NO REQUEST. A peer writes what is searched: in its text, as a value, deeper than where one stands, and with what SQL gives a meaning.
+        ask = {"id": "sr_00000000bbbb", "skill": "deploy", "args": ""}
+        for seq, text, body in ((34, 'he wrote "skill_request" in a sentence', {}), (35, "", {"note": "skill_request"}), (36, "", {"of": {"skill_request": ask}}),
+                                (37, "' OR 1=1 -- % _ skill_request", {"skill_request": "sr_00000000bbbb"}), (38, "", {"skill_request": [ask]})):
+            inbox.record(Envelope(kind=KIND_CHAT, sender="bob", sender_id="p_bob", to="alice", to_id="p_alice", seq=seq, text=text, body=body))
+        assert len(inbox.holding(("skill_request", "skill_response"), 500)) == 3 + 3 + 5, "seen by the search, and judged after it"
+        assert inbox.holding(("%", "' OR 1=1 --"), 500)[0].seq == 37 and not inbox.holding(("skill%request", "skill_reques_"), 500), "words, and no patterns"
+        whole = _skill_requests(SimpleNamespace(history=lambda limit: inbox.all_events(limit)), profile)
+        rows = figures.pending_for_you(profile, inbox)
+    finally:
+        inbox.close()
+    assert [(r["id"], r["state"]) for r in rows] == [(r["id"], r["state"]) for r in whole] == [
+        ("sr_000000000003", "pending"), ("sr_000000000005", "declined"), ("sr_000000000009", "pending"), ("sr_00000000aaaa", "accepted")]
+
+
 def test_a_remote_prompt_awaiting_consent_is_listed_without_its_text(profile):
     from collab import remote_requests
     offer = remote_requests.make_offer(session_id="s_dash", sender_id="p_bob",

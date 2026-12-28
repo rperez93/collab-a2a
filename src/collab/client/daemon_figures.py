@@ -43,14 +43,18 @@ def _epoch(ts: Any) -> float | None:
         return None
 
 
-class _LocalHistory:
-    """`client.history(limit)` answered from the local inbox."""
+#: What `_skill_requests` looks at: the requests, and the answers of both strengths (`strong_skill_response` has the second in it).
+_OF_SKILLS = ("skill_request", "skill_response")
 
-    def __init__(self, inbox: Any) -> None:
-        self.inbox = inbox
+
+class _LocalHistory:
+    """`client.history(limit)` answered by what was read already."""
+
+    def __init__(self, events: list) -> None:
+        self.events = events
 
     def history(self, limit: int = SKILL_WINDOW) -> list:
-        return self.inbox.all_events(limit)
+        return self.events
 
 
 def pending_for_you(profile: Any, inbox: Any, *, now: float | None = None) -> list[dict[str, Any]]:
@@ -60,9 +64,11 @@ def pending_for_you(profile: Any, inbox: Any, *, now: float | None = None) -> li
     try:
         # NOT FROM `cli`, which has the same names: it is 1.4 MiB for good (`skill_requests`).
         from ..skill_requests import SKILL_REQUEST_TTL, _skill_requests
-        events = inbox.all_events(SKILL_WINDOW)
+        # NOT ALL FIVE HUNDRED: they were read and made into events, twice and both at once, for every status that is written, and nearly none has to do with a
+        # skill: 1.3 MiB of small objects and 10 ms of processor every three seconds, and a listener keeps the room for the most it ever needed.
+        events = inbox.holding(_OF_SKILLS, SKILL_WINDOW)
         asked = {env.seq: _epoch(env.ts) for env in events}
-        for item in _skill_requests(_LocalHistory(inbox), profile):
+        for item in _skill_requests(_LocalHistory(events), profile):
             at = asked.get(item.get("seq"))
             state = item.get("state", "pending")
             if state not in ("pending", "throttled") and (at is None or now - at > ANSWERED_FOR):

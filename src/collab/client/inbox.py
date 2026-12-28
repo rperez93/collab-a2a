@@ -648,6 +648,16 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
+    def holding(self, words: tuple[str, ...], limit: int) -> list[Envelope]:
+        """Those of the last ``limit`` events that have one of these words anywhere in them, oldest first. SOUGHT IN THE TEXT AS IT IS KEPT, and
+        only what is found is made into events: for whoever asks again and again for a kind of event that there is nearly never."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT payload FROM (SELECT seq, payload FROM inbox ORDER BY seq DESC LIMIT ?) "
+                f"WHERE {' OR '.join('instr(payload, ?)' for _ in words)} ORDER BY seq",
+                (limit, *words)).fetchall()
+        return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
+
     def missed(self, seq: int) -> bool:
         """Did the live feed pass over this event? Its cursor is beyond it and
         it is not here. One that is still to come is not missed."""
