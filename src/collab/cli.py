@@ -11831,6 +11831,23 @@ def _decisions_banner(args: argparse.Namespace) -> None:
                 "`collab worker pending`", "33"), file=sys.stderr)
 
 
+def _rooms_made_banner(args: argparse.Namespace) -> None:
+    """Tell the host, once, which names the hub's opening made rooms of (`rooms_in_use`). BEHIND THE COMMAND: `collab host --resume` starts
+    the hub that makes them, and where the command goes on in a new process after an update, it is that one's to say. Never raises."""
+    from .first_run import READ_BY_SOMEBODY
+    if (args.command not in READ_BY_SOMEBODY | {"rooms", "file", "task"} or os.environ.get("COLLAB_WORKER") == "1"
+            or os.environ.get("COLLAB_BANNER") == "0"):
+        return
+    try:
+        from . import rooms_in_use
+        session = getattr(args, "session", None)
+        profile = SessionProfile.load(session) if session else SessionProfile.current()
+        if profile is not None and profile.is_host and (names := rooms_in_use.take(profile.dir)):
+            print(warn_text(rooms_in_use.words(names)), file=sys.stderr)
+    except Exception:                                         # noqa: BLE001 – a notice breaks no command
+        return
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.typed = sys.argv[1:] if argv is None else list(argv)
@@ -11848,7 +11865,9 @@ def main(argv: list[str] | None = None) -> int:
         from . import first_run
         first_run.notice(args.command)
         _decisions_banner(args)
-        return int(args.func(args) or 0)
+        code = int(args.func(args) or 0)
+        _rooms_made_banner(args)
+        return code
     except private_dirs.AnotherUsers as exc:
         fail(str(exc))
         return 1

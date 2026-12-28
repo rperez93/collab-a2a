@@ -142,6 +142,9 @@ ownership check, so a running process drops its old owner and stop timer.
 
 ## Session memory
 
+`rooms-made.json` (mode 0600) stands beside `hub.db` for a while in a session kept from before 3.0: the names that were used for a room without anybody
+having made one. The hub makes them open rooms as it opens the session. The host's next command says which, and removes the file.
+
 The hub's database (`hub.db`) also holds the session's **timeline**. The timeline is one short row for each decision-bearing event:
 - a goal set, revised, cancelled, reported, verified or released;
 - a progress stage that changed, and every ending;

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import threading
@@ -37,6 +38,8 @@ from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
 from ..private_dirs import private_db, private_folder
 
+
+logger = logging.getLogger(__name__)
 
 #: Where a page of the log ends, whatever its number of events, in bytes as they are stored. A reader takes 8 MiB of `/replay` and 32 of `/history`;
 #: the largest message is 200 KB stored and 113 KB sent.
@@ -699,14 +702,16 @@ class Store:
         room's in nothing but its case or the spaces around it. That one is a
         mistyped name, and stood from then on in everybody's list looking like the
         private room. And never by a message to one member: a name beside it was
-        nobody's business but theirs."""
+        nobody's business but theirs.
+
+        THE HOST IS TOLD WHICH (`rooms_in_use`): a slip from before is among them."""
         row = self._db.execute("SELECT events, tasks, files FROM rooms_in_use").fetchone()
         seen = tuple(row) if row is not None else (0, 0, 0)
         now = tuple(self._db.execute(f"SELECT COALESCE(MAX({key}), 0) FROM {table}").fetchone()[0]
                     for table, key in (("events", "seq"), ("tasks", "rowid"), ("files", "rowid")))
         if seen == now:
             return
-        found = False
+        found: list[str] = []
         made = {r[0] for r in self._db.execute("SELECT name FROM rooms")}
         private = {r[0].strip().casefold() for r in self._db.execute("SELECT name FROM rooms WHERE private=1")}
         to_all = "recipient IS NULL AND recipient_id IS NULL"
@@ -718,7 +723,14 @@ class Store:
                     continue
                 self._db.execute("INSERT OR IGNORE INTO rooms (name, created_at, created_by, private, creator_id) VALUES (?,?,'',0,'')", (name, time.time()))
                 made.add(name)
-                found = True
+                found.append(name)
+        if (named := [name for name in found if name != DEFAULT_ROOM]) and self.path != ":memory:":
+            # TOLD TO THE HOST, once: before the commit, so that an end between the two writes it again and not never.
+            from .. import rooms_in_use
+            try:
+                rooms_in_use.note(Path(self.path).parent, named)
+            except OSError as exc:
+                logger.warning("%s (this could not be kept for the next command: %s)", rooms_in_use.words(named), exc.strerror or exc)
         # WRITTEN WHERE IT SAVES A LOOK, and not at each open: `collab url` opens this file beside a running hub, and only read it.
         if found or row is None or now[0] - seen[0] > 10_000:
             self._db.execute("INSERT OR REPLACE INTO rooms_in_use (one, events, tasks, files) VALUES (1,?,?,?)", now)

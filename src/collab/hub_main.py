@@ -536,6 +536,9 @@ def main() -> int:
         remember_url(cfg, supervisor, url, address_changed)
 
     store = Store(cfg.db_path)
+    from . import rooms_in_use
+    if names := rooms_in_use.waiting(cfg.dir):
+        logger.warning("%s", rooms_in_use.words(names))
     app = create_app(
         store=store,
         session_id=cfg.session_id,
