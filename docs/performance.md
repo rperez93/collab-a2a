@@ -449,9 +449,19 @@ and should not be expected to work on one core.
 
 ## 3.0 – what a listener and a hub hold
 
-**A listener holds about 0.9 MiB more than one of 2.5.1 from its start, and in a session at work it rises faster.** With both versions side by side and their time pressed, nothing was found that it keeps with each round and that one of 2.5.1 does not; why it rises faster at work is not known.
+**At rest a listener holds as much as one of 2.5.1. At work it holds more, and may pass the 60 MB that it is to stay under.** The two were not measured on the same head: what follows first is of the last one, the session at work ran on `ee113858`, before
+a guest's listener was made to load less at its start.
 
-Both versions side by side on one Linux machine, their time made to run 15 times as fast, three listeners each, 28 December 2026, in MiB:
+The listener of a guest without messages, after some 2,400 beats, in MiB:
+
+| Python | 2.5.1, whole | 3.0, whole | its own memory | room to 57.2 |
+|---|---|---|---|---|
+| 3.10.14 | 46.9 | 46.8 | 33.7 | 10.4 |
+| 3.11.18 | 50.4 | 50.4 | 36.4 | 6.8 |
+| 3.12.3 | 51.5 | 51.3 | 37.8 | 5.9; count on 5 for one at work, where a table of Python's still doubles |
+| 3.13.18 | 49.9 | 50.2 | 35.3 | 7.0 |
+
+**Before it was made to load less** it held about 0.9 MiB more than one of 2.5.1 from its start. Both versions side by side on one Linux machine, their time made to run 15 times as fast, three listeners each, 28 December 2026, in MiB:
 
 | | 2.5.1 | 3.0 |
 |---|---|---|
@@ -471,8 +481,9 @@ Both versions side by side on one Linux machine, their time made to run 15 times
 On the release candidate a listener at work stands at 56.6 to 57.7 MiB after seven and a half hours, and two of seven are over the 57.2 we hold; on 2.5.1 none, at 55.2 to 56.6. They passed it after about six and a half and seven and a half
 hours, by 0.43 and 0.03 MiB. That of the former standby is over it since four and a half hours after the start.
 
-After the sixth hour the listeners of both versions slow down, to the same pace. What is left between them is a level, 1.3 MiB in the median, and steps: four of the eight of 3.0 had each taken one of 0.62 to 0.69 MiB, and one of the eight of 2.5.1 one of 0.52. What
-a step is, is not known yet. One run each, beside different loads. This was measured on `ee113858`.
+After the sixth hour the listeners of both versions slow down, to the same pace. What is left between them is a level, 1.3 MiB in the median, and steps: four of the eight of 3.0 had each taken one of 0.62 to 0.69 MiB, and one of the eight of 2.5.1 one of 0.52.
+**A step is Python's own memory for small objects.** It takes that in pieces of 1,024 KiB; one that was there and a quarter full fills up at once, and stays. Each of the four of 3.0 that had not stepped still held such a piece, so their step is still to come, once, about 0.7 MiB each, and it would take
+all of them over the bound. In 2.5.1 the pieces filled little by little. What sets a step off is not known. One run each, beside different loads. This was measured on `ee113858`.
 
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
