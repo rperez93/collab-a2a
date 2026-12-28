@@ -8,6 +8,7 @@ file, so that a column or a key which 2.5.0 needs is missed on the day that it g
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -132,8 +133,10 @@ def test_what_waited_to_be_sent_under_250_is_sent_by_3x_and_the_other_way_round(
     sid = bob.status(old)["session_id"]
     bob.ok(old, "daemon", "stop")
 
+    runs = itertools.count()                # a port was the name, and the system gives one twice
+
     def store(tree, code):
-        run = Older(tree / "src", tmp_path / f"x{port()}")
+        run = Older(tree / "src", tmp_path / f"x{next(runs)}")
         try:
             run(f"d = Path({str(bob.home / 'state' / 'sessions' / sid)!r})")
             run("from collab.worker import Store; from collab.client.operations import Outbox")
