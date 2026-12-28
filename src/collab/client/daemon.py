@@ -6240,12 +6240,21 @@ class _FilesMove(Exception):
 async def run_daemon(profile: SessionProfile, *, bridge_port: int = 0) -> Any:
     """What is to be called after it, where another version comes in its place (`own_files.again`); else None."""
     one = Daemon(profile, bridge_port=bridge_port)
+
+    def after() -> Any:
+        return functools.partial(own_files.again, profile.session_id, lock=one._lock) if one.follow else None
     try:
         await one.run()
-        return functools.partial(own_files.again, profile.session_id, lock=one._lock) if one.follow else None
+        return after()
     except asyncio.CancelledError:
         raise                               # shutdown, not a fault
     except BaseException as exc:            # noqa: BLE001
+        if one.ended and isinstance(exc, Exception):
+            # ON THE WAY OUT, WITH THE NEXT ONE DECIDED UPON. What this one loads then comes from the new files: a feed that lost its connection
+            # in that moment asked them how to say so, and its ImportError took the place of the next program. The listener was gone for
+            # good, 1 time in 52 where the hub ended within milliseconds of the decision. The lock and the pid file are still this process's.
+            logger.warning("a fault on the way out holds nobody back (%s: %s)", type(exc).__name__, exc)
+            return after()
         # THE OUTERMOST HANDLER, and it re-raises. A daemon that dies of an
         # unhandled exception writes its traceback to `daemon.log` and then the
         # process is gone; from every other surface that is indistinguishable

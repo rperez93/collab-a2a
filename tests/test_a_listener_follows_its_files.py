@@ -361,6 +361,24 @@ def test_a_stop_in_the_middle_of_it_is_the_last_word(tmp_path, monkeypatch, when
     assert one.follow == "" and one.ended == "" and one._stop.is_set()
 
 
+def test_the_feed_that_falls_over_the_new_files_as_it_is_left_holds_nobody_back(two):
+    """CUT IN THE MOMENT THAT IT HAD DECIDED TO GO ON. The feed was on its way to say how the connection was lost, asked the new files for a
+    module that it had not yet, and its ImportError took the place of the next program: the listener was gone, with a sentence that the
+    new one had not come up. That moment is some milliseconds long; here the feed waits for it."""
+    two.bob.ok(two.tree, "daemon", "stop")
+    two.site.write("client/daemon.py", "                from .away import answered\n", "                await self._stop.wait()\n                from .away import answered\n")
+    two.bob.ok(two.site.root, "daemon", "start")
+    until(lambda: two.listener.says()["state"] == "live")
+    two.listener = Listening(two.listener.folder)
+    now = two.site.replaced()
+    os.kill(two.hub()["pid"], signal.SIGKILL)
+    until(lambda: two.listener.says().get("version") == now, 40)
+    assert "a fault on the way out holds nobody back (ImportError: " in two.listener.log(), "it was that moment"
+    two.alice.ok(two.tree, "resume", two.session)
+    until(lambda: two.listener.is_live_as(now), 40)
+    assert two.listener.is_the_same() and "ended" not in two.listener.says()
+
+
 # --- the net: files that no look at a version tells of --------------------------------------------------------------
 
 def _breaks_at_the_next_cut(site, **how):
