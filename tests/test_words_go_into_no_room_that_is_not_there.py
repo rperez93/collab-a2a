@@ -78,6 +78,24 @@ def test_a_message_to_one_member_has_no_room_whatever_stands_beside_it(client, s
     assert not any("room" in e for found in read.values() for e in found), "nor does it look like something said in the room"
 
 
+@pytest.mark.parametrize("who", ["bob", "ann"], ids=["outside it", "in it"])
+@pytest.mark.parametrize("name", [" Plans", "PLANS", "plAns"])
+def test_no_room_is_made_that_looks_like_a_private_one(client, session, three, who, name):
+    """bob made « Plans» beside ann's private «plans»: it stood in everybody's list, and whoever took it for the other told everybody."""
+    tokens, _ = three
+    for private in (False, True):
+        r = client.post(EXT + "/rooms", json={"name": name, "private": private}, headers=request_headers(tokens[who]))
+        assert r.status_code == 409 and "only in capitals" in r.json()["detail"]
+    assert not session["store"].has_room(name.strip())
+
+
+def test_one_that_is_there_is_asked_for_as_before_and_open_ones_may_be_alike(client, session, three):
+    tokens, _ = three
+    session["store"].add_room("Plans", "alice")                       # from before
+    assert [client.post(EXT + "/rooms", json={"name": name}, headers=request_headers(tokens["bob"])).status_code
+            for name in ("Plans", "side", "Side")] == [200] * 3
+
+
 def test_the_open_room_is_there_before_anybody_made_it(tmp_path):
     """The hub makes it as it starts. A store that it has not touched yet, or one of an earlier hub, has no row for it, and takes words for it all the same."""
     import asyncio

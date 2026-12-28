@@ -1089,6 +1089,10 @@ def create_app(
             if person is None or person.revoked:
                 raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
             members.append(person.id)
+        # NONE THAT LOOKS LIKE A PRIVATE ONE, as the opening makes none (`Store._make_the_rooms_in_use`): « Secret», made by somebody outside
+        # «secret», was «Secret», stood in everybody's list, and took what was meant for it. That there is one is said of the name itself already, below.
+        if not store.has_room(name) and name.casefold() in {one.casefold() for one in store.private_rooms()}:
+            raise HTTPException(status_code=409, detail=f"a room whose name differs from #{name} only in capitals already exists; choose another name")
         created = await asyncio.to_thread(store.add_room, name, user.name, private=private,
                                           members=members, creator_id=user.id)
         if not created and not store.may_read_room(name, user.id):
