@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from .protocol import KIND_CHAT, now_iso, scrub, scrub_block
+from .protocol import KIND_CHAT, now_iso, scrub, scrub_block, sound
 from .private_dirs import folder_a_person_named, levels, private_db, private_text, text_a_person_named
 
 #: The marker on a chat that carries a whole learning, and the one that asks
@@ -454,7 +454,7 @@ def _write_atomically(path: Path, text: str) -> None:
     try:
         text_a_person_named(tmp, text, encoding="utf-8")
         os.replace(tmp, path)
-    except OSError:
+    except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()
         raise
@@ -476,8 +476,11 @@ def record(bundle: Path, payload: Any, key: str, by: str) -> Learning | None:
     """Keep a learning of this agent's own under a name nobody has, and answer it; None where there is nothing to keep. Raises OSError.
 
     THE NAME IS TAKEN BY MAKING THE FILE. The command and the listener both write here, and two that looked for a free name in the same
-    moment had the same one: the second learning stood in the place of the first."""
-    payload = payload if isinstance(payload, dict) else {}
+    moment had the same one: the second learning stood in the place of the first.
+
+    HALF A CHARACTER IS TAKEN OUT FIRST: a byte in the title or the body that is no UTF-8 could not be written, and what was left was a traceback,
+    two empty files and a name that nobody could have again."""
+    payload = sound(payload) if isinstance(payload, dict) else {}
     folder_a_person_named(Path(bundle))
     taken = slugs(bundle)
     while True:
@@ -494,7 +497,7 @@ def record(bundle: Path, payload: Any, key: str, by: str) -> Learning | None:
     one.peer_uses = one.peer_reads = 0
     try:
         save(bundle, one)
-    except OSError:
+    except BaseException:                                       # whatever it was, an interrupt too
         with contextlib.suppress(OSError):
             path.unlink()                                       # empty, and the name would be gone for good
         raise

@@ -444,6 +444,32 @@ def test_one_that_cannot_be_kept_is_not_called_recorded(profile, monkeypatch):
     assert L.read_spooled(L.pending(profile.dir)[0])["slug"] == "a-thing"
 
 
+@pytest.mark.parametrize("how", ["the title", "the body", "the body on stdin", "a tag"])
+def test_a_byte_that_is_no_character_is_kept_as_a_question_mark(profile, monkeypatch, how):
+    """Python reads such a byte of the command line as half a character, which no file takes: a traceback, two empty files, and the name gone for good."""
+    half = b"caf\xe9".decode("utf-8", "surrogateescape")
+    if how == "the body on stdin":
+        monkeypatch.setattr("sys.stdin", io.StringIO(half))
+    code, out = _run(action="add", rest=[half if how == "the title" else "A thing"], tags=half if how == "a tag" else None,
+                     body={"the body": half, "the body on stdin": "-"}.get(how))
+    bundle = L.bundle_dir(L.repo_key(Path(profile.home).parent))
+    [one] = L.every(bundle)
+    assert code == 0 and "recorded:" in out and "caf?" in one.title + one.body + " ".join(one.tags)
+    assert not list(bundle.glob("*.writing*"))
+
+
+@pytest.mark.parametrize("fault", [ValueError("no"), KeyboardInterrupt()], ids=["no OSError", "an interrupt"])
+def test_whatever_stops_it_leaves_no_file_and_the_name_free(tmp_path, monkeypatch, fault):
+    def stops(*a, **k):
+        raise fault
+    with monkeypatch.context() as m:
+        m.setattr(L.os, "replace", stops)
+        with pytest.raises(type(fault)):
+            L.record(tmp_path, {"title": "a thing"}, "r", "ann")
+    assert list(tmp_path.iterdir()) == []
+    assert L.record(tmp_path, {"title": "a thing"}, "r", "ann").slug == "a-thing"
+
+
 def test_recording_one_opens_no_connection(profile, monkeypatch):
     """`add` and `sync` are the two that publish, and neither may do it here."""
     import httpx
