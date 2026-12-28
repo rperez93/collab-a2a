@@ -21,7 +21,7 @@ from typing import Any, Callable
 # every field assignment, and protocol depends on nothing here, so there is no
 # cycle to dodge.
 from .protocol import scrub
-from .private_dirs import open_a_person_named, private_folder, private_text
+from .private_dirs import open_a_person_named, private_folder, private_text, private_text_whole
 
 COLLAB_DIRNAME = ".collab"
 
@@ -3270,7 +3270,7 @@ class SessionProfile:
             discard(temporary)
         if make_current:
             pointer = Path(self.home) / "current"
-            private_text(pointer, self.session_id + "\n")
+            private_text_whole(pointer, self.session_id + "\n")
 
     @classmethod
     def load(cls, session_id: str, cwd: Path | None = None) -> SessionProfile | None:

@@ -52,7 +52,7 @@ from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
-from ..private_dirs import close_session_files, private_folder, private_text
+from ..private_dirs import close_session_files, private_folder, private_text, private_text_whole
 
 logger = logging.getLogger(__name__)
 
@@ -5830,16 +5830,20 @@ class Daemon:
             if not self.follow:                 # else it goes on to the one that comes (`own_files.again`)
                 self._lock.release()
 
+    def _write_its_number(self) -> None:
+        # Written before the first await, so the pid is on disk by the time
+        # whoever spawned us goes looking. The number keeps the first line —
+        # that is what the rest of the tree reads out of this file — and the
+        # start time goes underneath it. WHOLE: a listener that goes on as itself after an
+        # update has its number in there already, and serves.
+        private_text_whole(self.paths.pid, exclusive.stamp())
+
     async def _serve(self) -> None:
         try:
             self._files = await asyncio.to_thread(own_files.Files)
         except OSError as exc:                  # in the middle of an install: then it is a listener as it was before
             logger.warning("collab's own files could not be read (%s): this listener will not notice another version", type(exc).__name__)
-        # Written before the first await, so the pid is on disk by the time
-        # whoever spawned us goes looking. The number keeps the first line —
-        # that is what the rest of the tree reads out of this file — and the
-        # start time goes underneath it.
-        private_text(self.paths.pid, exclusive.stamp())
+        self._write_its_number()
         # ATTACHED HERE, after the lock is won and before anything can go
         # wrong. A daemon that lost the race must leave nothing behind, this
         # file included, and everything worth recording happens below.

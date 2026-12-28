@@ -243,6 +243,18 @@ def private_text(path: Path | str, text: str, encoding: str | None = None) -> No
         out.write(text)
 
 
+def private_text_whole(path: Path | str, text: str, encoding: str | None = None) -> None:
+    """For one that others read at any moment: they have the old text or the new. `private_text` empties the file first and fills it then, and whoever read between
+    the two found nothing in it: «no listener is running» of one that ran, and «no session» of the one a person stood in."""
+    from .atomic import discard, scratch
+    beside = scratch(Path(path))
+    try:
+        private_text(beside, text, encoding=encoding)
+        os.replace(beside, path)
+    finally:
+        discard(beside)
+
+
 def private_touch(path: Path | str) -> None:
     """There, and with the time of now."""
     private_open(path, "a").close()
