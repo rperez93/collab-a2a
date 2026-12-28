@@ -340,10 +340,14 @@ print("answered")
 """
 
 
-@pytest.mark.parametrize("how", ["SIGHUP", "SIGTERM", "SIGINT"])
-def test_a_terminal_that_is_closed_ends_the_paid_program_too(asking, tmp_path, how):
+@pytest.mark.parametrize("how, deaf", [("SIGHUP", False), ("SIGTERM", False), ("SIGINT", False), ("SIGHUP", True), ("SIGTERM", True)],
+                         ids=["SIGHUP", "SIGTERM", "SIGINT", "SIGHUP, and SIGINT is ignored", "SIGTERM, and SIGINT is ignored"])
+def test_a_terminal_that_is_closed_ends_the_paid_program_too(asking, tmp_path, how, deaf):
     """It runs in a session of its own, so that nothing reached it: the asker was gone, and the
-    program went on with nobody to hold it to its deadline (R13-8)."""
+    program went on with nobody to hold it to its deadline (R13-8).
+
+    `sh -c '… &'` starts a program that ignores SIGINT, and there it still went on. SAID FOR EACH CASE, and not left to
+    whoever runs the tests: they may have been started so themselves."""
     import signal
     import subprocess
     import sys
@@ -355,7 +359,8 @@ def test_a_terminal_that_is_closed_ends_the_paid_program_too(asking, tmp_path, h
         (tmp_path / "on.json").write_text(json.dumps({"orchestration_reasoner": "cli", "orchestration_model": "claude-haiku-5-5"}))
         env = {**os.environ, "PATH": str(stubs.bin), "COLLAB_CONFIG": str(tmp_path / "on.json")}
         asks = subprocess.Popen([sys.executable, "-c", _ASKS, asking.real_client(None).base_url, str(tmp_path / "asker"),
-                                 asking.profile.participant_id], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                 asking.profile.participant_id], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN if deaf else signal.SIG_DFL))
         try:
             child, end = Path(f"{stubs.seen_at}.child"), time.monotonic() + 30
             while not (child.exists() and child.read_text()) and time.monotonic() < end and asks.poll() is None:

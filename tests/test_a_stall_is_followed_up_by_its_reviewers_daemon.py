@@ -57,14 +57,27 @@ def _two_reviewers(world, tmp_path):
     return [world.profile, *(world.member(n, tmp_path / n, **here) for n in ("dee", "eve"))]
 
 
+def _reviewer_of(world, who):
+    with world.store._lock:
+        row = world.store._db.execute("SELECT reviewer_id FROM review_assignments WHERE subject=?", (who,)).fetchone()
+    return row[0] if row else ""
+
+
 def test_a_stalled_goal_gets_one_question_across_a_hundred_passes_and_a_restart(world, tmp_path, every, monkeypatch):
     """Three daemons, any of which may review the holder; one more question when
-    there is new evidence, and none for the evidence there was."""
+    there is new evidence, and none for the evidence there was.
+
+    THE GOAL COMES ONCE SOMEBODY ELSE REVIEWS ITS HOLDER. With the others not there yet the holder's own daemon reviews it, and
+    may ask it: that question closes nothing, and the reviewer that comes after it asks again (`docs/orchestration-protocol.md`,
+    «A `self-review` closes nothing»; `test_every_participant_has_one_reviewer.py` holds that). On a busy machine, with the
+    three daemons still starting, this test met that rule and called it a second question: 5 of the 5 red runs that
+    were traced were the holder's own question and then the reviewer's, a second or two later (2026-12-27)."""
     every(0.1)
     monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.1)
     profiles, goals, cal = _two_reviewers(world, tmp_path), [], world.people["cal"].id
 
     def first(daemons):
+        until(lambda: _reviewer_of(world, cal) not in ("", cal), "somebody else to review the holder", 40)
         goals.append(world.goal("one"))
         _quiet_for(world, goals[0], 3600)
         until(lambda: _questions(world), "the question", 40)

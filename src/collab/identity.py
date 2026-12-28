@@ -24,6 +24,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .private_dirs import private_folder
+
 IDENTITY_FILE = "identity.json"
 
 #: `.collab-alice` → `alice`. The plain `.collab` has no agent in its name.
@@ -89,7 +91,7 @@ def save(home: Path, **fields: Any) -> dict[str, Any]:
             data.pop(key, None)
         else:
             data[key] = value
-    home.mkdir(parents=True, exist_ok=True)
+    private_folder(home)
     tmp = path(home).with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path(home))

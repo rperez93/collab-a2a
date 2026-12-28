@@ -168,7 +168,7 @@ def test_antigravity_is_pointed_to_tmux_or_agy_wake_not_listen_follow():
 def test_antigravity_process_and_sandboxed_argv_are_recognised():
     assert "agy" in owner.AGENTS["antigravity"]
     assert owner._named_in(["agy", "agy"], ("agy",))
-    assert owner._named_in(["exe", "/home/perez/.local/bin/agy"], ("agy",))
+    assert owner._named_in(["exe", "/home/robin/.local/bin/agy"], ("agy",))
 
 
 def test_antigravity_conversation_id_separates_concurrent_sessions(tmp_path, monkeypatch):

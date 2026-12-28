@@ -4,7 +4,7 @@ Which released clients can work with a newer host, and what a handoff is to
 them. Each row is held by `tests/test_older_clients_meet_this_hub.py`, which
 exports 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0, 2.4.1, 2.4.2, 2.4.3 and 2.4.4 from their tags and runs their own
 client, daemon and commands against this hub, on one machine over loopback.
-Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
+Versions before 2.0.0 are refused by both sides ([v2](v2.md)), and so is a later major version.
 
 | | 2.0.0, 2.1.2, 2.4.2 – 2.4.4 | 2.2.0 – 2.4.1 |
 |---|---|---|

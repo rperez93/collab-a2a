@@ -72,6 +72,11 @@ LIMIT = ("this keeps a program from opening the machine to OTHERS without your k
          "your participant's token, can still start agents here itself, without collab")
 
 
+#: Said before the approval too. A member's capabilities are every member's to read, `station` among them, and no page
+#: and no line told the owner so.
+SEEN = "every member of this session can read that this machine takes launches, and whether you approve each one"
+
+
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     """The `collab remote-launch` parser; cli.py calls this with its own helpers."""
     p = sub.add_parser("remote-launch", help="let other machines of this session start agents here, or not (default: off)")
@@ -125,6 +130,8 @@ def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any, starts: s
         for key, label in (("means", "what that means"), ("until", "until"), ("asked_by", "asked by"), ("starts", "starts")):
             if payload.get(key):
                 say(f"{label}: {payload[key]}")
+        if "mode" in wanted:
+            say(f"who can see it: {SEEN}")
         say(f"what your key does not stop: {LIMIT}")
         say("the approval window is open: read it there, and approve or decline it yourself")
     request_id, receipt = gesture(hub, prepared, "remote-launch", lambda p: all(p[k] == wanted[k] for k in names) and _slot_of(p) == starts,

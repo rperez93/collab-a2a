@@ -54,6 +54,7 @@ from typing import Any, Iterator
 
 from ..orchestration_schema import DISPATCH_STATES, OP_ID, TTL_MAX
 from .exclusive import decode, stamp_for
+from ..private_dirs import private_folder
 
 JOURNAL_FILE = "dispatch.db"
 
@@ -164,7 +165,7 @@ class DispatchJournal:
 
     @contextmanager
     def _txn(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_folder(self.path.parent)
         db = sqlite3.connect(self.path, timeout=BUSY_SECONDS, isolation_level=None)
         try:
             with suppress(OSError):

@@ -1,5 +1,17 @@
 # Bundle Update Log
 
+## 2026-12-27 (2.5.1, the release)
+* **Not yet in the bundle, later than the pin**: no process of collab's own has the folder it was started in on its import path (`own_python.py`); at a plain `http://` address on a network a member asks the host to sign before it sends its token, an invite or a word, on every connection (`client/asks_first.py`), and what that leaves open is in `docs/security.md`; collab's folders are 0700 whatever the umask, by one rule that changes no folder a person made, and a home that belongs to another user is not used (`private_dirs.py`, `docs/state-storage.md`); what a member says of work on a private room's task is told to that room's members, and to everybody else as «private work» (`docs/security.md`); a colour, a machine id, a message's figures and what comes beside its words, and the names of rooms and threads have a limit at the hub (`protocol.py`); a new major version is not installed unasked (`docs/upgrading-to-3.md`). The README and `docs/releases/2.5.md` have the whole list. No concept page was re-read against the tree for this release and none was re-pinned. The pin and verification stamps are unchanged.
+
+## 2026-12-27 (2.5.1: which requests are kept when the hub does not answer)
+* **Not yet in the bundle, later than the pin**: a request is written to the outbox once a command has made it; the `collab goal` commands that set, change or report, `collab dispute open` and `reopen`, and `collab decide` first read from the hub, and where it does not answer they end with «nothing was sent» and keep nothing (`goal_cli.py`, `decision_cli.py`). `docs/orchestration-protocol.md` said that every request is kept; that was not so in 2.5.0. No concept page says it. Read in the code, not run. The pin and verification stamps are unchanged.
+## 2026-12-27 (2.5.1: a warning ends when its remedy is taken)
+* **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that a usage command's failure goes with the command, that a report by hand stands for thirty minutes beside a status line whose figures can be given to nobody, and that such a status line also finds a home named by hand through the machine registry, by the same proof. The pin and verification stamps are unchanged.
+## 2026-12-27 (2.5.1: a new listener is not taken for the one before it)
+* **Not yet in the bundle, later than the pin**: whoever starts a listener first takes back the state that the one before it left in `status.json` («starting» in its place), so that `collab join` and `collab daemon start` wait for the new one's own word (`client/onboard.py`). The pin and verification stamps are unchanged.
+## 2026-12-27 (2.5.1: what a hub keeps open)
+* **Update (later than the pin)**: Recorded in [the security model](operating/security-model.md) that a hub and the shared proxy bound their open connections, a participant's requests, answers under way and request bodies, and what those bounds do not stop; and in [the CLI surface](operating/cli-surface.md) that `collab resume` brings a hosted session back on the address, the port and under the name it had, and what happens to an older collab's shared proxy. Not re-read against the tree: every other statement of the bundle. The pin and verification stamps are unchanged.
+
 ## 2026-12-26 (2.5.0, release review)
 * **Later than the pin** – the station checks the goal revision shown in NEEDS YOU and refuses to stop mid-launch. While the roster is stale, automatic agents receive no input and their idle limits still apply. Turning off future starts keeps held message counts visible. The pin and verification stamps are unchanged.
 
@@ -290,3 +302,8 @@ polling is cancellable and bounded. The pin remains unchanged.
   (#149, #200), the tmux pane and pending decisions (#115), proxy
   operation docs (#194, #199), and receiver consent for remote prompts and
   goals by strong approval (#213). The pin is unchanged.
+
+- **Update (later than the pin, v2.5.1)**: `collab update` and the start of a session
+  no longer take a new major version by themselves, and a 2.x host names both
+  versions to a guest of the next major. Recorded in operating/cli-surface.md. The
+  bundle revision and historical verification stamps are unchanged.

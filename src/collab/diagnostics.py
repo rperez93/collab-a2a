@@ -195,6 +195,7 @@ PRIORITY_EVENTS = frozenset({"error", "crash", "stop"})
 #: is the allowlist the protocol page documents; a second copy here would be
 #: the copy that quietly gained a field the page never heard of.
 from .orchestration_schema import TRACE_EXTRA as TRACE_FIELDS  # noqa: E402
+from .private_dirs import private_folder
 
 #: The form a `who` value must take. Anything else is a real identifier that
 #: reached the call by mistake, and is dropped rather than written.
@@ -309,7 +310,7 @@ def _safe(value: Any, depth: int = 0) -> Any:
     The callers are supposed to pass classifications rather than text, and this
     is the second lock on that door rather than the first. What it removes:
 
-    * the home directory's prefix, so `/home/rafael/work/api` becomes
+    * the home directory's prefix, so `/home/marlow/work/api` becomes
       `~/work/api` — a path is often the only way to see that two agents are in
       the same checkout, and the part before `~` is a person's name;
     * everything after a URL's scheme, because that is the tunnel address, the
@@ -518,7 +519,7 @@ def _create_once(path: Path, content: str) -> str:
     when the name is absent (a narrow race there, between two first starts,
     costs one session a second salt, never a torn one) and a short re-read.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(path.parent)
     import secrets
 
     temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
@@ -626,7 +627,7 @@ def pseudonym(participant_id: str, root: Path | str | None = None) -> str:
         return ""
     try:
         directory = where / DIRNAME
-        directory.mkdir(parents=True, exist_ok=True)
+        private_folder(directory)
         import secrets
 
         salt = _create_once(directory / ".pseudonym-salt",
@@ -1103,7 +1104,7 @@ def _write(batch: list[tuple], dropped: int = 0) -> None:
             (_note("lost", now, records=unreported, error=error), True))
     for path, items in by_file.items():
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            private_folder(path.parent)
             with open(path, "a", encoding="utf-8") as fh:
                 lines = _within_cap(path, items, os.fstat(fh.fileno()).st_size)
                 for chunk in _chunks(lines):

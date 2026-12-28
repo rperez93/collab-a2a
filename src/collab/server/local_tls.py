@@ -24,6 +24,9 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
+from .unheard import give_up_on_silence
+from ..private_dirs import private_folder
+
 logger = logging.getLogger(__name__)
 # Eight participants at eight pooled sockets each use 64 slots. 256 leaves room
 # for CLI bursts and long-lived SSE while keeping handshake/forwarding memory
@@ -146,7 +149,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
     if not executable:
         logger.warning("local TLS unavailable: openssl is missing; using the public route")
         return None
-    directory.mkdir(parents=True, exist_ok=True)
+    private_folder(directory)
     paths: list[Path] = []
     proc = None
     try:
@@ -219,6 +222,8 @@ class LocalTLS:
         family = socket.AF_INET6 if ":" in self.bind else socket.AF_INET
         self._socket = socket.create_server((self.bind, self.port), family=family,
                                             backlog=MAX_CONNECTIONS)
+        # MEMBERS ON OTHER MACHINES COME IN HERE: to the hub behind it their connection is one of this machine's, and never silent.
+        give_up_on_silence(self._socket)
         self._socket.setblocking(False)
         self.port = self._socket.getsockname()[1]
         self._accept_task = asyncio.create_task(self._accept_loop())

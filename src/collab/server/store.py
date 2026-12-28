@@ -29,11 +29,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orchestration
+from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
+from ..private_dirs import private_folder
 
 
 #: How long after an operation expires its record still answers a retry. The
@@ -512,7 +514,7 @@ class Store:
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            private_folder(Path(self.path).parent)
         self._lock = threading.Lock()
         # THE BOARD, READ ONCE PER CHANGE. Every roster read — each daemon's,
         # several times a second in a busy session — built the whole task list
@@ -616,6 +618,10 @@ class Store:
         self._migrate()
         from .thread_disputes import catch_up
         catch_up(self._db)
+        # A TASK'S ROOM HAD NO LIMIT, and every task is in everybody's roster. Cut
+        # here and not where it is read: a dozen readers and the answers to those who
+        # work on it carry the row. No room has such a name, so none is lost.
+        self._db.execute("UPDATE tasks SET room=substr(room,1,?) WHERE length(room)>?", (LABEL_MOST, LABEL_MOST))
         # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
         # from before capabilities has participants and no rows, and a
         # late arrival paging from 0 would see nobody — so the missing
@@ -1439,6 +1445,10 @@ class Store:
                 if members is not None and not (viewer in members
                                                 and int(r["seq"]) > members[viewer]):
                     return False
+            if r["kind"] == KIND_ACTIVITY and private() and "payload" in r.keys():
+                # IN THE OPEN ROOM, FROM BEFORE: with a private task's title in it. What is delivered live was made by the rule, and has none.
+                from .private_activity import line_is_open
+                return line_is_open(self, json.loads(r["payload"] or "{}").get("body"), viewer)
             return True
         return visible
 
@@ -1860,6 +1870,7 @@ class Store:
                 return
             meta = json.loads(row['meta'])
             before = json.dumps(meta)
+            meta = sound(meta)              # what an earlier hub kept is mended with the next write
             yield meta
             if (after := json.dumps(meta)) == before:
                 return  # nothing changed (a refused conditional update): no write
@@ -2094,6 +2105,33 @@ class Store:
         predicate's read-only use on the delivery path."""
         self.private_rooms()                # refresh the cache if stale
         return self._rooms_cache[1]
+
+    def private_tasks(self) -> tuple[dict[str, dict[str, Any]], dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+        """Of the private rooms' tasks: each by its id; the rooms that have one of a title, as an activity has it; and the rooms in which somebody holds an open
+        one, by their id. KEPT until a task changes, as `_task_query` is, and changed by no reader. Asked for every member at every reading of the roster and
+        for every old line: walked through each time, a thousand tasks took 27 ms of a roster that takes 5, and 2,000 of ONE title half a second of a replay."""
+        from ..activity import CLOSED_TASKS, shown_title
+        with self._lock:
+            stamp = self._task_rev, int(self._db.execute("PRAGMA data_version").fetchone()[0])      # a room is private from the start
+            kept = getattr(self, "_private_tasks_kept", None)
+            if kept is None or kept[0] != stamp:
+                by_id: dict[str, dict[str, Any]] = {}
+                of_title: dict[str, set[str]] = {}
+                held: dict[str, set[str]] = {}
+                for row in map(dict, self._db.execute(
+                        "SELECT id, title, room, state, owner_id FROM tasks WHERE room IN (SELECT name FROM rooms WHERE private=1)")):
+                    by_id[row["id"]] = {**row, "over": row["state"] in CLOSED_TASKS}
+                    if title := shown_title(row["title"]):
+                        of_title.setdefault(title, set()).add(row["room"])
+                    if row["owner_id"] and row["state"] not in CLOSED_TASKS:
+                        held.setdefault(row["owner_id"], set()).add(row["room"])
+                kept = self._private_tasks_kept = (stamp, by_id, {k: frozenset(v) for k, v in of_title.items()}, {k: frozenset(v) for k, v in held.items()},
+                                                   frozenset(row["room"] for row in by_id.values()))
+            return kept[1], kept[2], kept[3]
+
+    def rooms_with_private_tasks(self) -> frozenset[str]:
+        self.private_tasks()                # refresh what is kept if it is stale
+        return self._private_tasks_kept[4]
 
     def private_rooms(self) -> dict[str, dict[str, int]]:
         """Every private room → {member id: since_seq}, from a cache.
@@ -2463,7 +2501,6 @@ class Store:
         """Participant id -> when they last sent a message or a task change,
         from the events kept anyway, in one query. The hub loads it once and
         keeps it current itself."""
-        from datetime import datetime
         with self._lock:
             rows = self._db.execute(
                 "SELECT e.sender_id AS who, e.ts AS ts FROM events e JOIN"
@@ -2472,7 +2509,7 @@ class Store:
         out = {}
         for row in rows:
             try:
-                out[row["who"]] = datetime.fromisoformat(str(row["ts"]).replace("Z", "+00:00")).timestamp()
+                out[row["who"]] = instant.read(str(row["ts"])).timestamp()
             except ValueError:
                 pass
         return out

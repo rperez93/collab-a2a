@@ -18,14 +18,14 @@ from collab import config
 from collab.server import tunnel as t
 
 #: What ngrok 3.39 wrote to its log for ERR_NGROK_334, both the logfmt line
-#: and the plain ERROR lines, as captured from the live failure.
+#: and the plain ERROR lines, in the form it gave them; the address is invented.
 REFUSAL = (
     't=2026-11-13T17:25:59-0500 lvl=crit msg="command failed" err="failed to '
-    "start tunnel: The endpoint 'https://willing-settled-iguana.ngrok-free.app'"
+    "start tunnel: The endpoint 'https://your-name.ngrok-free.app.example'"
     " is already online. Either\\n1. stop your existing endpoint first, or\\n2."
     ' start both endpoints\\r\\n\\r\\nERR_NGROK_334\\r\\n"\n'
     "ERROR:  failed to start tunnel: The endpoint "
-    "'https://willing-settled-iguana.ngrok-free.app' is already online. Either\n"
+    "'https://your-name.ngrok-free.app.example' is already online. Either\n"
     "ERROR:  ERR_NGROK_334\n"
 )
 
@@ -43,7 +43,7 @@ def _fake_ngrok(tmp_path, body: str, status: int = 1) -> str:
 
 def test_ngroks_reason_is_read_back_whole_including_the_dotted_domain(tmp_path):
     """The message quotes a domain; a terminator on any «.» cut it at the first
-    label and left «https://willing-settled-iguana» as the reason."""
+    label and left «https://your-name» as the reason."""
     log = tmp_path / "ngrok.log"
     log.write_text("earlier run: ERR_NGROK_108\n" + REFUSAL)
     offset = len("earlier run: ERR_NGROK_108\n")
@@ -51,7 +51,7 @@ def test_ngroks_reason_is_read_back_whole_including_the_dotted_domain(tmp_path):
     reason = t.failure_from_log(str(log), offset)
 
     assert reason == ("ERR_NGROK_334: The endpoint "
-                      "'https://willing-settled-iguana.ngrok-free.app' "
+                      "'https://your-name.ngrok-free.app.example' "
                       "is already online")
 
 
@@ -124,9 +124,9 @@ def test_the_failure_reaches_the_hub_record_and_a_recovery_clears_it(tmp_path):
 
 
 @pytest.mark.parametrize("given, stored", [
-    ("rafael.example.ngrok.app", "rafael.example.ngrok.app"),
-    ("https://Rafael.Example.ngrok.app/", "rafael.example.ngrok.app"),
-    ("https://rafael.example.ngrok.app#secret", "rafael.example.ngrok.app"),
+    ("marlow.example.ngrok.app", "marlow.example.ngrok.app"),
+    ("https://Marlow.Example.ngrok.app/", "marlow.example.ngrok.app"),
+    ("https://marlow.example.ngrok.app#secret", "marlow.example.ngrok.app"),
 ])
 def test_the_default_ngrok_domain_is_stored_as_the_bare_host(given, stored):
     """People paste the URL out of a browser; ngrok's `--domain` wants the host."""
@@ -232,22 +232,36 @@ def _fake_ngrok_on_path(root, monkeypatch, body: str) -> None:
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
 
 
+def _told(code, out) -> str:
+    """What a command came to, for the message of an assertion: its status and its last words, both streams as they came.
+
+    One of this file's tests failed once in nine runs (2026-12-27), and nothing told what the command had said.
+
+    `code` IS TAKEN IN A LINE OF ITS OWN BEFORE THE ASSERT. Written as `assert (code := main(…)) == 0, _told(code, …)`, pytest
+    puts the whole expression in place of the second `code`: the command ran again for the message, and it told of that run."""
+    return f"it returned {code} and said:\n{out.getvalue()[-3000:]}"
+
+
 def _host(root, *extra) -> str:
     """One `collab host`, and the hub it started stopped again — every time,
-    so no case ever leaves two hubs on one session."""
+    so no case ever leaves two hubs on one session.
+
+    Its status is not judged here, since some cases look at what a refusal said; it is
+    printed with the words, which pytest shows of a test that fails."""
     from collab.cli import main
     from collab.server.session import HubConfig, hosted_sessions, stop_session
 
-    out = io.StringIO()
+    out, code = io.StringIO(), "nothing: it raised"
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             # `--tunnel own`: these cases are about a hub's OWN ngrok — its
             # argv, its refusal, its domain. Under the shared proxy (R11d-2)
             # the tunnel belongs to the proxy, so without this a `proxy` setting
             # on the machine would make them test something else entirely.
-            main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                  "--tunnel", "own", *extra])
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                         "--tunnel", "own", *extra])
     finally:
+        print(f"collab host {' '.join(extra)}: {_told(code, out)}")
         for cfg in hosted_sessions(root / ".collab"):
             stop_session(HubConfig.load(cfg.session_id, cfg.home) or cfg)
     return out.getvalue()
@@ -424,7 +438,9 @@ def test_one_enormous_line_is_read_in_bounded_time(tmp_path):
     log.write_text("failed to start tunnel: " * 20_000)   # ~480 KB, one line
     started = clock.monotonic()
     t.failure_from_log(str(log), 0)
-    assert clock.monotonic() - started < 0.5
+    took = clock.monotonic() - started
+    # The load beside it: on a busy machine a slow second is not this code's.
+    assert took < 0.5, f"it took {took:.2f} s, with a load of {os.getloadavg()[0]:.1f} on {os.cpu_count()} processors"
 
 
 @pytest.mark.parametrize("given, stored", [
@@ -675,14 +691,16 @@ def test_kill_all_stops_the_hubs_and_leaves_the_shared_proxy_serving(
     try:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                  "--tunnel", "proxy"])
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                         "--tunnel", "proxy"])
+        print(f"collab host --tunnel proxy: {_told(code, out)}")
         cfg = hosted_sessions(hosting / ".collab")[0]
         assert HubConfig.load(cfg.session_id, cfg.home).tunnel == "proxy"
         assert _hubs_of(hosting / ".collab")
 
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            assert main(["kill", "--all"]) == 0
+            code = main(["kill", "--all"])
+            assert code == 0, _told(code, out)
         deadline = time.monotonic() + 15
         while _hubs_of(hosting / ".collab") and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -778,8 +796,9 @@ def test_moving_a_running_kept_session_leaves_one_hub_on_the_proxy(
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                     "--no-tunnel", "--keep", "--domain", "live.ngrok.app"]) == 0
+        code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                     "--no-tunnel", "--keep", "--domain", "live.ngrok.app"])
+        assert code == 0, _told(code, out)
     cfg = hosted_sessions(hosting / ".collab")[0]
     old_hub = cfg.hub_stamp()
     assert old_hub.alive()
@@ -811,7 +830,7 @@ def test_moving_a_running_kept_session_leaves_one_hub_on_the_proxy(
             code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
                          "--resume", cfg.session_id, "--tunnel", "proxy",
                          "--primary", "--keep"])
-        assert code == 0, out.getvalue()
+        assert code == 0, _told(code, out)
         assert not old_hub.alive() and not old_tunnel.alive() and not listener.alive()
         assert signalled[0] == listening, f"stopped in the order {signalled}"
         assert (hosting / "argv.txt").exists(), out.getvalue()
@@ -867,8 +886,9 @@ def test_a_session_asking_for_a_held_primary_is_told_and_does_not_get_it(
     try:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            assert main(["host", "--no-daemon", "--no-update-check", "--name", "bob",
-                         "--tunnel", "proxy", "--primary", "--fresh"]) == 0
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "bob",
+                         "--tunnel", "proxy", "--primary", "--fresh"])
+            assert code == 0, _told(code, out)
         mine = HubConfig.load(proxy.ProxyState.load().primary,
                               hosted_sessions(hosting / ".collab")[0].home)
         assert mine is not None
@@ -901,8 +921,9 @@ def test_a_hub_revived_in_the_middle_of_the_move_stops_the_move(hosting, monkeyp
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                     "--no-tunnel", "--keep"]) == 0
+        code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                     "--no-tunnel", "--keep"])
+        assert code == 0, _told(code, out)
     cfg = hosted_sessions(hosting / ".collab")[0]
     old_hub = cfg.hub_stamp()
     _fake_ngrok_on_path(hosting, monkeypatch, "exit 1\n")
@@ -929,7 +950,7 @@ def test_a_hub_revived_in_the_middle_of_the_move_stops_the_move(hosting, monkeyp
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
                          "--resume", cfg.session_id, "--tunnel", "proxy", "--primary"])
-        assert code == 1, out.getvalue()
+        assert code == 1, _told(code, out)
         assert "while it was being moved" in out.getvalue()
         assert f"pid {revived[0].pid}" in out.getvalue()
         assert not (hosting / "argv.txt").exists(), "a proxy was started beside it"
@@ -956,14 +977,16 @@ def test_moving_a_session_whose_hub_has_no_tunnel_leaves_one_hub(hosting, monkey
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                         "--no-tunnel", "--keep"]) == 0
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                         "--no-tunnel", "--keep"])
+            assert code == 0, _told(code, out)
         cfg = hosted_sessions(hosting / ".collab")[0]
         assert HubConfig.load(cfg.session_id, cfg.home).tunnel == "none"
         old_hub = cfg.hub_stamp()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                         "--resume", cfg.session_id, "--tunnel", "proxy"]) == 0, out.getvalue()
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                         "--resume", cfg.session_id, "--tunnel", "proxy"])
+            assert code == 0, _told(code, out)
         assert not old_hub.alive()
         latest = HubConfig.load(cfg.session_id, cfg.home)
         assert _hubs_of(hosting / ".collab") == [latest.pid]
@@ -989,10 +1012,12 @@ def test_purging_the_primary_session_frees_the_bare_route_and_stopping_does_not(
     assert proxy.claim_primary(sid) == sid
     out = io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        assert main(["kill", "--all"]) == 0
+        code = main(["kill", "--all"])
+        assert code == 0, _told(code, out)
     assert proxy.ProxyState.load().primary == sid, "a plain stop released it"
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-        assert main(["kill", "--all", "--purge", "--yes"]) == 0
+        code = main(["kill", "--all", "--purge", "--yes"])
+        assert code == 0, _told(code, out)
     assert proxy.ProxyState.load().primary == ""
 
 
@@ -1028,11 +1053,13 @@ def test_a_session_kept_local_is_a_404_through_the_running_proxy_even_revived(
             # WHAT THE COMMAND SAID, when it fails. This start failed once in a full
             # run on a loaded machine (2026-12-22) and six times of six not alone, and
             # its words were in `out`, shown to nobody: the failure could not be read.
-            assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                         "--no-tunnel"]) == 0, out.getvalue()[-3000:]
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
+                         "--no-tunnel"])
+            assert code == 0, _told(code, out)
             local = hosted_sessions(hosting / ".collab")[0]
-            assert main(["host", "--no-daemon", "--no-update-check", "--name", "bob",
-                         "--tunnel", "proxy", "--fresh"]) == 0, out.getvalue()[-3000:]
+            code = main(["host", "--no-daemon", "--no-update-check", "--name", "bob",
+                         "--tunnel", "proxy", "--fresh"])
+            assert code == 0, _told(code, out)
         public = next(c for c in hosted_sessions(hosting / ".collab")
                       if c.session_id != local.session_id)
         assert status(public.session_id) == 200

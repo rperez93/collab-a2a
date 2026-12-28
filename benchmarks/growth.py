@@ -1,6 +1,7 @@
 """Hours of one session of eight, and what each of its processes holds as they pass (the plan's 4.13: «8 agents, 8 hours», «24 h soak»). RUN BY HAND.
 
     python3 benchmarks/growth.py run FOLDER --hours 8 [--scratch SHORT_FOLDER]     # stays until it is over; ends all it started
+    python3 benchmarks/growth.py run FOLDER --hours 24 --handoff-at 40 …          # and the session goes to another host in the 40th minute
     python3 benchmarks/growth.py read FOLDER                                       # what the samples say, at any time
     python3 benchmarks/growth.py end FOLDER                                        # for a run whose own process is gone
 
@@ -23,6 +24,11 @@ what is read, and neither its processor time nor its memory is judged. What dist
 minutes were set aside is said beside the result. Time is the machine's own count since it started, since a clock on the wall is set
 now and then. What a process's children used is in its processor time once it has waited for them.
 
+ONE HANDOFF, WHERE IT IS ASKED FOR (`--handoff-at`, in minutes). p1 is then on «another machine»: a registry folder of its own gives it
+another machine's name, which is what the hub goes by. The gesture is a person's, and here a key in a file answers for the window
+(`GESTURE`), as in the tests; the hub lets no key approve anything in its first ten minutes, so the copy is set up in the twelfth. The
+former hub ends by itself, and the new one is on record as `hub p1`. When it began and ended is in the samples (`handoff`).
+
 EVERY PROCESS IS ON RECORD BY NUMBER, START AND BOOT (`started.jsonl`) and is ended by that alone, never by a pattern: first by
 Collab's own commands, then what is left of the record.
 """
@@ -36,6 +42,7 @@ import os
 import platform
 import re
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -61,6 +68,34 @@ LAYOUT = {"default": {"split": "rows", "sizes": [30, 70], "children": [{"panel":
 
 VIEWER = ("import sys\nimport collab.cli\nfrom collab.config import SessionProfile\nfrom collab.launch_cli import open_dashboard\n"
           "sys.exit(open_dashboard(SessionProfile.load(sys.argv[1])))\n")
+
+#: A person's «yes» at the approval window, given by a key in a file. The test suite's own stand-in for Windows Hello, whose keys live as
+#: long as one process: here the key is enrolled by one and used by others. argv: the key's file, then `enrol` or a command of collab's.
+GESTURE = """import os, sys
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization as s
+from collab import cli
+from collab.client import approval
+from collab.config import SessionProfile
+from test_strong_approval_client import FakeHello
+where, hello = Path(sys.argv[1]), FakeHello()
+if where.exists():
+    name, _, pem = where.read_bytes().partition(b"\\n")
+    hello.keys[name.decode()] = s.load_pem_private_key(pem, None)
+approval._hello = lambda: hello
+if sys.argv[2] != "enrol":
+    sys.exit(cli.main(sys.argv[2:]))
+profile = SessionProfile.load(sys.argv[3])
+with cli._client(profile) as hub:
+    api = approval.ApprovalClient(hub)
+    begun = api.enrol_begin("hello")
+    name = approval.hello_key_name(profile.session_id, profile.participant_id)
+    api.enrol_finish(begun["challenge_id"], hello.enrol(name, begun["challenge"]))
+with open(os.open(where, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+    out.write(name.encode() + b"\\n" + hello.keys[name].private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption()))
+"""
+#: The hub takes no approval from a key younger than ten minutes (`approval_store.KEY_COOLDOWN`).
+COPY_AT = 12 * 60.0
 
 
 # --- what a process holds ---------------------------------------------------------------------
@@ -212,16 +247,16 @@ def words(head: dict, said: dict) -> str:
 # --- the run -------------------------------------------------------------------------------------
 
 class Run:
-    def __init__(self, folder: Path, hours: float, scratch: Path) -> None:
+    def __init__(self, folder: Path, hours: float, scratch: Path, handoff_at: float = 0.0) -> None:
         for path in (CODE / "src", CODE / "tests"):
             sys.path.insert(0, str(path))
         from collab.client.exclusive import stamp_for
         self.stamp_for = stamp_for
-        self.folder, self.hours, self.root = folder, hours, scratch
+        self.folder, self.hours, self.root, self.handoff_at = folder, hours, scratch, handoff_at
         self.known: dict[str, int] = {}
         self.sent = self.failed = self.woken = 0
         self.stop = ""
-        self.pending: list[subprocess.Popen] = []
+        self.pending: list[tuple[subprocess.Popen, Path, str]] = []
 
     def say(self, text: str) -> None:
         with (self.folder / "run.log").open("a") as log:
@@ -232,6 +267,11 @@ class Run:
             out.write(json.dumps(row) + "\n")
             out.flush()
             os.fsync(out.fileno())
+
+    def env(self, n: int) -> dict[str, str]:
+        """What makes participant n a machine and a home of its own. ONE REGISTRY IS ONE MACHINE to collab, so p1 has another where it is to host."""
+        elsewhere = {"COLLAB_PEERS_DIR": str(self.world.root / "peers-of-p1")} if self.handoff_at and n == 1 else {}
+        return {"COLLAB_HOME": str(self.world.root / "homes" / f"p{n}"), **elsewhere}
 
     def know(self, label: str, pid: int) -> None:
         """On record from now on. A label whose process is another than before is said."""
@@ -270,12 +310,12 @@ class Run:
         assert done.returncode == 0, done.stderr
         link = next(w for w in world.collab("url", home=self.homes[0]).stdout.split() if w.startswith("http"))
         for n in range(1, AGENTS):
-            done = world.collab("join", link, "--name", f"p{n}", home=self.homes[n])
+            done = self.collab(n, "join", link, "--name", f"p{n}")
             assert done.returncode == 0, done.stderr
         self.session = next((self.homes[0] / "sessions").glob("s_*")).name
         self.panes = []
         for n in range(AGENTS):
-            pane = world.window(f"p{n}", "env", f"COLLAB_HOME={self.homes[n]}", str(world.stubs / "codex"))
+            pane = world.window(f"p{n}", "env", *(f"{k}={v}" for k, v in self.env(n).items()), str(world.stubs / "codex"))
             self.panes.append(pane)
             self.know(f"agent p{n}", int(world.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")))
         world.wait(lambda: sum("START" in text for text in world.stub_logs().values()) >= AGENTS, "eight stand-in agents", 30)
@@ -299,38 +339,96 @@ class Run:
 
     def look(self) -> None:
         """The hub and the listeners by the folder each was started for: collab may start one again."""
-        for pid in self.world.running("hub_main"):
-            self.know("hub", pid)
-        for pid in self.world.running("daemon_main"):
-            with contextlib.suppress(OSError):
-                env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-                home = next((os.fsdecode(v[12:]) for v in env if v.startswith(b"COLLAB_HOME=")), "")
-                if home:
-                    self.know(f"daemon {Path(home).name}", pid)
+        for module, label in (("hub_main", "hub"), ("standby_main", "standby"), ("daemon_main", "daemon")):
+            for pid in self.world.running(module):
+                with contextlib.suppress(OSError):
+                    env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    home = Path(next((os.fsdecode(v[12:]) for v in env if v.startswith(b"COLLAB_HOME=")), "")).name
+                    # THE FIRST HOST'S HUB is «hub», as in every run before; another host's has its name to it. Both run for a moment.
+                    if home:
+                        self.know(label if (label, home) == ("hub", "p0") else f"{label} {home}", pid)
+
+    # -- the one handoff
+
+    def collab(self, n: int, *args: str, timeout: float = 120) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.world.bin / "collab"), *args], env={**self.world.env, **self.env(n)}, cwd=self.world.repo,
+                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    def gesture(self, *args: str) -> None:
+        """Of p0's person, by the key in a file."""
+        script = self.world.root / "gesture.py"
+        script.write_text(GESTURE)
+        env = {**self.world.env, **self.env(0), "PYTHONPATH": f"{CODE / 'src'}:{CODE / 'tests'}"}
+        done = subprocess.run([sys.executable, str(script), str(self.world.root / "approval-key"), *args], env=env, cwd=self.world.repo,
+                              capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        self.say(f"{' '.join(args[:2])}: {done.returncode} {' / '.join((done.stdout + done.stderr).split(chr(10)))[-600:]}")
+        assert done.returncode == 0, "the gesture failed"
+
+    def copy(self) -> None:
+        """p1's machine keeps a copy and an address, as a person would set it up."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        for who, *args in ((1, "offer"), (0, "approve", "p1"), (1, "sync"), (1, "serve", "--url", f"http://127.0.0.1:{port}", "--port", str(port))):
+            if who == 0:
+                self.gesture("standby", *args)
+                continue
+            if args[0] == "serve":
+                # BY THE PLAIN ADDRESS THAT IT JOINED BY. Up to 2.5.0 the process that waits at the standby's address asks the host without the
+                # certificate of this computer's own TLS route (`standby_main.Publisher.publish`), and p1 is on this computer: the first
+                # rehearsal ended here, «cannot establish host compatibility». A standby on a computer of its own has no such route.
+                where = self.homes[1] / "sessions" / self.session
+                profile, known = (json.loads((where / name).read_text()) for name in ("profile.json", "routes.json"))
+                (where / "profile.json").write_text(json.dumps({**profile, "url": known["original_user_url"]}))
+            done = self.collab(who, "standby", *args)
+            self.say(f"standby {args[0]}: {done.returncode} {(done.stdout + done.stderr).strip()[-300:]}")
+            assert done.returncode == 0, "the copy could not be set up"
+
+    def hand_over(self, began: float) -> None:
+        """AND WHAT CAME OF IT, asked and not taken for granted: every listener with the new host's term. A run whose handoff did not
+        happen measures another thing than it says, so it ends there."""
+        at = time.monotonic() - began
+        self.gesture("handoff", "p1")
+
+        def followed() -> bool:
+            terms = [json.loads(p.read_text()).get("term") for h in self.homes if (p := h / "sessions" / self.session / "host-term.json").exists()]
+            return terms.count(2) >= AGENTS - 1 and self.world.running("hub_main") != []
+        self.world.wait(followed, "every member to follow the new host", 120)
+        self.write("samples.jsonl", {"kind": "handoff", "t": round(at, 2), "done": round(time.monotonic() - began, 2), "wall": time.strftime("%F %T")})
+        self.say(f"handed over to p1 in {time.monotonic() - began - at:.0f} s; the others follow it")
 
     # -- its work
 
     def do(self, n: int, *args: str) -> None:
         """One command of an agent's. NOT WAITED FOR: a hub that hangs is a finding, and the samples go on."""
-        self.pending.append(subprocess.Popen([str(self.world.bin / "collab"), *args], env={**self.world.env, "COLLAB_HOME": str(self.homes[n])},
-                                             cwd=self.world.repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        said = self.root / f"said-{self.sent}"
+        with said.open("wb") as out:
+            one = subprocess.Popen([str(self.world.bin / "collab"), *args], env={**self.world.env, **self.env(n)},
+                                   cwd=self.world.repo, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        self.pending.append((one, said, f"p{n} {' '.join(args)[:80]} (begun {time.strftime('%T')})"))
         self.sent += 1
 
     def reap(self) -> None:
-        for one in list(self.pending):
-            if one.poll() is not None:
-                self.failed += one.returncode != 0
-                self.pending.remove(one)
+        """WHAT A FAILED ONE SAID IS KEPT. In a rehearsal one of 82 failed, and neither which nor why was on record: its words had gone nowhere."""
+        for entry in list(self.pending):
+            one, said, what = entry
+            if one.poll() is None:
+                continue
+            if one.returncode:
+                self.failed += 1
+                self.say(f"FAILED ({one.returncode}): {what}: {said.read_bytes()[-400:].decode(errors='replace').strip()}")
+            said.unlink(missing_ok=True)
+            self.pending.remove(entry)
 
     def task(self, turn: int) -> None:
         """One from its proposal to its verification, by the commands an agent has. In step, so it is waited for, a minute each at most."""
         maker, holder, judge_of = turn % AGENTS, (turn + 1) % AGENTS, (turn + 2) % AGENTS
         with contextlib.suppress(subprocess.TimeoutExpired):
-            made = self.world.collab("task", "propose", f"piece {turn}", "--json", home=self.homes[maker], timeout=60)
+            made = self.collab(maker, "task", "propose", f"piece {turn}", "--json", timeout=60)
             task = next(iter(re.findall(r"\bT_[0-9A-Za-z]+", made.stdout)), "")
             steps = [(holder, "claim"), (holder, "complete"), (judge_of, "verify", "--result", "verified", "--note", "ran it")]
             for n, verb, *more in steps if task else []:
-                done = self.world.collab("task", verb, "--id", task, *more, home=self.homes[n], timeout=60)
+                done = self.collab(n, "task", verb, "--id", task, *more, timeout=60)
                 self.sent += 1
                 if done.returncode:
                     self.failed += 1
@@ -362,6 +460,9 @@ class Run:
                                      "machine": f"{platform.system()} {platform.release()}, {os.cpu_count()} cores, Python {platform.python_version()}", "agents": AGENTS})
         self.say(f"it runs: {len(self.known)} processes on record; {self.hours:g} hours")
         due = {"sample": 0.0, "message": 5.0, "task": 60.0, "say": SAY_EVERY}
+        if self.handoff_at:
+            self.gesture("enrol", self.session)
+            due |= {"copy": COPY_AT, "handoff": self.handoff_at}
         while not self.stop:
             now = time.monotonic() - began
             if now >= self.hours * 3600:
@@ -378,10 +479,16 @@ class Run:
                 self.reap()
                 self.sample(began)
                 due["sample"] = now + MINUTE
+            if now >= due.get("copy", float("inf")):
+                due["copy"] = float("inf")
+                self.copy()
+            if now >= due.get("handoff", float("inf")):
+                due["handoff"] = float("inf")
+                self.hand_over(began)
             if now >= due["say"]:
                 due["say"] = now + SAY_EVERY
                 last = load(self.folder)[1][-1]["procs"]
-                self.say(f"{now / 3600:.2f} h: " + ", ".join(f"{n} {last[n]['rss'] / MIB:.1f}" for n in ("hub", "dashboard", "station") if n in last)
+                self.say(f"{now / 3600:.2f} h: " + ", ".join(f"{n} {last[n]['rss'] / MIB:.1f}" for n in ("hub", "hub p1", "dashboard", "station") if n in last)
                          + f", daemons at most {max((p['rss'] / MIB for n, p in last.items() if n.startswith('daemon')), default=0):.1f} MiB; {self.sent} commands, {self.failed} failed, {self.woken} wakes read")
             time.sleep(0.5)
         self.reap()
@@ -401,14 +508,20 @@ def end(folder: Path, say) -> list[str]:
            "XDG_RUNTIME_DIR": str(root / "run"), "TMUX_TMPDIR": str(root / "run"), "COLLAB_NO_TUNNEL": "1"}
 
     def quietly(argv: list[str], home: Path | None = None) -> None:
+        own = {"COLLAB_HOME": str(home)} if home else {}
+        if home and home.name == "p1" and (root / "peers-of-p1").exists():
+            own["COLLAB_PEERS_DIR"] = str(root / "peers-of-p1")
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(argv, env={**env, **({"COLLAB_HOME": str(home)} if home else {})}, cwd=repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            subprocess.run(argv, env={**env, **own}, cwd=repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
     if root.exists():                                       # a restart may have emptied it, and ended all that was
         for home in sorted((root / "homes").glob("p*"), reverse=True):
             for session in sorted((home / "sessions").glob("s_*")):
+                if (session / "standby").exists():
+                    quietly([str(bin_), "standby", "serve", "--stop", "--session", session.name], home)
                 quietly([str(bin_), "daemon", "stop", "--session", session.name], home)
                 quietly([sys.executable, "-c", "import sys; from collab.client.station_ipc import StationClient as S; S.connect(sys.argv[1]).stop()", session.name])
-        quietly([str(bin_), "kill", "--all"], root / "homes" / "p0")
+        for host in ("p0", "p1") if (root / "peers-of-p1").exists() else ("p0",):
+            quietly([str(bin_), "kill", "--all"], root / "homes" / host)
         quietly(["tmux", "-L", world["tmux"], "kill-server"])
         time.sleep(2)
     stamps = []
@@ -429,12 +542,12 @@ def end(folder: Path, say) -> list[str]:
     return [f"{label} (process {one.pid})" for label, one in stamps if one is not None and one.alive()]
 
 
-def run(folder: Path, hours: float, scratch: Path) -> int:
+def run(folder: Path, hours: float, scratch: Path, handoff_at: float = 0.0) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     if (folder / "samples.jsonl").exists():
         print(f"{folder} has a run already", file=sys.stderr)
         return 1
-    one = Run(folder, hours, scratch)
+    one = Run(folder, hours, scratch, handoff_at)
 
     def asked(number: int, _frame) -> None:
         one.stop = f"asked to stop ({signal.Signals(number).name})"
@@ -469,7 +582,10 @@ def main() -> int:
     parser.add_argument("--hours", type=float, default=8.0)
     parser.add_argument("--scratch", type=Path, help="a short path: sockets lie in it")
     parser.add_argument("--warm", type=float, default=WARM, help="seconds left out at the beginning, for `read`")
+    parser.add_argument("--handoff-at", type=float, default=0.0, metavar="MINUTE", help="hand the session to another host in that minute of the run (15 at the least)")
     args = parser.parse_args()
+    if args.handoff_at and not 15 <= args.handoff_at < args.hours * 60:
+        parser.error("--handoff-at: from minute 15 on, when the copy is there, and before the run is over")
     sys.path.insert(0, str(CODE / "src"))
     if args.what == "read":
         head, rows, last = load(args.folder)
@@ -481,7 +597,7 @@ def main() -> int:
         return bool(left)
     if args.scratch is None:
         parser.error("--scratch is needed: the session's own folders, in a place of their own")
-    return run(args.folder.resolve(), args.hours, args.scratch.resolve())
+    return run(args.folder.resolve(), args.hours, args.scratch.resolve(), args.handoff_at * 60)
 
 
 if __name__ == "__main__":

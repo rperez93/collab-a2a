@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import team_settings
+from .private_dirs import private_folder
 
 #: What a slot's `launch` setting becomes in the preview, in the user's words.
 _ACTIONS = {"auto": "launch", "attach": "attach if running", "on_demand": "on demand",
@@ -310,7 +311,7 @@ def repository_lock(wait: float | None = None):
             return
         try:
             root = workspace.repository_dir(Path.cwd())
-            root.mkdir(parents=True, exist_ok=True)
+            private_folder(root)
             fd = os.open(root / "launch.lock", os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
             yield
@@ -370,6 +371,9 @@ def look_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[str
 
     sessions = live_sessions()
     if not sessions:
+        from .client import workspace
+        for line in workspace.refused(Path.cwd()):
+            out(f"collab: {line}")
         return "none", None
     if len(sessions) > 1:
         out("collab: this repository has more than one session running here:")
@@ -1246,7 +1250,8 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
                                          body={"collab_expected_recipient_id": target,
                                                "collab_worker_delivery": f"brief:{op_id}"}))
         except Exception as error:   # noqa: BLE001 - whatever stopped it, the person needs the reason
-            out(f"collab: {name}: {str(error)[:200]}")
+            # WHOLE, as far as our own reasons go: at 200 characters the end was lost, and that is where «nothing was sent» stands.
+            out(f"collab: {name}: {str(error)[:600]}")
             return 1
         op = _with_policy(profile, {"op_id": op_id, "kind": "wake.request",
                                     "session": profile.session_id, "target": {"participant": target},

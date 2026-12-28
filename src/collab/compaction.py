@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import wake
+from .private_dirs import private_folder
 
 #: What the room was told that this agent would do itself, until it has (`agreed`), and how long that is remembered.
 AGREED = "fresh-agreed.json"
@@ -168,7 +169,7 @@ def note_agreed(root: Path, proposal: str, how: str) -> None:
     word there was «This agent is told» (review R21f-3)."""
     with contextlib.suppress(OSError):
         path = root / AGREED
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(path.parent)
         path.write_text(json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
 
 

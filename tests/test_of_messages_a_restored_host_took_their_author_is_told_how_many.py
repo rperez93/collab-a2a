@@ -277,7 +277,7 @@ def test_the_host_counts_what_each_member_wrote_itself_and_says_no_word_of_it(hu
         answer = hub.client.post(V1 + path, headers=who, json=body)
         assert answer.status_code == 200, answer.text
     def share(who, name):
-        answer = hub.client.post(V1 + "/files", headers=who, files={"file": (name, b"x")}, data={"note": "x"})
+        answer = hub.client.post(V1 + "/files", headers=who, files={"file": (name, b"x")})
         assert answer.status_code == 200, answer.text
         return _id(answer.json())
     post(hub.bob, "/messages", {"text": "before", "room": "general"})

@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
+from ..private_dirs import private_folder
+
 #: Bytes of one block. Sixteen of SQLite's pages: small enough that a message
 #: moves a few of them, large enough that a big session's list stays short.
 BLOCK = 64 * 1024
@@ -296,7 +298,7 @@ class Host:
         if not self._busy.acquire(blocking=False):
             raise ReplicaError("busy", "a snapshot is already being taken")
         try:
-            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_folder(self.directory)
             os.chmod(self.directory, 0o700)
             size = self.database.stat().st_size + (
                 wal.stat().st_size if (wal := self.database.with_name(self.database.name + "-wal")).exists()

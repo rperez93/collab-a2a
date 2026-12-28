@@ -65,6 +65,7 @@ proposed: a reopened one is decided after its kept-aside edit has ended. `MAX_DE
 
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
 from typing import Any, Callable
@@ -164,7 +165,9 @@ def readable(store, viewer_id: str,
         db = store._db
         # ONE roster for the whole list: read per dispute, it cost as much
         # again for each (the test has the figure).
-        roster = seats(db, now, presence)
+        # And one reading of who brought in whom, which nobody changes while the lock
+        # is held: read again for each, it was a third of what the list cost.
+        roster, brought = seats(db, now, presence), Brought(db)
         if viewer_id not in roster or not roster[viewer_id].reads:
             return []
         ids = [r[0] for r in db.execute(
@@ -172,7 +175,7 @@ def readable(store, viewer_id: str,
             " kind='dispute' AND id NOT IN (SELECT dispute FROM disputes)")]
         found = {pid: find(db, pid) for pid in ids}
         for dispute, one in found.items():
-            choice = tie_breaker(db, dispute, one, policy, now, roster=roster)
+            choice = tie_breaker(db, dispute, one, policy, now, roster=roster, brought=brought)
             if viewer_id not in (*one["parties"], one["opened_by"], choice) \
                     or private_subjects.hidden(db, "dispute", dispute, viewer_id):
                 continue
@@ -202,11 +205,28 @@ def voices(db: sqlite3.Connection, dispute: str, found: dict[str, Any]) -> set[s
     return {pid for pid, since in private_subjects.members(db, room).items() if since < found["proposed"]["first"]}
 
 
+class Brought:
+    """Who brought in whom, read once, and what follows from it for each member."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        from .. import parties
+        from .launch_invites import host_marks, marks
+        # From the record and not the roster: a party that has left has no seat.
+        self.launched = marks(db)
+        # THE HOST'S OWN AGENTS ARE ITS PARTY HERE. Nothing is refused them: they may be
+        # chosen as anybody, only not sixteen times as often.
+        self.everybody = {**host_marks(db), **self.launched}
+        # Each member's once, however many disputes ask.
+        self.standing = functools.cache(functools.partial(parties.standing, self.launched))
+        self.party = functools.cache(functools.partial(parties.party, self.everybody))
+
+
 def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], policy: Any,
                 now: float, presence: Callable[[str], bool | None] | None = None,
-                roster: dict | None = None) -> str | None:
+                roster: dict | None = None, brought: Brought | None = None) -> str | None:
     """Who decides this dispute's current revision, or None: see the module's
-    rule. `roster` is `review.seats`, for a caller that already read it."""
+    rule. `roster` is `review.seats`, and `brought` the record of who brought in
+    whom, for a caller that already read them."""
     from .review import seats
     able = voices(db, dispute, found)
     if policy.mode == "single":
@@ -215,20 +235,13 @@ def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], pol
                (seats(db, now, presence) if roster is None else roster).items()
                if seat.reads and (able is None or pid in able)}
     others = [pid for pid in members if pid not in found["parties"]]
-    from ..parties import apart, party, standing
-    from .launch_invites import host_marks, marks
-    # From the record and not the roster: a party that has left has no seat.
-    launched = marks(db)
-    # THE HOST'S OWN AGENTS ARE ITS PARTY HERE. Nothing is refused them: they may be
-    # chosen as anybody, only not sixteen times as often.
-    everybody = {**host_marks(db), **launched}
-
-    def whose(pid: str) -> str:
-        return party(everybody, pid)
+    from ..parties import apart
+    brought = brought or Brought(db)
+    standing, whose = brought.standing, brought.party
     if others:
-        sides = [(pid, standing(launched, pid)) for pid in found["parties"]]
+        sides = [(pid, standing(pid)) for pid in found["parties"]]
         neutral = [pid for pid in others
-                   if all(apart(pid, standing(launched, pid), side, its) for side, its in sides)]
+                   if all(apart(pid, standing(pid), side, its) for side, its in sides)]
     else:
         return lowest_by_party((pid for pid in members if pid in found["parties"]), whose,
                                dispute, found["revision"])

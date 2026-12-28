@@ -231,7 +231,9 @@ collab never installs ngrok for you.
 
 ## A long-lived process is running old code after an update
 
-The hub and the daemon keep running the version they started with.
+The hub and the daemon keep running the version they started with, and a listener ends at its next
+lost connection once its files were replaced. `collab update` says which sessions run on this
+machine, and what to type for each.
 
 1. After updating, restart your listener:
 
@@ -239,8 +241,7 @@ The hub and the daemon keep running the version they started with.
    collab daemon stop && collab daemon start
    ```
 
-2. If you are the host and the update touches the server, restart the hub with
-   `collab host`.
+2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`.
 
 ## Another agent in this repository took my state
 
@@ -328,10 +329,20 @@ the file itself has stopped moving:
    an agent's own claim exists only after its join returns and a guess made in
    that window lands in somebody else's file. Start the agent with
    `COLLAB_HOME=<its state dir>` in its environment — the status line inherits
-   it — or run `collab statusline install` with it set.
+   it — or run `collab statusline install` with it set. An agent that was
+   running before it joined and gives `COLLAB_HOME` to its commands only is
+   found by its listener's record on this machine, if the session's lock names
+   that same agent process (one joined with `--keep` names none, and a state
+   dir that does not answer, on a mount that is gone, is passed over). Where nothing
+   can be proven, report your usage by hand: `collab stats --report '<json>'` ends the
+   warning for thirty minutes, whatever the status line goes on writing, and so
+   does a usage command for as long as it works.
 2. **«your usage command has been failing»** — the `--source` command exited
    non-zero or printed nothing collab understands; the line shows its last line
-   of output. Fix it or clear it with `collab stats --source ''`.
+   of output, and since when it fails without a success in between. Fix it or clear it with `collab stats --source ''`: the warning
+   goes with the command, at once. For a probe that collab ships, run
+   `collab stats --probe codex` to see why it fails; if it was stored by an
+   install that has moved since, `collab stats --agent codex` writes it anew.
 3. **«sharing is off»** — `collab stats --share on`.
 4. **«the hub has not accepted it»** — the listener retries every heartbeat;
    if it persists, `collab daemon stop && collab daemon start`.
@@ -437,7 +448,8 @@ Your listener has had no connection for more than a minute. `collab status` and 
 dashboard's HEALTH say it. It is what this one machine knows, and not that the host is
 gone: a tunnel may be down, or your own network. What you send meanwhile may not reach
 the others until there is a connection again, and nobody takes the session over by
-itself.
+itself. A proxy in between and a key file that cannot be read are said at once: no
+waiting mends them.
 
 | It says | What to do |
 |---|---|
@@ -446,6 +458,9 @@ itself.
 | the address this participant knew says that the session has moved | the same; it is the word of whatever answers there, and not proved |
 | another session's hub answers where the host was | ask the host for the link as it is now |
 | the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
+| something answers where the host was that does not prove to be this session's host | nothing at first: the host may be off. If it stays so, ask its person, by another way than that address ([more](#whoever-answers-at-the-saved-address--does-not-prove-to-be-the-host)) |
+| the host's plain address is reached through a proxy | if this machine reaches the host directly, add its address to `NO_PROXY` and start the listener again; else ask the host for an `https://` link |
+| what this machine keeps of the host's key cannot be read | put right `host-term.json` in the session's folder; `daemon.log` there says what is wrong with it |
 | something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
 
 ## A launch says «needs_local_action – no terminal the station can drive»
@@ -463,7 +478,13 @@ if not, close the window and ask again – a new request, not the old id.
 
 ## A request said «no answer from the hub»
 
-It may or may not have been recorded. It stays in this machine's outbox and
+**Read how the line ends.** «… This request was not sent», or «… nothing was sent», means just that: nothing was recorded and
+nothing waits on this machine. `collab goal complete`, `collab goal progress` and the
+other `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
+does not answer the questions they ask before they make a request. Run the same command again when the host
+is back; until then your report is nowhere but on your screen.
+
+«… it stays queued» is the other case. The request may or may not have been recorded. It stays in this machine's outbox and
 the listener keeps sending it – the same id – until the hub answers, so it may
 still start on its own. To find out now, repeat the SAME request with the
 `--request <id>` it printed: the same id never starts anything twice, and the
@@ -481,14 +502,37 @@ a new request can be made.
 The hub moved to a new port or address, and another session's hub has taken the
 old one. Before anything that carries your token leaves, collab asks the host,
 without it, which session it is; this answer is why nothing was sent. What you
-asked for stays queued, and the listener sends it once it has found the hub.
+asked for stays queued, and the listener sends it once it has found the hub –
+unless the line ends with «nothing was sent» or «This request was not sent», as that of a `collab goal` command
+does: then run it again.
 `collab status` shows what waits. If the session has ended, or the listener is
 not running, ask its host for a fresh link and join again.
 
 «Did not say which session it answers for» is the same check with no usable
-answer – a timeout, an error, or a program that is not a hub. It too leaves the
-request queued. A refusal is questioned in the same way before it is believed,
+answer – a timeout, an error, or a program that is not a hub. It too leaves a
+request queued that was made, and nothing where the line ends in one of those two ways. A refusal is questioned in the same way before it is believed,
 so a request is not lost because something else answered on that port.
+
+## A join says «answers for another session now, and you are a member of …»
+
+You joined a session at this address before, by plain `http://` on a network, and
+its host proved itself then by a key that is kept here. Whoever answers now names
+another session. Neither the invite nor a word of yours was sent. Ask the person
+who hosts it which session runs there: `collab status` on that machine says so.
+
+- **It is still your session**: then something else has the host's address. Wait
+  until the host is there again, and join by the same link.
+- **They have begun a new session there**: join by its own link, and say so with
+  the id that the message names, `--another-session ID`. That is needed once. It is for
+  a person to say who has asked, and not for an agent to add by itself.
+
+The link you joined by is never sent to another session's host, whatever you add:
+a new session has a new link. `collab` knows it again by a digest kept beside your
+membership, from the first join made with this version on.
+
+The **first** join by a plain link cannot be protected so: no key of that host is
+kept yet, and whoever answers at the address is taken for it. Where the network is not
+yours, ask for an `https://` link.
 
 ## «The saved address is a former host of this session»
 
@@ -501,6 +545,29 @@ higher term was proved by somebody who holds a copy of the session, at this
 machine's first contact with it. The message names when, from which address, and
 the file that keeps it, `host-term.json`. Delete that file, then join again with
 a fresh link, which gives you a new token.
+
+## «Whoever answers at the saved address … does not prove to be the host»
+
+At a plain `http://` address on a network, a member that knows its host's key asks
+for that key's signature before it sends anything. It did not get it, so nothing was
+sent: not your token, not a word, not an invite. As a rule the host is off, or its
+link is down, and something else answers in the meantime. Your listener goes on
+trying and comes back by itself.
+
+If it stays so, ask the host's person whether the session runs at that address – **by
+another way than that address**: by voice, or in another chat.
+
+- **The host lost its own key.** A host whose `host-signing.json` is gone makes a new
+  one when it starts, and says so on its screen. No member that knows the old key
+  accepts it. Once the host's person has told you both, that the session runs there
+  and that its key was made anew, delete the file that the message names
+  (`host-term.json` in your session's folder). Your listener then learns the new key.
+- **Nobody there made a new key**: then something else is answering in the host's place.
+  Leave the file alone. Somebody who has taken the address would like you to delete it:
+  whoever answers next is then taken for the host, and is sent your token.
+
+A host that has a copy of `host-signing.json` stops the session, puts the file back
+and starts it again; then no member has to do anything.
 
 ## «Says it holds this session now and does not prove it»
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
-from ..protocol import EXT_PREFIX, Envelope, RPC_PATH, new_id
+from ..protocol import CLIENT_KINDS, EXT_PREFIX, Envelope, RPC_PATH, new_id, surroundings_refusal
 
 # httpx IS IMPORTED WHERE IT IS CALLED, not here. cli.py imports this module
 # for every command so that `except HubError` can be written, and httpx at the
@@ -33,6 +33,20 @@ DEFAULT_TIMEOUT = 15.0
 
 class HubError(RuntimeError):
     pass
+
+
+class HostAway(HubError):
+    """The question that comes before every token was not answered: this session's host could not be reached or trusted
+    (`unreached`), and the request that waited for it did not leave."""
+
+
+class TooLarge(HubError):
+    """An answer went past the bound of its reader and was not read to its end."""
+
+
+class NoSuchMember(HubError):
+    """The hub answered with its roster, and nobody in it has that name. Every other failure of `resolve_recipient` leaves
+    open whether somebody has: a hub out of reach was asked and said nothing."""
 
 
 class OpRefused(HubError):
@@ -97,6 +111,12 @@ OP_DEADLINE = 15.0
 #: that asks and sends pays the question once, and the four a minute a long-held
 #: client can add are far below the hub's 60.
 VERIFIED_SECONDS = 15.0
+#: Seconds that a request waits in all for a host that is asked too often from here, before it is refused. A BURST OF COMMANDS MET THE COUNT, and a script that does not read
+#: exit codes lost what the refused ones carried. Ten for whatever has something else to do meanwhile; a command that a person or an agent waits for has `AS_LONG_AS_IT_TAKES`.
+PATIENCE = 10.0
+#: A host counts by the minute, so nobody is told to wait for longer. Of 70 messages in 35 s to a 2.5.0 host, which answers sixty a minute, the first that is refused is told
+#: some 30 s: ten were too few there.
+AS_LONG_AS_IT_TAKES = 62.0
 
 
 #: Said when the saved address answers for another session (review L8). Never
@@ -179,6 +199,7 @@ def _with_status(error: HubError, response: Any) -> HubError:
     404 from a 503 (`host_session`). A 200 whose page could not be read keeps
     0: it answered nothing."""
     error.status = response.status_code if response.status_code >= 300 else 0
+    error.retry_after = response.headers.get("retry-after", "") if error.status == 429 else ""
     return error
 
 
@@ -269,7 +290,17 @@ class HubClient:
         # connections of its own that nobody could ask whose hub they lead to.
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
                                     verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
-        self._asks = install(self._client, lambda: self.base_url, lambda: self.session)
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session, self._known, lambda: self.token or "")
+        self.be_patient(PATIENCE if timeout > PATIENCE else 0.0)        # who wants an answer soon wants a refusal soon too
+
+    def be_patient(self, seconds: float, told: Callable[[float], None] = lambda seconds: None) -> None:
+        """Wait so long in all, and no longer, for a host that is asked too often from here to prove itself, before a request is refused; `told` hears of each wait."""
+        if self._asks is not None:
+            self._asks.patience, self._asks.told = seconds, told
+
+    def _known(self) -> Any:
+        from . import host_term
+        return host_term.known(self.state_dir)
 
     def close(self) -> None:
         self._client.close()
@@ -287,6 +318,11 @@ class HubClient:
         if authenticated and self.token:
             self.check_host()
         return request_headers(self.token if authenticated else None, extra)
+
+    def _waited(self) -> float:
+        """How long this client has waited in all for a host that is asked too often. NONE OF A REQUEST'S OWN TIME: it begins as a connection is opened, so with the
+        clock already running, and one that had waited fifteen seconds for its turn was ended for being late."""
+        return self._asks.waited if self._asks is not None else 0.0
 
     def check_host(self, *, force: bool = False) -> None:
         import time
@@ -316,6 +352,9 @@ class HubClient:
         except WrongSession:
             raise
         except HubError as exc:
+            from . import unreached
+            if why := unreached.said(self.base_url, exc.__cause__):
+                raise HostAway(why + _passed_by(self.base_url)) from exc
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
@@ -347,6 +386,9 @@ class HubClient:
         try:
             self.check_host()
         except WrongSession as exc:
+            from ..compatibility import ASKED_TOO_OFTEN
+            if str(exc).startswith(ASKED_TOO_OFTEN):         # and not «nothing was sent»: this request was
+                refused = SessionUnproven("the host refused this request, and is asked too often just now to prove that it is this session's")
             raise (refused if isinstance(exc, SessionUnproven) else exc) from None
         except HubError:                    # not a Collab hub at all, or no answer
             raise refused from None
@@ -361,8 +403,10 @@ class HubClient:
         missing answer, and since R6-6 neither is a match: no answer, or none
         that names a session, raises `SessionUnproven`.
         """
-        from . import host_term
-        proof = self._ask_host(host_term.known(self.state_dir))
+        if self._asks is not None and (term := self._asks.shown(self.base_url)):
+            self._term_offered = self.served_by = term
+            return
+        proof = self._ask_host(self._known())
         if proof.fault:
             raise (WrongSession() if proof.fault == "wrong" else
                    StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))
@@ -381,7 +425,7 @@ class HubClient:
         `SessionUnproven` when it did not answer.
 
         `/identity` first (hubs since M5.5). Where that is a 404 (an older
-        hub), a 429 (its bound of 60 a minute per address) or no answer,
+        hub), a 429 (its bound on how often, `server/identity_limit.py`) or no answer,
         `/health`: unauthenticated on every hub and carrying `session_id`
         since 1.x – what `cmd_resume` reads for the same question.
 
@@ -393,31 +437,45 @@ class HubClient:
             raise SessionUnproven()
         if proof.named and known is not None:
             kept = known(proof.named)
-            proof.session, proof.known = proof.named, kept if getattr(kept, "key", "") else 0
+            proof.session = proof.named
+            proof.keep(kept)
             if proof.fault:
                 raise StaleHost() if proof.fault == "stale" else SessionUnproven(proof.why)
         return proof.named
 
     def _ask_host(self, known: int = 0) -> Any:
         from ..compatibility import SESSION_ROUTES, HostProof
-        proof = HostProof(self.session, known, self.token or "" if self.session else "")
-        for path, maximum in SESSION_ROUTES:
-            try:
-                status, answer = 200, self._bounded_request(
-                    "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
-                    label="session check", authenticated=False)
-            except WrongSession:                # said as the connection was opened
-                raise
-            except HubError as exc:
-                status, answer = getattr(exc, "status", 0), None
-            if proof.take(status, answer):
+        # One clock for all of it, once it is asked again; the first time each read has its own, as every read here.
+        until, deadline, proof = time.monotonic() + 15, None, None
+        for tried in range(3):
+            proof = HostProof(self.session, known, self.token or "" if self.session else "", proof, self.base_url)
+            for path, maximum in SESSION_ROUTES:
+                named = ""
+                try:
+                    # ASKED AGAIN HERE AND NOT THERE (`tried`): there each 429 would be waited for, also where the next route settles it.
+                    status, answer = 200, self._bounded_request(
+                        "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
+                        label="session check", authenticated=False, deadline=deadline, tried=ASKED_AGAIN)
+                except WrongSession:                # said as the connection was opened
+                    raise
+                except HubError as exc:
+                    status, answer, named = getattr(exc, "status", 0), None, getattr(exc, "retry_after", "")
+                if proof.take(status, answer, named):
+                    break
+            if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
                 break
+            time.sleep(wait)
+            deadline = until
         return proof
 
     def _failed(self, exc: Exception, said: str) -> HubError:
         """An httpx failure as what it is here: on a connection that did not say it is this session's hub's nothing was
         sent, and an operation waits for the next try (`WrongSession`)."""
-        from .asks_first import NotSaid, WrongHub
+        from .asks_first import Former, NotShown, NotSaid, WrongHub
+        if isinstance(exc.__cause__, Former):
+            return StaleHost(self.state_dir)
+        if isinstance(exc.__cause__, NotShown):
+            return SessionUnproven(str(exc.__cause__))
         if isinstance(exc.__cause__, NotSaid):
             return SessionUnproven(f"the hub at {self.base_url} did not say which session it is ({exc.__cause__}), and nothing was sent "
                                    "to it. If it is only away for a moment, try again")
@@ -474,7 +532,11 @@ class HubClient:
         )
 
     def health(self) -> dict[str, Any]:
-        return self._request("GET", f"{EXT_PREFIX}/health")
+        """BOUNDED as every read of somebody not yet known: `collab join` asks this first where something is saved, and `collab resume` too. Read whole, an
+        answer without an end had them at 1,364 MiB and still reading; now 256 KiB, 15 s for all of it, 5 s between bytes."""
+        from ..compatibility import SESSION_ROUTES
+        path, maximum = SESSION_ROUTES[-1]
+        return self._bounded_get(f"{EXT_PREFIX}{path}", params={}, maximum=maximum, label="health")
 
     def snapshot(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/snapshot")
@@ -489,6 +551,11 @@ class HubClient:
     def participants(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/participants")
 
+    #: What `resolve_recipient` reads at the most. THE ANSWER IS NOT THE ROSTER ALONE: all open tasks come with it and every project, each
+    #: with its whole description. 50 members are 51 KB of it, and 1,000 ordinary tasks 890 KB more. At 512 KiB a private message was refused
+    #: from about 530 such tasks on, or 40 with long descriptions. This moves the edge eightfold and does not remove it.
+    ROSTER_MOST = 4 * 1024 * 1024
+
     def resolve_recipient(self, name: str) -> str:
         """Freeze a queue target before names can change during delivery.
 
@@ -496,12 +563,21 @@ class HubClient:
         Reuse the bounded reader: this response also comes from an untrusted
         hub, so neither one enormous roster nor a trickle can consume forever.
         """
-        data = self._bounded_request("GET", f"{EXT_PREFIX}/participants",
-                                     maximum=512 * 1024, label="recipient lookup")
+        try:
+            data = self._bounded_request("GET", f"{EXT_PREFIX}/participants",
+                                         maximum=self.ROSTER_MOST, label="recipient lookup")
+        except TooLarge as exc:
+            raise TooLarge(
+                f"nothing was sent: the hub's list of who is here was over {self.ROSTER_MOST // (1024 * 1024)} MiB and was not read. All open "
+                "tasks and all projects come with it, with their descriptions, so the board has most likely grown too large. Cancel or complete "
+                "open tasks that nobody needs any more (`collab task list --open` shows them), or write to the room, which needs no such list"
+            ) from exc
         rows = data.get("participants") if isinstance(data, dict) else None
         if not isinstance(rows, list) or len(rows) > 4096:
             raise HubError("cannot establish the intended recipient identity; nothing queued")
         found = [row.get("id") for row in rows if isinstance(row, dict) and row.get("name") == name]
+        if not found:
+            raise NoSuchMember("cannot establish the intended recipient identity; nothing queued")
         if (len(found) != 1 or not isinstance(found[0], str) or not found[0]
                 or len(found[0]) > 128 or "\0" in found[0]):
             raise HubError("cannot establish the intended recipient identity; nothing queued")
@@ -567,7 +643,7 @@ class HubClient:
         import httpx
 
         # One deadline for the read AND for asking it again.
-        deadline, wait = deadline or time.monotonic() + 15, 0
+        deadline, wait, waited = deadline or time.monotonic() + 15, 0, self._waited()
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
@@ -576,6 +652,7 @@ class HubClient:
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise HubError(f"hub sent compressed {label} despite identity encoding")
+                deadline += self._waited() - waited
                 data = bytearray()
                 # No chunk_size: waiting to fill a large chunk lets a peer
                 # dribble bytes forever without returning to the clock check.
@@ -583,7 +660,7 @@ class HubClient:
                     if time.monotonic() > deadline:
                         raise HubError(f"{label} page exceeded its 15-second deadline")
                     if len(data) + len(chunk) > maximum:
-                        raise HubError(f"{label} page exceeded the {maximum // 1024} KiB response limit")
+                        raise TooLarge(f"{label} page exceeded the {maximum // 1024} KiB response limit")
                     data.extend(chunk)
                 import json
                 try:
@@ -630,7 +707,7 @@ class HubClient:
         import json
         import time
 
-        deadline = time.monotonic() + OP_DEADLINE
+        deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
             with self._client.stream(
                 "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
@@ -639,6 +716,7 @@ class HubClient:
             ) as response:
                 if response.headers.get("content-encoding", "identity") != "identity":
                     raise HubError("hub sent a compressed operation answer")
+                deadline += self._waited() - waited
                 data = bytearray()
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
@@ -700,7 +778,7 @@ class HubClient:
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
 
     def _coded(self, method: str, path: str, body: dict[str, Any] | None = None, *,
-               maximum: int = MAX_OP_RESPONSE) -> dict[str, Any]:
+               maximum: int = MAX_OP_RESPONSE, waits: float = 5.0) -> dict[str, Any]:
         """A route that refuses with `{"detail": {"code", "detail"}}`, read with
         `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
         means no answer was had. Callers give up for good on a refusal, on an
@@ -710,13 +788,14 @@ class HubClient:
         import json
         import time
 
-        deadline = time.monotonic() + OP_DEADLINE
+        deadline, waited = time.monotonic() + OP_DEADLINE, self._waited()
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", json=body,
                 headers=self._headers({"Accept-Encoding": "identity"}),
-                timeout=5.0, follow_redirects=False,
+                timeout=waits, follow_redirects=False,
             ) as response:
+                deadline += self._waited() - waited
                 data = bytearray()
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
@@ -871,7 +950,8 @@ class HubClient:
         """Who keeps a copy of this session, and how far behind (H6.2); with a
         `step` – offer, prepare, enrol or remove – that step (`replica_routes`)."""
         if step:
-            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {})
+            # FOR AN ADDRESS THE HOST LOOKS AT IT ITSELF, for five seconds (`standby_main.ask`): we gave up first, and its reason was lost.
+            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {}, waits=8.0 if step == "route" else 5.0)
         return self._coded("GET", f"{EXT_PREFIX}/replica")
 
     def handoff(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1118,6 +1198,11 @@ class HubClient:
     # --- sending, over real A2A ------------------------------------------------
 
     def send(self, env: Envelope) -> dict[str, Any]:
+        # BEFORE ANYTHING IS POSTED, and in the hub's own words: `to_dict` cuts a
+        # long name for whoever reads an old row, and cut here on its way out it
+        # was «sent» into another thread, with the hub none the wiser.
+        if env.kind in CLIENT_KINDS and (reason := surroundings_refusal(env)):
+            raise HubError(f"{reason}; nothing was sent")
         if env.to_id:
             # A2A deliberately discards client target IDs. Sensitive replies
             # instead use the explicit ID-targeted extension: the hub checks

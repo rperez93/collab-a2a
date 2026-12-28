@@ -124,6 +124,23 @@ def _forget_previous_tool(profile) -> None:
     statmod.write_stats(profile, {**kept, 'quotas': {}, **{k: None for k in NOW_FIELDS}})
 
 
+def own_probe(command: str) -> str:
+    """The tool a command asks through collab's own `stats --probe`, or "".
+
+    BY ITS WORDS AND NOT BY ITS PATH. The listener and the command line may each
+    name collab by another path – the one beside the interpreter, the one on
+    PATH, an install that has been moved since – and it is the same question.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ''
+    if (len(words) == 4 and words[1:3] == ['stats', '--probe']
+            and Path(words[0]).name.startswith('collab')):
+        return words[3]
+    return ''
+
+
 def source(profile) -> tuple[str, int, dict]:
     command, interval = stats_source()
     env = {**os.environ, 'COLLAB_HOME': str(profile.home)}

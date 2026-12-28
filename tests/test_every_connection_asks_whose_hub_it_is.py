@@ -50,8 +50,13 @@ class Server:
         self.times = times                              # how often `raw` answers; always, if below 0
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
+        self.open, self.threads = [], []
+        self._start(self._serve)
+
+    def _start(self, what, *args):
+        thread = threading.Thread(target=what, args=args, daemon=True)
+        self.threads.append(thread)
+        thread.start()
 
     def _serve(self):
         while True:
@@ -60,11 +65,13 @@ class Server:
             except OSError:
                 return
             self.connections += 1
-            threading.Thread(target=self._talk, args=(conn, self.connections), daemon=True).start()
+            self.open.append(conn)
+            self._start(self._talk, conn, self.connections)
 
     def _talk(self, conn, number):
         try:
-            conn = self.tls.wrap_socket(conn, server_side=True) if self.tls else conn
+            if self.tls:                                # which takes the socket's file from it
+                conn = self.open[number - 1] = self.tls.wrap_socket(conn, server_side=True)
             with conn, conn.makefile("rb") as lines:
                 while first := lines.readline():
                     head = {}
@@ -98,10 +105,21 @@ class Server:
         return self
 
     def __exit__(self, *exc):
+        """Nothing of it outlives its test. CLOSED ALONE, a listener goes on for a thread that waits in `accept`: 91 of them
+        stood in one suite to its end. `shutdown` is what wakes them."""
+        self._end(self.listener)
+        self.threads[0].join(5)                         # it opens no other after this
+        for conn in self.open:
+            self._end(conn)
+        for thread in self.threads:
+            thread.join(5)
+        assert not [t for t in self.threads if t.is_alive()], "a thread of the stand-in hub was left"
+
+    @staticmethod
+    def _end(sock):
         with contextlib.suppress(OSError):
-            self.listener.shutdown(socket.SHUT_RDWR)            # closed alone, a thread that waits in accept() goes on waiting
-        self.listener.close()
-        self.thread.join(5)
+            sock.shutdown(socket.SHUT_RDWR)
+        sock.close()
 
     def url(self, path=""):
         return f"{'https' if self.tls else 'http'}://127.0.0.1:{self.port}{path}"

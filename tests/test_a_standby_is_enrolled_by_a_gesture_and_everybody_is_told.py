@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import base64
 import json
-import resource
 import socket
 import sqlite3
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -447,26 +447,51 @@ def test_keeping_up_asks_for_a_snapshot_only_when_one_is_due(world, monkeypatch,
 # --- a hub that misbehaves ----------------------------------------------------------------------------
 
 class Rogue:
-    """Accepts, reads the request, and then does one thing for ever."""
+    """Accepts, says which session it is, reads the request, and then does one thing for ever. With `asked`, it does that
+    in the place of saying which session it is."""
 
-    def __init__(self, first=b"", again=b""):
+    def __init__(self, first=b"", again=b"", pause=0.0, asked=False):
         self.server = socket.create_server(("127.0.0.1", 0))
-        self.first, self.again, self.sent = first, again, 0
+        self.first, self.again, self.pause, self.asked = first, again, pause, asked
+        self.sent, self.requests = 0, []
         self.stop = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
-        try:
-            conn, _ = self.server.accept()
-        except OSError:
-            return
-        with conn:
-            conn.recv(65536)
+        # EVERY CONNECTION. It took one, and that one was the question which session this is: the flood ended there at its
+        # 256 KiB, the second try found nobody, and no answer to a request for the copy was ever larger than nothing.
+        while not self.stop.is_set():
             try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _request(self, conn):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            if not (more := conn.recv(65536)):
+                return ""
+            head += more
+        self.requests.append(path := head.split()[1].decode().partition("?")[0])
+        return path
+
+    def _one(self, conn):
+        with conn:
+            try:
+                path = self._request(conn)
+                if path.endswith("/health") and not self.asked:
+                    said = b'{"session_id": "s_test"}'
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(said) + said)
+                    path = self._request(conn)
+                if not path:
+                    return
                 conn.sendall(self.first)
                 while self.again and not self.stop.is_set():
                     conn.sendall(self.again)
                     self.sent += len(self.again)
+                    if self.pause:
+                        time.sleep(self.pause)
             except OSError:
                 return
             self.stop.wait(30)
@@ -477,22 +502,58 @@ class Rogue:
                                session_id="s_test", dir=None)
 
 
-@pytest.mark.parametrize("rogue, seconds", [
-    ("silent", 1.5), ("a flood", 20.0), ("an endless head", 20.0), ("one byte at a time", 1.5)])
-def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, seconds):
-    ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n"
-    made = Rogue(*{"silent": (), "a flood": (ok, b"x" * 65536),
-                   "an endless head": (b"HTTP/1.1 200 OK\r\n", b"X-A: " + b"y" * 1000 + b"\r\n"),
-                   "one byte at a time": (ok, b"\0")}[rogue])
-    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+OK = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n"
+#: What it says first, what it says for ever, the pause between; the time it is given, and how it ends.
+ROGUES = {
+    "silent": (b"", b"", 0.0, 1.5, "deadline"),
+    "a flood": (OK, b"x" * 65536, 0.0, 20.0, "over 4100 KiB"),
+    "an endless head": (b"HTTP/1.1 200 OK\r\n", b"X-A: " + b"y" * 1000 + b"\r\n", 0.0, 20.0, "headers are over 32 KiB"),
+    "a line of head without an end": (b"HTTP/1.1 200 OK\r\nX-A: ", b"y" * 65536, 0.0, 20.0, "headers are over 32 KiB"),
+    "one byte at a time": (OK, b"\0", 0.001, 1.5, "deadline"),
+    "single bytes without a pause": (OK, b"\0", 0.0, 1.5, "")}
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["for the copy", "which session it is"])
+@pytest.mark.parametrize("rogue", ROGUES)
+def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, asked):
+    """IT NEVER FLOODED THE ANSWER THAT IS LARGE. The stand-in took one connection, on which the standby asks which session
+    this is; that question has 256 KiB, and its second try found nobody for 5 s. So the host now says who it is, or
+    misbehaves there, and what was asked and sent is held too. For the copy, 20 s allowed (2026-12-27, Python 3.13):
+
+    | the host sends | wall | processor | resident, more |
+    |---|---|---|---|
+    | without an end | 0.03 s | 0.021 s | 6 MiB, of an answer of 4 |
+    | head without an end, in lines or in one | 0.02 s | 0.012 s | 1 MiB |
+    | single bytes without a pause, all 4.2 MB of them | 3.05 s | 0.43 s | 6 MiB |
+    | a byte every millisecond | 20 s | 0.73 s | 1 MiB |
+
+    WITH A MILLISECOND BETWEEN TWO SINGLE BYTES the figure is the reader's. Without one it was the host's speed: a read costs
+    30 to 60 µs whatever it brings, here the bytes gathered between two reads (0.05 to 0.09 s in 1.5 s), and on GitHub's
+    machines they seem not to have (1.0 to 1.47 s, against a limit of 1.0). What must not happen is a reader that is busy
+    WHILE IT WAITS, and that one shows with a pause: a byte every second costs 0.3 % of a core, one every millisecond 3.4 %.
+    The limit is a third of a core, ten times that. WITHOUT A PAUSE nothing is promised of the processor."""
+    first, again, pause, seconds, ends = ROGUES[rogue]
+    made = Rogue(first, again, pause, asked)
+    floods = seconds > 10
+    if floods:                                  # not `ru_maxrss`: this process has been larger than that before
+        tracemalloc.start()
     began, cpu = time.monotonic(), time.thread_time()
-    source = standby.HubSource(made.profile, time.monotonic() + seconds)
-    with pytest.raises(ReplicaError):
-        source.blocks("0" * 64, list(range(64)))
-    wall, spent = time.monotonic() - began, time.thread_time() - cpu
-    grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
-    made.stop.set()
-    hang_up(made.server)
-    print(f"\n{rogue}: {wall:.2f} s wall, {spent:.3f} s CPU, +{grown // 1024} MiB")
-    assert wall < seconds + 1.5 and grown < 40 * 1024
-    assert spent < 1.0
+    try:
+        with pytest.raises(ReplicaError) as refused:
+            standby.HubSource(made.profile, time.monotonic() + seconds).blocks("0" * 64, list(range(64)))
+        wall, spent = time.monotonic() - began, time.thread_time() - cpu
+        most = tracemalloc.get_traced_memory()[1] / 1024 ** 2 if floods else 0
+    finally:
+        if floods:
+            tracemalloc.stop()
+        made.stop.set()
+        hang_up(made.server)
+    asks = [path.rsplit("/", 1)[1] for path in made.requests]
+    print(f"\n{rogue}: {wall:.2f} s wall, {spent:.3f} s CPU, {most:.0f} MiB at most, {made.sent / 1e6:.2f} MB sent, asked {asks}")
+    assert set(asks) == {"health"} if asked else asks == ["health", "blocks"]
+    assert asked or ends in str(refused.value)
+    assert wall < (5.0 if floods else seconds + 1.5) and most < 16
+    if rogue == "a flood":
+        assert made.sent > (0 if asked else 4 * 10 ** 6), "it was a flood"
+    if pause or floods:
+        assert spent < (0.5 if pause else 1.0)

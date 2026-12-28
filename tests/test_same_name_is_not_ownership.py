@@ -17,7 +17,7 @@ import pytest
 
 from collab import cli, config, lockfile
 
-NAME = "rafael"
+NAME = "marlow"
 
 
 @pytest.fixture(autouse=True)

@@ -43,9 +43,11 @@ from typing import Any, NamedTuple
 class LightError(RuntimeError):
     """The read did not give an answer: unreachable, refused (`status`), or too large."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, retry_after: str = "") -> None:
         super().__init__(message)
-        self.status = status
+        self.status, self.retry_after = status, retry_after
+        #: What ended it, where nothing answered (`unreached`). Not chained: a traceback of it says nothing more to a person.
+        self.ended_by: BaseException | None = None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,13 +92,13 @@ class _Clocked(io.RawIOBase):
     def readinto(self, buffer: Any) -> int:
         left = self.until - time.monotonic()
         if left <= 0:
-            raise LightError(LATE)
+            raise _late(LATE, not self.taken)
         self.sock.settimeout(min(self.timeout, left))
         try:
             got = self.raw.readinto(buffer) or 0
         except TimeoutError:
-            raise LightError(LATE if self.until - time.monotonic() <= 0.001 else
-                             f"no answer in {self.timeout:g} s") from None
+            raise _late(LATE if self.until - time.monotonic() <= 0.001 else
+                        f"no answer in {self.timeout:g} s", not self.taken) from None
         self.taken += got
         if self.in_head and self.taken > MAX_HEAD:
             raise LightError(f"the answer's headers are over {MAX_HEAD // 1024} KiB")
@@ -112,9 +114,21 @@ class _Clocked(io.RawIOBase):
 
 LATE = "no whole answer before the deadline"
 
+
+def _late(words: str, silent: bool) -> LightError:
+    """Out of time: `silent` where not one byte had come, which is a host out of reach (`unreached`) and no matter of its version."""
+    error = LightError(words)
+    error.ended_by = TimeoutError(words) if silent else None
+    return error
+
+
 #: The question on a connection, a second try with it, and the pause between: `asks_first.SECONDS` and `PAUSE`.
 ASKING = 5.0
 PAUSE = 0.25
+
+
+class _Ends(LightError):
+    """It proved to be the host and ended that connection (`asks_first.Ends`)."""
 
 
 class _Unsaid(LightError):
@@ -132,7 +146,7 @@ def _connect(until: float, timeout: float, address: Any, _timeout: Any = None, s
     for family, kind, proto, _, place in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
         left = until - time.monotonic()
         if left <= 0:
-            raise LightError(LATE)
+            raise _late(LATE, True)
         sock = socket.socket(family, kind, proto)
         try:
             sock.settimeout(min(timeout, left))
@@ -161,12 +175,15 @@ class _Question(NamedTuple):
     base: str
     session: str
     apart: bool = False
+    known: Any = None               # what is kept of its host (`host_term.known`), to be shown at a plain address of the network
+    token: str = ""                 # whose question that is; it goes out as a digest of its digest
 
 
 class _Asked:
     """One of http.client's connections that asks before its request goes out, in the same terms as `asks_first`:
     another session's name is an answer; a bad answer is asked about once more on a new connection; and one that ends
-    the connection after its answer is connected to again and not asked again, since milliseconds lie between."""
+    the connection after its answer is connected to again and not asked again, since milliseconds lie between – but where the
+    host's key has to be shown: there it is refused (`_Ends`)."""
 
     question: _Question | None = None
     bounds: tuple[float, float, int]
@@ -176,7 +193,7 @@ class _Asked:
             until = min(self.bounds[0], time.monotonic() + ASKING)
             try:
                 self._ask(url, headers or {}, until)
-            except _Unsaid:
+            except (_Unsaid, _Ends):
                 self.close()
                 if time.monotonic() + PAUSE >= until:
                     raise
@@ -187,10 +204,17 @@ class _Asked:
         super().request(method, url, body, headers or {}, **kw)
 
     def _ask(self, url: str, headers: Any, until: float) -> None:
-        from ..compatibility import SESSION_ROUTES, SESSION_UNPROVEN, named_session, request_headers
+        from ..compatibility import (ASKED_TOO_OFTEN, ENDS_EACH, SESSION_ROUTES, SESSION_UNPROVEN, HostProof, by_a_proxy, in_the_open, named_session, not_shown,
+                                     request_headers)
         from ..protocol import EXT_PREFIX
         from .hub_client import WRONG_SESSION
         path, maximum = SESSION_ROUTES[-1]
+        proof, known = None, self.question.known
+        if (getattr(known, "key", "") or getattr(known, "unread", "")) and in_the_open(self.question.base):
+            proof = HostProof(self.question.session, known, self.question.token, base=self.question.base)
+            if proof.unread or url.startswith("http"):  # whole: a proxy is to pass it on, and the next one may go to another host
+                raise LightError(proof.why if proof.unread else by_a_proxy(self.question.base))
+            path, maximum = proof.asked("/identity"), SESSION_ROUTES[0][1]
         where = self.question.base + EXT_PREFIX + path
         if not url.startswith("http"):              # whole only where a proxy is to pass it on
             where = "/" + where.partition("://")[2].partition("/")[2]
@@ -201,16 +225,29 @@ class _Asked:
                 extra={**shown, "Accept": "application/json", "Accept-Encoding": "identity"}))
             with self.getresponse() as response:
                 status, answer = response.status, response.read(maximum + 1)
-            named = named_session(status, json.loads(answer) if status == 200 and len(answer) <= maximum else None)
+            said = json.loads(answer) if status == 200 and len(answer) <= maximum else None
+            named = named_session(status, said)
         except Exception as exc:  # noqa: BLE001 – unreachable, silent, too large, not JSON: nobody said
             why = str(exc) if isinstance(exc, LightError) else type(exc).__name__
             raise _Unsaid(f"{SESSION_UNPROVEN} ({why})") from None
         finally:
             self.response_class = usual
+        if proof is not None and status in (404, 429):
+            raise LightError(not_shown(proof.file) if status == 404 else ASKED_TOO_OFTEN)
         if not named:
             raise _Unsaid(f"{SESSION_UNPROVEN} ({f'it answered {status}' if status != 200 else 'its answer names no session'})")
         if named != self.question.session:
             raise LightError(WRONG_SESSION)
+        if proof is not None:
+            proof.take(status, said)
+            if proof.fault == "stale":
+                from . import host_term
+                raise LightError(host_term.said_of(known))
+            if proof.fault:
+                raise LightError(proof.why)
+            # NOT ON ANOTHER CONNECTION THAN THIS ONE, which http.client would open by itself (`asks_first.Ends`).
+            if self.sock is None or self.question.apart:
+                raise _Ends(ENDS_EACH)
 
 
 class _Plain(_Asked, http.client.HTTPConnection):
@@ -342,7 +379,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     raises `LightError` with `WRONG_SESSION` and never names the other session;
     a former host of this session, with `host_term.said` (H6.1). Returns the term
     the host proved, if it did."""
-    from ..compatibility import SESSION_ROUTES, HostProof, incompatibility
+    from ..compatibility import SESSION_ROUTES, HostProof, in_the_open, incompatibility
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
@@ -351,21 +388,32 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
         peer = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None,
                     timeout=timeout, deadline=until - time.monotonic())
     except LightError as exc:
-        raise LightError(f"cannot establish host compatibility; no bearer was sent ({exc})") from None
+        from . import unreached
+        raise LightError(unreached.said(str(profile.url), exc.ended_by)
+                         or f"cannot establish host compatibility; no bearer was sent ({exc})") from None
     if reason := incompatibility(peer, role="host"):
         raise LightError(reason + "; no bearer was sent")
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return None
-    proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""))
-    for path, maximum in SESSION_ROUTES:
-        try:
-            status, answer = 200, _get(profile, f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum, token=None,
-                                       timeout=timeout, deadline=until - time.monotonic())
-        except LightError as exc:
-            status, answer = exc.status, None
-        if proof.take(status, answer):
+    if getattr(host_term.known(getattr(profile, "dir", None)), "key", "") and in_the_open(str(profile.url)):
+        # EACH READ THAT CARRIES A TOKEN ASKS FOR IT ON ITS OWN CONNECTION there (`_Asked`), and one proof is enough: a host counts them.
+        return None
+    proof = None
+    for tried in range(3):
+        proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""), proof, str(profile.url))
+        for path, maximum in SESSION_ROUTES:
+            named = ""
+            try:
+                status, answer = 200, _get(profile, f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum, token=None,
+                                           timeout=timeout, deadline=until - time.monotonic())
+            except LightError as exc:
+                status, answer, named = exc.status, None, exc.retry_after
+            if proof.take(status, answer, named):
+                break
+        if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
             break
+        time.sleep(wait)
     if proof.fault == "stale":
         raise LightError(host_term.said(getattr(profile, "dir", None)))
     if proof.fault:
@@ -395,7 +443,8 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         if not isinstance(context, ssl.SSLContext):
             context = _system_trust()
     session = str(getattr(profile, "session_id", "") or "")
-    question = _Question(base, session) if token and session else None
+    from . import host_term
+    question = _Question(base, session, known=host_term.known(getattr(profile, "dir", None)), token=token) if token and session else None
 
     def opened() -> Any:
         # A new one each time: urllib rewrites a request that goes through a proxy.
@@ -435,11 +484,13 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
                 said = exc.read(ERROR_BODY).decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             said = ""
-        raise LightError(f"failed ({exc.code}): {said}", exc.code) from None
+        raise LightError(f"failed ({exc.code}): {said}", exc.code, str(exc.headers.get("Retry-After") or "")) from None
     except LightError:
         raise
     except Exception as exc:  # noqa: BLE001 – unreachable, reset, TLS, timeout: no answer
-        raise LightError(f"no answer ({type(exc).__name__})") from None
+        silent = LightError(f"no answer ({type(exc).__name__})")
+        silent.ended_by = exc
+        raise silent from None
     if raw:
         return bytes(data)
     try:

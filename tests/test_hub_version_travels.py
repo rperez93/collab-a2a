@@ -9,7 +9,7 @@ fully updated guests included — and no screen anywhere could say why.
 
 Two versions, two fixes, and a reader has to know which one is theirs: a stale
 daemon is `collab daemon stop` then `start`; a stale hub is the host running
-`collab kill` then `collab host --resume`. So they travel under two names.
+`collab kill` then `collab resume ID`. So they travel under two names.
 """
 
 from __future__ import annotations

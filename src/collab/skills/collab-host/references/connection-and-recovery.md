@@ -48,7 +48,9 @@ collab host --resume <id>  # a particular earlier one
 ```
 
 A session you kept local with `--no-tunnel` comes back local; only `--tunnel`
-publishes it, and that is the user's to say.
+publishes it, and that is the user's to say. `collab resume ID` brings a session
+back on the address and port it had, where members on other machines look for it;
+`collab host` takes a free port, and they then need the new link.
 
 When `collab host` restarts a saved host, tell them two things. The **invite is new**, so any link they
 shared before has stopped working and they will need to pass on the new one.
@@ -135,9 +137,9 @@ collab lock
 collab lock
   bob  guest  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
-  session   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab
+  session   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/.local/state/collab/repositories/WORKSPACE_HASH/agents/AGENT_HASH/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
 ```
 

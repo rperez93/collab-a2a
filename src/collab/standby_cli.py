@@ -45,6 +45,7 @@ NEXT = {
     "standby_exists": "`collab standby status` says who; `collab standby remove` ends that one first",
     "no_offer": "its owner runs `collab standby offer` on that machine; an offer lasts a day",
     "bad_route": "give an https:// address that leads to this machine, or a reserved domain with `--domain`",
+    "host_not_reached": "nobody has looked at this machine's address yet; `collab status` says when the host answers again",
     "route_not_reached": "check that the address leads to this machine's port, then run it again",
     "bad_signature": "run `collab standby remove`, then offer this machine again",
     "not_serving": "`collab standby serve --domain D`, or `--url URL`, starts it",
@@ -272,7 +273,7 @@ def _serve(hub: Any, args: Any, profile: Any) -> dict[str, Any]:
         if takeover.pending(directory) or hosts_here(Path(profile.dir)):
             return _hosting(profile)            # the host was handing it over at that moment
     if said.get("state") != "published":
-        raise _Said("route_not_reached", f"the address is not published: {said.get('why') or 'no answer yet'}"
+        raise _Said("host_not_reached" if said.get("host_away") else "route_not_reached", f"the address is not published: {said.get('why') or 'no answer yet'}"
                     + ("; it goes on trying" if standby_main.running(directory) else ""))
     return {"state": "published", "url": said["url"], "until": said["until"]}
 

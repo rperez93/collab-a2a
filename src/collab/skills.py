@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import short_executable
+from .private_dirs import copied_for_another, folder_for_another, write_as_owner
 
 SKILL_NAMES = ("collab-host", "collab-join", "collab-watch",
                "collab-discover", "collab-activity", "collab-learn",
@@ -375,7 +376,7 @@ def install_shared(record: dict, *, target: Target, session_id: str, force: bool
     from .skill_sharing import validate_publication
     fcntl = install_lock()
     clean = validate_publication({k: record.get(k) for k in ("name", "description", "content", "sha256", "files")})
-    target.path.mkdir(parents=True, exist_ok=True)
+    folder_for_another(target.path)
     # Check and swap under one lock: concurrent installs raced, and a second
     # publisher could replace the first between the check and the rename.
     lock = open(target.path / ".collab-install.lock", "a")
@@ -403,7 +404,7 @@ def _install_locked(record, clean, *, target: Target, session_id: str, force: bo
             # Validated relative paths, written into a directory this call just
             # created: nothing here can be a symlink planted by someone else.
             path = fresh / item["path"]
-            path.parent.mkdir(parents=True, exist_ok=True)
+            folder_for_another(path.parent)
             path.write_text(item["content"], encoding="utf-8")
             path.chmod(0o644)
         provenance = {"session_id": session_id, "publisher": record.get("owner", ""),
@@ -534,7 +535,7 @@ def _install_skills_dir(dest_root: Path, *, copy: bool, force: bool) -> SkillRes
     source = bundled_skills_dir()
     if source is None:
         raise RuntimeError("could not find collab's bundled skills")
-    dest_root.mkdir(parents=True, exist_ok=True)
+    folder_for_another(dest_root)
 
     installed, skipped, linked_any = [], [], False
     for name in SKILL_NAMES:
@@ -556,6 +557,7 @@ def _install_skills_dir(dest_root: Path, *, copy: bool, force: bool) -> SkillRes
 
         if copy:
             shutil.copytree(src, dest)
+            copied_for_another(dest)
         else:
             try:
                 dest.symlink_to(src, target_is_directory=True)
@@ -563,6 +565,7 @@ def _install_skills_dir(dest_root: Path, *, copy: bool, force: bool) -> SkillRes
             except OSError:
                 # Windows without developer mode, or a filesystem that cannot link.
                 shutil.copytree(src, dest)
+                copied_for_another(dest)
         installed.append(name)
 
     return SkillResult(installed, skipped, dest_root, linked_any, kind="skills")
@@ -578,7 +581,7 @@ def _install_instructions(path: Path, *, force: bool) -> SkillResult:
     source = bundled_skills_dir()
     block = instructions_block(source or Path("(bundled)"), short_executable())
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    folder_for_another(path.parent)
     existing = path.read_text() if path.exists() else ""
 
     if BLOCK_RE.search(existing):
@@ -602,7 +605,7 @@ def _install_instructions(path: Path, *, force: bool) -> SkillResult:
         shutil.copy2(path, backup)
         _prune_backups(path)
 
-    path.write_text(updated)
+    write_as_owner(path, updated)
     return SkillResult([action], [], path, False, kind="file")
 
 

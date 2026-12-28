@@ -121,6 +121,13 @@ with the session's id, which is no secret on the machine, is not told apart by
 it. An address written as this machine's is gone to directly, whatever proxy
 the environment names.
 
+Later than the pin (2.5.0, and in this form 2.5.1): a hub keeps 1,000 connections
+open and 64 requests for one participant, lets go of connections that say nothing,
+sends a large answer as it is taken and bounds a request's body; the shared proxy
+keeps 4,000 connections by the same rule (2.5.1). A flood of new connections still
+delays everybody while it lasts. Without a token `/health` says that the hub is
+there, which session it serves and whether this host still holds it (2.5.1).
+
 # What it does not protect against
 
 Stated plainly, because the limits are the useful half of a trust

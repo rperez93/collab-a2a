@@ -197,8 +197,8 @@ def test_the_roster_dot_goes_hollow_when_the_statement_goes_stale():
 
 def test_whoami_reports_the_name_this_session_uses(profile, monkeypatch, capsys):
     """An agent that joined as `alice` through COLLAB_NAME was told it was
-    `rafael-perez` — true of the machine, and not the question asked."""
-    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "rafael-perez")
+    `marlow-robin` — true of the machine, and not the question asked."""
+    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "marlow-robin")
     monkeypatch.setattr(config, "collab_home", lambda *a, **k: profile.home)
 
     cli.cmd_whoami(argparse.Namespace())
@@ -209,19 +209,19 @@ def test_whoami_reports_the_name_this_session_uses(profile, monkeypatch, capsys)
 
 
 def test_whoami_says_both_when_they_disagree(profile, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "rafael-perez")
+    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "marlow-robin")
 
     cli.cmd_whoami(argparse.Namespace())
 
     out = capsys.readouterr().out
-    assert "rafael-perez" in out and "alice" in out
+    assert "marlow-robin" in out and "alice" in out
     assert "everyone else sees" in out
 
 
 def test_whoami_outside_a_session_still_answers(monkeypatch, capsys):
     monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: None))
-    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "rafael-perez")
+    monkeypatch.setattr(cli, "resolve_name", lambda *a, **k: "marlow-robin")
 
     cli.cmd_whoami(argparse.Namespace())
 
-    assert "rafael-perez" in capsys.readouterr().out
+    assert "marlow-robin" in capsys.readouterr().out

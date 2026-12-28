@@ -21,7 +21,8 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
-                        public_stats, supports_orchestration)
+                        public_stats, shown_color, shown_machine_id,
+                        sound, supports_orchestration, surroundings_refusal)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
@@ -90,8 +91,8 @@ class Hub:
     # --- subscriptions --------------------------------------------------------
 
     async def subscribe(self, participant: str) -> Subscription:
-        """A feed for `participant` — or, if it has been removed, one that is
-        already closed.
+        """A feed for `participant` — or, if it has been removed or the session has
+        gone to another host, one that is already closed.
 
         CHECKED UNDER THE SAME LOCK `revoke` pops under (review V1). The
         route authenticates, then hops to a thread, then subscribes; a kick
@@ -109,6 +110,14 @@ class Hub:
             # one); only a REMOVED participant is turned away here.
             if person is not None and person.revoked:
                 sub.close_reason = "revoked"
+                sub.queue.put_nowait(None)
+                return sub
+            # THE SAME OF A SESSION THAT WAS HANDED OVER. It is written first that this host has let go, and then every feed is ended, under
+            # this lock (`handoff._end_feeds`). One that opened a moment later was ended by nobody: its listener stood at a host where nothing is written
+            # any more, said «live» and heard nothing, until this hub ended – seconds as a rule, and as long as it cannot reach its
+            # successor. Seen once in 300 handoffs of twelve listeners (2026-12-27).
+            if self.store.authority()["state"] == "relinquished":
+                sub.close_reason = "handed-over"
                 sub.queue.put_nowait(None)
                 return sub
             self._subs.setdefault(participant, []).append(sub)
@@ -151,11 +160,15 @@ class Hub:
         # and A2A `SendMessage` — so that neither can carry what the other
         # would not. Refused rather than cut: a message delivered in part is
         # acted on in part, and the sender is the one person who can fix it.
+        # AND WHAT NOBODY COULD BE SENT IS TAKEN OUT HERE, for A2A too: see `sound`.
+        env.text, env.room, env.thread, env.body, env.stats = map(sound, (env.text, env.room, env.thread, env.body, env.stats))
         expected_id = env.body.get("collab_expected_recipient_id")
         if expected_id is not None and (not isinstance(expected_id, str)
                                         or not expected_id or env.to_id != expected_id):
             raise RecipientChanged("recipient identity changed; review the destination before retrying")
         if env.kind == KIND_CHAT and (reason := message_refusal(env.text or "")):
+            raise MessageRefused(reason)
+        if env.kind in CLIENT_KINDS and (reason := surroundings_refusal(env)):
             raise MessageRefused(reason)
         # A PRIVATE ROOM TAKES WORDS ONLY FROM ITS MEMBERS (S2.8), whichever
         # door they came through — REST and A2A both arrive here. The hub's own
@@ -188,7 +201,11 @@ class Hub:
             # was folded in from the raw figures, and a canonical field such as
             # `model` kept a path or a token URL there although the event's own
             # stats were clean.
-            env.stats = public_stats(env.stats)
+            # AND HELD TO THE ROSTER'S OWN SHAPE: every reader of the snapshot,
+            # the history and the feed is sent them. Their size is `Envelope.to_dict`'s,
+            # by which they are stored and served alike.
+            from ..stats import sanitise
+            env.stats = sanitise(public_stats(env.stats))
         if env.stats and env.sender_id:
             # Usage rides along with ordinary traffic; fold it into the sender's
             # profile so the next roster everyone reads is already current.
@@ -372,10 +389,19 @@ class Hub:
             for stale in ('machine', 'user'):
                 if meta.pop(stale, None) is not None:
                     changed = True
-            for key in ('machine_id', 'color'):
+            for key, shown in (('machine_id', shown_machine_id), ('color', shown_color)):
+                # What an earlier hub stored without looking goes at the next report,
+                # whatever that says: the row is read whole for every roster.
+                if meta.get(key) and not shown(meta[key]):
+                    del meta[key]
+                    changed = True
                 if key not in body:
                     continue
-                value = str(body[key] or '')
+                # ONE THAT IS NOT ONE IS DROPPED and the report kept, as the join
+                # does: its figures and its skills are true whatever the colour is.
+                value = shown(body[key])
+                if body[key] and not value:
+                    continue
                 if value == str(meta.get(key) or ''):
                     continue
                 if value:
@@ -409,25 +435,19 @@ class Hub:
         next one. The only thing carried over is `since`, and only while the
         state has not changed — see collab.activity.sanitise.
         """
-        from ..activity import sanitise
+        return self.hear_activity(participant_id, reported)[0]
 
-        # A PRIVATE ROOM'S TASK ID STAYS OUT of an activity (review R5): the
-        # activity is published to #general and drawn on everybody's roster,
-        # as `follow_task` already knows.
-        named = reported.get("task") if isinstance(reported, dict) else None
-        if named:
-            task = self.store.get_task(str(named))
-            if task is not None and task.get("room") in self.store.private_rooms():
-                reported = {k: v for k, v in reported.items() if k != "task"}
+    def hear_activity(self, participant_id: str, reported: Any, allowed: Any = None, *, by_hub: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(What its sender is answered, what everybody is told of it) by `private_activity`. `allowed(meta, facts)`: is it to be written at all? Checked
+        inside the same edit as the write, so that a newer status written in between is never overwritten (friday's review of #192)."""
+        from . import private_activity
+        if not isinstance(reported, dict):
+            return {}, {}
+        facts = private_activity.about(self.store, participant_id, reported)        # before: the store's lock is held in there
         with self.store.edit_meta(participant_id) as meta:
-            if meta is None:
-                return {}
-            clean = sanitise(reported, previous=meta.get("activity"))
-            if not clean:
-                return {}
-            meta["activity"] = clean
-
-        return clean
+            if meta is None or allowed is not None and not allowed(meta, facts):
+                return {}, {}
+            return private_activity.keep(meta, reported, facts, by_hub=by_hub)
 
     def follow_task(self, record: dict[str, Any], action: str, previous_id: str = "") -> None:
         """The board and the roster move together, whoever moved the board
@@ -437,32 +457,17 @@ class Hub:
         from ..activity import IDLE, WORKING
         task_id, owner = record.get("id", ""), record.get("owner_id") or ""
         if action in ("claim", "accept") and owner:
-            # The roster is everyone's; a private room's task title is not.
-            private = record.get("room") in self.store.private_rooms()
-            self.set_activity(owner, {"state": WORKING,
-                                      "what": "private work" if private else record.get("title", ""),
-                                      **({} if private else {"task": task_id})})
+            self.set_activity(owner, {"state": WORKING, "what": record.get("title", ""), "task": task_id})
         if action in ("complete", "fail", "cancel"):
-            self._idle_if_on(owner, task_id)
+            self._idle_if_on(owner, record)
         elif previous_id and previous_id != owner:  # released, handed off, or taken over
-            self._idle_if_on(previous_id, task_id)
+            self._idle_if_on(previous_id, record)
 
-    def _set_activity_if(self, participant_id: str, reported: dict[str, Any], allowed) -> None:
-        """Set a status only if `allowed(current)` holds, checked inside the same
-        edit as the write, so a newer status written in between is never
-        overwritten (friday's review of #192)."""
-        from ..activity import sanitise
-        with self.store.edit_meta(participant_id) as meta:
-            if meta is None or not allowed(meta.get("activity") or {}):
-                return
-            if clean := sanitise(reported, previous=meta.get("activity")):
-                meta["activity"] = clean
-
-    def _idle_if_on(self, participant_id: str, task_id: str) -> None:
+    def _idle_if_on(self, participant_id: str, record: dict[str, Any]) -> None:
         from ..activity import IDLE
+        from .private_activity import is_on
         if participant_id:
-            self._set_activity_if(participant_id, {"state": IDLE},
-                                  lambda current: current.get("task") == task_id)
+            self.hear_activity(participant_id, {"state": IDLE}, lambda meta, facts: is_on(meta, record, facts["held"]), by_hub=True)
 
     def follow_pr(self, record: dict[str, Any], number: int | None, attached_by: str) -> None:
         """The task's owner attached a PR to it: show the number on their status,
@@ -474,10 +479,11 @@ class Hub:
         if not owner or owner != attached_by or record.get("state") in _CLOSED_TASK_STATES:
             return
         title = record.get("title", "")
-        self._set_activity_if(
+        from .private_activity import is_on
+        self.hear_activity(
             owner, {"state": WORKING, "task": record.get("id", ""),
                     "what": f"{title} (PR #{number})" if number else title},
-            lambda current: current.get("task") == record.get("id") or current.get("state") in (None, IDLE))
+            lambda meta, facts: is_on(meta, record, facts["held"]) or (meta.get("activity") or {}).get("state") in (None, IDLE))
 
     def merge_stats(self, participant_id: str, stats: dict[str, Any]) -> None:
         """Fold what an agent says about itself into what everyone sees.
@@ -604,8 +610,9 @@ class Hub:
             # Only the id: the hostname and the account an older client sends
             # beside its figures are never written here. (Removing what an
             # older hub stored is `update_identity`'s, on every /stats post.)
-            if stats.get("machine_id"):
-                meta["machine_id"] = stats["machine_id"]
+            # Held to its form here too: a message's stats come this way as well.
+            if machine := shown_machine_id(stats.get("machine_id")):
+                meta["machine_id"] = machine
 
 
     # --- batches --------------------------------------------------------------
@@ -676,10 +683,10 @@ class Hub:
 
         ``viewer`` is a participant id.
         """
-        from ..activity import as_seen
         from ..remote_requests import event_visible_to_receiver
         from .capabilities import skills_state
         from . import goals
+        from .private_activity import served
         from .review import is_present
         connected = self.connected()
         cap_rows = self.store.capability_rows()
@@ -712,13 +719,15 @@ class Hub:
                 "branch": p.meta.get("branch", ""),
                 # A label derived from the hashed id, never a hostname, and
                 # no account name at all (T_5b4dac18307e).
-                "machine": machine_label(str(p.meta.get("machine_id", ""))),
-                "machine_id": p.meta.get("machine_id", ""),
+                "machine": machine_label(shown_machine_id(p.meta.get("machine_id"))),
+                "machine_id": shown_machine_id(p.meta.get("machine_id")),
                 # THE ROSTER FLATTENS meta, so anything not named here is
                 # dropped on the way out. The colour was stored by the hub and
                 # thrown away by this loop, which meant `collab color` worked
                 # end to end except for the part where anybody saw it.
-                "color": p.meta.get("color", ""),
+                # Checked here as well: a session kept from before the check on the
+                # way in may hold one of any size.
+                "color": shown_color(p.meta.get("color")),
                 # ON THE WAY OUT TOO: figures an older hub stored — a `cwd`, a
                 # model that is a path, and `main_model` repeating it — are
                 # never cleared by merging, since a key no longer reported is
@@ -740,9 +749,7 @@ class Hub:
                 # here like the rest: the roster is what every client reads.
                 # Checked against the board and their own traffic on the way
                 # out, so every client, old ones included, shows the same.
-                "activity": as_seen(p.meta.get("activity", {}), owner_id=p.id,
-                                    open_tasks=open_tasks,
-                                    last_spoke=spoke.get(p.id, 0.0)),
+                "activity": served(self.store, p, viewer, open_tasks=open_tasks, last_spoke=spoke.get(p.id, 0.0)),
                 # How long ago they were last heard from. A dot says whether
                 # someone is here; this says whether they only just left.
                 "last_seen": p.last_seen,

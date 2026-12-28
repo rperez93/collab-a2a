@@ -9,6 +9,8 @@ from typing import Any
 # a guessed protocol field must not make a pre-v2 package look compatible.
 PROTOCOL_MAJOR = 2
 MINIMUM_VERSION = '2.0.0'
+#: Where the step from 2.x to 3.0 is explained; every refusal between the two names it.
+UPGRADING = 'https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md'
 PROTOCOL_HEADER = 'Collab-Protocol-Major'
 VERSION_HEADER = 'Collab-Version'
 
@@ -28,8 +30,16 @@ def request_headers(token: str | None = None, extra: dict[str, str] | None = Non
 
 
 def header_advertisement(headers) -> dict[str, Any]:
+    """What a request says of its client.
+
+    ANOTHER MAJOR IS READ AS WHAT IT IS. Up to 2.5.0 anything but «2» became
+    None, and a 3.x guest was told that it «does not advertise a supported
+    stable version» and that 2.x is required on both sides. One to three plain
+    digits, no more: a stranger writes this, and it goes into a sentence.
+    """
+    import re
     major = headers.get(PROTOCOL_HEADER)
-    return {'protocol_major': int(major) if isinstance(major, str) and major == str(PROTOCOL_MAJOR) else None,
+    return {'protocol_major': int(major) if isinstance(major, str) and re.fullmatch('[1-9][0-9]{0,2}', major) else None,
             'version': headers.get(VERSION_HEADER)}
 
 
@@ -43,6 +53,15 @@ SESSION_ROUTES = (('/identity', 64 * 1024), ('/health', 256 * 1024))
 #: known either.
 SESSION_UNPROVEN = ('the saved address did not say which session it answers for; '
                     'no token was sent')
+
+
+#: Said when the hub named this session and refused `/identity` for being asked too often (429), and a proof was needed. The hub DID answer, and a
+#: person who read «did not say which session» looked for a wrong address (2.5.0, after a handoff). WITH THE TIME and not «in a minute»: an agent takes
+#: «run it again» for something to do now, and again.
+ASKED_TOO_OFTEN = 'the hub is asked too often from here just now, so that its host could not be proved; nothing was sent'
+
+#: Until it is asked again, in seconds, where a hub does not say (up to 2.5.0); and what a person is told then, by when all sixty are free again.
+ASK_AGAIN, ALL_FREE_AGAIN = 3, 60
 
 
 def named_session(status: int, answer: Any) -> str | None:
@@ -76,6 +95,94 @@ UNPROVEN_HOST = ('a host at the saved address says it holds this session now and
                  'no token was sent – if the session was handed over, ask its host for a fresh link')
 
 
+#: NOT «this is tried again by itself»: a listener does, and its log says when; nobody tries a command or a join again but the one who typed it.
+#: Said when a plain address of the network is answered by somebody who cannot get the key that this session's host has to sign for it now (`HostProof`).
+#: NOT «ask for a fresh link» FIRST: the host is off or its link is down, as a rule, and a new link would be a plain one again.
+NOT_SHOWN = ('whoever answers at the saved address, a plain one on the network, does not prove to be the host of this session, so nothing '
+             'was sent. The host may be off or out of reach, and something else be answering in its place. '
+             'If it stays so, ask its person, by another way than this address, whether the session runs there')
+
+#: The way back from it, where the file is known (`not_shown`). A host that lost `host-signing.json` makes a new key, and every member at a plain address
+#: refused it for good, was told that the host might be off, and read nowhere of the one file that keeps it so.
+#: THE WARNING IS HALF OF THE SENTENCE: whoever has taken the host's address looks the same from here, and would like nothing better than that this file
+#: is deleted: the next one to answer is then taken for the host, and is sent the token. So it is said what has to be known first, and from whom.
+KEY_KEPT = ('. This machine knows the host by the key in {file}, and a host that has lost its own key and made a new one is never accepted against '
+            'it. Delete that file ONLY after the host\'s person has confirmed, by another way than this address, both that the session runs '
+            'there and that its key was made anew: whoever answers next is then taken for the host, and somebody in its place would ask you '
+            'to do just that')
+
+
+def not_shown(file: str = '') -> str:
+    return NOT_SHOWN + (KEY_KEPT.format(file=file) if file else '')
+
+
+#: Said at a plain address of the network where a key of the host is kept and cannot be read (`host_term.known`).
+KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file cannot be used ({why}). Whoever answers at the saved address, a plain '
+              'one on the network, cannot be held to it, so nothing was sent. Put the file right; delete it only if you know that '
+              'the host is at that address now, since whoever answers next is then taken for it')
+
+
+#: Said where that address is reached through a proxy (`by_a_proxy`).
+BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
+
+
+#: Said where that address ends each connection after one answer: there is none left then on which the host has proved itself.
+ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, proved to be the host and ended the connection at once, so nobody can tell '
+             'who answers on the next one, and nothing was sent. As a rule something in front of the host does that, a reverse proxy say: let it keep '
+             'its connections open, or ask the host for an https link')
+
+
+#: Said where the httpx that is installed has no place that collab knows for a question on each connection (`asks_first.install`).
+CANNOT_ASK = ('the saved address is a plain one on the network, and this collab cannot ask who answers on each connection')
+
+
+def cannot_ask() -> str:
+    import httpcore
+    import httpx
+    return (f'{CANNOT_ASK}: it does not know httpx {httpx.__version__} with httpcore {getattr(httpcore, "__version__", "?")}, which is installed here. The host may be another one from '
+            'one connection to the next, so nothing was sent. Install collab again as it was installed, which brings the versions it knows, or ask the host for an https link')
+
+
+def by_a_proxy(address: str) -> str:
+    """The sentence for it, with the variable that names the proxy and never its value, which may hold a password."""
+    from urllib.parse import urlsplit
+    from urllib.request import getproxies
+    named = getproxies()
+    which = next((f'{one.upper()}_PROXY' for one in ('http', 'all') if named.get(one)), 'the environment')
+    return (f'{BY_A_PROXY}, which {which} names. Behind one nobody can tell from one request to the next who answers, so nothing was sent. If this '
+            f'machine reaches the host directly, add {urlsplit(address).hostname} to NO_PROXY and start the listener again; else ask the host '
+            'for an https link')
+
+
+def in_the_open(address: str) -> bool:
+    """Does what is sent to `address` cross a network where anybody can read it, and answer in its place?
+
+    http, and neither loopback nor an address of this machine's own: a hub bound to the network is gone to there by its own host too, and that
+    never leaves the machine. WHETHER IT IS OUR OWN is asked of the system: from which address would it send to that one? To one of its own, from that very
+    one. A datagram socket is «connected» for it and nothing is sent. NOT «can it be bound»: with `net.ipv4.ip_nonlocal_bind`, which
+    machines with a floating address set, any can, and every host on the network was taken for this machine."""
+    from .peers import is_loopback
+    if address[:7].lower() != 'http://' or is_loopback(address):
+        return False
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = ipaddress.ip_address((urlsplit(address).hostname or '').partition('%')[0])
+        if host.is_unspecified:
+            return True
+        with socket.socket(socket.AF_INET6 if host.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as own:
+            own.connect((str(host), 9))
+            return ipaddress.ip_address(own.getsockname()[0].partition('%')[0]) != host
+    except (OSError, ValueError):           # not ours, or a name, or not known: then it is asked for a proof
+        return True
+
+
+#: Said when it is this machine that could not check the proof.
+CANNOT_CHECK = ('a host at the saved address says it holds this session now, and this machine cannot check its signature: '
+                '{why}; no token was sent – reinstalling collab brings back what checks it')
+
+
 def named_term(answer: Any) -> int | None:
     """The host's term in an answer, or None. Bounded like any number a
     stranger sends; terms go up by one a handoff."""
@@ -107,19 +214,48 @@ class HostProof:
     go on without proof: term 1, which every session starts at and older hubs
     serve; and a caller with neither a term kept nor a token to be shown, that
     could not tell.
+
+    NOT AT A PLAIN ADDRESS OF THE NETWORK (`base`, `in_the_open`), for whoever keeps the host's key: there it has to be shown under term 1 too.
+    A member whose host was gone sent its token sixteen times in 75 seconds, and the words of a message, to another machine that had taken
+    the address and knew nothing but the session's id, which every hub tells to anybody (run between hosts, 2.5.0). Every host that
+    gave us a key signs this answer, so an honest one loses nothing. NOT ASKED FOR ELSEWHERE: a certificate vouches for the others, and a host of
+    2.5.0 answers sixty such questions a minute to one address.
+
+    WHAT IT SHOWS, AND NO MORE: that whoever answers could get the real host to answer for it IN THAT MOMENT. A machine that has taken the host's old address
+    and can still reach the host at its new one, for which a changed lease is enough, passes this one question on, is believed, and is sent
+    the token and the words (run between networks, 2026-12-27, within 45 seconds); those are shown as delivered here, and the host never has them. The address that was asked is not in what is signed: a host behind a forwarded
+    port does not know by which address it is reached, and would refuse its own members. Nor is anybody stopped who READS along on that
+    network. Both are the work of TLS: at the https entrance, whose certificate is pinned, neither gets anything.
     """
 
-    def __init__(self, session: str, known: int = 0, token: str = '') -> None:
+    def __init__(self, session: str, known: int = 0, token: str = '', before: 'HostProof | None' = None, base: str = '') -> None:
         from .succession import Question
         # A term without its host's key is one that was only ever claimed.
-        self.session, self.known = session, known if getattr(known, 'key', '') else 0
+        self.session, self.base = session, base
+        self.keep(known)
         self.named, self.term, self.silent = '', None, False
         self.question, self.token, self.said = Question(token), token, {}
+        #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
+        self.refused_for_number, self.named_wait = False, None
+        #: The try before this one, whose refusal is still the reason where this one had no answer at all.
+        self.before = before if before is not None and before.too_often else None
+
+    def keep(self, known: Any) -> None:
+        """What is kept of the host. TOGETHER WITH WHAT IT ASKS FOR: a join learns the session's name first and puts the term in afterwards, and
+        with the demand worked out before that, from 0, it gave the saved token to whoever named the session."""
+        self.known = known if getattr(known, 'key', '') else 0
+        self.unread, self.file = getattr(known, 'unread', ''), getattr(known, 'file', '')
+        self.must_show = bool(self.known or self.unread) and in_the_open(self.base)
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
 
-    def take(self, status: int, answer: Any) -> bool:
+    def take(self, status: int, answer: Any, retry_after: Any = '') -> bool:
+        if status == 429:
+            named = str(retry_after or '')
+            self.refused_for_number = True
+            # Somebody else's word: a small number, or nothing.
+            self.named_wait = max(1, int(named)) if named.isascii() and named.isdigit() and len(named) < 5 else None
         found = named_session(status, answer)
         if found is None:
             self.silent = True
@@ -137,27 +273,59 @@ class HostProof:
         return self.question.believed(self.said, self.session, self.term, self.known)
 
     @property
+    def too_often(self) -> bool:
+        """The proof alone was refused, and for its number. NOT WHERE NO SESSION WAS NAMED: no hub refuses `/health` so, and whatever answers 429 to both, a
+        tunnel say, has not said whose address it is."""
+        return self.refused_for_number and bool(self.named) and self.named == self.session
+
+    def ask_again_in(self, tried: int, left: float) -> int:
+        """Seconds after which all of it is worth asking again, with a new proof; 0 for «this is the answer».
+
+        ONLY WHERE THE REFUSED QUESTION WAS NEEDED: under term 1 `/health` has settled it, and nobody waits. AT MOST THREE TIMES, and never for
+        longer than the caller has `left`: a hub that says «in 40 seconds» is not waited for at all, and the caller says why."""
+        if not self.too_often or tried >= 2 or self.fault not in ('unproven', 'claimed'):
+            return 0
+        wait = self.named_wait or ASK_AGAIN
+        return wait if wait + 1 < left else 0
+
+    @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
-        return UNPROVEN_HOST if self.fault == 'claimed' else SESSION_UNPROVEN
+        if self.unread and self.must_show:
+            return KEY_UNREAD.format(file=self.file, why=self.unread)
+        if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
+            import time
+            then = time.strftime('%H:%M:%S', time.localtime(time.time() + (refused.named_wait or ALL_FREE_AGAIN) + 1))
+            return f'{ASKED_TOO_OFTEN}. Before {then} the answer is the same; run it once after that'
+        if self.fault != 'claimed':
+            return SESSION_UNPROVEN
+        from .ed25519_check import cannot
+        # NOT THE HOST'S FAULT, and a fresh link would not help: said here, since nothing else says it to whoever ran a command.
+        return CANNOT_CHECK.format(why=why) if (why := cannot()) else not_shown(self.file) if self.must_show and (self.term or 1) <= max(1, self.known) else UNPROVEN_HOST
 
     @property
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
+        if self.unread and self.must_show:
+            return 'unproven'
         if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'
+        if self.term is None and self.must_show and self.known == 1:
+            return 'claimed'                    # it gave us a key once, and says now that it knows of none
         if self.term is None:
             return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named else ''
         if self.term < self.known:
             return 'stale'
         if self.term > 1 and (self.known or self.token) and self.proved is None:
             return 'claimed'
+        if self.must_show and not self.question.shown(self.said, self.session, self.term, self.known):
+            return 'claimed'
         return ''
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
-                     stale_said: str = STALE_HOST, *, token: str = "") -> int | None:
+                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -179,6 +347,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     """
     import asyncio
     import json
+    import time
     import httpx
     from .protocol import EXT_PREFIX
 
@@ -187,7 +356,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
                 headers=request_headers(extra={'Accept-Encoding': 'identity'}),
                 timeout=5, follow_redirects=False) as response:
             if response.status_code != 200:
-                return None, response.status_code
+                return response.headers.get('retry-after', ''), response.status_code
             if response.headers.get('content-encoding', 'identity') != 'identity':
                 raise RuntimeError(f'host sent compressed {path[1:]} data')
             data = bytearray()
@@ -208,19 +377,34 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             raise RuntimeError(reason)
         if not session:
             return None
-        proof = HostProof(session, known_term, token)
-        for path, maximum in SESSION_ROUTES:
-            try:
-                answer, status = await fetch(proof.asked(path), maximum)
-            except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
-                answer, status = None, 0
-            if proof.take(status, answer):
+        # PROVED ALREADY on the connection that this was asked on, at a plain address of the network (`asks_first`): not asked for again.
+        if shown is not None and (term := shown(base_url)):
+            return term
+        nonlocal proof
+        for tried in range(3):
+            proof = HostProof(session, known_term, token, proof, base_url)
+            for path, maximum in SESSION_ROUTES:
+                try:
+                    answer, status = await fetch(proof.asked(path), maximum)
+                except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
+                    answer, status = None, 0
+                if proof.take(status, answer, answer if status == 429 else ''):
+                    break
+            if not (wait := proof.ask_again_in(tried, until - time.monotonic())):
                 break
+            await asyncio.sleep(wait)
         if proof.fault:
             from .client.hub_client import WRONG_SESSION
             raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, proof.why))
         return proof.proved
-    return await asyncio.wait_for(read(), timeout=15)
+    until, proof = time.monotonic() + 15, None
+    try:
+        return await asyncio.wait_for(read(), timeout=15)
+    except asyncio.TimeoutError:
+        # ITS TEXT IS EMPTY, and what the hub said before the time ran out is the reason.
+        if proof is not None and (proof.too_often or proof.before is not None):
+            raise RuntimeError(proof.why) from None
+        raise
 
 
 def advertisement() -> dict[str, Any]:
@@ -229,13 +413,30 @@ def advertisement() -> dict[str, Any]:
             'minimum_version': MINIMUM_VERSION}
 
 
+def other_major(peer: Any) -> int:
+    """The peer's major where it is another than ours and plainly one, else 0."""
+    major = peer.get('protocol_major') if isinstance(peer, dict) else None
+    return major if type(major) is int and 2 <= major < 1000 and major != PROTOCOL_MAJOR else 0
+
+
 def incompatibility(peer: Any, *, role: str) -> str:
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
     # malformed handshake as authoritative. Only the documented integer fits.
-    if type(major) is int and major > PROTOCOL_MAJOR:
-        return (f'this {role} requires a newer Collab protocol ({major}); '
-                'upgrade your Collab installation before joining')
+    if type(major) is int and PROTOCOL_MAJOR < major < 1000:
+        # SAID TO THE SIDE THAT CAN ACT ON IT. A host said «this guest requires a
+        # newer protocol; upgrade your installation» – to the guest, the newer of
+        # the two. The major of the package is the protocol's, so both can be named
+        # without repeating anything else a stranger sent.
+        ours, theirs = f'{PROTOCOL_MAJOR}.x', f'{major}.x'
+        if role == 'guest':
+            return (f'this session is hosted with Collab {ours} and this guest runs {theirs}, which do not work '
+                    f"together; use {ours} for this session (the package is 'collab-a2a<{PROTOCOL_MAJOR + 1}'), or "
+                    f'upgrade the host and every guest to {theirs} together. {UPGRADING}')
+        # AN AGENT READS THIS after a join that failed, and has the command in its hands.
+        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; ask for a session '
+                f'hosted with {ours}, or upgrade this machine – {ours} sessions are then out of reach, so an agent asks its '
+                f'person first – with `collab update --major`. {UPGRADING}')
     if type(major) is int and major == PROTOCOL_MAJOR:
         from packaging.version import InvalidVersion, Version
         try:

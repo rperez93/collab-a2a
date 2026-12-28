@@ -45,11 +45,12 @@ import socket
 import stat
 import struct
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from .. import own_python
 
 PROTOCOL = 1
 
@@ -154,9 +155,11 @@ def station_dir(session_id: str, *, create: bool = True) -> Path:
     return path
 
 
-#: The longest runtime directory used for a socket: the name added to it is 28
-#: bytes («/st-» and 24 hex digits and «.sock»).
-_RUNTIME_MAX = MAX_SOCKET_PATH - 29
+#: The longest runtime directory used for a socket: the name added to it is 33
+#: bytes («/st-» and 24 hex digits and «.sock»). It was counted as 28, and with a
+#: runtime directory of 61 to 64 bytes the socket's path was up to 104, which is one
+#: more than macOS binds.
+_RUNTIME_MAX = MAX_SOCKET_PATH - 33
 
 
 def _runtime_dir() -> Path:
@@ -677,8 +680,9 @@ def spawn(session_id: str) -> int:
     log = open(directory / "station.log", "ab", buffering=0)
     try:
         os.chmod(directory / "station.log", 0o600)
+        argv, env = own_python.detached("-m", "collab.station_main", session_id, env=env, folder=directory)
         proc = subprocess.Popen(
-            [sys.executable, "-m", "collab.station_main", session_id],
+            argv,
             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
             start_new_session=True, env=env, cwd=str(directory))
     finally:

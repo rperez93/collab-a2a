@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .atomic import discard, scratch
 from .protocol import EXT_PREFIX
+from .private_dirs import private_folder
 
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
@@ -28,6 +29,9 @@ MAX_ROUTE_BYTES = 16 * 1024
 #: a time costs a read for each, and with 64 KiB a listener paid 2.1 % of a core for a hub that did so.
 HEAD_BYTES = 16 * 1024
 LOCAL_DEADLINE = 0.75
+#: For the pinned entrance, asked a second time where a plain address has just answered (`select`): three tries of the system's to connect.
+#: Spent at that moment alone, and never while the host is away.
+ENTRANCE_AGAIN = 4.0
 PUBLIC_DEADLINE = 5.0
 MAX_REGISTRY_ENTRIES = 1024
 
@@ -197,7 +201,7 @@ def remember(profile, metadata, *, original_url=None, expected=None):
         saved["local_certificate"] = prior["local_certificate"]
     if saved == prior:
         return False
-    profile.dir.mkdir(parents=True, exist_ok=True)
+    private_folder(profile.dir)
     destination = profile.dir / "routes.json"
     temporary = scratch(destination)
     try:
@@ -413,7 +417,7 @@ HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_rout
 
 
 def _heard(how=""):
-    """Note it and say no: `another_session`, `unreadable`, `says_moved`, or "" for one that gave no answer of a host's."""
+    """Note it and say no: `another_session`, `unreadable`, `says_moved`, `too_often`, or "" for one that gave no answer of a host's."""
     if (said := HEARD.get()) is not None:
         said.append(how)
     return False
@@ -425,6 +429,10 @@ def worst(heard):
     unless every address answered, and of answers that differ only that they were of no use. But where one SAYS THAT
     THE SESSION HAS MOVED, that is told whoever else is silent, as what it says: this check proves nobody, and any
     program that knows the session's id can say it."""
+    if "too_often" in heard:
+        # BEFORE THE OTHERS: this one was asked for a proof, named the session, and refused for the number of questions alone. The former host beside
+        # it says «moved» all the while, and a person was told to ask for a link that is not needed.
+        return "too_often"
     if "says_moved" in heard:
         return "says_moved"
     if not heard or "" in heard:
@@ -475,11 +483,31 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
         return _heard()
 
 
+def _own_hub(profile):
+    """Where the hub that this participant hosts itself listens now, or "".
+
+    BY ITS OWN RECORD, in the session's folder beside the token. The registry's is believed for a loopback address alone, and a
+    hub bound to an address of the network has none: started again without `--port` it was on another port, and its host's own
+    listener said «reconnecting» for as long as that hub ran, while the commands beside it worked. ONLY WHILE THAT PROCESS RUNS, by
+    number, start and boot: a folder copied to another machine names no hub there, and its token goes nowhere by it."""
+    if not getattr(profile, "is_host", False):
+        return ""
+    from .server.session import HubConfig, hub_listens
+    cfg = HubConfig.load(profile.session_id, profile.home)
+    try:
+        # NOT WHILE IT STARTS, as in `Daemon._announce_locally`: the port on record is then anybody's to take.
+        if cfg is None or not cfg.hub_stamp().alive() or cfg.ready_stamp and not hub_listens(cfg):
+            return ""
+        return url(cfg.local_url)
+    except (TypeError, ValueError, AttributeError):         # a damaged record names no hub
+        return ""
+
+
 async def _preferred_local(profile, state):
     # One 750ms budget for ALL local candidates, not 750ms per address.
     import asyncio
     deadline = asyncio.get_running_loop().time() + LOCAL_DEADLINE
-    local = trusted_local(profile.session_id)
+    local = trusted_local(profile.session_id) or _own_hub(profile)
     remaining = deadline - asyncio.get_running_loop().time()
     if local and remaining > 0 and await healthy(local, profile.session_id, timeout=remaining):
         return local
@@ -501,8 +529,10 @@ async def _preferred_local(profile, state):
 
 
 async def select(profile):
-    """Spend at most 750 ms on local probes, then 5 s on all public fallbacks."""
+    """Spend at most 750 ms on local probes, then 5 s on all public fallbacks; and up to 4 s more where a plain address has answered."""
     import asyncio
+
+    from .peers import is_loopback
     state = load(profile)
     if not state:
         # A legacy profile still knows its session id. A reused port must not
@@ -537,8 +567,26 @@ async def select(profile):
         # it all before the original explicit URL gets a chance to recover.
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
+            # THE NETWORK IS THERE, so the pinned entrance is asked once more before a member is moved off it. After a cut the link came
+            # back while the plain address was being asked, the entrance having had its 750 ms a moment earlier: of five members cut in the
+            # stories of benchmarks/hosts three were on plain HTTP from then on, with their token, until something made them connect again.
+            # IT IS NO DEFENCE: whoever can keep the entrance from answering still has a member at the plain address it once joined by.
+            # Of a host on this machine nothing leaves it either way.
+            if candidate.startswith("http://") and not is_loopback(candidate) and await _entrance(profile, state, ENTRANCE_AGAIN):
+                return state["secure_local_url"]
             return candidate
     return await _successor(profile, state, tried=seen)
+
+
+async def _entrance(profile, state, seconds):
+    """Does the pinned entrance that this profile knows answer for the session?"""
+    secure = state.get("secure_local_url")
+    if not secure:
+        return False
+    try:
+        return await healthy(secure, profile.session_id, verify=tls_context(state.get("local_certificate")), timeout=seconds)
+    except (ValueError, ssl.SSLError):
+        return False
 
 
 async def _successor(profile, state, tried=()):
@@ -562,12 +610,12 @@ async def _successor(profile, state, tried=()):
     if url(profile.url) not in ("", *tried, *wanted):
         wanted.append(url(profile.url))
     for where in wanted:
-        proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
+        proved, how = await _asked_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
         # ABOVE 1, not above the one known: a command may have kept the new term
         # before the daemon that asks here has been served at the new address.
         if proved is not None and proved > 1:
             return where
-        _heard()                                # a standby that does not hold the session, as a rule
+        _heard(how)                             # a standby that does not hold the session, as a rule
     return ""
 
 
@@ -579,15 +627,20 @@ def proved_at(where, session_id, known, *, timeout):
 
 
 async def _proved_at(where, session_id, known, token, timeout):
+    return (await _asked_at(where, session_id, known, token, timeout))[0]
+
+
+async def _asked_at(where, session_id, known, token, timeout):
+    """(the term that a host at `where` proves or None, what to say of it where it proves none: `_heard`)."""
     import asyncio
     import httpx
-    from .compatibility import check_host
+    from .compatibility import ASKED_TOO_OFTEN, check_host
     from .peers import is_loopback
     if not known or not (where.startswith("https://") or is_loopback(where)):
-        return None
+        return None, ""
     try:
         async with httpx.AsyncClient(timeout=timeout, verify=shared_trust(), limits=httpx.Limits(
                 max_connections=2, max_keepalive_connections=1)) as client:
-            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout)
-    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
-        return None
+            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout), ""
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError) as exc:
+        return None, "too_often" if str(exc).startswith(ASKED_TOO_OFTEN) else ""

@@ -152,11 +152,11 @@ def test_two_processes_share_one_file_and_are_told_apart(recording):
 # --- what it will not write down ----------------------------------------------
 
 def test_a_path_under_home_loses_the_part_that_names_a_person(recording, monkeypatch):
-    monkeypatch.setattr(diag, "_home_prefix", lambda: "/home/rafael")
-    diag.log("crash", where="/home/rafael/work/api/main.py")
+    monkeypatch.setattr(diag, "_home_prefix", lambda: "/home/marlow")
+    diag.log("crash", where="/home/marlow/work/api/main.py")
     said = _rows(recording)[0]["where"]
     assert said == "~/work/api/main.py"
-    assert "rafael" not in said
+    assert "marlow" not in said
 
 
 def test_a_url_keeps_its_scheme_and_loses_its_address(recording):

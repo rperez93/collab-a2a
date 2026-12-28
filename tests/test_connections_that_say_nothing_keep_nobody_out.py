@@ -25,7 +25,7 @@ from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED
 
 
 @contextlib.contextmanager
-def _served(most, monkeypatch, head=1.0):
+def _served(most, monkeypatch, head=1.0, bind="127.0.0.1"):
     """The protocol alone before an app that answers at once, and at `/slow` when told."""
     monkeypatch.setattr(connections, "HEAD", head)
     go = threading.Event()
@@ -34,7 +34,7 @@ def _served(most, monkeypatch, head=1.0):
 
     async def app(scope, receive, send):
         who = dict(scope["headers"]).get(b"x-who", b"").decode()        # what authentication would say
-        if not crowd.admit(scope["client"], who, who == "host"):
+        if not crowd.admit(connections.ends(scope), who, who == "host"):
             await send({"type": "http.response.start", "status": 503, "headers": [(b"content-length", b"0")]})
             return await send({"type": "http.response.body", "body": b""})
         if scope["path"] == "/feed":
@@ -46,7 +46,7 @@ def _served(most, monkeypatch, head=1.0):
             return await send({"type": "http.response.body", "body": b"last"})
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
         await send({"type": "http.response.body", "body": b"ok"})
-    listener = socket.create_server(("127.0.0.1", 0), backlog=256)
+    listener = socket.create_server((bind, 0), backlog=256)
     server = uvicorn.Server(uvicorn.Config(app, interface="asgi3", lifespan="off", log_level="critical",
                                            http=crowd.protocol))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -55,8 +55,9 @@ def _served(most, monkeypatch, head=1.0):
 
     def connect(say=b""):
         s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
-        s.sendall(say)
         held.append(s)
+        with contextlib.suppress(ConnectionError):      # it may have made room already, on a busy machine
+            s.sendall(say)
         return s
     server.connect = connect
     try:
@@ -66,6 +67,29 @@ def _served(most, monkeypatch, head=1.0):
         [s.close() for s in held]
         server.should_exit = True
         thread.join(20)
+
+
+def test_one_port_that_comes_to_two_addresses_of_the_machine_is_two_connections(monkeypatch):
+    """Review R32-1. All of 127.0.0.0/8 is this machine's: two addresses, as a hub on 0.0.0.0 has them."""
+    with _served(20, monkeypatch, head=1.0, bind="0.0.0.0") as server:
+        held = []
+        try:
+            for n in range(40):
+                source = None
+                for where in ("127.0.0.1", "127.0.0.2", "127.0.0.3"):
+                    s = socket.socket()
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    s.bind(("127.0.0.1", source or 0))
+                    source = s.getsockname()[1]
+                    s.connect((where, server.port))
+                    s.settimeout(10)
+                    held.append(s)
+            time.sleep(0.3)
+            assert len(server.crowd.here) <= 20 + 20 // 8 and _get(server, who="bob") == 200
+            assert all(_ended(s) for s in held), "each of them was timed"
+        finally:
+            for s in held:
+                s.close()
 
 
 def _come_to(hub, count, seconds=5):  # noqa: F811
@@ -132,13 +156,15 @@ def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
     """Review R10Q-1: it counted as busy, and as many as there is room for kept everybody out."""
     with _served(20, monkeypatch, head=60) as server:
         feed = server.connect(_asks("/feed", "bob"))
+        while b"first" not in feed.recv(4096):          # until the server has read whose it is, it is nobody's
+            pass
         for _ in range(200):
             server.connect(_asks("/slow"))
         time.sleep(0.5)
         assert len(server.crowd.here) <= 20 + 20 // 8
         assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
         server.go.set()
-        assert b"first" in feed.recv(4096)
+        assert b"last" in feed.recv(4096)
 
 
 def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
@@ -347,7 +373,7 @@ def test_the_host_can_remove_those_who_took_every_connection(small):
         r = httpx.post(f"{small.cfg.local_url}{V1}/revoke", json={"name": name}, timeout=20,
                        headers={**HEADERS, "Authorization": f"Bearer {small.cfg.host_token}"})
         assert r.status_code == 200, r.text
-    until = time.monotonic() + 10
+    until = time.monotonic() + 30                       # they are gone in 5 s; with the machine at a load of 30 it took a little over 10
     while _connections(small):
         assert time.monotonic() < until
         time.sleep(0.2)
@@ -368,3 +394,13 @@ def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
     while _connections(hub):
         assert time.monotonic() < until
         time.sleep(0.5)
+
+
+def test_an_upgrade_that_is_refused_leaves_no_place_taken(hub):  # noqa: F811
+    """Review R32-5: 10,000 of them by a stranger left the hub full with nobody there, and 19 MiB larger."""
+    for _ in range(30):
+        s = socket.create_connection(("127.0.0.1", hub.cfg.port), timeout=10)
+        s.sendall(b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                  b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        assert s.recv(12) == b"HTTP/1.1 401", "a request like any other, whose place is given back; an upgrade had 403"
+        hub.sockets.append(s)

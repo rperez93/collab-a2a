@@ -9,6 +9,7 @@ useful immediately.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from .. import own_python
 from .. import owner as ownership
 from ..config import SessionProfile, check_session_id, resolve_name, repo_for_home
 from ..protocol import DEFAULT_ROOM
@@ -29,6 +31,7 @@ from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
 from .hub_client import HubClient, HubError, StaleHost, WrongSession
+from ..private_dirs import private_folder
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -51,6 +54,32 @@ def split_join_url(raw: str) -> tuple[str, str]:
     return base, invite
 
 
+def _retire_status(profile: SessionProfile) -> None:
+    """Take back what the listener before this one last said of itself.
+
+    THE FILE OUTLIVES ITS WRITER, AND FOR TEN SECONDS IT IS BELIEVED. A listener that ended without a word – killed, or by a
+    join that could not wait for it – leaves «live» behind with a fresh heartbeat. The next one takes the lock and writes its
+    pid before its own first status, and in that moment there is a process, and there is «live», of two different listeners:
+    `wait_until_live` returned on the old one's word, and a join said it was listening before anything heard. «unauthorized»,
+    left by one whose token had been retired, was believed at any age, and failed the join that had just been given a new one.
+
+    HERE, BEFORE THE NEW PROCESS EXISTS. The listener itself can do it only once it holds the lock, and from then on the old
+    word counts. Not while one holds it: a listener's own word is not ours to write over. One that wins it in between says
+    it again at its next beat. Only the state is taken back; the figures beside it are as old as they were.
+    """
+    if is_running(profile) is not None or not (said := read_status(profile)):
+        return
+    from ..atomic import discard, scratch
+    status = DaemonPaths(profile.dir).status
+    with contextlib.suppress(OSError):          # a listener that cannot write either says so itself, in its log
+        tmp = scratch(status)
+        try:
+            tmp.write_text(json.dumps({**said, "state": "starting"}))
+            tmp.replace(status)
+        finally:
+            discard(tmp)
+
+
 def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     """Start the daemon detached, so it outlives the command that started it.
 
@@ -63,7 +92,7 @@ def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     if not exclusive.locking_available():
         raise exclusive.UnsupportedPlatform(exclusive.UNSUPPORTED_PLATFORM)
     paths = DaemonPaths(profile.dir)
-    paths.root.mkdir(parents=True, exist_ok=True)
+    private_folder(paths.root)
     log = open_log(paths.log)
     # Pin the repo explicitly: the daemon outlives this shell and must not
     # re-derive .collab/ from whatever cwd it happens to inherit.
@@ -82,8 +111,11 @@ def spawn_daemon(profile: SessionProfile, *, follow: bool = True) -> int:
     directory = Path(profile.working_path) if profile.working_path else repo_for_home(profile.home)
     if not directory.is_absolute() or not directory.is_dir():
         directory = repo_for_home(profile.home)
+    _retire_status(profile)
+    # IN THE REPOSITORY, AND WITHOUT IT ON THE PATH (`own_python`): a `json.py` that lay there ran as the listener.
+    argv, env = own_python.detached("-m", "collab.daemon_main", profile.session_id, env=env, folder=directory)
     proc = subprocess.Popen(
-        [sys.executable, "-m", "collab.daemon_main", profile.session_id],
+        argv,
         stdout=log, stderr=log, stdin=subprocess.DEVNULL,
         start_new_session=True, env=env,
         cwd=str(directory) if directory.is_absolute() and directory.is_dir() else None,
@@ -323,6 +355,9 @@ def _resume_proof(client: HubClient, name: str) -> str:
     except StaleHost as exc:
         raise HubError(f"nothing was joined: {host_term.said(where[-1] if where else None)}") from exc
     except WrongSession as exc:
+        from ..compatibility import SESSION_UNPROVEN
+        if str(exc) != SESSION_UNPROVEN:                # it did say which session, and why that is not enough is known
+            raise HubError(f"nothing was joined, and the saved proof that you are {name!r} was not sent: {exc}") from exc
         raise HubError("the host did not say which session it answers for, so the saved proof "
                        f"that you are {name!r} was not sent; nothing was joined – try again") from exc
 
@@ -596,7 +631,7 @@ def _takes(folder: Path) -> None:
     written and not only made: a full disk still gives those away."""
     from ..atomic import discard, scratch
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_folder(folder)
         probe = scratch(folder / "profile.json")
         try:
             probe.write_bytes(b" " * 16384)
@@ -675,17 +710,168 @@ def _give_way(profile: SessionProfile) -> None:
         _save(profile)
 
 
-def _before_joining(client: HubClient, wanted: str) -> None:
+#: By which invite a membership was joined, as a digest, in its own folder: it goes aside and comes back with it.
+JOINED_BY = "joined-by.json"
+
+
+def _mark(invite: str) -> str:
+    return hashlib.sha256(b"collab invite\0" + invite.encode()).hexdigest()
+
+
+def _keyed(where: Path) -> Path | None:
+    """The folder with the key of this session's host: of the present membership, else of the newest kept beside; None where there is none."""
+    from . import host_term
+    for folder in (where, *_kept_in(where)):
+        known = host_term.known(folder)
+        if known.key or known.unread:
+            return folder
+    return None
+
+
+def _joined_by(invite: str) -> str:
+    """The session that was joined here by this very invite, and whose host's key is kept, or ""."""
+    for where in _folders():
+        for folder in (where, *_kept_in(where)):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                if json.loads((folder / JOINED_BY).read_text()).get("invite") == _mark(invite) and _keyed(where):
+                    return where.name
+    return ""
+
+
+def _note_invite(profile: SessionProfile, invite: str) -> None:
+    from ..atomic import discard, scratch
+    path = Path(profile.dir) / JOINED_BY
+    with contextlib.suppress(OSError):                  # without it a join is held by the address alone, as one of before is
+        temporary = scratch(path)
+        try:
+            temporary.write_text(json.dumps({"invite": _mark(invite)}) + "\n")
+            os.chmod(temporary, 0o600)
+            temporary.replace(path)
+        finally:
+            discard(temporary)
+
+
+def _another_there(address: str, named: str, ours: str, by_link: bool = False) -> HubError:
+    """What the person reads. The option is named only where another link could be meant: THIS one is for `ours`, where it says so or was used."""
+    head = f"nothing was joined, and neither the invite nor a word of yours was sent: {address} answers for {named or 'another session'} now, and "
+    ask = "Ask the person who hosts it whether that is so (`collab status` there says which session runs). If it is not, something else has the host's address. "
+    if by_link:
+        return HubError(f"{head}this link is for {ours}. {ask}If they have begun a new session, join by its own link")
+    return HubError(f"{head}you are a member of {ours} at that address, whose host proves itself by a key that is kept here. {ask}Only if a new "
+                    f"session is meant there, join by its own link with `--another-session {named or 'ID'}`. That is for a person to say after "
+                    "asking, and not for an agent to add by itself")
+
+
+def _held_from_the_start(client: HubClient, invite: str, hinted: dict[str, Any] | None, another: str) -> str:
+    """The session that this WHOLE join is held to, where it is known before anybody is asked, or "": every request of it, and every connection.
+
+    BY THE LINK, where that names one: it was looked at once, by the first `/health`, and whoever said the right id there and another from then
+    on was given the invite and the words. BY THE INVITE, where a membership here was joined by it: a new session has a new invite, so this one is
+    good at that session's hub alone, whatever answers and at whatever address – a name for the address that is not on record, too –
+    and `--another-session`, which an agent might add because it read of it, does not give it away. BY THE PERSON'S WORD.
+    At a plain address of the network only, but for the last: elsewhere a certificate says who answers, or it is this machine."""
+    from ..compatibility import in_the_open
+    from ..config import session_dir
+    another = check_session_id(another) if another else ""
+    meant = ""
+    if in_the_open(getattr(client, "base_url", "") or ""):
+        meant = (hinted or {}).get("session_id", "") or _joined_by(invite)
+    if another and meant and another != meant:
+        raise _another_there(client.base_url, another, meant, by_link=True)
+    if held := meant or another:
+        client.session, client.state_dir = held, _keyed(session_dir(held))
+    return held
+
+
+@contextlib.contextmanager
+def _nothing_joined(client: HubClient, held: str):
+    """A host that is refused before the join is asked for, in a join's own words: «waiting for the listener» is said to one who has one."""
+    from .hub_client import WRONG_SESSION
+    try:
+        yield
+    except WrongSession as exc:
+        if (ours := held or client.session) and str(exc) == WRONG_SESSION:
+            raise _another_there(client.base_url, "", ours, bool(held)) from exc
+        raise HubError(f"nothing was joined: {exc}") from exc
+
+
+def _same_place(address: str, here: tuple[str, str, int, str]) -> bool:
+    """Is it that place, OR ANOTHER NAME FOR IT? A link that says `ann-desk` for the 192.168.1.20 on record was a first contact, and whoever had that address
+    was given the invite. Resolved as the request itself will be; a name that nobody can resolve now is no other name for anything."""
+    import functools
+    import socket
+    there = _place(address)
+    if there is None or there == here:
+        return there is not None
+    if (there[0], *there[2:]) != (here[0], *here[2:]):
+        return False
+
+    @functools.cache
+    def numbers(host: str) -> frozenset[str]:
+        with contextlib.suppress(OSError, UnicodeError):
+            return frozenset(one[4][0] for one in socket.getaddrinfo(host.strip("[]"), None, 0, socket.SOCK_STREAM))
+        return frozenset()
+    return bool(numbers(there[1]) & numbers(here[1]))
+
+
+def _held_to_its_key(client: HubClient, named: str) -> None:
+    """A SESSION THAT WE WERE IN BEFORE, WHATEVER THE NAME WE JOIN IT BY NOW, is one whose host's key is kept here: at a plain address of the
+    network the host has to sign for this very question before the invite goes, which is good at the real hub, and what one says of oneself. Under another
+    name than the saved one nothing was asked, and both went to whoever had the host's address and named the session.
+
+    The client is given the session and the folder with the key; `join` asks for the proof with them, and so does every connection
+    it opens. Of several memberships kept, the one from this address. `named` empty: it names no session, at an address where
+    one of ours was.
+
+    AND ONE THAT NAMES ANOTHER SESSION, where one of ours was, is no first host: it was taken for that, and somebody who knew nothing at all, and named
+    any id, was given the invite of the real session and the person's words. It is refused, unless the person says that a new session
+    is meant there (`--another-session`, by its id: the client is held to that one from the start, `_held_from_the_start`)."""
+    from types import SimpleNamespace
+
+    from . import host_term
+    from ..compatibility import in_the_open, not_shown
+    if not in_the_open(client.base_url):
+        return
+    here, found = _place(client.base_url), []
+    for where in _folders():
+        for folder in (where, *_kept_in(where)):
+            known, one = host_term.known(folder), SessionProfile.load_from(folder)
+            if known.key or known.unread:
+                # BY THE KEY, AND NOT BY THE PROFILE: with that one gone, a damaged one say, the key stood beside it and nobody was held to it.
+                recorded = (*_recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url if one else "")), host_term.proved_at(folder))
+                found.append((where.name, folder, here is not None and any(_same_place(address, here) for address in recorded if address)))
+    from_here = [(session, folder) for session, folder, at in found if at]
+    if not named:
+        if from_here:
+            raise HubError(f"nothing was joined: {not_shown(str(from_here[0][1] / host_term.FILE))}")
+        return
+    ours = sorted((row for row in found if row[0] == named), key=lambda row: not row[2])
+    if ours:
+        client.session, client.state_dir = named, ours[0][1]
+    elif from_here and named != client.session:
+        raise _another_there(client.base_url, named, from_here[0][0])
+
+
+def _before_joining(client: HubClient, wanted: str, held: str = "") -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
-    if not _saved():
+    if not _saved() and not any(_kept_in(where) or _keyed(where) for where in _folders()):
         return
+    from ..compatibility import in_the_open
     try:
         said = client.health()
         named = check_session_id(said.get("session_id") if isinstance(said, dict) else None)
-    except (HubError, ValueError):
+    except (HubError, ValueError) as exc:
+        if isinstance(exc, HubError) and not isinstance(exc, WrongSession) and in_the_open(client.base_url):
+            # EVERY HOST SINCE 2.0.0 SAYS IT. One whose answer had no end was taken for one that names no session, and was sent the invite.
+            raise HubError(f"nothing was joined, and nothing of yours was sent: {client.base_url} did not say which session it answers for ({exc}). Try "
+                           "again; if it stays so, ask the host's person, by another way than that address, whether it runs there") from exc
+        _held_to_its_key(client, "")
         return
+    if held and named != held:
+        raise _another_there(client.base_url, named, held, by_link=True)
+    _held_to_its_key(client, named)
     _not_over_a_host(named)
     _not_over_one_that_hears(client, named, wanted)
     if profile := _elsewhere(client, named):
@@ -731,7 +917,7 @@ def _one_at_a_time():
         import fcntl
         while True:
             try:
-                folder.mkdir(mode=0o700, parents=True, exist_ok=True)   # before the first join of a home, or two have no lock
+                private_folder(folder)   # before the first join of a home, or two have no lock
                 fd = os.open(folder, os.O_RDONLY)                       # the folder itself: no file is left there
                 while True:
                     try:
@@ -765,7 +951,7 @@ def _one_at_a_time():
 
 
 def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: dict[str, Any] | None, room: str,
-            cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], str]:
+            cwd: Path | None, another: str = "") -> tuple[SessionProfile, dict[str, Any], str]:
     """The part of a join that is done by one at a time: from what is saved here to the new profile saved."""
     from ..config import session_dir
     for folder in _folders():
@@ -773,28 +959,37 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
     _takes(session_dir("probe").parent)
     with HubClient(base) as client:
         back, room_for_it = None, None
-        if not (resume := _resume_proof(client, wanted)):
-            resume, back = _kept_proof(client, wanted)
-            if back is not None and (present := _at(back.parent)) is not None:
-                # WHAT WOULD STOP IT BEING PUT BACK IS ASKED BEFORE ITS TOKEN IS SPENT: the hub retires that one as it
-                # answers. A folder that nothing can be made in lost the membership for good (R20c-1).
-                _listener(present)
-                room_for_it = _room(back.parent)
-        if not resume:
-            _before_joining(client, wanted)
-        else:
-            # NAMED TO THE CLIENT from here on: the token is in the join's body, and a connection opened for it asks.
-            client.session = (back.parent.name if back is not None else
-                              next(p.session_id for p in _saved() if p.token == resume and p.name == wanted))
-            if back is None:
-                _not_over_one_that_hears(client, client.session, wanted)        # before the saved token is shown there
-                _takes(session_dir(client.session))
+        held = _held_from_the_start(client, invite, hinted, another)
+        with _nothing_joined(client, held):
+            if not (resume := _resume_proof(client, wanted)):
+                resume, back = _kept_proof(client, wanted)
+                if back is not None and (present := _at(back.parent)) is not None:
+                    # WHAT WOULD STOP IT BEING PUT BACK IS ASKED BEFORE ITS TOKEN IS SPENT: the hub retires that one as it
+                    # answers. A folder that nothing can be made in lost the membership for good (R20c-1).
+                    _listener(present)
+                    room_for_it = _room(back.parent)
+            if not resume:
+                _before_joining(client, wanted, held)
+            else:
+                # NAMED TO THE CLIENT from here on: the token is in the join's body, and a connection opened for it asks.
+                client.session = (back.parent.name if back is not None else
+                                  next(p.session_id for p in _saved() if p.token == resume and p.name == wanted))
+                if held and client.session != held:             # it proved to be the host of another one of ours
+                    raise _another_there(client.base_url, client.session, held, by_link=True)
+                # AND WITH WHAT IS KEPT OF ITS HOST: without it the connection that carries the join was asked which session it is, and no more.
+                client.state_dir = back if back is not None else session_dir(client.session)
+                if back is None:
+                    _not_over_one_that_hears(client, client.session, wanted)        # before the saved token is shown there
+                    _takes(session_dir(client.session))
         try:
             result = client.join(invite, wanted, hello, resume_token=resume)
         except HubError as exc:
             if room_for_it is not None:
                 with contextlib.suppress(OSError):
                     room_for_it.rmdir()
+            if isinstance(exc, WrongSession):
+                with _nothing_joined(client, held):
+                    raise
             # The commonest way here is one's own name: a session at an address that its host does not sign is not
             # known to be the same, and the hub cannot know who asks.
             if resume or "belongs to a participant who is offline" not in str(exc):
@@ -808,10 +1003,12 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
                 with contextlib.suppress(OSError):
                     room_for_it.rmdir()
             room_for_it = None
-        if hinted and result.get("session_id") != hinted["session_id"]:
+        if (meant := held or (hinted or {}).get("session_id")) and result.get("session_id") != meant:
             raise HubError("the join response belongs to a different session")
         try:
             session = check_session_id(result.get("session_id"))
+            if not all(isinstance(result.get(one), str) and result[one] for one in ("name", "token")):
+                raise ValueError("the host's answer to the join names nobody, or gives nothing to come back by")
         except ValueError as exc:
             raise HubError(f"{exc}; nothing was saved") from exc
         _not_over_a_host(session, "saved")
@@ -854,6 +1051,7 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         if isinstance(kinds, list):
             profile.orchestration_kinds = [k for k in kinds if isinstance(k, str) and len(k) <= 64][:64]
     _save(profile)
+    _note_invite(profile, invite)
     _give_way(profile)
     # Where the address was another session's when we joined there: that one's token stayed here (`_resume_proof`).
     here = _place(base)
@@ -877,17 +1075,19 @@ def join_session(
     start_daemon: bool = True,
     follow: bool = True,
     cwd: Path | None = None,
+    another_session: str = "",
 ) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
-    """Join, announce, and come up listening.
+    """Join, announce, and come up listening. `another_session`: the id of a new session that the person says is meant at an address where a
+    membership of ours was (`_held_to_its_key`).
 
     Returns ``(profile, snapshot, daemon_status)``.
     """
     with _one_at_a_time():
-        return _join(url, name, focus, room, start_daemon, follow, cwd)
+        return _join(url, name, focus, room, start_daemon, follow, cwd, another_session)
 
 
 def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool, follow: bool,
-          cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
+          cwd: Path | None, another: str = "") -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
     base, invite = split_join_url(url)
     from .. import routes
     original = base
@@ -899,7 +1099,7 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
-    profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd)
+    profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected

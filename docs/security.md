@@ -447,7 +447,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
   approve OP`) or `allow`. Each of these needs your enrolled key, in the
   approval window; with no key enrolled it is refused, and nothing else is
-  asked for instead. `off` is the default and works from anywhere. **What `off`
+  asked for instead. `off` is the default and works from anywhere. **Who can see
+  it:** every member of the session can read whether your machine takes launches
+  from others, and whether you approve each one (`ask`) or not (`allow`). It
+  tells them more than that: that you have a key enrolled; with `allow`, that
+  agents start there on your accounts with nobody asked; and, by the moment it
+  goes, when you closed it. It does not say whether anything there can open a
+  window for an agent just now. **What `off`
   ends:** every request not yet begun, those you had approved one by one too, and
   the invite of an agent that another member asked for and that has not come into
   the session yet: its window opens and it is refused at the door. **What it does
@@ -634,14 +640,30 @@ keep that from becoming «a teammate can run a command on my computer»:
 
 - **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
   `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
-  per address. A member that sends a random number gets proof of whose host it
-  is, too; a stranger that sends one gets an answer of the same shape that
-  proves nothing to it and does not say who is a member (`docs/state-storage.md`,
+  per address – and for a question that names a member, 300 for that member at that
+  address and 1,500 for all members there. A member that sends a random number gets the host's signature over it,
+  too; a stranger that sends one gets an answer of the same shape that
+  proves nothing to it (`docs/state-storage.md`,
   «How a member knows the host»). The hub asks it of its own public address – with no
   credentials, no invite and no redirect followed – to learn whether that
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer
   is a routing check, never a reason to trust the address.
+- **What a plain `http://` address on a network is worth.** A member that keeps its host's key sends nothing to one before the
+  host has signed for that very question; so a machine that has merely taken the address gets no token, no invite and no word.
+  It does NOT stop a machine that has taken the address and can still reach the host: that one passes the question on, brings the
+  answer back, and is believed. It is then sent your token and your words, and both are LOST: your collab shows them as delivered, and they
+  never reach the host. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
+  no key to ask for. The `https://` entrance, whose certificate is pinned, is open to none of the three once a member is on it. On a
+  network that is not yours, host with an `https://` address and give out that link.
+- **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
+  asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
+  computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 300 there for as long as they go on.
+  A command then waits for its turn, for about a minute at the most, and says so; after that it is refused, with the reason and the time to try again; nothing is sent and nothing is lost without a word, and your listener comes
+  back by itself when they stop. From any other address they take nothing from you. The hub's diagnostics say when a count is used up, at most
+  three lines a minute. Somebody who has such a digest can also learn from the limit whether it is still a member's; it cannot be guessed.
+  Which address it is, the hub knows from the connection, and from this computer's tunnel by the LAST address in `X-Forwarded-For`: a tunnel that passes on what
+  a stranger wrote there and adds nothing would let them choose it. That ngrok adds the real one is assumed here and was not tested.
 - **The web framework's own pages answer without a token too**, as they did
   before 2.5.0: `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
   show anybody who can reach the hub the names and shapes of its routes and the
@@ -663,11 +685,20 @@ keep that from becoming «a teammate can run a command on my computer»:
   or when the whole takes longer than a minute plus its size at 32 KiB a second:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
   or a part of a file, is waited for as long as its peer takes any of it, and
-  no longer than 20 seconds when it takes nothing. One participant has at most 32 MiB
+  no longer than 20 seconds when it takes nothing. What it takes is known only
+  as its system tells of it: a reader under about 16 KB/s that asks for a large
+  receive buffer of its own (1 MiB was measured) may be cut off although it reads;
+  one with the system's own buffer was not. One participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
   past these is answered `429` with `Retry-After`, and `collab` asks again; a
   write is never refused for them (`server/paced.py`).
+- **Bodies that never end.** What a member sends is read whole before anything is
+  done of it. A file may weigh 10 MB and anything else 4, and some of it has to
+  arrive in every minute. A file goes to the disk as it comes, but for its first
+  megabyte. An upload that sends form fields beside its file is refused, `400`: the
+  fields would stay in memory (none of collab's own clients sends any). Of what has not arrived whole and is in memory one participant has
+  at most 32 MiB, and all together 128; a request up to 64 KiB is always taken.
 - **Connections that say nothing.** Each is a file descriptor, and a hub without
   one left answers nobody. A connection has 20 seconds for the head of each
   request. A stranger's `/join` has 10 for the rest of it; any other request with
@@ -679,12 +710,45 @@ keep that from becoming «a teammate can run a command on my computer»:
   request, else the oldest whose request is nobody's. An open event feed is a
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
-  feeds included; beyond them its oldest is ended. Sixteen participants can fill
+  feeds included. Beyond them the oldest of its feeds is ended if it has more than
+  one, else a request of which nothing has moved for five seconds; one that changes something is
+  never ended once the hub has it. Where there is none of these the next waits up
+  to ten seconds for a place, 256 of them at most, and is then answered `503`, and
+  nothing was done of it. Sixteen participants can fill
   the thousand, and one holder of a reusable invite can be sixteen: then whoever
   has most open loses its oldest to one who has fewer, and the host is always let
   in, so that it can remove them. Only somebody with as many open as anybody is
   answered `503`. A flood of new connections
   every second can still delay others while it lasts (`server/connections.py`).
+  **What that costs a member:** before its token goes out, a client asks whose
+  hub this is, without the token, and that question is a stranger's like any other.
+  Below 1,000 open connections nothing comes of it. Above, it makes room first, so
+  under a flood members fail at the question and have to ask again. On a hub with 256 places
+  and about 200 new connections a second a standby's rounds and a listener's feed
+  went on without one failure; at about 1,600 a second eight tries in a row failed.
+  The TLS entrance for the local network keeps 256 connections of its own and
+  closes what comes beyond them: a stranger on that network who keeps it full
+  leaves its members the public route.
+  The shared proxy keeps 4,000 for all the sessions behind it by the same rule. It
+  does not know who is asking: a request without a token is a stranger's and makes
+  room first, one that shows a token after it, and one whose token the hub has
+  taken never for a stranger. A flood of requests costs it
+  more than it costs a hub, and delays everybody while it lasts.
+- **What a hub tells a stranger.** Without a token `/health` says that the hub is
+  there, which session it serves – every client asks that before its token goes
+  out – and whether this host still holds it. Nothing else. The A2A card says
+  more to anybody, as that protocol wants it: the host's name, and the public
+  address, also to whoever came by another.
+- **Who works on a private room's task.** Everybody outside the room reads «private work», on the roster and in the
+  open room, and nothing more: no words, no files, no task and not how many. The room's members read the task's title,
+  or the words given with `collab working --task`. **While somebody holds a private task, what they say without naming
+  an open one is kept in too**, since the host cannot tell what it is about; it goes on until they say something new
+  that is about no private task. `collab working` says nothing of a private room by itself: words typed with no
+  private task in hand go to everybody.
+  Until 2.5.0 everybody read the title and the words. A line about somebody's work that a 2.5.0 host stored without a
+  task is served only to whoever reads every private room with a task in it, and a member who was in such a room
+  reads as «private work» to others until they say something new. What cannot be taken back: what a member's
+  machine received then stays in that machine's inbox.
 - **Reviews and disputes in a private room.** A review of its task and a dispute
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something
@@ -767,17 +831,29 @@ Be clear-eyed about the limits.
   destinations/certificates cannot receive the initial invite. Explicit
   legacy HTTP links retain their existing network trust. See
   [local route authentication](local-routes.md).
+- **A plain `http://` link crosses the network unencrypted.**
+  A session hosted on a network address (`collab host --bind ADDRESS`) without a
+  tunnel has such a link. At the join that is the invite, the token you are given
+  and what you say of your work. Afterwards it is all that you send and receive, for
+  as long as you are on that plain address and not on the session's own
+  [TLS entrance](local-routes.md). Once you are a member, your collab asks the host
+  at such an address to prove itself before it sends anything. What that stops, and what it does
+  not, stands above under «What a plain `http://` address on a network is worth». A plain
+  `http://` link is for a network that you trust; on one that others share, host
+  through a tunnel all the same.
 - **A malicious hub is still a party to the conversation.**
   The client validates URLs, filenames, and payloads from a hub. Private peer
   files can authorize loopback only; authenticated hub metadata can authorize
-  pinned private LAN TLS, with no plaintext LAN substitution.
+  pinned private LAN TLS, and never a plaintext LAN address other than the one you
+  joined by yourself.
   It cannot prevent a hub you deliberately joined from seeing what you send it.
 - **Denial of service by an admitted participant.**
   Rate limits, size caps, and input bounds blunt accidental and casual abuse.
   The join limiter's own table no longer grows with every stranger who knocks
   once, so an unauthenticated scan of a tunnelled `/join` costs the hub
   nothing for the rest of its life.
-  An admitted participant who is determined to be disruptive can still consume
+  What one participant can hold of the hub's memory and connections is bounded
+  since 2.5.0 (above). One who is determined to be disruptive can still consume
   resources; the defence is to remove them with `collab kick`.
 - **The local user.**
   collab runs commands you configure and reads files you own.
@@ -801,8 +877,17 @@ Be clear-eyed about the limits.
   working immediately.
 - Review an armed wake with `collab wake show`, and keep to the reviewed recipes
   unless you have a reason not to.
-- Host without a tunnel (`--no-tunnel`) when everyone is on one network and you
-  do not need a public address. The choice is kept with the session, so a hub
+- Keep empty and relative entries (`.`, `src`) and the folders of other people's
+  repositories out of your `PYTHONPATH`. Python looks for its own modules there too, so in
+  such a folder a file called `json.py` runs as part of any Python program you start, before
+  it has read a line of its own. Collab leaves those entries out for what it runs in the
+  background; for the `collab` you type it cannot. `export PYTHONPATH="$PYTHONPATH:/x"` makes an
+  empty entry, which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
+- On a network that others share, host through a tunnel – with the shared proxy or
+  without it – whose links are `https://`. A plain `http://` link, that of a session
+  hosted on a network address, crosses that network unencrypted.
+- Host without a tunnel (`--no-tunnel`) when everyone is on this machine, or on a
+  network that only you use, and you do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays
   local too, and so does `collab host`, bare or with `--resume`. Only `--tunnel`
   (or `--primary`, which asks for one) publishes it. `COLLAB_NO_TUNNEL=1` in
@@ -810,7 +895,7 @@ Be clear-eyed about the limits.
   way, and wins over `--tunnel` for as long as it is set. Where the record is from before
   2.2.0 and does not say, both start nothing until you say `--no-tunnel` or `--tunnel`. A
   shared machine proxy — started by `collab host` when the `proxy` setting or
-  `--tunnel proxy` asks for it, or by hand (`collab.proxy_main`) — routes the
+  `--tunnel proxy` asks for it, or by hand (`cd / && python -m collab.proxy_main`) — routes the
   hosted sessions on the machine, but never one kept local: it reads each
   session's own record and skips `--no-tunnel` ones, revived hubs included. A
   host older than 2.2.0 records no such choice, so its local-only

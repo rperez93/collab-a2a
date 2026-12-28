@@ -38,8 +38,12 @@ which is the name of a tmux session and can be that of a client or a person.
 Bind the pane by its number if it is. **It permits nothing.** The request still names its target,
 and the receiver still reviews and approves it.
 
-Everybody else gets one refusal, in the same words whatever the reason: the
-machine is closed or set to `ask`, the session does not let you ask for launches
+Everybody else gets one refusal, in the same words whatever the reason, so that
+it gives away neither the name nor anything more than the roster already shows.
+It does not hide whether a machine is open: every member can read that, and
+whether its owner approves each launch, in what that machine's listener
+publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
+The reasons are: the machine is closed or set to `ask`, the session does not let you ask for launches
 (with one orchestrator, only that one may; a pause of the session does not
 count), nobody there is listening, the listener is of
 an older version, or there is no such participant. The question takes
@@ -105,10 +109,14 @@ offer was seen or is being reviewed.
 and asked to tell its person. The notice carries the request's id and nothing
 the sender wrote; the person reads the request with `collab remote show`.
 
-**If an accept is interrupted** after the approval but before the hand-over,
-accept the request again. It asks for a new gesture: the first approval is
-void. For ten seconds after an approval a second accept is refused, so that it
-cannot void one still in use.
+**If an accept is interrupted** after the approval but before the approval is
+spent at the hub, accept the request again. It asks for a new gesture: the first
+approval is void. For ten seconds after an approval a second accept is refused,
+so that it cannot void one still in use. **If the link goes while the approval is
+being spent**, nobody here can know whether the hub took it. The request then
+stays at `approving`, is never delivered and cannot be accepted again; accept
+says so and opens no window. `collab remote decline REQUEST_ID` ends it and
+tells the sender, who can offer it again.
 
 **A new approval key cools off for ten minutes**, and an offer lives fifteen. A
 key enrolled for an offer that is already several minutes old will not be ready

@@ -27,7 +27,7 @@ from typing import Any, Callable
 import httpx
 from httpx_sse import aconnect_sse
 
-from .. import (__version__, activity as act, diagnostics, lockfile,
+from .. import (__version__, activity as act, diagnostics, ed25519_check, instant, lockfile,
                owner as ownership, peers, roster_clocks, wake)
 from ..batch import DELTA_SHOWN_FOR
 from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_for_home,
@@ -51,6 +51,7 @@ from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
+from ..private_dirs import private_folder
 
 logger = logging.getLogger(__name__)
 
@@ -1962,6 +1963,9 @@ class Daemon:
                 "note": self._wake_note,
                 **({"started": self._auto_said} if self._auto_said else {}),
             },
+            # By what the host's signature is checked (`ed25519_check.how`), once it was: {} in a session that never moved. On some
+            # Pythons that is a library of 7 MiB, and whoever wonders at this listener's size has nowhere else to look.
+            "host_check": self._host_check(),
             "version": __version__,
             # The hub's, under its own name, because the two are fixed by two
             # different people: a stale daemon is `collab daemon stop` then
@@ -1982,6 +1986,19 @@ class Daemon:
     #: (when computed, rows) for `pending_for_you`. A class-level default, so
     #: a Daemon built with `__new__` writes its status without it.
     _pending_cache: tuple = (0.0, [])
+
+    #: What was written down of it. Class-level, for a Daemon built with `__new__`.
+    _host_check_said: frozenset[str] = frozenset()
+
+    def _host_check(self) -> dict[str, str]:
+        """By what the host's signature is checked here, and a line in the log for what a person may want to know of it. HERE AND NOT WHERE IT IS CHECKED: there
+        every command would say it as well, on its terminal."""
+        said = ed25519_check.how()
+        for line in ed25519_check.for_the_log(said):
+            if line not in self._host_check_said:
+                self._host_check_said |= {line}
+                logger.warning("%s", line)
+        return said
 
     def _dashboard_figures(self) -> dict[str, Any]:
         """Never raises: a figure that fails reads as absent, not as a dead daemon."""
@@ -2064,11 +2081,22 @@ class Daemon:
         from ..telemetry_setup import source, state
         command, _interval, _env = source(self.profile)
         mtime = self._stats_file_mtime()
+        # A FAILURE BELONGS TO THE COMMAND THAT FAILED. Only a run that worked
+        # used to retract it, so `collab stats --source ''` – the remedy that
+        # `collab check` prints – took away the one thing that could, and the
+        # check went on calling a command that no longer existed «failing» for
+        # the rest of the session (measured on 2.5.0: 31 s after the clear and
+        # counting). Asked here rather than on the `--source ''` path because
+        # a source also goes by other roads: another command in its place,
+        # `config --unset`, automatic setup turned off, a switch of tool.
+        error = self._stats_source_error
+        if error is not None and error.get("command") != command:
+            error = self._stats_source_error = None
         return {
             "route": "command" if command else ("file" if mtime else None),
             "file_written_at": mtime or None,
             "sent_at": self._stats_sent_at or None,
-            "source_error": self._stats_source_error,
+            "source_error": error,
             "post_error": self._stats_post_error,
             "sharing": share_stats_enabled(),
             "setup": state(self.profile),
@@ -2409,7 +2437,12 @@ class Daemon:
                       else "printed nothing collab understands")
             if code != 0:
                 detail = f"exit {code}: {detail}" if said else f"exit {code}"
-            self._stats_source_error = {"at": time.time(), "command": command,
+            # SINCE THE FIRST of these failures: the time was taken anew at each,
+            # and a command that had been broken for hours read «failing since
+            # 40s ago».
+            before = self._stats_source_error or {}
+            since = before.get("at") if before.get("command") == command else None
+            self._stats_source_error = {"at": since or time.time(), "command": command,
                                         "detail": detail}
             return
         self._stats_source_error = None
@@ -3028,9 +3061,8 @@ class Daemon:
     def _sent_at(env: Envelope, now: float) -> float:
         """When it was put to the room, by the hub's stamp: a listener that was away is read it later. One that cannot
         be read, or lies ahead of our clock, is taken as put now: nothing happens without this agent's own vote."""
-        from datetime import datetime
         try:
-            return min(now, datetime.fromisoformat(str(env.ts).replace("Z", "+00:00")).timestamp())
+            return min(now, instant.read(str(env.ts)).timestamp())
         except (ValueError, OverflowError, OSError):
             return now
 
@@ -4044,7 +4076,7 @@ class Daemon:
             return
         said = act.sanitise({"state": act.QUIET, "decayed": True,
                              "until": mine.get("updated_at"),
-                             "what": mine.get("what") or "working"},
+                             "what": mine.get("what") or "working", "task": mine.get("task") or ""},
                             previous=mine)
         logger.info("no word and no spend for %sm; the status decays to quiet",
                     minutes)
@@ -5323,7 +5355,7 @@ class Daemon:
         if not exclusive.locking_available():
             logger.error("%s", exclusive.UNSUPPORTED_PLATFORM)
             return
-        self.paths.root.mkdir(parents=True, exist_ok=True)
+        private_folder(self.paths.root)
         # BEFORE ANY SHARED STATE, because a daemon that is not the daemon must
         # leave no trace. Two of them for one session both used to come up:
         # `ensure_daemon` checks and then spawns with nothing in between, and
@@ -5500,7 +5532,9 @@ class Daemon:
                 if self.profile.url != asked:
                     continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
-                    raise NoRoute("no authenticated session route is reachable", routes.worst(heard))
+                    how = routes.worst(heard)
+                    raise NoRoute("no authenticated session route is reachable" + (
+                        ": the host is asked too often from this address and could not prove itself" if how == "too_often" else ""), how)
                 if selected != self.profile.url:
                     self.profile.url = selected
                     self._save_profile()
@@ -5520,20 +5554,21 @@ class Daemon:
                     # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
                     # when a hub ends goes out on new ones, before the stream's end is seen
                     # here, to whoever has the port by then.
+                    from . import host_term
                     session = getattr(self.profile, "session_id", "") or ""
-                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session)
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session, lambda: host_term.known(self.profile.dir),
+                                               lambda: self.profile.token)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     # And refuse one the session has moved away from: it names a
                     # lower term than this profile has been served under (H6.1).
-                    from . import host_term
                     # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's,
                     # it is asked once more by a request (`asks_first.prove`).
                     self._term_offered = await asks_first.prove(client, self.profile.url, session, asks, functools.partial(
                         check_host, session=session, known_term=host_term.known(self.profile.dir),
                         stale_said=host_term.said(self.profile.dir),
                         # Never sent: what a first host's proof is checked with.
-                        token=self.profile.token))
+                        token=self.profile.token, shown=asks.shown if asks is not None else None))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     if self.profile.url != selected:

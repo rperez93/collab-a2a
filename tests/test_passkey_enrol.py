@@ -16,6 +16,7 @@ from collab.client import passkey
 from collab.client.passkey_adapter import ApprovalTransport
 from collab.client.passkey_enrol import EnrolService
 from collab.config import SessionProfile
+from older_asyncio import for_collab_alone
 
 
 def encoded(raw):
@@ -368,7 +369,8 @@ async def test_stopping_during_readiness_cannot_restart_the_listener_or_mint_a_w
 
 
 async def test_enrolment_does_not_require_the_python_311_timeout_context_manager(subject, monkeypatch):
-    monkeypatch.delattr(asyncio, "timeout", raising=False)
+    """Taken from collab alone (`older_asyncio`): uvicorn stops the page with it, and the test ended in an error there."""
+    assert "collab.client.passkey_enrol" in for_collab_alone(monkeypatch)
     body = proof(subject, await options(subject))
     response = await subject.client.post(subject.root + "/finish", headers=subject.headers, json=body)
     assert response.status_code == 200, response.text

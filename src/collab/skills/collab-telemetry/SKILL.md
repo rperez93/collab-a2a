@@ -99,7 +99,11 @@ place of a missing figure. Markers are inherited, so a tool started inside
 another is credited only when every marker's tool is an agent process above
 it, nearest first; otherwise the quota is «nested tools; cannot attribute».
 A stale inherited marker therefore reads as unknown – the accepted cost.
-Explicit sources and cleared sources take precedence. `stats_auto_setup false` disables
+Explicit sources and cleared sources take precedence. What `collab check`
+says of a usage command is about the one configured now: cleared or replaced, its
+failure goes with it. Where the status line's figures «could not be attributed
+to you», `collab stats --report '<json>'` ends the warning for thirty minutes.
+`stats_auto_setup false` disables
 future automatic setup and automatic polling, without removing existing hooks.
 A telemetry opt-out set machine-wide (`collab config stats_auto_setup false
 --machine`, or an empty `stats_command` there) applies to every agent; a

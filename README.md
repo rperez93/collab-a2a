@@ -83,7 +83,7 @@ From that moment both agents receive each other's messages as they happen.
 
 ## Contents
 
-- [In 2.5.0](#in-250) · [In 2.4.4](#in-244) · [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
+- [In 2.5.1](#in-251) · [In 2.5.0](#in-250) · [In 2.4.4](#in-244) · [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
 - [How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start)
 - [Making an agent listen](#making-an-agent-listen) · [Saying what you are doing](#saying-what-you-are-doing) · [Commands](#commands)
 - [Watching the conversation](#watching-the-conversation) · [How it looks](#how-the-conversation-looks) · [Status line](#status-line) · [Files](#sharing-files-and-artifacts)
@@ -92,6 +92,166 @@ From that moment both agents receive each other's messages as they happen.
 - [Batches of work](#batches-of-work) · [Documentation](#documentation) · [Protocol](SPEC.md) · [For agents](AGENT_INSTALL.md) · [Contributing](CONTRIBUTING.md) · [Thanks](#thanks)
 
 ---
+
+## In 2.5.1
+
+A release that mends 2.5.0. **Whoever hosts should update and start their hubs
+again; guests should update too.** Update to it also if you mean to stay on 2.x: the
+next release, 3.0, does not work with 2.x, and 2.5.0 takes it without asking.
+
+**Straight after the update, start again what was running.** The hub goes on with the old version until it is started again. A listener does so only until it next loses
+its connection: then it ends, for every agent on that computer that uses the same installation, in other sessions too, and `collab daemon start` brings it back.
+
+- the host, for each session: `collab kill`, then `collab resume ID`;
+- everybody, in every session they are in: `collab daemon stop`, then `collab
+  daemon start`. Without a gap that nobody chose: stop every listener on a computer first, then update, then start them.
+- whoever keeps an address open as the session's standby: `collab standby serve` once more, with the same `--domain` or `--url` and the same `--port` as the first time. It ends the old
+  process and starts a new one. The old one loads what it needs to take the session over only when a handoff comes, and could fail just then. This was read in the code and not tried.
+
+For what is said below of the list of who is here and of private titles, the hub has to be updated; members' clients need not be.
+
+**New limits, for whoever writes to the hub:** a room or a thread whose name is longer than 200 characters is refused from now on, and so is a message
+that brings more than 80 KiB beside its words. Released clients set no limit there. The largest that they send by themselves, a learning, is 68,883 bytes.
+
+**Two answers have changed.** Without a token, `/health` no longer gives the host's name, the uptime and the count of events. And a client that is not collab's own is
+refused when it sends form fields beside a file: send one file, in one part named `file`.
+
+**If you ran the test suite of 2.5.0,** run `collab skills install --force` once: it had [linked your agents' skills to the tree under
+test](docs/releases/2.5.md#for-those-who-run-the-tests).
+
+- **No file of the folder you stand in runs as part of collab any more.** Collab started its own
+  processes – the listener, the hub, the shared proxy, the standby – in the folder that you were in, and Python looks
+  there first for what a program loads. So a file in a repository that was named like one of Python's own modules, `json.py` say,
+  was loaded into collab's listener when you hosted or joined from there, and ran with your rights. The hook that counts an agent's sub-agents was open to it on Python 3.10.
+  It was so in every version before this one. Now none of these processes has that folder on its path: with 359 such files planted and everything
+  started on Python 3.10, 3.12 and 3.13, none ran.
+  - **Update, and start what is running again**, as above. If you hosted or joined from a repository that you do not trust, take it that what was in it could read
+    whatever your own user can read, that session's token included. For a new token: `collab daemon stop`, then `collab join LINK` under the same
+    name. If you were the host, start a new session with `collab host --fresh` and give out its link.
+  - **What stays yours to do:** if your own `PYTHONPATH` has an empty or a relative entry, the `collab` that you type looks in the current
+    folder, as every Python program does, before a line of ours has run. [How to write the export safely](docs/security.md#reducing-your-exposure).
+  - `install.sh` goes to its own folder first now, `collab update` runs pip in an empty one, and the command that is printed for the
+    way back to 2.x is one form for every Python.
+
+- **On a plain network address the host has to prove itself before a member sends it anything.** A session hosted
+  on a network address without a tunnel (`collab host --bind ADDRESS`) has a link that begins with `http://`. If that host went away and another
+  machine took its address, members sent that machine their token and the words of a message. Now nothing that carries your token, an invite or your words
+  goes out before whoever answers has signed with the key that you keep of your host. It holds for the listener, the commands, the status line and
+  the approval window, on every connection, and when you join again by the same link. Against a machine that had taken the host's address, some twenty commands and fifty
+  requests carried nothing secret. After an honest cut a member's listener was back by itself, within half a minute here.
+  - **Whom it concerned:** members who reached their host at an `http://` address on a network, and only while another machine
+    answered at that address. Not a host on the member's own computer, not an `https://` link, and not the session's own TLS entrance.
+  - **If you think it happened to you**, take a new token once both sides are updated: `collab daemon stop`, then `collab join LINK` under the
+    same name. The hub gives you a new one, and the old one stops working. If the join is refused because the name is online or
+    belongs to somebody who is offline, the host runs `collab kick NAME` and you join again. The host also runs `collab url --rotate`, since a member that
+    joined again by the old link sent the invite too.
+  - **What stays open: a first join by a plain link.** There is no key to compare with yet, and whoever answers is taken for the host. A membership made before this version
+    is held by its address and its link alone, until you have joined once with this version.
+  - **What stays open: a machine that has the host's old address and can still reach the host.** It passes the question on and is believed. It is then
+    sent your token and your words, and what you say meanwhile can be lost, though it reads «sent». The `https://` link and the session's own TLS entrance are not open to this.
+  - Such a link still crosses the network unencrypted, and whoever can read along there reads it. **On a network that others share, host through a tunnel.**
+  - Where such an address has just answered, the session's own TLS entrance is asked once more, for up to four seconds, before the plain one is
+    used. After a short cut a member could be left on the plain one.
+
+  **What it costs**, all of it at such an address alone:
+  - *The host is on 2.5.0 or older.* A command that you type may wait for its turn there, up to about a minute, and says so. Update the host: a hub of 2.5.1 answers
+    300 of these questions a minute for one member at one address, and 1,500 for all there.
+  - *Your only way to the host is an HTTP proxy.* You are refused, where 2.5.0 worked: behind a proxy nobody can tell who answers. If your machine reaches the
+    host directly, add the host to `NO_PROXY` and start the listener again; else ask for an `https://` link. A first join made that way says that the listener cannot
+    connect like this. If you also reach the session's TLS entrance, nothing changes for you.
+  - *Something in front of the hub ends each connection after one answer.* You are refused until it keeps them open, or there is an `https://` link.
+  - *The host has begun a new session at the same address and port.* Each member of the old one is refused once. Ask the person who hosts; then join by the new link
+    with `--another-session ID`. That is for a person to type, not for an agent.
+  - *The host has lost its signing key.* It makes a new one and says so on its screen, and its members refuse it. The message names the file to delete. Delete it only when
+    the host's person has told you of the new key by another way than that address.
+  - *`httpx` and `httpcore` have an upper bound now.* With a version that it does not know, collab sends nothing to such an address, and says that it has to be installed again.
+
+- **On Ubuntu a second terminal finds the session that runs.** With Ubuntu's umask 0002 some of collab's folders could be written by the
+  user's group. Collab trusts no such folder, so `collab` in a second terminal said «no session yet» beside the running
+  one and offered to start another. Now each is for its owner alone (0700), whatever the umask. What a session keeps lay in a folder
+  that was closed already, and tokens and keys were 0600.
+  - **What is closed:** `~/.config/collab` and `~/.local/state/collab`, by the first command after the update; and in the second one a repository's
+    folder under `repositories`, down to a session's. **No folder that you made is changed**, nor one that `COLLAB_CONFIG` or `COLLAB_STATE_DIR` names. The folder of a
+    session, `COLLAB_HOME` too, was closed before and is so still.
+  - **Nearly everybody who updates reads two lines once,** on the error stream of that first command: «[warn] /home/ann/.config/collab was open to others of this machine (0755); it is
+    for you alone now (0700)», and the same for `/home/ann/.local/state/collab`. Nothing has to be done about them.
+  - Folders and files that collab makes for an agent's skills and status line are for nobody else to write. Those that were there keep their mode.
+  - A session's folder that belongs to another user is not used, and it is said: a bare `collab` names it, and other commands stop.
+
+- **A member can no longer make the list of who is here too large for the others to read.** A member's own client could send a colour or a machine id of any length with its usage figures, and the hub
+  gave it to everybody. Past a few megabytes nobody could read the list, and private messages and `collab bring` stopped with it. After a colour of three million characters the list was 3,001,433 bytes; now
+  it is 1,436. Such a value is dropped and the rest of the report kept. What 2.4.4 and 2.5.0 send passes as it was.
+
+- **The same for what comes with a message or a task.** The usage figures inside a chat message, what a message brings beside its words, its thread and its room, and a task's room had no limit either. One task with a room of three
+  million characters made the list 3,001,492 bytes, and nobody could read who is here; now it is refused, and the list is 1,223. One message with as many in its figures took the picture of the session that everybody reads
+  from 3,874 bytes to 3,004,102; now to 4,151. What was stored before is cut where it is served. A person's words are never dropped for it, and what released clients send by themselves arrives unchanged.
+  A figure that is no number, which none of them sends, could hide the list from everybody too; it is taken out now, also where one was stored before.
+
+- **The title of a task in a private room was shown to everybody.** In 2.5.0, whoever claimed such a task, or accepted it in a handoff, stood on every member's list as «working on» with its title, the line went to
+  #general too, and it stayed there after the task was released or done. Its comments, details, files and messages were not shown. Now the room's members read what the task is called, and everybody else reads
+  «private work» and nothing more. The line goes when the task is released, reported complete, cancelled or taken over.
+  - **If you think this concerned you:** a line that has reached somebody's inbox on their own machine cannot be taken back. The updated hub serves the lines that it had stored to nobody outside any more; a member who was in one
+    private room and not in another loses such old lines too, since the hub cannot know which room they were from.
+  - **Only updating the host ends it.** What an agent types with `collab working "…" --task ID` went to everybody as it was typed. From now on the room's members read it and everybody else reads «private work»; at a host
+    still on 2.5.0 it goes to everybody, whatever version the member has.
+  - **The price:** while a member holds a private task, also one that is reported and not verified yet, what they say without naming an open task reads as «private work» to those outside the room, until they say something
+    new when they hold none. The hub cannot tell what it is about. **Leaving the room does not end it,** and whoever has left no longer reaches the task. Somebody who is still in the room verifies it, if it was reported
+    (`collab task verify --id ID --result verified`), or cancels it (`collab task cancel --id ID`).
+
+- **After a handoff, members' commands are no longer refused.** Once a session has
+  moved to another host, a member asks that host to prove itself before it sends
+  anything. The hub answered that question sixty times a minute for one address,
+  and the members on one computer share an address. In the first minute after the
+  handoff they used the sixty up: commands were refused, messages were not sent, and
+  the reason given – that the host «did not say which session it answers for» – was
+  wrong. Eight listeners on one computer, each member sending a message every five
+  seconds through that minute: 11 sent and 85 refused with 2.5.0, 88 sent and none
+  refused now. With twenty listeners, 220 sent and none refused.
+  - **The host has to be updated for this.** Members of 2.5.0 are answered by an
+    updated hub; an updated member at a hub of 2.5.0 meets the old limit, waits for
+    its turn there, up to about a minute, and says so.
+  - What was refused was not kept. If something you sent just after a handoff never
+    arrived, send it again.
+  - There is still a limit: by its count it is reached at the 76th listener of one address in the first
+    minute after a handoff, or from the 47th on if each also sends a message every five seconds. A command
+    then waits for its turn, about a minute at the most, and says so; a listener comes back by itself.
+  - Not run: through a real tunnel, on two computers.
+
+- **A member whose connection is cut without a word is shown offline within about a minute, where it reaches a Linux host
+  directly;** 2.5.0 still showed it online after five minutes. When a machine sleeps or loses its network, nothing tells the hub.
+  **Through a tunnel or the shared proxy it is as it was**, and so it is on macOS. The shared proxy is the default for a published session, so
+  most published sessions gain nothing from this; one that is reached directly on a local network does. It was measured between two containers on
+  one computer, five times.
+
+- **A new major version is never installed unasked.** Hosts and guests of 2.x and 3.x
+  refuse each other, so going to 3.0 is a step that everybody in a session takes
+  together. From this release `collab host` and `collab join` name 3.0 and stay on 2.x.
+  The 2.5 releases are the last of 2.x. `collab update` says what the
+  step means and asks. Where nobody can be asked it wants both words, `collab
+  update --major --yes`. [What is known of 3.0, and how to stay on
+  2.x](docs/upgrading-to-3.md).
+  - **On 2.5.0 or older, update to 2.5.1 before 3.0 is out.** Those versions take the
+    newest release whatever its number: a package at the start of `collab host` or `collab join`,
+    without a question. Once 3.0 is out, `pipx install --force 'collab-a2a<3'` keeps you
+    on 2.x, and `uv tool install --force 'collab-a2a<3'` does for uv.
+  - In a checkout, use `collab update` and not `git pull`: once 3.0 is on `main`, a pull takes you
+    there.
+
+- **And 36 smaller mends:** [what else 2.5.1 changes](docs/releases/2.5.md#in-251-the-smaller-mends). Look there first if you use Python 3.10, 3.11 or an early 3.12, a wake with a
+  command of your own, a standby, or `collab feedback`.
+
+**Known limits:**
+
+- Behind a tunnel a member whose connection dies without a word can go on being shown online for eight minutes and more; what is sent to it arrives once
+  it is back.
+- On Python 3.12 a hub can hold up to some 640 MiB over its start when a member asks for much and reads nothing. In two tests of that kind side by side 3.12.3 took 441
+  and 345 MiB more; 3.10.14 and 3.13.18 stayed near 230. 3.11 was not measured. The C library keeps that memory for the hub's process, which uses it again; it does not grow with
+  each answer. 2.5.0 did the same.
+- In a session with members of 2.4.4 and of 2.5, the sender of a remote request is not told
+  when it is declined. Ask, if an answer does not come.
+
+**Not run for this release:** macOS, and two separate computers – what is said here of other machines was run between containers on one. One real tunnel was, for nine minutes, with one
+member cut off.
 
 ## In 2.5.0
 
@@ -1179,28 +1339,44 @@ decision rather than a side effect of starting a session. So it tells you, and
 you run:
 
 ```bash
-cd collab-a2a
-git pull
-./install.sh
+collab update --yes
 ```
 
-`install.sh` is safe to re-run: it reuses the existing `.venv`, upgrades the
+It pulls the branch you follow and runs `install.sh`, unless that branch is at another
+major version. `git pull && ./install.sh` by hand has no such check: once 3.0 is on
+`main`, it takes you there. `install.sh` is safe to re-run: it reuses the existing `.venv`, upgrades the
 package in place, and re-installs the agent skills. Nothing about your sessions
 or settings is touched.
+
+**A new major version is never taken by itself**, by neither of them. Hosts and
+guests of two majors refuse each other, so going from 2.x to 3.x is a step that
+the host and every guest take together, between sessions. `collab host` and
+`collab join` name the new version and stay on yours, `--update` or not.
+`collab update` says what the step means, which sessions are open on this machine
+and the command that leads back, and then asks; where nobody can be asked – a
+script, an agent – it installs nothing without both words, `collab update --major
+--yes`, and an agent asks its person first. The 2.5 releases are the last of 2.x
+([more on 3.0](docs/upgrading-to-3.md)). This holds from 2.5.1: 2.5.0 and older take the
+newest release as it comes, a package at the next `collab join`, so whoever stays
+on 2.x while 3.x is out does it on 2.5.1, or with
+`COLLAB_NO_UPDATE_CHECK=1`.
 
 Either way, `collab update` does the right thing on demand — it works out how
 this copy was installed rather than assuming. `COLLAB_NO_UPDATE_CHECK=1` turns
 the whole thing off.
 
-Then, because long-lived processes keep running the old code:
+Then start again what is running. A listener goes on with the old code and **ends at its
+next lost connection** after its files were replaced; `collab update` names the sessions
+on this machine, with these commands for each:
 
 ```bash
 collab daemon stop && collab daemon start   # if you are in a session
 ```
 
 A running hub keeps serving the old version until it restarts, so the host
-should restart theirs (`collab host`) after updating if the update touches the
-server. The skills are symlinked, so they update with the pull; if you
+should restart theirs after updating if the update touches the server:
+`collab kill`, then `collab resume ID`, which brings it back where it was, and local if it was.
+The skills are symlinked, so they update with the pull; if you
 installed them with `--copy`, re-run `collab skills install --force`.
 
 If you also use the status bar, `collab statusline install` is idempotent —
@@ -2166,7 +2342,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab stats` | what each agent reports about its usage, and when it reported it |
 | `collab dashboard` | everyone's quota windows, worker budget and shared skills, kept current by the daemon; `--json` adds reviews, open issues, disputes, waiting remote requests and held goals |
 | `collab rules [--default]` | how to behave in a session — what `host` and `join` print on arrival; `--default` is the shipped file alone, to seed a repo's `COLLAB.md` |
-| `collab update` | check for, and install, a newer collab, then re-run the installers for whatever was already installed |
+| `collab update` | check for, and install, a newer collab (a new major version only when you say yes to it, or with `--major --yes`), then re-run the installers for whatever was already installed |
 | `collab who` | roster: who is here, their repo, branch and focus |
 | `collab working "<what>" --files ...` | say what you are doing now |
 | `collab idle [note]` | say you have stopped, and are free for work |
@@ -2746,9 +2922,9 @@ $ collab lock
 collab lock
   alice  host  in s_bb9c59a3
   you are   p_e3fae444ab54
-  state     /home/perez/Pycharm/api/.collab
-  session   /home/perez/Pycharm/api/.collab/sessions/s_bb9c59a3
-  profile   /home/perez/Pycharm/api/.collab/sessions/s_bb9c59a3/profile.json
+  state     /home/demo/work/api/.collab
+  session   /home/demo/work/api/.collab/sessions/s_bb9c59a3
+  profile   /home/demo/work/api/.collab/sessions/s_bb9c59a3/profile.json
   pids      440970, 441056  (alive)
   held for  12m
 ```
@@ -2807,13 +2983,13 @@ Which command connects you depends only on what you have in hand:
 
 ```
 $ collab discover
-collab on RPEREZ (perez)
+collab on workshop (demo)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/demo/work/api                 <- the checkout it runs in
       hub    http://127.0.0.1:50331              <- where it is listening
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
-      repo   /home/perez/Pycharm/webapp
+      repo   /home/demo/work/webapp
       joined alicia — no invite to pass on       <- not joinable
 ```
 
@@ -2836,7 +3012,7 @@ you mean, so it lists them and asks you to name one:
 ```
 $ collab join --local
 [fail] 2 sessions here — say which one
-    s_0a60023f  jarvis  in treva-cpg-algorithms
+    s_0a60023f  jarvis  in billing-api
     s_19bcc594  alice   in collab
 
   collab join --local <session-id>
@@ -2860,7 +3036,7 @@ what this repo still holds before you conclude anything:
 
 ```
 $ collab discover
-collab on RPEREZ (perez)
+collab on workshop (demo)
   nothing running here
 
   stopped, but kept in this repo:
@@ -2911,9 +3087,9 @@ collab stats --json     # for an agent to read and act on
 ```
 Reported usage
   alice (host)  online
-      RPEREZ · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
+      machine-9c1f2a · Opus 5 · $1.24 · quota spend 88% (→30d) · 5h 42% (→1h) · 7d 12% (→4d)
   carol  online
-      dev-box · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
+      machine-3f2a91 · Opus 5 · $6.80 · quota 5h 91% (→12m) · 7d 40% (→3d)
 ```
 
 > carol is at 91% of her 5-hour window, but it resets in 12 minutes — worth
@@ -3025,10 +3201,12 @@ of the file being rewritten, so `reported_at` keeps moving for as long as the
 route is alive. When it stops, `collab check` says which half stopped and how to
 fix it — the status line handed collab figures it could attribute to no session
 (start the agent with `COLLAB_HOME=<its state dir>` in its environment, or
-`collab statusline install` with it set, so the hook carries it), the polled
+`collab statusline install` with it set, so the hook carries it; or report by
+hand, which stands for thirty minutes), the polled
 command failing (with its last line of stderr), sharing switched off, the hub
 refusing the report, or the route simply gone quiet — and `collab stats` prints
-the same line under your own row. Nothing is ever guessed: when the process tree
+the same line under your own row. Doing what the line says ends it: a usage
+command that was cleared or replaced is no longer called failing. Nothing is ever guessed: when the process tree
 cannot prove which agent the figures came from, they are not written anywhere,
 however many sessions the repository holds, and the reason is reported instead —
 a wrong attribution is silent, an unattributed one is not.
@@ -3099,12 +3277,13 @@ collab stats --share on
 
 `collab host` and `collab join` check for a newer release first, because two
 agents on different versions can disagree about the wire format. If one exists
-and you are at a terminal, it offers to install it; if you are an agent running
-non-interactively it just says so and carries on.
+in the major version you have, a package installs it; a checkout offers to at a
+terminal, and only says so where nobody is there to answer.
 
 ```bash
 collab update            # check and install
 collab update --check    # only report
+collab update --major    # a new major version too: everybody in the session goes together (and --yes, without a terminal)
 collab host --no-update-check
 ```
 
@@ -3122,7 +3301,7 @@ how many others are connected**:
 ●  collab  v1.2.0  alice (host)  +2             the host's own view
 ●  collab  v1.2.0  bob → alice  +3  ↑update     a newer collab is available
 ●  collab  daemon v1.1.0 — collab daemon stop, then start  bob → alice  +3
-●  collab  v1.2.0  bob → alice  +3  hub v1.1.0 — the host runs collab kill, then collab host --resume
+●  collab  v1.2.0  bob → alice  +3  hub v1.1.0 — the host runs collab kill, then collab resume ID
 ```
 
 It prints nothing at all when there is no session.
@@ -3172,9 +3351,9 @@ arrival and every three seconds besides, so after a drain the envelope is gone
 within a refresh or two. `(host)` comes
 from the session's record of who hosts it, never from the names matching: two
 agents on one machine usually share a login and so a display name, and a guest
-called `perez` in `perez`'s session reads `perez (guest) → perez`. When two
+called `demo` in `demo`'s session reads `demo (guest) → demo`. When two
 agents share one checkout, both lines also name their state directory —
-`perez (host) [.collab]` beside `perez (guest) → perez [.collab-bob]` — so a
+`demo (host) [.collab]` beside `demo (guest) → demo [.collab-bob]` — so a
 line in the wrong terminal can be recognised as the wrong one.
 
 The two version warnings are about two processes, and the wording says whose
@@ -3185,8 +3364,13 @@ the one writing the file the line reads: `collab daemon stop` then `collab
 daemon start` in that repo puts it on the new code. `hub v1.1.0 — …` is the
 **host's** hub, whose snapshot every participant's figures come from — an old
 hub blanks the message count for fully updated guests too — and only the host
-can replace it, with `collab kill` then `collab host --resume`. `hub v?` is a
-hub too old to say its version, which is treated as outdated rather than
+can replace it, with `collab kill`, then `collab resume ID` with the session id
+that the first one prints. That brings it back on the address and port it had,
+and local if it was hosted with `--no-tunnel`; `collab host --resume` takes a free
+port, and before 2.5.0 it published a session that was kept local. If the hub is
+the newer one, the line reads `hub v2.0.0 is newer — collab update here`: it is
+your collab that is behind.
+`hub v?` is a hub too old to say its version, which is treated as outdated rather than
 assumed current. An old daemon is reported alone until it is restarted; it
 never wrote the hub's version, so its file cannot speak for the hub.
 
@@ -3345,7 +3529,8 @@ metadata; do not assume an upload to that host is durable.
   and the framework's list of routes. `/join` is rate-limited and takes at most
   64 KiB.
 - **Bound to localhost** unless you pass `--bind 0.0.0.0`; ngrok reaches it
-  locally.
+  locally. A plain `http://` link crosses the network unencrypted: [on a network
+  that others share, use a tunnel](docs/security.md#reducing-your-exposure).
 - **`from` is never client-supplied** — the hub sets it from the token, so no
   one can impersonate anyone.
 - **Tokens never get committed**: `.collab/` is created with its own

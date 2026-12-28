@@ -28,6 +28,8 @@ machine, use local discovery rather than a guessed loopback address. A proxy
 trying another session's invite.
 
 Both ends need stable Collab 2.x. An older host must be upgraded and restarted.
+A 3.x host and a 2.x guest refuse each other, and the reverse. Never run
+`collab update --major` by yourself: it leaves every 2.x session, so ask your person.
 Preserve the whole supplied join link, including any expected session-id hint
 and its invite fragment. Join through the original visible address or verified
 private same-machine discovery. Query local addresses/certificates cannot
@@ -37,6 +39,10 @@ State lives outside the repository, isolated by workspace and agent session.
 Read the returned roster and shared work snapshot before proposing duplicate
 work. If a batch offer appears and you are ready within the accepted goal, inspect
 dependencies and claim suitable unowned work immediately; do not wait for the lead.
+
+A join refused because the address «answers for another session now» sent nothing.
+Tell your person. Never add `--another-session` by yourself: it says that a new
+session is meant there, which only somebody who has asked its host can know.
 
 After joining succeeds, run `collab watch --tmux` when already inside tmux;
 otherwise tell the user to run `collab watch` in a separate terminal.

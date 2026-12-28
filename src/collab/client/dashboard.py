@@ -132,6 +132,10 @@ class State:
         self.panes: list[Any] = []
         self.panes_busy = False
 
+    def has_open(self) -> bool:
+        """Is there something that Esc closes?"""
+        return self.prompt is not None or self.asked is not None
+
 
 _RECORD: dict[str, Any] = {}
 

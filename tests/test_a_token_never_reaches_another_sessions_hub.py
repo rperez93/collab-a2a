@@ -42,13 +42,13 @@ MINE, OTHER = "s_mine0001", "s_other002"
 class StandIn:
     """A raw HTTP server on loopback that records every request's bytes."""
 
-    def __init__(self, *, identity=OTHER, health=OTHER, served=False):
+    def __init__(self, *, identity=OTHER, health=OTHER, served=False, place=("127.0.0.1", 0)):
         self.identity, self.health, self.served = identity, health, served
         self.raw: list[bytes] = []
         self.sock = socket.socket()
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind(place)
         self.sock.listen(16)
-        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.url = "http://%s:%d" % self.sock.getsockname()
         self.alive = True
         self.serving = threading.Thread(target=self._serve, daemon=True)
         self.serving.start()
@@ -459,7 +459,7 @@ def test_one_route_that_answers_is_enough(tmp_path, old_port, monkeypatch):
 
     def limited(self, method, path, **kw):
         if path.endswith("/identity"):
-            raise H._with_status(H.HubError("slow down"), type("R", (), {"status_code": 429})())
+            raise H._with_status(H.HubError("slow down"), type("R", (), {"status_code": 429, "headers": {}})())
         return real(self, method, path, **kw)
     monkeypatch.setattr(H.HubClient, "_bounded_request", limited)
     for health, right in ((MINE, True), (OTHER, False)):

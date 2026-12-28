@@ -37,9 +37,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import own_python
 from . import station_ipc
 from .exclusive import DaemonLock, stamp_for
 from .station_ipc import StationRefused
+from ..private_dirs import private_folder
 
 logger = logging.getLogger(__name__)
 
@@ -1080,13 +1082,11 @@ def _enrol(station: Station, slot: str, home: Path, link: str, env: dict[str, st
     station's log rather than into memory. Its token is written only into the
     new home's 0600 profile.
     """
-    import sys
     from ..config import SessionProfile
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_folder(home)
     code, said = run_bounded(
-        [sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main())",
-         "join", link, "--name", slot, "--keep", "--no-update-check"],
-        env=env, cwd=cwd, timeout=JOIN_SECONDS)
+        own_python.argv("-m", "collab.cli", "join", link, "--name", slot, "--keep", "--no-update-check"),
+        env=own_python.environment(env, cwd), cwd=cwd, timeout=JOIN_SECONDS)
     with contextlib.suppress(OSError), open(station.dir / "station.log", "ab") as log:
         log.write(said)
     profile = SessionProfile.load_from(home / "sessions" / station.session_id)

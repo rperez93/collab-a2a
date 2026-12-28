@@ -42,6 +42,9 @@ import secrets
 import time
 from typing import Any, Callable, Iterable
 
+from . import instant
+from .private_dirs import private_folder
+
 KINDS = ("helpful", "slow", "incorrect", "redundant", "missed")
 DIRNAME = "feedback"
 MARKS = "marks.jsonl"
@@ -76,8 +79,8 @@ SUSPECT = {
 
 def _dir(directory: Path | str) -> Path:
     path = Path(directory) / DIRNAME
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (path / NOTES).mkdir(exist_ok=True, mode=0o700)
+    private_folder(path)
+    private_folder((path / NOTES))
     return path
 
 
@@ -235,9 +238,8 @@ def _event_ts(directory: Path | str, seq: int) -> float | None:
     if event is None:
         return None
     try:
-        from datetime import datetime
-        return datetime.fromisoformat(event.ts).timestamp()
-    except (TypeError, ValueError):
+        return instant.read(event.ts).timestamp()
+    except (AttributeError, TypeError, ValueError):
         return None
 
 
@@ -302,6 +304,14 @@ def run(args: Any, profile: Any, *, out: Callable[[str], None] = print) -> int:
     `collab feedback list`, `collab feedback remove ID`, `collab feedback draft [-o FILE]`."""
     action = getattr(args, "kind", None)
     directory = profile.dir
+    if (stray := getattr(args, "id", None)) and action != "remove":
+        # WORDS WITHOUT `--note` IN FRONT. The place is that of `remove`'s id, so `feedback slow "the list felt stuck" --last` was
+        # taken, the words dropped, and the answer was «your note stays in its own file», with status 0. REFUSED AND NOT GUESSED: the
+        # command's help gives a person's words one place, and an id typed to `draft` is no note.
+        import shlex
+        how = f"write them as `--note {shlex.quote(stray)}`" if action in KINDS else f"`collab feedback {action}` takes none"
+        out(f"collab: these words have no place there: «{stray}» – {how}. Nothing was recorded")
+        return 2
     if action == "list":
         for entry in entries(directory):
             target = entry["target"]
@@ -331,7 +341,9 @@ def run(args: Any, profile: Any, *, out: Callable[[str], None] = print) -> int:
         return 2
     try:
         if missing is not None:
-            entry = record(directory, kind, window=window_from(missing, time.time()), note=missing,
+            # A `--note` beside it is the person's words as well: it was dropped, and said to be kept.
+            more = getattr(args, "note", "") or ""
+            entry = record(directory, kind, window=window_from(missing, time.time()), note=f"{missing}\n{more}" if more else missing,
                            expected=getattr(args, "expected", "") or "")
         else:
             seq = getattr(args, "seq", None)
@@ -347,6 +359,7 @@ def run(args: Any, profile: Any, *, out: Callable[[str], None] = print) -> int:
     except (ValueError, OSError) as exc:
         out(f"collab: {exc}")
         return 1
-    out(f"recorded {entry['kind']} feedback {entry['id']} – your note stays in its own file; "
+    # OF A NOTE ONLY WHERE THERE IS ONE: this line said so of a mark without a word, and nobody looked for what had been lost.
+    out(f"recorded {entry['kind']} feedback {entry['id']} – {'your note stays in its own file; ' if entry['has_note'] else ''}"
         "`collab feedback draft` shows what an issue would carry")
     return 0

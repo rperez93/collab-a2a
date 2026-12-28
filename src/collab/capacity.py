@@ -1,10 +1,12 @@
 """Conditional native-child capacity estimates; never launches or reserves work."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import timezone
 import math
 import time
 from typing import Any
+
+from . import instant
 
 
 def _number(value: Any) -> float | None:
@@ -23,7 +25,7 @@ def _stamp(value: Any) -> float | None:
         return number
     if isinstance(value, str):
         try:
-            stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            stamp = instant.read(value)
             return stamp.replace(tzinfo=timezone.utc).timestamp() if stamp.tzinfo is None else stamp.timestamp()
         except ValueError:
             pass

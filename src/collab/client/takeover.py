@@ -66,7 +66,7 @@ def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[
         if code == "granted_to_another" and not _refused_by_the_host(profile, params or {}, str(exc)):
             raise ReplicaError("unproven", "whoever answers at the host's address says that another machine has the "
                                            "session, and does not prove that it is the host") from None
-        raise ReplicaError(code, str(exc)[:300]) from None
+        raise ReplicaError(code, str(exc)[:400]) from None
     return said if isinstance(said, dict) else {}
 
 

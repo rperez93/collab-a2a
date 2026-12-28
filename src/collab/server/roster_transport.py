@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 from collab import roster_clocks
+from collab.protocol import sound
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -102,6 +103,14 @@ def _roster_parts(payload: dict[str, Any], *, clocks: bool = False) -> tuple[lis
 
 def roster_response(payload: dict[str, Any], request: Request, *,
                     conditional: bool = False) -> Response:
+    """`_response`, whatever a member once had stored: a session that one figure had closed to everybody answers again."""
+    try:
+        return _response(payload, request, conditional=conditional)
+    except (ValueError, RecursionError):
+        return _response(sound(payload), request, conditional=conditional)
+
+
+def _response(payload: dict[str, Any], request: Request, *, conditional: bool) -> Response:
     """Send a private roster, with optional validation and negotiated gzip.
 
     There is no shared payload cache. Authentication and viewer filtering have

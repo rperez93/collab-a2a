@@ -73,7 +73,7 @@ def test_one_whose_executor_had_asked_for_a_way_in_is_uncertain_and_may_still_be
     _post(client, world["ann"]["token"], op)
     with store._lock:
         store._db.execute("INSERT INTO launch_invites (op_id, code_hash, executor_id, machine_id, agent_kind, name, expires_at, asks)"
-                          " VALUES (?,'h',?,'m_there','codex','rev',0,1)", (op["op_id"], world["sam"]["id"]))
+                          " VALUES (?,'h',?,'m_00000000000000bb','codex','rev',0,1)", (op["op_id"], world["sam"]["id"]))
         store._db.commit()
     assert _expire(client, 600) == 1 and _told(store, op["op_id"])[0][3]["state"] == "uncertain"
     r = _post(client, world["sam"]["token"], _status(op["op_id"], "failed"))
@@ -81,7 +81,7 @@ def test_one_whose_executor_had_asked_for_a_way_in_is_uncertain_and_may_still_be
 
 
 def test_one_on_the_askers_own_machine_is_its_own_daemons_to_speak_of(client, world):  # noqa: F811
-    op = {**_launch("m_here"), "ttl_seconds": 30}
+    op = {**_launch("m_00000000000000aa"), "ttl_seconds": 30}
     assert _post(client, world["ann"]["token"], op).status_code == 200
     assert _expire(client, 600) == 0
 

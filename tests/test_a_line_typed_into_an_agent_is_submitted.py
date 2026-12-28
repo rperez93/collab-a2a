@@ -48,7 +48,8 @@ def draw():
         row, taken = row + c, taken + w
     rows.append((row, taken))
     out = ["\x1b[H\x1b[2J", *(f"> {g[-30:]}\r\n" for g in given[-3:]), "\u2500" * wide + "\r\n"]
-    out += [f"{('!' if 'shell' in how else '\u276f') + chr(160) if n == 0 else '  '}{r}\r\n" for n, (r, _) in enumerate(rows)]
+    mark = ("!" if "shell" in how else "\u276f") + chr(160)     # by itself: before 3.12 no backslash may stand in the braces
+    out += [f"{mark if n == 0 else '  '}{r}\r\n" for n, (r, _) in enumerate(rows)]
     out += ["\u2500" * wide + "\r\n  ready", f"\x1b[{len(given[-3:]) + 1 + len(rows)};{3 + rows[-1][1]}H"]
     sys.stdout.write("".join(out)); sys.stdout.flush()
 draw()
@@ -178,7 +179,11 @@ def test_what_a_person_has_begun_to_write_stays_theirs(pane, draft, line):
 @needs_tmux
 @pytest.mark.parametrize("line", [WAKE_LINE, "/compact"])
 def test_what_somebody_begins_to_write_as_the_line_goes_in_is_not_sent_with_it(pane, monkeypatch, line):
-    """«… safe task boundaryplease delete the old backups but not the» was sent, in the middle of the typing."""
+    """«… safe task boundaryplease delete the old backups but not the» was sent, in the middle of the typing.
+
+    THEIR WORDS STAND THERE WHEN WE LOOK, which is all that can be asked: between our look and our Enter nothing outside the
+    terminal can see a key. The agent may draw our line, be looked at, and read their words a moment later. Left to chance, one
+    run in 120 on a busy machine failed, for what nobody promises; with their words waited for, none in 120 (2026-12-27)."""
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane()
     real = wake._tmux
@@ -187,6 +192,10 @@ def test_what_somebody_begins_to_write_as_the_line_goes_in_is_not_sent_with_it(p
         done = real(args)
         if args[0] == "send-keys" and "-l" in args:
             real(["send-keys", "-t", "a", "-l", "--", "please delete the old backups but not the"])
+            until = time.monotonic() + 10
+            while "butnotthe" not in "".join(real(["capture-pane", "-p", "-t", "a"])[1].split()):     # it may stand over two rows
+                assert time.monotonic() < until, "their words never stood there"
+                time.sleep(0.02)
         return done
     monkeypatch.setattr(wake, "_tmux", and_a_person)
     code, said = wake.send_keys("a", line, program="claude")
@@ -495,8 +504,12 @@ def test_a_line_waits_only_where_it_is_known_that_no_keys_are_read(pane, monkeyp
 @needs_tmux
 def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_path, monkeypatch):
     """A wake armed for codex, codex ended, and `codex exec …` in the same shell: to tmux it was that agent still. The line and
-    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it."""
-    programs, ran = tmp_path / "bin", tmp_path / "ran"
+    its Enter waited in the terminal, and the shell ran them when the run was over. WITH A REAL SHELL, and the control beside it.
+
+    From a long path, and with COLUMNS=80 as a terminal's child may have it: `ps` cut the command line at 80, before the
+    agent's name, and it was no agent. Here that held or not by the length of the path to this Python."""
+    monkeypatch.setenv("COLUMNS", "80")
+    programs, ran = tmp_path / ("bin-" + "x" * 80), tmp_path / "ran"
     programs.mkdir()
     (programs / "codex").write_text(f"#!{sys.executable}\nimport sys, time\nprint('at it', flush=True)\n"
                                     "import pathlib\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n")

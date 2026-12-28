@@ -22,7 +22,7 @@ from typing import Any
 # not exist is a claim about the code that is simply untrue.
 from .. import batch as batch_progress
 from ..columns import width as _columns
-from ..config import SessionProfile, claimed_home, process_owned_home, statusline_settings
+from ..config import HomeSelectionError, SessionProfile, claimed_home, process_owned_home, statusline_settings
 from ..protocol import scrub
 # FROM daemon_files, NOT FROM daemon. The five names below read a pid file and
 # `status.json`; `client.daemon` also holds the async Daemon, and importing it
@@ -110,11 +110,19 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
         return
     from ..stats import normalise, whole_picture, write_stats
 
+    asked: list[Any] = []
+
+    def mine() -> Any:
+        """Whose this is, asked once: a home that does not answer costs its time at each asking."""
+        if not asked:
+            asked.append(_own_profile(cwd, raw))
+        return asked[0]
+
     # WHERE THIS SESSION IS RECORDED, for the daemon on this machine alone
     # (`native_goal`), and whether or not there are figures beside it: a fresh
     # session has none. Never at the figures' expense, nor at the line's.
     with contextlib.suppress(Exception):
-        if '"transcript_path"' in raw and (own := _own_profile(cwd, raw)) is not None:
+        if '"transcript_path"' in raw and (own := mine()) is not None:
             from ..client.native_goal import remember
             remember(own, raw)
 
@@ -123,7 +131,7 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
         return
 
     try:
-        profile = _own_profile(cwd, raw)
+        profile = mine()
         if profile is None:
             # NO PROOF, NO WRITE — WHATEVER THE COUNT OF CLAIMS. «One claim in
             # the repo, so it must be ours» was tried here and is wrong: an
@@ -141,7 +149,8 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
             leave_unattributed(cwd, figures, [str(h) for h in _claims(cwd)])
             return
         write_stats(profile, whole_picture(figures))
-    except (OSError, ValueError):
+    except (OSError, ValueError, HomeSelectionError):
+        # Whose they are cannot be told: nobody's then. A command stops there and says so; under a prompt it would be a traceback in the line's place.
         pass
 
 
@@ -833,10 +842,9 @@ def _main(argv: list[str] | None = None) -> int:
     # conversation's proven profile (or None, never falling back to a sibling's
     # session via `SessionProfile.current`).
     resolved_profile: Any = _UNSET
-    if raw and _antigravity_payload(raw)[0]:
-        resolved_profile = _own_profile(cwd, raw)
-
     try:
+        if raw and _antigravity_payload(raw)[0]:
+            resolved_profile = _own_profile(cwd, raw)
         if args.plain:
             os.environ["NO_COLOR"] = "1"
         # DRAWN EVEN FOR `--json`, and the verdict taken from the same call.

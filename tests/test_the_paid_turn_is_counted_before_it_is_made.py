@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from collab import own_python
+
 ROOT = Path(__file__).resolve().parent.parent
 
 _CLAUDE = '''#!{python}
@@ -38,9 +40,10 @@ def paid(tmp_path):
         stub = bin_dir / "claude"
         stub.write_text(_CLAUDE.format(python=sys.executable, offered=["Bash"] if bad else [], bad=bad, dies=dies))
         stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-        env = {"PATH": str(bin_dir), "HOME": str(tmp_path), "PYTHONPATH": str(ROOT / "src")}
-        return subprocess.run([sys.executable, "-P", "-W", "ignore", str(ROOT / "benchmarks" / "reasoner_real_turn.py"), "claude",
-                               "--ledger", str(tmp_path / "ledger"), *argv], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        env = {"PATH": str(bin_dir), "HOME": str(tmp_path), "PYTHONPATH": str(ROOT / "src"),
+               "PYTHONWARNINGS": "ignore"}
+        return subprocess.run(own_python.argv(str(ROOT / "benchmarks" / "reasoner_real_turn.py"), "claude",       # 3.10 has no `-P`
+                                              "--ledger", str(tmp_path / "ledger"), *argv), env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60)
     return run
 
 

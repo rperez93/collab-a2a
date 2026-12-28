@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import config, proxy, proxy_host
+from collab import __version__, config, own_python, proxy, proxy_host
 
 
 @pytest.mark.parametrize('mode,setting,expected', [
@@ -15,12 +15,15 @@ def test_explicit_tunnel_mode_overrides_machine_default(mode, setting, expected)
 
 
 def live_proxy(monkeypatch, **kw):
+    # Of this build: one of an older collab is ENDED by its number, and this number is anybody's.
+    kw = {'version': __version__, **kw}
     state = proxy.ProxyState(pid=123, stamp='recorded', public_url='https://example.test', **kw)
     monkeypatch.setattr(proxy.ProxyState, 'load', lambda: state)
     monkeypatch.setattr(proxy_host.exclusive, 'decode',
                         lambda stamp: SimpleNamespace(pid=123, alive=lambda: True))
     monkeypatch.setattr(proxy_host.subprocess, 'Popen',
                         lambda *a, **kw: pytest.fail('must reuse the running proxy'))
+    monkeypatch.setattr(proxy_host, 'os', SimpleNamespace(environ={}, kill=lambda *a: pytest.fail('signals nobody')))
     return state
 
 
@@ -116,8 +119,9 @@ sys.exit(proxy_main.main(sys.argv[1:]))
     original = subprocess.Popen
     children = []
     def launch(command, **kw):
-        assert command[:3] == [sys.executable, '-m', 'collab.proxy_main']
-        child = original([sys.executable, '-c', provider, *command[3:]], **kw)
+        start, _ = own_python.detached('-m', 'collab.proxy_main', env={})
+        assert command[:len(start)] == start
+        child = original([sys.executable, '-c', provider, *command[len(start):]], **kw)
         children.append(child)
         return child
     monkeypatch.setattr(proxy_host.subprocess, 'Popen', launch)
@@ -476,7 +480,7 @@ def test_a_session_on_another_domain_does_not_claim_this_proxys_root(monkeypatch
     claimed = []
     monkeypatch.setattr(proxy, "claim_primary", lambda sid: claimed.append(sid) or sid)
     monkeypatch.setattr(proxy.ProxyState, "load", classmethod(lambda cls: SimpleNamespace(
-        public_url="https://theirs.example.app", error="", pid=0, stamp="")))
+        public_url="https://theirs.example.app", error="", pid=0, stamp="", version=__version__)))
     shared = SharedProxy("s_mine", domain="mine.example.app", primary=True)
     monkeypatch.setattr(SharedProxy, "_alive", staticmethod(lambda state: True))
     shared.start()

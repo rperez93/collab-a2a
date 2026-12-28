@@ -60,7 +60,8 @@ Native reports can still be supplied with `collab stats --provider PROVIDER
 agent-session environment. These payload adapters do not start coding agents.
 Automatic collection only reports what the host exposes; absent metrics remain
 unknown. Inspect `collab stats`, `collab status --json` and `collab check` for
-source errors and stale participant refreshes.
+source errors and stale participant refreshes. A source error is about the
+command configured now: clearing or replacing the command takes it away.
 
 Roster refresh, activity publication, main collection, worker collection and
 stats publication run independently with one outstanding operation per route.

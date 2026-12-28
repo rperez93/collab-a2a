@@ -18,6 +18,9 @@ import sqlite3
 import time
 import uuid
 
+from . import instant
+from .private_dirs import private_folder
+
 MAX_TEXT_BYTES = 6000
 MAX_RECORDS = 128
 MAX_SENDER_RECORDS = 16
@@ -203,7 +206,7 @@ class Inbox:
 
     @contextmanager
     def _db(self):
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_folder(self.root)
         os.chmod(self.root, 0o700)
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
@@ -600,7 +603,7 @@ class Inbox:
         """Reports and replies the hub does not have yet, oldest first."""
         with self._db() as db:
             reports = [dict(r) for r in db.execute(
-                'SELECT o.id,o.state,o.key,f.source_seq FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
+                'SELECT o.id,o.state,o.key,f.source_seq,f.state AS offer FROM outcomes o LEFT JOIN offers f ON f.id=o.id '
                 'WHERE o.sent=0 ORDER BY o.updated,o.id')]
             replies = [dict(r) for r in db.execute(
                 'SELECT id,key,answer FROM replies WHERE sent=0 ORDER BY updated,id')]
@@ -649,10 +652,9 @@ def wire_text(offer):
 
 def _arrived(envelope):
     """When the hub stamped this message, in seconds, or None."""
-    from datetime import datetime
     try:
-        return datetime.fromisoformat(envelope.ts).timestamp()
-    except (TypeError, ValueError, OverflowError, OSError):
+        return instant.read(envelope.ts).timestamp()
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
         return None
 
 

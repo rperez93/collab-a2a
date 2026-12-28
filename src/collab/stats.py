@@ -77,7 +77,9 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from . import instant
 from .protocol import MONTHS, local_day_clock  # noqa: F401
+from .private_dirs import private_folder
 #: `MONTHS` is a RE-EXPORT and is not read in this module — the comment here
 #: used to say it was. It is kept because `stats.MONTHS` is how the figures'
 #: own test spells the month table, and one table is the point: a second copy
@@ -961,7 +963,7 @@ def write_stats(profile: Any, figures: dict[str, Any]) -> bool:
     if figures.get("quotas"):
         stamped.setdefault("quota_observed_at", time.time())
     try:
-        Path(profile.dir).mkdir(parents=True, exist_ok=True)
+        private_folder(Path(profile.dir))
         from .atomic import scratch, discard
         path = Path(profile.dir) / STATS_FILE
         tmp = scratch(path)
@@ -995,7 +997,7 @@ def leave_unattributed(cwd: Any, figures: dict[str, Any], homes: list[str]) -> b
 
     try:
         path = base_home(cwd) / UNATTRIBUTED_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(path.parent)
         path.write_text(json.dumps({"at": time.time(), "figures": figures,
                                     "homes": homes}))
     except (OSError, TypeError, ValueError):
@@ -1012,6 +1014,35 @@ def unattributed(cwd: Any) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+#: Empty; its mtime is when this agent last reported by hand. BESIDE THE FIGURES
+#: AND NOT AMONG THEM: a listener from before this file existed publishes any
+#: key of `agent_stats.json` that it does not know, so a mark kept in there
+#: would have reached everybody's roster until that listener was restarted.
+HAND_REPORT_FILE = "agent_stats.by-hand"
+
+
+def note_hand_report(profile: Any) -> None:
+    """Remember that the person or the agent said the figures themselves.
+
+    `collab check` needs to know it. A status line whose figures can be given to
+    nobody writes its marker again on every redraw, so the marker is always
+    newer than the figures, and the report that the check itself advised ended
+    nothing: told at 0 s, reported, told again at 0 s.
+    """
+    try:
+        (Path(profile.dir) / HAND_REPORT_FILE).touch()
+    except OSError:
+        pass                    # the report counts; only its mark is missing
+
+
+def hand_report_age(profile: Any) -> float | None:
+    """Seconds since the last report by hand, or None when there was none."""
+    try:
+        return time.time() - (Path(profile.dir) / HAND_REPORT_FILE).stat().st_mtime
+    except OSError:
+        return None
 
 
 def read_stats(profile: Any) -> dict[str, Any]:
@@ -1359,7 +1390,7 @@ def parse_reset(value: Any):
         zone = "+00:00" if zone == "Z" else (zone if ":" in zone else zone[:3] + ":" + zone[3:])
         stamp = base + (("." + fraction[:6].ljust(6, "0")) if fraction else "") + zone
         try:
-            return datetime.fromisoformat(stamp.replace(" ", "T")).astimezone(timezone.utc)
+            return instant.read(stamp.replace(" ", "T")).astimezone(timezone.utc)
         except (ValueError, OverflowError):
             return None
     else:

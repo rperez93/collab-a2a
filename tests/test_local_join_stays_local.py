@@ -36,7 +36,7 @@ def _peer(url=TUNNEL, local_url=LOOPBACK, invite="INV", **kw):
         session_id="s_local42", name="alice", role="host", url=url,
         local_url=local_url, repo="/repo/api", home="/repo/api/.collab",
         invite=invite, host_name="alice", pid=os.getpid(),
-        updated_at=time.time(), machine_id="m1", machine="RPEREZ", user="perez",
+        updated_at=time.time(), machine_id="m1", machine="WROBIN", user="robin",
         **kw)
 
 

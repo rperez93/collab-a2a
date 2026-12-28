@@ -275,6 +275,31 @@ class Paced(Response):
             self.sending.over(self.key)
 
 
+#: How long the answer of a standby's address about its version is believed, and
+#: how long it is waited for. Every member may ask for the status.
+VERSION_KEPT, VERSION_ASKED = 60.0, 2.0
+
+
+class StandbysVersion:
+    """Whether the standby's machine runs another major than this host.
+
+    ASKED AT ITS ADDRESS, since it says nothing here: a collab of another major asks
+    the host for its version first, reads that the two do not fit, and sends nothing
+    more. Its copy then stands where it was, and as long as nobody writes the status
+    called a machine «ready» that can never fetch the last round of a handoff."""
+
+    def __init__(self) -> None:
+        self._lock, self._of, self._until, self._why = threading.Lock(), "", 0.0, ""
+
+    def why_not(self, url: str) -> str:
+        from .. import standby_main
+        with self._lock:
+            if self._of != url or time.monotonic() >= self._until:
+                self._why = standby_main.another_major(url, deadline=VERSION_ASKED)
+                self._of, self._until = url, time.monotonic() + VERSION_KEPT
+            return self._why
+
+
 def install(app, hub, store, session_id: str, require) -> None:
     from .auth import RateLimiter
     directory = Path(store.path).parent
@@ -287,6 +312,7 @@ def install(app, hub, store, session_id: str, require) -> None:
     #: The snapshot being handed over. One: a new round's replaces it.
     current: dict[str, Snapshot | None] = {"snapshot": None}
     changing = asyncio.Lock()
+    version = StandbysVersion()
     app.state.replica_current = lambda: current["snapshot"]
     # Whoever runs the server can take a connection away (`hub_main`); without it
     # one that stalled is left to its peer, and still counts for nothing here.
@@ -478,8 +504,11 @@ def install(app, hub, store, session_id: str, require) -> None:
             if found is not None:
                 gone = person is None or person.revoked
                 behind = max(0, seq - held["seq"]) if held else None
+                route = enrolment.route(now)
+                other = version.why_not(route["url"]) if route and held and not gone and travel else ""
                 state, why = (
                     ("removed", "it has left the session") if gone else
+                    ("other_version", other) if other else
                     ("excluded", "this session's policy does not let private rooms leave the host, so "
                                  "nothing is sent") if not travel else
                     ("empty", "it has not received a copy yet") if held is None else
@@ -488,7 +517,7 @@ def install(app, hub, store, session_id: str, require) -> None:
                 out["standby"] = {"participant": found["participant"], "enrolled_at": found["at"],
                                   "state": state, "why": why, "behind": behind,
                                   "copied_at": held["at"] if held else None,
-                                  "route": enrolment.route(now)}
+                                  "route": route}
                 if found["participant"] == user.id:
                     public, signing = enrolment.host_key()[1], signing_key(directory)[1]
                     out["host_key"], out["host_signing_key"] = public, signing

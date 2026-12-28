@@ -8,8 +8,11 @@ emits, one JSON object per event.
 
 from __future__ import annotations
 
+from . import instant
 from .terminal_text import HUB_LABEL, display_text
 
+import json
+import math
 import time
 import unicodedata
 import re
@@ -461,6 +464,31 @@ HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
 #: identifying fact `peers.machine_id` exists not to send (T_5b4dac18307e).
 MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
 
+#: Every colour a roster can paint: a hex triplet as `config.hex_to_rgb` reads it,
+#: or a palette index of 0 to 255, which old config files still hold as a number.
+_COLOR = re.compile(r"#?[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}|[0-9]{1,3}")
+
+
+def shown_machine_id(value: Any) -> str:
+    """`value` if it is a machine id as `peers.machine_id` makes one, else ""."""
+    return value if isinstance(value, str) and MACHINE_ID.match(value) else ""
+
+
+def shown_color(value: Any) -> str:
+    """`value` if a viewer can paint it, else "".
+
+    Held to this on the way in AND on the way out: it was stored as it came, and
+    one member's «colour» of 3,000,000 characters made everybody's roster 3 MB. A
+    name such as «teal» goes too; no viewer ever read one (`config.parse_color`)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    if isinstance(value, int):
+        return str(value) if 0 <= value <= 255 else ""
+    text = value.strip()
+    if not _COLOR.fullmatch(text) or (len(text) < 4 and int(text) > 255):
+        return ""
+    return text
+
 #: The operation contract this build speaks, advertised in the join hello. It
 #: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
 #: that this module, which everything imports, does not pull the schema in.
@@ -588,6 +616,95 @@ def looks_like_a_local_path(value: Any) -> bool:
             or (len(text) > 2 and text[1] == ":" and text[2] in "\\/"))
 
 
+def is_sound(value: Any) -> bool:
+    """Can this be sent to somebody as JSON? A figure without an end and half a character, written as an escape, are both read
+    out of JSON and cannot be written into it again."""
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+_GONE = object()
+
+
+def _cleaned(value: Any, depth: int = 0) -> Any:
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _GONE
+    if depth > 100 or (isinstance(value, int) and value.bit_length() > 13_000):     # deeper, or longer, than JSON is written
+        return _GONE
+    if isinstance(value, dict):
+        kept = ((_cleaned(k), _cleaned(v, depth + 1)) for k, v in value.items())
+        return {k: v for k, v in kept if v is not _GONE and k is not _GONE}
+    if isinstance(value, (list, tuple)):
+        return [v for v in (_cleaned(one, depth + 1) for one in value) if v is not _GONE]
+    return value
+
+
+def sound(value: Any) -> Any:
+    """`value` as everybody can be sent it: as it is where that can be done, else without the figures that have no end, and with «?» for half
+    a character.
+
+    ON THE WAY IN AND WHERE A STORED ROW IS SERVED. One member posted `{"stats": {"foo": Infinity}}`: it was stored, and from then on the
+    roster was a 500 for everybody, over a restart too, and nobody could join."""
+    if is_sound(value):
+        return value
+    clean = _cleaned(value)
+    return None if clean is _GONE else clean
+
+
+#: The most a message's figures may be, in bytes as they are served. Every field
+#: full, in characters of four bytes, is 16,014; `stats.sanitise` bounds the shape
+#: and not the length of a number, so the sum is held too.
+MESSAGE_STATS_MOST = 24 * 1024
+
+
+def _served_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace"))
+
+
+#: The most a chat's `body` may be, as served. The largest a client sends is a
+#: learning: 16 Ki characters, 64 KiB where each takes four bytes, and its title,
+#: description and tags beside them.
+MESSAGE_BODY_MOST = 80 * 1024
+
+#: The longest name of a room or a thread, in characters. No room is made with more
+#: than `MAX_ROOM`; a thread is named by whoever opens it, so there is some to spare.
+LABEL_MOST = 200
+
+
+def surroundings_refusal(env: Envelope) -> str:
+    """Why what travels WITH a client's words may not be sent, or "" when it may.
+
+    The words had a limit and what lay beside them none: 3,000,000 characters as the
+    room, the thread or in the body made everybody's snapshot 3 MB. Refused and not
+    cut, as the words are: a thread cut short is another thread."""
+    for what, value in (("room", env.room), ("thread", env.thread)):
+        if value and len(str(value)) > LABEL_MOST:
+            return f"the name of the {what} is {len(str(value)):,} characters and the limit is {LABEL_MOST}"
+    if env.body and (size := _served_bytes(env.body)) > MESSAGE_BODY_MOST:
+        return f"what comes with this message is {size:,} bytes and the limit is {MESSAGE_BODY_MOST:,}: send it as a file"
+    return ""
+
+
+def served_stats(stats: Any) -> dict[str, Any]:
+    """A message's figures as they are served: as they are where they are of honest
+    size, else what the roster would keep of them, else none.
+
+    They were stored and served whole: one chat message with 3,000,000 characters
+    here made every snapshot 3 MB, and two are past what a client reads. The words
+    of the message are never touched for it."""
+    shown = public_stats(stats)
+    if _served_bytes(shown) <= MESSAGE_STATS_MOST:
+        return shown
+    from .stats import sanitise
+    shown = sanitise(shown)
+    return shown if _served_bytes(shown) <= MESSAGE_STATS_MOST else {}
+
+
 def bounded_meta(raw: Any) -> dict[str, Any]:
     """A joiner's self-declared identity, capped so it cannot be a weapon.
 
@@ -671,7 +788,7 @@ def local_datetime(ts: str) -> datetime | None:
         )
     except ValueError:
         try:
-            parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            parsed = instant.read(ts)
         except ValueError:
             return None
         if parsed.tzinfo is None:
@@ -781,28 +898,31 @@ class Envelope:
         if self.text:
             d["text"] = self.text
         if self.room:
-            d["room"] = self.room
+            d["room"] = str(self.room)[:LABEL_MOST]
         if self.to:
             d["to"] = self.to
         if self.thread:
-            d["thread"] = self.thread
+            d["thread"] = str(self.thread)[:LABEL_MOST]
         if self.body:
             # A hello row stored before the hub bounded it still holds the
             # sender's `cwd` and `remote`: bounded on the way out too, so no
             # history read, snapshot or replay relays it (review of #178).
-            d["body"] = bounded_meta(self.body) if self.kind == KIND_HELLO else self.body
+            # And a chat's, stored before `surroundings_refusal`, goes when it is over
+            # the limit: the words beside it are what was said.
+            if self.kind != KIND_CHAT or _served_bytes(self.body) <= MESSAGE_BODY_MOST:
+                d["body"] = bounded_meta(self.body) if self.kind == KIND_HELLO else self.body
         if self.seq is not None:
             d["seq"] = self.seq
         if self.sender_id:
             d["fromId"] = self.sender_id
         if self.to_id:
             d["toId"] = self.to_id
-        if self.stats and (stats := public_stats(self.stats)):
+        if self.stats and (stats := served_stats(self.stats)):
             # ON THE WAY OUT TOO (review of #178): every history read, replay,
             # snapshot and live delivery goes through here, so a row stored
             # before the hub sanitised message stats is never relayed as it is.
             d["stats"] = stats
-        return d
+        return sound(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Envelope:

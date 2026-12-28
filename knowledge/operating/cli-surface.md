@@ -69,7 +69,7 @@ the live parser by `tests/test_okf_bundle.py`, which extends the same list the
 | `activity` | who is working, and on what |
 | `stats` | what each agent reports about its own usage |
 | `discover` | collab sessions running on this machine |
-| `update` | check for, and install, a newer collab |
+| `update` | check for, and install, a newer collab (later than the pin, 2.5.1: a new major version only by a yes at the terminal or `--major --yes`) |
 | `watch` | a readable live transcript of the conversation |
 | `file` | share files and artifacts without pasting them as text |
 | `status` | connection status for this repo |
@@ -329,7 +329,12 @@ list.
   than the pin, R11d-2.) From 2.5.0, later than the pin: `collab host`, bare or with
   `--resume`, keeps a session local that was kept local; `--tunnel`, whose word is
   optional now and which `collab resume` has too, or `--primary` publishes it; and
-  a record from before 2.2.0, which does not say, is asked about.
+  a record from before 2.2.0, which does not say, is asked about. From 2.5.1:
+  `collab resume <id>` also brings a hosted session back on the address, the port
+  and under the name it had, where `collab host` takes a free port, and `collab
+  kill` names it with the id. A hub that finds an older collab's shared proxy with
+  no other live session behind it ends that and starts its own build's.
+
 ## Remote consent (later than the pin)
 
 `collab remote` provides offer, pending, show, bind, accept, decline and goal

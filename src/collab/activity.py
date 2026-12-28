@@ -32,6 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .private_dirs import private_folder
+
 WORKING = "working"
 IDLE = "idle"
 #: What a statement decays to when nothing has renewed it and the agent's own
@@ -136,6 +138,8 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
             out["until"] = until
         if what:
             out["what"] = what
+        if task:
+            out["task"] = task              # what it stood in for was about: without it the words of a private room's work went to everybody
         return out
     if state == WORKING:
         # Only while working: an idle agent's last objective is finished work,
@@ -284,6 +288,30 @@ def ago(activity: Any, *, now: float | None = None) -> str:
 STALE_AFTER = 900.0
 
 
+#: States of a task that is over.
+CLOSED_TASKS = frozenset({"TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
+
+#: What stands on everybody's roster, and in #general, for work in a private room.
+PRIVATE_WORK = "private work"
+
+
+#: What the hub puts behind a title when a pull request is attached (`Hub.follow_pr`), up to its number.
+_WITH_PR = " (PR #"
+
+
+def shown_title(title: Any) -> str:
+    """A task's title as an activity has it."""
+    return str(title or "").strip()[:MAX_WHAT].strip()
+
+
+def titles(what: Any) -> list[str]:
+    """The titles that these words may be: as they stand, and without the pull request behind them, which may have been cut anywhere."""
+    said = str(what or "").strip()
+    begun = {_WITH_PR[:n].rstrip() for n in range(2, len(_WITH_PR) + 1)} if len(said) >= MAX_WHAT - len(_WITH_PR) else ()
+    cut = [said[:-len(end)] for end in sorted(begun) if said.endswith(end)]
+    return [one for one in dict.fromkeys(part.strip() for part in (said, said.rpartition(_WITH_PR)[0], *cut)) if one]
+
+
 def as_seen(activity: Any, *, owner_id: str, open_tasks: dict[str, dict],
             last_spoke: float) -> dict[str, Any]:
     """A status as the roster shows it, checked against the board and the
@@ -352,7 +380,7 @@ def _owner_of(profile: Any) -> str:
 def write_local(profile: Any, activity: dict[str, Any]) -> bool:
     stamped = {**activity, OWNER_KEY: _owner_of(profile)}
     try:
-        Path(profile.dir).mkdir(parents=True, exist_ok=True)
+        private_folder(Path(profile.dir))
         (Path(profile.dir) / ACTIVITY_FILE).write_text(json.dumps(stamped))
     except (OSError, TypeError, ValueError):
         return False

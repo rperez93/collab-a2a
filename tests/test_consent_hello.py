@@ -672,7 +672,7 @@ def test_the_window_signs_a_url_safe_challenge_and_answers_unpadded(fake):
     {"request_id": _ABSENT},                     # request left out
     {"api_version": 2}, {"api_version": _ABSENT}, {"api_version": True},
     {"expires_at": 10 ** 400},                   # would overflow float()
-    {"expires_at": int(time.time()) + 3600},     # beyond any hub challenge
+    {"expires_at": 4_000_000_000},               # beyond any hub challenge, however long the run has taken by then
 ])
 def test_a_challenge_that_is_not_for_the_reviewed_operation_is_never_signed(fake, bad):
     """The human approved ONE review. A challenge whose digest, credential,

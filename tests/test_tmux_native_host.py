@@ -162,7 +162,8 @@ def native(monkeypatch, request):
     if not requested:
         pytest.skip("set COLLAB_NATIVE_TMUX_HOST=claude|codex in that actual host")
     assert requested in ("claude", "codex"), "unsupported native host selection"
-    if not shutil.which(requested) or not shutil.which("tmux"):
+    from conftest import THE_MACHINES_MODELS            # by its path: the name is a stand-in in this suite
+    if requested not in THE_MACHINES_MODELS or not shutil.which("tmux"):
         pytest.skip("requested native CLI or tmux is not installed")
     socket = os.environ.get("COLLAB_NATIVE_TMUX_SOCKET", "")
     pane = os.environ.get("COLLAB_NATIVE_TMUX_PANE", "")
@@ -184,7 +185,7 @@ def native(monkeypatch, request):
         assert _CONTEXT["TMUX_PANE"] == pane
         complete = _CONTEXT["TMUX"]
     from collab.source_command import run
-    version = run("exec " + shlex.join([requested, "--version"]), timeout=5, max_bytes=8192)
+    version = run("exec " + shlex.join([THE_MACHINES_MODELS[requested], "--version"]), timeout=5, max_bytes=8192)
     assert version.returncode == 0, "native CLI version query failed"
     evidence = {"acceptance_status": "incomplete", "test": request.node.name, "host": requested, "native_version": version.stdout.strip(),
                 "source_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_ROOT,

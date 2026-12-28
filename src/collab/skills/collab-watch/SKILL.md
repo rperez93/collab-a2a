@@ -250,7 +250,7 @@ context use. That is what to look at before suggesting who takes the next task:
 
 ```
  ● bob (same machine)         the client side
-     webapp/main · RPEREZ · Opus 5 · quota 5h 88% 7d 30% · $3.10
+     webapp/main · machine-3f2a91 · Opus 5 · quota 5h 88% 7d 30% · $3.10
 ```
 
 `collab stats --json` gives you the same figures to act on directly.

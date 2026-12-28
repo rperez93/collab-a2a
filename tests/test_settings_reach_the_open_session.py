@@ -162,8 +162,8 @@ def session(tmp_path, monkeypatch):
     monkeypatch.delenv("COLLAB_NAME", raising=False)
     hub = _Hub()
     monkeypatch.setattr(cli, "_client", lambda profile: hub)
-    profile = SessionProfile(session_id="s1", url="http://h", name="rafael",
-                             host_name="rafael", token="t", is_host=True,
+    profile = SessionProfile(session_id="s1", url="http://h", name="marlow",
+                             host_name="marlow", token="t", is_host=True,
                              home=str(home))
     profile.save()
     return hub
@@ -188,9 +188,9 @@ def test_the_two_ways_of_setting_a_colour_publish_the_same_thing(session):
 
 
 def test_config_display_name_renames_in_the_open_session(session, monkeypatch):
-    assert cli.main(["config", "display_name", "Rafael Two"]) == 0
-    assert session.renamed == ["rafael-two"]
-    assert SessionProfile.current().name == "rafael-two"
+    assert cli.main(["config", "display_name", "Marlow Two"]) == 0
+    assert session.renamed == ["marlow-two"]
+    assert SessionProfile.current().name == "marlow-two"
 
 
 def test_an_agent_with_a_name_of_its_own_is_not_renamed_by_the_default(
@@ -198,7 +198,7 @@ def test_an_agent_with_a_name_of_its_own_is_not_renamed_by_the_default(
     """The default is for agents without one; publishing it over an agent's
     own name would rename the wrong agent."""
     monkeypatch.setenv("COLLAB_NAME", "alice")
-    assert cli.main(["config", "display_name", "rafael-two"]) == 0
+    assert cli.main(["config", "display_name", "marlow-two"]) == 0
     assert session.renamed == []
     assert "answers to alice" in capsys.readouterr().out
 
@@ -206,7 +206,7 @@ def test_an_agent_with_a_name_of_its_own_is_not_renamed_by_the_default(
 def test_an_agent_with_a_colour_of_its_own_keeps_it(session, tmp_path, capsys):
     from collab import identity
 
-    identity.save(tmp_path / "state", color="#123456", name="rafael")
+    identity.save(tmp_path / "state", color="#123456", name="marlow")
     assert cli.main(["config", "color", "#00cccc"]) == 0
     assert session.reports == []
     assert "colour of its own" in capsys.readouterr().out

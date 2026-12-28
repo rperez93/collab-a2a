@@ -4,7 +4,7 @@ A peer that takes nothing loses its connection (`paced`, `replica_routes`). ASGI
 has no word for that, so the server is asked, and the request must say which
 connection it came by. `scope["client"]` does not: uvicorn puts the address of
 `X-Forwarded-For` there, with port 0, whenever the peer is on loopback – every
-request through `collab proxy` or a tunnel. Nothing matched, nothing was ended,
+request through the shared proxy or a tunnel. Nothing matched, nothing was ended,
 and 120 stalled answers stayed for as long as their peer liked (review R10P-3).
 
 THE FORWARDED ADDRESS IS STILL WANTED: `/join` and the identity check count tries
@@ -38,8 +38,12 @@ from typing import Any
 
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
-#: Where a request's scope names its connection: the socket's own peer, host and
-#: port, taken before any header is read. No two open connections share one.
+#: Where a request's scope names its connection: BOTH ENDS of the socket, taken before
+#: any header is read. No two open connections share those. The peer's end alone two do,
+#: where the hub is reached at two addresses of its machine (`--bind 0.0.0.0`): one port
+#: over there may connect to each. The second took the first one's place, which was then
+#: never counted, timed or ended: 681 ports to six addresses had all 4,096 descriptors of
+#: a hub in four seconds, and its host got no answer (review R32-1).
 CONNECTION = "collab.connection"
 
 
@@ -81,11 +85,16 @@ def limit() -> int:
     return MOST if soft == resource.RLIM_INFINITY else max(32, min(MOST, soft // 4))
 
 
+def ends(scope: Any) -> tuple[Any, Any]:
+    """Both ends of the socket a request came by, as the server gives them."""
+    return tuple(scope.get("client") or ()), tuple(scope.get("server") or ())
+
+
 class Crowd:
     """The connections of one server, which of them are whose, and who makes room."""
 
     def __init__(self, most: int) -> None:
-        self.most, self.here = most, {}         # the socket's peer -> its connection
+        self.most, self.here = most, {}         # both ends of a socket -> its connection
         crowd = self
 
         class Bounded(AutoHTTPProtocol):        # type: ignore[misc, valid-type]
@@ -93,11 +102,16 @@ class Crowd:
 
             late: Any = None
             since, owner, host = 0.0, "", False
+            shows = False                       # nobody's yet, and has shown a token that nobody has looked at (the proxy)
+            carried = False                     # its request changes something and has arrived whole (`carries`)
+            ends: Any = None
+            cut = False                         # ended by a rule here, and not by its peer
 
             def connection_made(self, transport: Any) -> None:
                 super().connection_made(transport)
                 self.since = self.loop.time()
-                crowd.here[self.client] = self
+                self.ends = ends({"client": self.client, "server": self.server})
+                crowd.here[self.ends] = self
                 self.expect()
                 if len(crowd.here) > crowd.most:
                     # NOT ITSELF: who it is, is known only by its request.
@@ -111,7 +125,7 @@ class Crowd:
                 before = self.cycle
                 super().data_received(data)
                 if self.cycle is not before:    # a new request: nobody's until its token was read
-                    self.since, self.owner, self.host = self.loop.time(), "", False
+                    self.since, self.owner, self.host, self.carried, self.shows = self.loop.time(), "", False, False, False
                 self.expect()
 
             def expect(self) -> None:
@@ -121,7 +135,7 @@ class Crowd:
 
             def ended(self, was: Any) -> None:
                 self.late = None
-                if crowd.here.get(self.client) is not self or self not in self.connections:
+                if crowd.here.get(self.ends) is not self or self not in self.connections:
                     return                      # gone, or no longer HTTP
                 if self.cycle is was and self.waits():
                     self.transport.abort()
@@ -136,20 +150,27 @@ class Crowd:
         self.protocol = Bounded
 
     def gone(self, one: Any) -> None:
-        if self.here.get(one.client) is one:
-            del self.here[one.client]
+        if self.here.get(one.ends) is one:
+            del self.here[one.ends]
 
     def end(self, one: Any) -> None:
         # TAKEN OFF HERE, not when its loss is told: all that came in one turn of
         # the loop would end the same one (review R9c-2). ABORTED: one merely
         # closed waits for its peer for good.
         self.gone(one)
+        one.cut = True
         one.transport.abort()
 
     def drop(self, connection: object) -> None:
         """End one connection, and everything that waits in it."""
         if connection in self.here:
             self.end(self.here[connection])
+
+    def carries(self, connection: object, still: bool = True) -> None:
+        """The request on it is being CARRIED OUT, and no rule here ends it any more: 36 of 36 messages that were cut
+        off, to make room for others of their sender, had been stored, and were reported as failed (review R32-2)."""
+        if connection in self.here:
+            self.here[connection].carried = still
 
     def unsent(self, connection: object) -> int | None:
         """Bytes its peer has not taken yet, here and in the system; None for one that is gone."""
@@ -191,23 +212,23 @@ class Crowd:
 
     def make_room(self, new: Any) -> None:
         """End one that is nobody's, where there are too many: the longest without a
-        request, else the oldest whose request is nobody's.
+        request, else the oldest whose request is nobody's, those that show a token after those that show none.
 
         One that came in this moment is not «without a request» yet: what comes in one
         turn of the loop would each end the one before it, a member's among them. For
         those there is an eighth over the number, and beyond that they go too."""
         now, full, rows = new.loop.time(), len(self.here) > self.most + self.most // 8, []
         for c in self.here.values():
-            if c is new or (c.owner and not c.waits()):
+            if c is new or (c.owner or c.carried) and not c.waits():
                 continue
-            rank = 1 if not c.waits() else 0 if now - c.since >= NEW else 2
-            if rank < 2 or full:
+            rank = (2 if c.shows else 1) if not c.waits() else 0 if now - c.since >= NEW else 3
+            if rank < 3 or full:
                 rows.append((rank, c.since, id(c), c))
         if rows:
             self.end(min(rows)[3])
 
     def share(self, new: Any) -> bool:
-        """End the oldest of the participant with most open, if this one has fewer."""
+        """End the oldest of the participant with most open, if this one has fewer: the oldest that may be."""
         open_now: dict[str, list[Any]] = {}
         for c in self.here.values():
             if not c.host:
@@ -215,15 +236,23 @@ class Crowd:
         most = max(open_now.values(), key=len, default=[])
         if not new.owner or not most or not (new.host or len(most) > len(open_now[new.owner])):
             return False
-        self.end(min(most, key=lambda c: c.since))
+        ends = [c for c in most if not c.carried]
+        if not ends:
+            return False
+        self.end(min(ends, key=lambda c: c.since))
         return True
 
-    def admit(self, connection: object, member: str, host: bool = False) -> bool:
+    def owned(self, connection: object, member: str) -> None:
+        """The request on it turned out to be a participant's after it was let in: the proxy hears it of the hub."""
+        if connection in self.here:
+            self.here[connection].owner = member
+
+    def admit(self, connection: object, member: str, host: bool = False, shows: bool = False) -> bool:
         """Whether this request, `member`'s or nobody's (""), is answered at all."""
         one = self.here.get(connection)
         if one is None:
             return True                         # served by something else, a test's client
-        one.owner, one.host = member, host
+        one.owner, one.host, one.shows = member, host, shows
         if len(self.here) <= self.most:
             return True
         self.make_room(one)
@@ -244,10 +273,10 @@ def behind_a_proxy(app: Any, crowd: Crowd) -> Any:
 
     async def served(scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "lifespan":
-            scope[CONNECTION] = scope.get("client")
+            scope[CONNECTION] = ends(scope)
             send = crowd.timed(scope[CONNECTION], send)
         await inner(scope, receive, send)
     return served
 
 
-__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "limit"]
+__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "ends", "limit"]

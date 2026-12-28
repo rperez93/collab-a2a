@@ -390,7 +390,7 @@ def who(name: str, host: str, *, is_host: Any, where: str = "") -> str:
     — the login — so the guest was labelled `(host)` and two windows in two
     terminals read identically. `status.json` and the profile carry the fact;
     the name clash is exactly the case the fact exists to decide, so it renders
-    distinctly: `perez (guest) → perez` beside `perez (host)`.
+    distinctly: `robin (guest) → robin` beside `robin (host)`.
 
     `is_host=None` is a file from a daemon that never wrote the field, and
     there the old rule is the only one available.
@@ -502,7 +502,13 @@ def hub_note(status: Any) -> str:
     if hub is not None and str(hub) == __version__:
         return ""
     shown = f"v{hub}" if hub else "v?"
-    return f"hub {shown} — the host runs collab kill, then collab host --resume"
+    from ..update import is_newer
+    if hub and is_newer(str(hub), __version__):         # ours is the old one: a host who had just updated was told to restart
+        return f"hub {shown} is newer — collab update here"
+    # `collab resume`, WHICH KEEPS IT AS IT WAS. This said `collab host --resume`, which takes a port of chance, and which
+    # before 2.5.0, as the host of an old hub may still have it, publishes a session that was kept local. It needs the
+    # session's id, for which there is no room here: `collab kill` prints it.
+    return f"hub {shown} — the host runs collab kill, then collab resume ID"
 
 
 def compose(**kwargs: Any) -> list[Any]:

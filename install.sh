@@ -4,6 +4,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# FROM OUR OWN FOLDER, wherever this was typed: `python -c` and `python -m` look for their modules where they stand, and
+# `~/collab/install.sh` typed in somebody's repository ran the `json.py` that lay there.
+cd "$ROOT"
 VENV="$ROOT/.venv"
 MIN_MINOR=10
 

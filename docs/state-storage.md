@@ -289,12 +289,19 @@ token leaves:
   hashes the first proof is made from. A member who has never met a host could
   believe them; one who has, cannot be made to.
 - **A relay** that passes the question to the real hub and hands back its
-  answer, at an address the member already has for the session. Keeping one out
-  is the work of TLS. At a new address, by a fresh link, it gets nothing: the
+  answer, at an address the member already has for the session. What the signature
+  shows is that whoever answers could get the real host to answer for it in that
+  moment, and no more. A machine that has taken the host's plain `http://` address,
+  and can still reach the host where it is now, passes that one question on, is
+  believed, and is then sent the member's token and words. Keeping one out
+  is the work of TLS: at the `https://` entrance it gets nothing. At a new address, by a fresh link, it gets nothing: the
   host also signs the `https://` address it is published at, and a member that
   comes back sends its token only there ([security](security.md)).
-- **Term 1.** Every session starts there, and older hubs prove nothing, so a hub
-  at term 1 is served without proof. Somebody who answers at its address is sent
+- **Term 1, elsewhere than at a plain address.** Every session starts there, and
+  older hubs prove nothing. At a plain `http://` address on a network a member that
+  keeps its host's key asks for the signature at term 1 too, and sends nothing
+  without it. At an `https://` address and on this machine it does not ask: there a hub at
+  term 1 is served without proof. Somebody who answers there in its place is sent
   a member's token, and can tell a standby that it is not the standby any more:
   the standby then stops keeping its address open, deletes neither copy nor key,
   and starts again with `collab standby serve`. That another machine was given
@@ -341,9 +348,20 @@ key – cannot see the session it opened an hour ago. Each repository therefore
 has a private index, `index.json` beside its `agents/` directory (0600),
 written when a participant's daemon starts, when a guest joins and when the
 station enrols a slot. Sessions from before the index are found by a bounded
-scan of the agent homes. Only this OS user's state is read: every directory
-and file is checked for ownership and refused if it is a symlink or writable
-by others. Two sessions that both fit are shown as two; nothing picks between
+scan of the agent homes. Only this OS user's state is read: a folder or a
+record that belongs to another user, or is a symlink, is refused. A bare `collab` says
+what it refused and why, and other commands stop where the session's own folder is
+somebody else's.
+
+Collab makes its folders for their owner alone (0700) whatever the umask is, and
+closes those from before 2.5.1: `~/.local/state/collab`, `~/.config/collab`, and in
+`repositories` the folder of a repository down to a session's. Under Ubuntu's umask 0002
+they could be written by the group, and a session in them was not found. The next command
+closes the two and says so. Where that cannot be done, because the disk knows no modes, a
+folder that others may write to is refused. **No folder that you made is changed**: one that
+`COLLAB_STATE_DIR` or `COLLAB_CONFIG` names, or that lies in it, keeps its mode, and so does what a
+link leads to; look after those yourself. The one exception is a session's own folder, `COLLAB_HOME` too, which has
+always been closed. Two sessions that both fit are shown as two; nothing picks between
 them for you.
 
 ## The station
@@ -374,7 +392,7 @@ CPU and about 22 MB.
 
 ## A standby's copy
 
-Another member's machine can keep an up-to-date copy of a session's file, and the host can hand the session over to it (see [Handing the session over](#handing-the-session-over)). If the host is lost without having done that, the standby cannot take over: its copy is then only a copy. Nothing copies on a schedule yet either: the copy is brought up to date when somebody runs `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed.
+Another member's machine can keep an up-to-date copy of a session's file, and the host can hand the session over to it (see [Handing the session over](#handing-the-session-over)). If the host is lost without having done that, the standby cannot take over: its copy is then only a copy. While the standby's listener runs, it brings the copy up to date by itself; `collab standby sync` does it at once. Each copy makes the host write its whole session file once more, however little changed, so rounds are at least a minute apart, and further for a large file, at most 256 KiB/s on average: about every seven minutes for 100 MB, every 35 for 543 MB. Where nothing happened in the session, none is made for six hours.
 
 A session has at most one standby.
 
@@ -406,7 +424,7 @@ A session has at most one standby.
 - **What the address grants.** Nothing. Until the session is handed over it answers 503 to everything but the question of whose machine it is. A member's daemon tries it last, after every other address has failed, and sends its token there only if that host proves a later term (see [How a member knows the host](#how-a-member-knows-the-host)). A member who has been away for longer than the address holds needs a fresh link.
 - **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
 
-The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it.
+The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it. Where it is gone, the host makes a new one as it starts and says so, and every member at a plain `http://` address on a network refuses it until that member's person deletes `host-term.json` ([what to do](troubleshooting.md)).
 
 On the host, the enrolment and the last snapshot are in `replica/` in the session's directory. The snapshot needs as much free disk as the session's file.
 
@@ -415,7 +433,7 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 `collab handoff NAME`, on the host's machine, moves the session to its standby. Both machines must be on and reach each other. The standby must hold a copy (`collab standby sync`) and keep its address open (`collab standby serve`).
 
 1. **Check.** The hub asks the standby's address, and checks that its copy lacks no shared file the host still has. Anything missing is said, and nothing has changed.
-2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment.
+2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment. A member keeps the key of its host once that host has served it, and has nothing to check a new one by before: one that joined or was started in those very seconds may stay behind. It joins again under its own name, with a link from the new host (`collab url` there).
 3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
 4. **Last round.** The standby copies what is still missing.
 5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
@@ -431,5 +449,13 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 | The standby has the grant | It finishes by itself when it is next started, without the old host |
 
 **Never copy a standby's state directory to another machine**, and do not run a clone of that machine beside it. The grant goes to one machine: the first that asks. If that is the clone, the clone gets the session and the real standby is refused. A clone made before that and asking second is refused. A clone made afterwards holds everything the new host holds; if both run, there are two hosts under one term, and nobody can tell them apart.
+
+**In the first minute after it** each listener asks the new host to prove itself about twenty times, and each message or command once. The hub answers a member 300 of those
+a minute from one address, and 1,500 for all members at one address. Listeners alone: seventy-five at one address – one computer, or one office – are all answered, and the
+seventy-sixth is not. Where each also sends a message every five seconds it is forty-six by the same count; twenty real listeners were tried so, and none of 220 messages was refused. A command that is not answered waits for its turn, for about a minute at the most, and says so; a listener comes back by
+itself. **It is the host that has to be updated for this.** A 2.5.0 host answers 60 a minute for the whole address: with eight
+listeners there, 85 of 96 messages of that minute were refused to members of 2.5.0. Members of this version wait for their turn there and are slower: one that sent 70 messages one after the
+other at a plain address took 67 seconds, where a host of this version took them in 21. **At a plain `http://` address on a network** this is so in any minute, not only after a handoff: each command asks there. Members on 2.5.0 at a newer host are served like the others; a command of theirs can wait up to
+ten seconds where it used to go on at once, and only when a count is used up.
 
 **Afterwards.** The new host has its own link (`collab url` there); links shared before no longer work. The new host's human enrols an approval key of their own before approving anything as the host.

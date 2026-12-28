@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from . import peers
+from .private_dirs import private_folder
 
 #: Path prefix for routed sessions. Short, and not a prefix any hub route uses
 #: (`/a2a`, `/ext/collab/v1`, `/.well-known`), so a legacy root request can
@@ -130,7 +131,7 @@ def _state_locked():
         yield
         return
     path = state_path().with_suffix(".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(path.parent)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         with contextlib.suppress(OSError):
@@ -160,6 +161,8 @@ class ProxyState:
     #: own log nobody would see it before the outage (review of #119).
     descriptors: int = 0
     error: str = ''
+    #: Which collab this proxy runs; "" is one from before 2.5.1, which does not say.
+    version: str = ""
 
     @classmethod
     def load(cls) -> "ProxyState":
@@ -192,7 +195,7 @@ class ProxyState:
 
     def _write(self) -> None:
         path = state_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(path.parent)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(self), indent=2))
         os.chmod(tmp, 0o600)

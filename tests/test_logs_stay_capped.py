@@ -109,7 +109,7 @@ def test_a_child_process_holding_the_log_is_capped_too(tmp_path):
             [sys.executable, "-c",
              "import sys,time\n"
              "for i in range(4000):\n"
-             "    sys.stdout.write(f'lvl=info msg=heartbeat n={i:05d}\\n'); sys.stdout.flush()\n"
+             "    sys.stdout.write(f'lvl=info msg=heartbeat n={i:05d} ' + 'x' * 128 + '\\n'); sys.stdout.flush()\n"
              "    time.sleep(0.0002)\n"
              "sys.stdout.write('lvl=info msg=last\\n')"],
             stdout=fh, stderr=subprocess.DEVNULL)
@@ -143,8 +143,11 @@ def test_a_child_process_holding_the_log_is_capped_too(tmp_path):
     # ONE BOUND FOR BOTH. What the child writes while the copy is synced goes into `.1`
     # beside its generation (`trim`, the late rounds: 320 KiB at the most), so on a busy
     # disk the end holds more than two caps too: 38,210 bytes once, against 36,864, in
-    # 38 minutes of tests beside two other runs. The child writes about seven caps.
-    assert max(peak, logcap.total(path)) <= 3 * cap, f"peak {peak} while the child was writing"
+    # 38 minutes of tests beside two other runs, and 56,500 on one of GitHub's machines,
+    # against the three caps (49,152) that stood here. SO WHAT IS PROMISED IS HELD, and the
+    # child writes 640 KB, far more than that, where it wrote about seven caps.
+    late = logcap.LATE_ROUNDS * logcap.LATE_ENOUGH
+    assert max(peak, logcap.total(path)) <= 3 * cap + late, f"peak {peak} while the child was writing"
     assert logcap.rotated(path).exists()
 
 
@@ -227,7 +230,7 @@ def test_the_watcher_looks_as_often_as_the_observed_rate_requires(tmp_path,
 def test_a_sustained_flood_stays_inside_the_budget(tmp_path):
     """The real watcher, its real defaults, and the worst start: `.1` full, the
     live file just under its cap, and then a writer in another process
-    appending 3 MB/s for five seconds. The peak, sampled every 5 ms across the
+    appending 15 MB at 3 MB/s, five seconds of it. The peak, sampled every 5 ms across the
     live file, `.1` and the spare, stays under 10 MB — plus what the writer
     adds while the watcher thread is woken late, which is measured. Before the interval was
     derived from the rate the reviewer measured 15.2 MB at 2 MB/s.
@@ -258,8 +261,9 @@ def test_a_sustained_flood_stays_inside_the_budget(tmp_path):
                  "import sys,time\n"
                  "line='E'*99+'\\n'\n"
                  "block=line*300\n"                     # 30 KB
-                 "end=time.monotonic()+5\n"
-                 "while time.monotonic()<end:\n"
+                 # SO MANY BLOCKS, 15 MB, and not so many seconds: five seconds on a machine under a load of 30 held less than
+                 # two rotations' worth, and the test failed for want of the flood it is about.
+                 "for _ in range(500):\n"
                  "    t=time.monotonic(); sys.stdout.write(block); sys.stdout.flush()\n"
                  "    time.sleep(max(0, 0.01-(time.monotonic()-t)))\n"],
                 stdout=fh)

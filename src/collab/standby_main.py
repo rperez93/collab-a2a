@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import own_python
 from . import succession
 from .protocol import EXT_PREFIX
 
@@ -153,7 +154,8 @@ class Door:
 
     async def _exchange(self, reader: Any, writer: Any) -> None:
         head = await reader.readuntil(b"\r\n\r\n")
-        status, doc = self.answer(head.split(b"\r\n", 1)[0])
+        line, _, headers = head.partition(b"\r\n")
+        status, doc = self.answer(line, headers)
         body = json.dumps(doc).encode()
         writer.write(b"HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
                      b"Cache-Control: no-store\r\n%sConnection: close\r\n\r\n" % (
@@ -161,13 +163,19 @@ class Door:
                          b"" if status == 200 else b"Retry-After: 30\r\n") + body)
         await writer.drain()
 
-    def answer(self, line: bytes) -> tuple[int, dict[str, Any]]:
+    def answer(self, line: bytes, headers: bytes = b"") -> tuple[int, dict[str, Any]]:
         from .compatibility import advertisement
         method, _, rest = line.partition(b" ")
         where, _, query = rest.partition(b" ")[0].partition(b"?")
         if method == b"GET" and where.endswith(f"{EXT_PREFIX}/compatibility".encode()):
             return 200, advertisement()
         nonce = succession.nonce_in(query) if method == b"GET" and where.endswith(path("").encode()) else ""
+        if nonce and (other := _of_another_major(headers)):
+            # A HOST OF ANOTHER MAJOR IS NOT TOLD THAT WE ARE ITS STANDBY. It asks
+            # before it lets anything go, takes a «no» for an address that does not lead
+            # here, and stays the host. Told yes, a released 2.x host froze its session for
+            # a machine whose every later request it refuses.
+            return 503, {"error": "incompatible", "detail": other}
         if nonce:
             if self.woken is not None and b"wake=1" in query:
                 self.woken()
@@ -184,6 +192,38 @@ class Door:
         return 503, said
 
 
+def _of_another_major(headers: bytes) -> str:
+    """Why whoever sent these cannot be this standby's host, or "" – for one who does not say, too."""
+    from .compatibility import PROTOCOL_HEADER, header_advertisement, incompatibility, other_major
+    for line in headers.split(b"\r\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == PROTOCOL_HEADER.lower().encode():
+            said = header_advertisement({PROTOCOL_HEADER: value.strip().decode("latin-1")})
+            return incompatibility(said, role="guest") if other_major(said) else ""
+    return ""
+
+
+#: How the answer of `another_major` begins, by which `handoff` tells it from an address that leads nowhere.
+OTHER_MAJOR = "it runs Collab "
+
+
+def another_major(url: str, *, deadline: float = 5.0) -> str:
+    """Why what answers at `url` can be no standby of this host's: its version. "" where it
+    fits, and where nothing says it. Bounded and without a credential, as `ask` is."""
+    from types import SimpleNamespace
+
+    from .client.light_http import LightError, _get
+    from .compatibility import PROTOCOL_MAJOR, other_major
+    try:
+        said = _get(SimpleNamespace(url=url, dir=None), f"{EXT_PREFIX}/compatibility", maximum=65536, token=None,
+                    timeout=deadline, deadline=deadline)
+    except LightError:
+        return ""
+    major = other_major(said)
+    return (f"{OTHER_MAJOR}{major}.x and this host {PROTOCOL_MAJOR}.x, which do not work together; update both, or "
+            "neither" if major else "")
+
+
 def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool = False) -> str:
     """"" when `url` leads to the machine that has `key`; otherwise why not.
 
@@ -192,8 +232,14 @@ def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool =
     from types import SimpleNamespace
 
     from .client.light_http import LightError, _get
-    nonce = os.urandom(16).hex()
+    nonce, until = os.urandom(16).hex(), time.monotonic() + deadline
+    # ITS VERSION FIRST. A standby of 2.x answers the question below as readily as one of
+    # ours, and could never fetch the last round. INSIDE THE ONE DEADLINE: a second one, for an
+    # address that accepts and is silent, was longer than the host's own command waits for its hub.
+    if not wake and (why := another_major(url, deadline=deadline)):
+        return why
     try:
+        deadline = max(0.5, until - time.monotonic())
         said = _get(SimpleNamespace(url=url, dir=None), path(""), params={"nonce": nonce, **({"wake": 1} if wake else {})}, maximum=4096,
                     token=None, timeout=deadline, deadline=deadline)
     except LightError as exc:
@@ -259,10 +305,11 @@ def spawn(profile: Any) -> int:
 
     from .client.daemon_files import open_log
     directory = Path(profile.dir) / "standby"
+    argv, env = own_python.detached("-m", "collab.standby_main", profile.session_id, env={**os.environ, "COLLAB_HOME": str(profile.home)})
     with open_log(directory / "serve.log") as log:
-        child = subprocess.Popen([sys.executable, "-m", "collab.standby_main", profile.session_id],
+        child = subprocess.Popen(argv,
                                  stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
-                                 env={**os.environ, "COLLAB_HOME": str(profile.home)})
+                                 env=env)
     return child.pid
 
 
@@ -311,6 +358,9 @@ class Publisher(threading.Thread):
         #: Seconds until it looks again by itself: `POLL`, and from `WAKE_GAP`
         #: up to it after a failure, because a frozen host is waiting.
         self.gap, self.said = POLL, ""
+        #: Was it the HOST that could not be reached or trusted, when last it was asked to publish? Then nobody has looked at this
+        #: machine's address, and «check that it leads to this machine's port» sent its owner to the wrong end.
+        self.host_away = False
 
     def wake(self) -> None:
         self.called = True
@@ -351,7 +401,9 @@ class Publisher(threading.Thread):
 
     def publish(self) -> str:
         """"" once the host has checked and published it, else the reason."""
-        from .client.hub_client import HubClient, HubError, OpRefused
+        self.host_away = False
+        from . import routes
+        from .client.hub_client import HostAway, HubClient, HubError, OpRefused, WrongSession
         from .client.standby import Keys
         from .config import SessionProfile
         profile = SessionProfile.load(self.session)     # its address may have changed since
@@ -361,8 +413,11 @@ class Publisher(threading.Thread):
             return "this machine no longer has the session's profile"
         until = time.time() + HOLDS
         try:
+            # WITH THE CERTIFICATE THAT THE ROUTE IS PINNED TO, as every other client that goes to a profile's address. A member that
+            # reaches its host over the host's own TLS route, on one computer or one private network, was asked for a public one here:
+            # «cannot establish host compatibility», and no address was ever published for it.
             with HubClient(profile.url, profile.token, session=profile.session_id,
-                           state_dir=profile.dir) as hub:
+                           state_dir=profile.dir, **routes.options(profile)) as hub:
                 hub.standby("route", signed_route(Keys(self.directory).signing()[0], self.session,
                                                   self.url, until))
         except OpRefused as exc:
@@ -371,7 +426,10 @@ class Publisher(threading.Thread):
                 self.ended("this machine is no longer the session's standby")
             return exc.detail or exc.code
         except HubError as exc:
-            return str(exc)[:200]
+            # ONLY WHERE THE REQUEST NEVER LEFT. A host that answers badly, or not in time, has it and may have looked: an address that
+            # took the connection and said nothing kept the host looking for five seconds, and its owner was told that nobody had.
+            self.host_away = isinstance(exc, (HostAway, WrongSession))
+            return str(exc)[:400]                   # whole: `client/unreached` ends with what to do
         self.note(state="published", until=until)
         # It serves: what failed before says nothing about the next start.
         (self.directory / "tries.json").unlink(missing_ok=True)
@@ -399,7 +457,7 @@ class Publisher(threading.Thread):
                 why = self.publish()
                 if why:
                     logger.warning("the standby's route is not published: %s", why)
-                    self.note(state="not published", why=why)
+                    self.note(state="not published", why=why, host_away=self.host_away)
                     due, retry = time.monotonic() + retry, min(retry * 2, RETRY_MAX)
                 else:
                     due, retry = time.monotonic() + RENEW, RETRY_FIRST
@@ -518,4 +576,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

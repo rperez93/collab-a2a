@@ -18,7 +18,8 @@ from pathlib import Path
 
 import uvicorn
 
-from . import __version__, diagnostics, logcap, owner as ownership, peers
+from . import own_python
+from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
@@ -88,6 +89,7 @@ def claim_port(cfg: HubConfig):
     """
     import errno
     import socket as sockets
+    from .server.unheard import give_up_on_silence
     host = cfg.bind if cfg.bind not in ("", "*") else "0.0.0.0"
     family = sockets.AF_INET6 if ":" in host else sockets.AF_INET
 
@@ -109,6 +111,7 @@ def claim_port(cfg: HubConfig):
             # tunnel result) is answered another way: the hub records
             # `ready_pid` once its start-up has run, and `collab host` waits
             # for that before it probes.
+            give_up_on_silence(sock)
             sock.listen(BACKLOG)
             return sock
         except BaseException:
@@ -320,6 +323,7 @@ def record_attach(cfg, won: bool, refused_by: str = "") -> None:
 
 def main() -> int:
     setup_logging()
+    foreign_log.bind()
     if len(sys.argv) < 2:
         print("usage: python -m collab.hub_main <session_id>", file=sys.stderr)
         return 2
@@ -570,7 +574,9 @@ def main() -> int:
         crowd = Crowd(limit())
         server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
-                                               http=crowd.protocol,
+                                               # NO WEBSOCKETS: nothing here speaks them, and one
+                                               # that was refused left its place taken (R32-5).
+                                               http=crowd.protocol, ws="none",
                                                log_level="warning", access_log=False,
                                                log_config=None))
         app.state.connections = crowd
@@ -760,4 +766,5 @@ _STOP_WHY = "signal"
 
 
 if __name__ == "__main__":
+    own_python.restore()
     raise SystemExit(main())

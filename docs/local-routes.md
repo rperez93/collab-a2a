@@ -44,6 +44,8 @@ Local probes share one 750 ms budget. All public fallback probes share one
 five-second budget, divided so the original URL still gets a chance after a
 silent newly advertised address. Thus reconnect has at most 5.75 seconds of
 network probe budgets, rather than a separate full deadline per candidate.
+Where a plain `http://` address on the network has just answered, the pinned TLS
+entrance is asked once more, for up to four seconds, before that address is used.
 An expected-session health preflight on a hinted join has its own five-second
 bound; ordinary short legacy links need no additional session-id health read.
 

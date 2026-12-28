@@ -55,8 +55,9 @@ def session():
         else:
             import shutil
             import subprocess
+            from . import own_python
             found = shutil.which("collab")
-            done = subprocess.run([*([found] if found else [sys.executable, "-m", "collab.cli"]), "dashboard", "--json"],
+            done = subprocess.run([*([found] if found else own_python.argv("-m", "collab.cli")), "dashboard", "--json"],
                                   capture_output=True, text=True, timeout=30)
             if done.returncode:
                 raise SystemExit((done.stderr or done.stdout).strip() or "collab dashboard --json failed")

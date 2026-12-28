@@ -99,6 +99,25 @@ def test_the_guard_is_armed_before_the_package_is_imported():
     assert armed < imported, "the guard is armed before render is imported"
 
 
+def test_another_panes_status_line_that_made_the_folder_first_takes_nobodys_guard(tmp_path, monkeypatch):
+    """Two panes draw for the first time at the same moment. The slower one found the folder there after it had looked, and that error ended
+    the arming: it ran without its guard."""
+    import os
+    folder = tmp_path / "new" / "collab"
+    monkeypatch.setenv("COLLAB_CONFIG", str(folder / "config.json"))
+    monkeypatch.setattr(watchdog, "_armed", False)
+    real = os.makedirs
+
+    def and_the_other_pane(*args, **kw):
+        real(*args, **kw)
+        os.mkdir(folder)
+    monkeypatch.setattr(watchdog.os, "makedirs", and_the_other_pane)
+    try:
+        assert watchdog.arm(30) is True and (folder / watchdog.LOG_NAME).exists()
+    finally:
+        watchdog.disarm()
+
+
 def test_the_console_script_reads_the_command_line(monkeypatch, capsys):
     """A console script is called as `main()`, so argv has to be gone and got.
 

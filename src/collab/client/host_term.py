@@ -29,26 +29,51 @@ from typing import Any
 from ..succession import Term, key_bytes
 
 FILE = "host-term.json"
+DAMAGED = "it is damaged"
 
 
-def _read(directory: Path | str | None) -> dict[str, Any]:
+def _looked(directory: Path | str | None) -> tuple[dict[str, Any] | None, str]:
+    """(the record or None, why it could not be read). For no file None, and no reason."""
     if not directory:
-        return {}
+        return None, ""
     try:
         with (Path(directory) / FILE).open("rb") as fh:
             found = json.loads(fh.read(4096))
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return found if isinstance(found, dict) else {}
+    except FileNotFoundError:
+        return None, ""
+    except OSError as exc:
+        return None, exc.strerror or type(exc).__name__
+    except (ValueError, RecursionError):
+        return None, DAMAGED
+    return (found, "") if isinstance(found, dict) else (None, DAMAGED)
+
+
+def _read(directory: Path | str | None) -> dict[str, Any]:
+    return _looked(directory)[0] or {}
 
 
 def known(directory: Path | str | None) -> Term:
-    """The remembered term, its host's key with it; 0 where there is no file, or
-    none that can be read, or one that names no key."""
+    """The remembered term, its host's key with it; 0 where there is no file, or one from before keys, which names a term alone.
+
+    A FILE THAT IS THERE AND CANNOT BE USED IS NO «NO FILE»: 0 too, with the reason in `unread`. A plain address of the network is then
+    sent nothing (`compatibility.HostProof`). Taken for «no key kept», an empty file, one nobody may read, or a moment with too
+    many files open had the member's token go to whoever had the host's address."""
     from ..compatibility import named_term
-    record = _read(directory)
-    term, key = named_term(record), record.get("key")
-    return Term(term, key) if term and key_bytes(key) is not None else Term(0)
+    record, why = _looked(directory)
+    term, key = named_term(record), (record or {}).get("key")
+    good = bool(term) and key_bytes(key) is not None
+    found = Term(term, key) if good else Term(0)
+    if directory:
+        found.file = str(Path(directory) / FILE)
+        from_before_keys = record is not None and bool(term) and "key" not in record
+        found.unread = "" if good or from_before_keys or record is None and not why else why or DAMAGED
+    return found
+
+
+def proved_at(directory: Path | str | None) -> str:
+    """The address at which it was proved, or ""."""
+    url = _read(directory).get("url")
+    return url if isinstance(url, str) else ""
 
 
 def said(directory: Path | str | None) -> str:
@@ -71,6 +96,11 @@ def said(directory: Path | str | None) -> str:
             "of it did that: delete that file, then join again with a fresh link for a new token")
 
 
+def said_of(kept: Any) -> str:
+    """`said`, by whoever has what `known` gave and not the folder."""
+    return said(Path(kept.file).parent if getattr(kept, "file", "") else None)
+
+
 def remember(directory: Path | str | None, term: int | None, url: str = "") -> None:
     """Keep `term` – a proved one, with its key – if it is higher than the one on
     file, with the address that named it. Never raises. A bare number is
@@ -88,8 +118,8 @@ def remember(directory: Path | str | None, term: int | None, url: str = "") -> N
         with contextlib.suppress(ImportError, OSError):   # a share that cannot lock still remembers
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-        if term <= known(directory):
-            return
+        if term <= (now := known(directory)) or now.unread and now.unread != DAMAGED:
+            return                                      # one that cannot be read NOW may hold a higher term: it is not written over
         try:
             tmp.write_text(json.dumps({"term": int(term), "key": term.key, "at": int(time.time()), "url": str(url or "")[:500]}))
             os.replace(tmp, path)

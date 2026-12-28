@@ -27,7 +27,7 @@ def _station(client, who, value="allow"):
     _approved(client.app.state.hub.store, who, value)
 
 
-def _approved(store, who, mode, machine="m_there"):
+def _approved(store, who, mode, machine="m_00000000000000bb"):
     """The hub's record that the machine's owner said so with the enrolled key; none for no mode."""
     with store._lock:
         store._db.execute("DELETE FROM remote_launch_grants WHERE participant_id=?", (who["id"],))
@@ -36,7 +36,7 @@ def _approved(store, who, mode, machine="m_there"):
         store._db.commit()
 
 
-def _launch(machine="m_there", **target):
+def _launch(machine="m_00000000000000bb", **target):
     return {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
             "target": {"machine": machine, **target}, "body": {"agent_kind": "codex", "brief": "review"}}
 
@@ -50,10 +50,10 @@ def _status(of, state):
 def world(client, session):
     for limiter in session["app"].state.operation_budgets.values():
         limiter.limit = 10**6
-    people = {"ann": _join(client, session, "ann", machine="m_here"),
-              "sam": _join(client, session, "sam", machine="m_there"),
-              "bea": _join(client, session, "bea", machine="m_there"),
-              "zed": _join(client, session, "zed", machine="m_here")}
+    people = {"ann": _join(client, session, "ann", machine="m_00000000000000aa"),
+              "sam": _join(client, session, "sam", machine="m_00000000000000bb"),
+              "bea": _join(client, session, "bea", machine="m_00000000000000bb"),
+              "zed": _join(client, session, "zed", machine="m_00000000000000aa")}
     _station(client, people["sam"])
     _station(client, people["bea"], value=None)        # on that machine, no station opened
     return people | {"store": session["store"]}
@@ -76,7 +76,7 @@ def test_the_one_open_station_is_chosen_and_recorded(client, world):
     assert shown and world["sam"]["id"] in json.dumps(shown[0]), "every reader sees who was picked"
 
 
-@pytest.mark.parametrize("record", [(None,), ("ask",), ("allow", "m_here")], ids=["none", "another mode", "another machine"])
+@pytest.mark.parametrize("record", [(None,), ("ask",), ("allow", "m_00000000000000aa")], ids=["none", "another mode", "another machine"])
 def test_a_station_that_says_so_without_its_owners_key_is_no_executor(client, world, record):
     """What it publishes is any program's on that machine to say (R13)."""
     _approved(world["store"], world["sam"], *record)
@@ -87,7 +87,7 @@ def test_a_station_that_says_so_without_its_owners_key_is_no_executor(client, wo
 
 
 def test_no_open_station_and_a_stale_one_are_no_executor(client, world):
-    r = _post(client, world["ann"]["token"], _launch("m_nowhere"))
+    r = _post(client, world["ann"]["token"], _launch("m_00000000000000dd"))
     assert r.status_code == 409 and _code(r) == "no_executor"
     with world["store"]._lock:
         world["store"]._db.execute("UPDATE capabilities SET updated_at=? WHERE participant_id=?",
@@ -101,7 +101,7 @@ def test_of_two_open_stations_on_one_machine_the_first_key_that_claimed_it_carri
     """It was refused as ambiguous, so whoever named that machine as its own closed it to everybody (R14-2)."""
     store = world["store"]
     with store._lock:
-        store._db.execute("INSERT INTO machine_owners VALUES ('m_there',?,1)", (world["sam"]["id"],))
+        store._db.execute("INSERT INTO machine_owners VALUES ('m_00000000000000bb',?,1)", (world["sam"]["id"],))
         store._db.commit()
     _station(client, world["bea"])
     r = _post(client, world["ann"]["token"], _launch())

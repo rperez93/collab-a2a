@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import time
 
-import httpx
 import pytest
 
 from collab import __version__, update
+from collab.client.light_http import LightError
 
 
 @pytest.fixture(autouse=True)
@@ -31,14 +31,9 @@ def test_version_comparison(candidate, current, expected):
 
 
 def test_a_newer_release_is_reported(monkeypatch):
-    class R:
-        status_code = 200
+    answer = {"tag_name": "v99.0.0"}
 
-        @staticmethod
-        def json():
-            return {"tag_name": "v99.0.0"}
-
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    monkeypatch.setattr(update, "_read", lambda *a, **k: answer)
     info = update.check(force=True)
     assert info.available is True
     assert info.latest == "99.0.0"
@@ -46,22 +41,17 @@ def test_a_newer_release_is_reported(monkeypatch):
 
 
 def test_the_same_release_is_not_an_update(monkeypatch):
-    class R:
-        status_code = 200
+    answer = {"tag_name": f"v{__version__}"}
 
-        @staticmethod
-        def json():
-            return {"tag_name": f"v{__version__}"}
-
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    monkeypatch.setattr(update, "_read", lambda *a, **k: answer)
     assert update.check(force=True).available is False
 
 
 def test_being_offline_is_not_an_error(monkeypatch):
     def boom(*a, **k):
-        raise httpx.ConnectError("no network")
+        raise LightError("no network")
 
-    monkeypatch.setattr(httpx, "get", boom)
+    monkeypatch.setattr(update, "_read", boom)
     info = update.check(force=True)
     assert info.available is False
     assert info.error, "the reason is recorded, not raised"
@@ -70,22 +60,17 @@ def test_being_offline_is_not_an_error(monkeypatch):
 def test_the_answer_is_cached(monkeypatch):
     calls = {"n": 0}
 
-    class R:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {"tag_name": "v99.0.0"}
+    answer = {"tag_name": "v99.0.0"}
 
     def counted(*a, **k):
         calls["n"] += 1
-        return R()
+        return answer
 
-    monkeypatch.setattr(httpx, "get", counted)
+    monkeypatch.setattr(update, "_read", counted)
     update.check(force=True)
     update.check()
     update.check()
-    assert calls["n"] == 1, "starting sessions all day should cost one request"
+    assert calls["n"] == 2, "starting sessions all day should cost one look: the newest release, and of another major the newest of ours"
 
 
 def test_a_cached_answer_about_an_older_build_is_re_evaluated(isolated_config):
@@ -106,7 +91,7 @@ def test_the_check_can_be_disabled(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("must not reach the network when disabled")
 
-    monkeypatch.setattr(httpx, "get", boom)
+    monkeypatch.setattr(update, "_read", boom)
     assert update.check(force=True).error == "disabled"
 
 

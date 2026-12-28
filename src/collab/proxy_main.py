@@ -14,14 +14,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import logging
 import os
+import re
 import sys
 import time
+from collections import OrderedDict
 
+from . import own_python
 from . import logcap, proxy
 from .client import exclusive
 from .client.daemon_files import capture_logging_into, setup_logging
+from .private_dirs import private_folder
 
 logger = logging.getLogger("collab.proxy")
 
@@ -77,6 +82,67 @@ MAX_DOOR = 20000
 #: connections, which limit_concurrency never sees: at soft = hard = 1024 they
 #: pinned a core in asyncio's accept loop (review of #119). Said at start.
 DESCRIPTOR_FLOOR = 4096
+
+#: Connections kept at most, of those the door admits. To make room for one more every one is looked at: with 20,000
+#: that was 9 ms each, and four thousand too many were 36 s of a core. An open feed is one, for every participant of
+#: every session on this machine.
+KEPT = 4000
+
+
+def at_the_door(app, crowd):
+    """`app` behind the hub's own bound (`server.connections`). Nothing here let go of a connection that says nothing:
+    as many as the door admits, from anybody and with no token, answered every session on this machine 503 for as long
+    as they stayed (2.5.1).
+
+    WHO IS ASKING ONLY THE HUB KNOWS. A request without a token is a stranger's and makes room first. ONE THAT SHOWS A TOKEN
+    IS NOBODY'S EITHER, until the hub has taken it: believed as it was, any word in that header made a member of a stranger.
+    The hub refuses it at once, but that answer is read here only when the request has been sent on whole, and a body that
+    never comes held its place for `proxy.BODY_IDLE`, 30 s: 120 of them had all of 40 places, and a member 503 for as long
+    (shown by a reader of this, 2026-12-27). So it makes room after those without a token and before any that the hub has
+    answered. A TOKEN THAT IT TOOK is known here from then on, as a digest: a member's slow upload is a member's from its
+    first byte. No number of strangers ends a member's open feed."""
+    from .server.connections import CONNECTION, behind_a_proxy
+    taken: OrderedDict[bytes, None] = OrderedDict()
+
+    async def door(scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await app(scope, receive, send)
+            return
+        shown = next((value for name, value in scope["headers"] if name == b"authorization"), b"")
+        which = hashlib.sha256(_session(scope["path"]) + b"\0" + shown).digest() if shown else b""
+        if not crowd.admit(scope.get(CONNECTION), "shows a token" if which in taken else "", shows=bool(shown)):
+            said = b"this proxy has all the connections it keeps; try again shortly\n"
+            await send({"type": "http.response.start", "status": 503, "headers": [
+                (b"content-type", b"text/plain"), (b"content-length", str(len(said)).encode()), (b"connection", b"close")]})
+            await send({"type": "http.response.body", "body": said})
+            return
+
+        async def answered(message) -> None:
+            if shown and message["type"] == "http.response.start":
+                if message["status"] == 401:
+                    taken.pop(which, None)              # removed from its session since
+                elif 200 <= message["status"] < 300 and _PROVES.search(scope["path"]):
+                    taken[which] = None
+                    taken.move_to_end(which)
+                    while len(taken) > KNOWN:
+                        taken.popitem(last=False)
+                    crowd.owned(scope.get(CONNECTION), "shows a token")
+            await send(message)
+        await app(scope, receive, answered)
+    return behind_a_proxy(door, crowd)
+
+
+#: Tokens that are known here at most: far more than the participants of a machine's sessions, and 64 bytes each.
+KNOWN = 4096
+
+#: An answer that only a participant gets: any of the extension's but the four that anybody may ask, and A2A's. NOT THE AGENT
+#: CARD: the hub gives it to whoever asks and never looks at the token that comes with it.
+_PROVES = re.compile(r"/ext/collab/v1/(?!(?:join|health|compatibility|identity)$)|/a2a$")
+
+
+def _session(path: str) -> bytes:
+    """Whose token it is: the same words mean nothing to another session."""
+    return b"/".join(path.encode("utf-8", "surrogatepass").split(b"/")[1:3]) if path.startswith("/s/") else b""
 
 
 def descriptor_budget(resource_module=None) -> tuple[int, int]:
@@ -135,7 +201,7 @@ class _OnceEvery(logging.Filter):
 
 def lock_root() -> "os.PathLike[str]":
     root = proxy.state_dir() / "proxy"
-    root.mkdir(parents=True, exist_ok=True)
+    private_folder(root)
     return root
 
 
@@ -215,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     state = proxy.ProxyState.load()
     state.pid, state.port, state.started_at = os.getpid(), port, time.time()
     state.stamp = exclusive.stamp_for(os.getpid()).encode()
+    from . import __version__
+    state.version = __version__
 
     # AN ORPHANED NGROK FROM A PROXY THAT DIED HARD. It runs in its own session
     # so it outlives a SIGKILLed proxy, keeps the account's one endpoint (the
@@ -244,7 +312,10 @@ def main(argv: list[str] | None = None) -> int:
             "only %d file descriptors are available (hard limit); half-open "
             "connections can exhaust them — raise `ulimit -Hn` to at least %d",
             descriptors, DESCRIPTOR_FLOOR)
-    config = uvicorn.Config(proxy.build_app(routes), host="127.0.0.1", port=port,
+    from .server.connections import Crowd
+    crowd = Crowd(min(door, KEPT))
+    config = uvicorn.Config(at_the_door(proxy.build_app(routes), crowd), host="127.0.0.1", port=port,
+                            interface="asgi3", proxy_headers=False, http=crowd.protocol, ws="none",
                             log_level="warning", lifespan="on",
                             # Or uvicorn gives its loggers their own stderr
                             # handlers, which write `proxy.log` around the cap
@@ -255,7 +326,12 @@ def main(argv: list[str] | None = None) -> int:
                             # A ceiling at the door derived from the real
                             # descriptor limit, so a flood is refused with 503
                             # before the process runs out of descriptors.
-                            limit_concurrency=door)
+                            # A QUARTER OVER what is kept: `Crowd` lets an eighth stand
+                            # until the next one comes, and that next one was itself the
+                            # one too many here: a member's first request after a burst
+                            # had 503. A silent one costs one descriptor, and door is
+                            # reckoned at two.
+                            limit_concurrency=door + door // 4)
     for name in ("uvicorn.error", "uvicorn", "asyncio"):
         logging.getLogger(name).addFilter(_OnceEvery())
     server = uvicorn.Server(config)
@@ -293,4 +369,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    own_python.restore()
     sys.exit(main())

@@ -150,9 +150,9 @@ before joining, or when more than one is running:
 ```
 
 ```
-collab on RPEREZ (perez)
+collab on workshop (demo)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/perez/Pycharm/api             <- the checkout it runs in
+      repo   /home/demo/work/api                 <- the checkout it runs in
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
       joined alicia — no invite to pass on       <- not joinable, ask that host for a link
@@ -449,6 +449,8 @@ processes and a tunnel nobody is watching:
 `collab host` brings them back, which is what the user almost always wants.
 Only use `--purge --yes` if they explicitly ask to delete the history — it
 cannot be undone, and it refuses to run without `--yes` for that reason.
+`collab resume ID` brings one back on the address and port it had, where members
+on other machines look for it; `collab host` takes a free port.
 
 As a guest, `collab kill` stops your own listener; the hub is the host's. That
 is the difference between the two words: a guest disconnecting leaves the
@@ -547,9 +549,12 @@ collab's block.
 ## 9. Updating collab
 
 ```bash
-cd collab-a2a && git pull && ./install.sh
+.venv/bin/collab update --yes
 ```
 
+It pulls and runs `./install.sh`, and stops where the branch is at another major version:
+3.0 does not work with 2.x. Do not pull by hand instead, and never add `--major` unless
+your person says that the whole session moves.
 Safe to re-run — it reuses `.venv` and re-installs the skills. Afterwards,
 restart anything long-lived, since it is still running the old code:
 
@@ -560,12 +565,14 @@ restart anything long-lived, since it is still running the old code:
 If you are the host and the update touched the server, the hub needs a restart
 too. Agree the interruption with the session's participants first. From the
 host's own participant home, stop the hub with `.venv/bin/collab kill`, then
-bring the saved session back with `.venv/bin/collab host --resume <session-id>`.
-For a session on its own tunnel or kept local, resume refuses while its hub is
-still running (since 2.3.0; before that it started a second hub); a proxy
-session's resume stops its old hub and listener first. Either way only one hub
-can run a session: a second one exits at once under `hub.lock`. `collab kill`
-then `--resume` is right either way. Resume
+bring the saved session back with `.venv/bin/collab resume <session-id>`: on the
+address, the port and under the name it had, and local if it was hosted with
+`--no-tunnel`. `collab host --resume` takes a free port, and before 2.5.0 it
+published a session that was kept local. If the session was last hosted with a
+collab older than 2.2.0, `collab resume` starts nothing and asks for
+`--no-tunnel` or `--tunnel`: ask the user which, do not choose for them.
+Only one hub can run a session: a second one exits at once under `hub.lock`,
+so stop the old one first. Resume
 also mints a new invite, so share the newly printed link even on a reserved
 domain; participants already in the session keep their tokens. On a free tunnel
 the address itself may change too.

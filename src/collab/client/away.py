@@ -28,9 +28,10 @@ AFTER = 60.0
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "says_moved", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "too_often", "not_shown", "ends_each", "cannot_ask", "by_a_proxy", "key_unread", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
+    from ..compatibility import ASKED_TOO_OFTEN, BY_A_PROXY, CANNOT_ASK, ENDS_EACH, KEY_UNREAD, NOT_SHOWN, STALE_HOST
     from .hub_client import WRONG_SESSION
     for _ in range(6):
         if fault is None:
@@ -40,13 +41,25 @@ def answered(fault: BaseException | None) -> str:
         name, said = type(fault).__name__, str(fault)
         if name in ("WrongHub", "WrongSession") or said == WRONG_SESSION:
             return "another_session"
-        if name == "StaleHost":
+        if name in ("StaleHost", "Former") or said.startswith(STALE_HOST):
             return "moved"
         code = getattr(getattr(fault, "response", None), "status_code", 0)
         if code in (401, 403) or said.startswith("hub rejected our token"):
             return "refused"                    # of a request that carried the token
         if code == 426:
             return "unreadable"                 # it speaks another version
+        if said.startswith(ASKED_TOO_OFTEN):
+            return "too_often"
+        if said.startswith(NOT_SHOWN):
+            return "not_shown"
+        if said.startswith(ENDS_EACH):
+            return "ends_each"
+        if said.startswith(CANNOT_ASK):
+            return "cannot_ask"
+        if said.startswith(BY_A_PROXY):
+            return "by_a_proxy"
+        if said.startswith(KEY_UNREAD.partition("{")[0]):
+            return "key_unread"
         if type(fault) is RuntimeError and said.startswith("host "):
             return "unreadable"                 # `compatibility`: too long, compressed, no JSON, no version that fits
         fault = fault.__cause__ or fault.__context__
@@ -56,7 +69,7 @@ def answered(fault: BaseException | None) -> str:
 def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: int, how: str = "") -> dict[str, Any] | None:
     """What the listener writes into its status: `gone` seconds without a connection, `since` a wall-clock time. `ever`: it
     had one in this life; otherwise `since` is when it began to try, and nobody knows of the time before."""
-    if gone < AFTER:
+    if gone < AFTER and how not in AT_ONCE:
         return None
     said: dict[str, Any] = {"since": since, "ever": ever, "last_seq": seq, "how": how}
     try:
@@ -68,6 +81,9 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
     return said
 
 
+#: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
+AT_ONCE = ("by_a_proxy", "key_unread", "ends_each", "cannot_ask")
+
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
 
@@ -76,6 +92,20 @@ NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
 ANSWERS = {
     "moved": ("the session has moved from the host this participant knew", NEW_HOST),
     "says_moved": ("the address this participant knew says that the session has moved", NEW_HOST),
+    "too_often": ("the host is there and is asked too often from this address, so that it could not prove itself",
+                  "nothing: this participant comes back by itself, within a minute of its being asked less"),
+    "not_shown": ("something answers where the host was that does not prove to be this session's host, and is sent nothing",
+                  "nothing yet: the host may be off, and this participant comes back by itself once it is there; if it stays so, ask its person, by "
+                  "another way than that address, whether the session runs there. If its key was made anew, `daemon.log` here says what to do"),
+    "by_a_proxy": ("the host's plain address is reached through a proxy, where nobody can tell who answers, so nothing is sent there",
+                   "if this machine reaches the host directly, add its address to NO_PROXY and start the listener again; else ask the host for "
+                   "an https link"),
+    "ends_each": ("what answers at the host's plain address ends each connection at once, so nobody can tell who answers the next, and nothing is sent there",
+                  "a reverse proxy in front of the host does that, as a rule: ask its person to let it keep connections open, or for an https link"),
+    "cannot_ask": ("this collab does not know the httpx that is installed here, and cannot ask who answers at the host's plain address, so nothing is sent there",
+                   "install collab again as it was installed, which brings the versions it knows; or ask the host for an https link"),
+    "key_unread": ("what this machine keeps of the host's key cannot be read, so nothing is sent to the plain address it answers at",
+                   "put right the file `host-term.json` in this session's folder; `daemon.log` there says what is wrong with it"),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),

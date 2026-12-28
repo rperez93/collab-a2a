@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .. import foreign_log
 from ..names import validate_participant_name
 
 from anyio import fail_after
@@ -32,8 +33,9 @@ from a2a.server.routes import (
 )
 from a2a.server.tasks import InMemoryTaskStore
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.datastructures import UploadFile as Upload
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.authentication import AuthenticationError
 from starlette.requests import ClientDisconnect
@@ -56,6 +58,7 @@ from ..protocol import (
     KIND_TASK,
     MAX_DETAIL,
     MAX_NAME,
+    LABEL_MOST,
     MAX_ROOM,
     MAX_TITLE,
     MessageRefused, RecipientChanged,
@@ -65,8 +68,10 @@ from ..protocol import (
     bounded_meta,
     client_kind_refusal,
     clip,
+    is_sound,
     new_id,
     short_state,
+    sound,
 )
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
@@ -80,6 +85,7 @@ from .hub import Hub
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
+from ..private_dirs import private_folder
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -218,6 +224,19 @@ _PUBLIC = frozenset({AGENT_CARD_WELL_KNOWN_PATH, "/openapi.json", "/docs", "/doc
 #: ordinary one is under 1 KB.
 JOIN_BYTES, JOIN_SECONDS = 64 * 1024, 10.0
 
+#: What the hub's own description says of an upload, which reads its body itself.
+ONE_FILE = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
+
+
+async def _said(request: Request) -> Any:
+    """What a member asks for, as JSON that can be written again. REFUSED where it cannot, and not cleaned: of a change to the board every
+    word counts, and a revision that went missing would be taken for none given."""
+    body = await request.json()
+    if not is_sound(body):
+        raise HTTPException(status_code=400, detail="the request has a number that is not finite, or half a character, in it; nothing was done")
+    return body
+
 
 async def _join_body(request: Request) -> dict[str, Any]:
     """What a stranger sends to come in, and never more of it than `JOIN_BYTES`.
@@ -281,6 +300,8 @@ class TokenGate:
         self.app, self.rest = app, set()        # the participants that use what is going away
 
     async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            foreign_log.asked(scope)
         if scope["type"] == "http" and scope["user"].is_authenticated and _REST.match(scope["path"]):
             who = getattr(scope["user"], "id", "")
             if who not in self.rest:
@@ -628,7 +649,7 @@ def create_app(
         user = _require(request)
         if not user.is_host:
             raise HTTPException(status_code=403, detail="only the host can offer a connection goal")
-        body = await request.json()
+        body = await _said(request)
         from ..remote_requests import make_offer, wire_text, RECEIVER_TARGET
         if body.get("clear") is True:
             value = {}
@@ -831,7 +852,7 @@ def create_app(
             "session_id": session_id,
             "host": hub.host_name,
             "routes": routes(),
-            "snapshot": session_snapshot(person.id, remote_consent=supports_remote_consent(hello)),
+            "snapshot": sound(session_snapshot(person.id, remote_consent=supports_remote_consent(hello))),
             # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
             # will be served in — 0, none, for a client that offered none — and
             # the kinds this hub executes.
@@ -856,7 +877,7 @@ def create_app(
     async def post_message(request: Request) -> dict[str, Any]:
         """Convenience path — the same fan-out A2A SendMessage performs."""
         user = _require(request)
-        body = await request.json()
+        body = sound(await request.json())
         # A missing kind is chat — that is what every client here sends. Any
         # OTHER kind is refused, and by name, so the client can see which of
         # its assumptions the hub did not share. See protocol.CLIENT_KINDS for
@@ -931,7 +952,7 @@ def create_app(
     @app.post(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def create_room(request: Request) -> dict[str, Any]:
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         name = clip(str(body.get("name") or ""), MAX_ROOM)
         if not name:
             raise HTTPException(status_code=400, detail="room name is required")
@@ -994,7 +1015,7 @@ def create_app(
         which is what it looks like from outside.
         """
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         room = clip(str(body.get("room") or ""), MAX_ROOM)
         if not store.may_read_room(room, user.id) or room not in store.private_rooms():
             raise HTTPException(status_code=404, detail=f"no private room #{room} you are in")
@@ -1019,7 +1040,8 @@ def create_app(
                 changed.append(("removed", person))
         for what, person in changed:
             await hub.publish(Envelope(
-                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=room,
+                # WHO HAS JUST LEFT may write there no more, and was answered 500 though it had left: this line is then the hub's own.
+                kind=KIND_PRESENCE, sender=user.name, sender_id=None if (what, person.id) == ("removed", user.id) else user.id, room=room,
                 body={"event": f"{what} {person.name} {'to' if what == 'added' else 'from'} #{room}"}))
         return {"room": room, "members": store.room_members(room)}
 
@@ -1042,7 +1064,7 @@ def create_app(
         usage simply reports the machine it is on.
         """
         user = _require(request)
-        body = await request.json()
+        body = sound(await request.json())
         # Merge: a partial report — one figure an agent happens to know right
         # now — must not erase the rest of what it told us. The one exception
         # is a `quotas` map, which replaces the quota it describes, empty or
@@ -1067,7 +1089,7 @@ def create_app(
     @app.post(f"{EXT_PREFIX}/rename", tags=["collab"])
     async def rename(request: Request) -> dict[str, Any]:
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         new_name = clip(str(body.get("name") or ""), MAX_NAME)
         if not new_name:
             raise HTTPException(status_code=400, detail="name is required")
@@ -1107,8 +1129,8 @@ def create_app(
         by the time it is read.
         """
         user = _require(request)
-        body = await request.json()
-        clean = await asyncio.to_thread(hub.set_activity, user.id, body)
+        body = sound(await request.json())
+        clean, told = await asyncio.to_thread(hub.hear_activity, user.id, body)
         if not clean:
             raise HTTPException(
                 status_code=400,
@@ -1116,7 +1138,7 @@ def create_app(
             )
         await hub.publish(Envelope(
             kind=KIND_ACTIVITY, sender=user.name, sender_id=user.id,
-            room=DEFAULT_ROOM, text=str(clean.get("what") or ""), body=clean,
+            room=DEFAULT_ROOM, text=str(told.get("what") or ""), body=told,
         ))
         return {"activity": clean}
 
@@ -1302,7 +1324,7 @@ def create_app(
     async def task_action(request: Request) -> Any:
         """propose / claim / update / complete / fail / cancel a shared task."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "propose")
         if action == "verify" and store.policy().mode != "legacy":
             # A verb a legacy session does not have: there it still falls
@@ -1341,6 +1363,10 @@ def create_app(
             _free_id(store, task_id)
             task_id = task_id or new_id("T")
             proposed_room = body.get("room") or DEFAULT_ROOM
+            # Every task is in everybody's roster, and its room was the one part of
+            # it with no limit: 3,000,000 characters made the roster 3 MB.
+            if not isinstance(proposed_room, str) or len(proposed_room) > LABEL_MOST:
+                raise HTTPException(status_code=400, detail=f"the name of a room is at most {LABEL_MOST} characters")
             if not store.may_read_room(proposed_room, user.id):
                 raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
             if body.get("id") and proposed_room in store.private_rooms():
@@ -1712,7 +1738,7 @@ def create_app(
     async def project_action(request: Request) -> dict[str, Any]:
         """propose / update / assign / delete a project."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "propose")
         if action not in ("propose", "update", "assign", "delete", "archive",
                           "unarchive"):
@@ -1861,7 +1887,7 @@ def create_app(
     async def add_comment(request: Request) -> dict[str, Any]:
         """Say something about a project or a task, kept with it."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         subject = str(body.get("subject") or "")
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
@@ -1924,7 +1950,7 @@ def create_app(
     async def task_pr_action(request: Request) -> dict[str, Any]:
         """add / remove a pull request against a task. A task may have many."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "add")
         if action not in ("add", "remove"):
             raise HTTPException(status_code=400,
@@ -2002,7 +2028,7 @@ def create_app(
     async def batch_action(request: Request) -> dict[str, Any]:
         """start / close a batch of work."""
         user = _require(request)
-        body = await request.json()
+        body = await _said(request)
         action = str(body.get("action") or "start")
         if action not in ("start", "close"):
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
@@ -2089,7 +2115,7 @@ def create_app(
     # it away from everybody else — or when its half-hour runs out.
 
     files_dir = Path(store.path).parent / "files"
-    files_dir.mkdir(parents=True, exist_ok=True)
+    private_folder(files_dir)
 
     def _blob(file_id: str) -> Path:
         return files_dir / file_id
@@ -2196,13 +2222,28 @@ def create_app(
     def _download_url(file_id: str) -> str:
         return f"{live_url().rstrip('/')}{EXT_PREFIX}/files/{file_id}/content"
 
-    @app.post(f"{EXT_PREFIX}/files", tags=["collab"])
-    @app.post(f"{EXT_PREFIX}/files/by-id", tags=["collab"])
-    async def upload_file(request: Request, file: UploadFile = File(...),
+    @app.post(f"{EXT_PREFIX}/files", tags=["collab"], openapi_extra=ONE_FILE)
+    @app.post(f"{EXT_PREFIX}/files/by-id", tags=["collab"], openapi_extra=ONE_FILE)
+    async def upload_file(request: Request,
                           to: str | None = None, room: str | None = None,
                           delivery: str | None = None, to_id: str | None = None,
                           keep: bool | None = None, source: str = '') -> dict[str, Any]:
         user = _require(request)
+        # ONE FILE AND NOTHING BESIDE IT, read here and not by the framework: that keeps the FIELDS of a form in memory, a
+        # thousand of 1 MiB each, where a file goes to the disk. Sixty uploads of fields that never ended were 609 MiB of
+        # one participant's, and in no count (a reader of the bounds, 2026-12-27). None of ours sends any.
+        if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+            raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
+        form = await request.form(max_files=1, max_fields=0)
+        try:
+            if not isinstance(file := form.get("file"), Upload):
+                raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
+            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source)
+        finally:
+            await form.close()
+
+    async def _take_file(request: Request, user: Any, file: Upload, to: str | None, room: str | None, delivery: str | None,
+                         to_id: str | None, keep: bool | None, source: str) -> dict[str, Any]:
         try:
             source = durable_source(source)
         except ValueError as exc:
@@ -2468,7 +2509,7 @@ def create_app(
         user = _require(request)
         if not user.is_host:
             raise HTTPException(status_code=403, detail="only the host can remove participants")
-        body = await request.json()
+        body = await _said(request)
         name = str(body.get("name") or "")
         target_id = store.resolve_name(name)
         from ..parties import brought_by
@@ -2496,23 +2537,31 @@ def create_app(
                 break
         return {"removed": name, "also_removed": also, "brought_and_still_here": list(left.values())}
 
-    identity_limiter = RateLimiter(limit=60, window=60.0)
+    from .identity_limit import Questions
+    identity_questions = Questions(lambda: store.who_knows()[0])
 
     @app.get(f"{EXT_PREFIX}/identity", tags=["collab"])
     async def identity(request: Request) -> dict[str, Any]:
         """WHICH SESSION ANSWERS HERE, and nothing else (M5.5): what the route
-        probe asks of the public address. /health answers too, but it carries
-        the connected roster and the log's length; this carries the session
-        id — which the public agent card already names — and the host's term.
+        probe asks of the public address. /health answers a caller without a
+        token too, with the session's id and whether this host still holds it
+        (the roster and the log's length it gives only to a participant); this
+        carries the session id — which the public agent card already names —
+        and the host's term.
         No token is read, so none is asked for. Rate-bounded per address like
-        /join: a probe asks once a minute, a scanner may not ask forever.
+        /join: a probe asks once a minute, a scanner may not ask forever. A member
+        that names itself has a count of its own there (`identity_limit`).
 
         TO A MEMBER THAT SENDS A NONCE it also proves whose host this is
         (`collab.succession`): its signing key, that key's signature and, for a
         first contact, an HMAC only a hub knowing the member's token can make."""
         client = request.client.host if request.client else "unknown"
-        if not identity_limiter.allow(client):
-            raise HTTPException(status_code=429, detail="too many identity checks, slow down")
+        try:
+            wait = await identity_questions.wait(client, request.query_params.get("who", ""))
+        except sqlite3.Error:                                # its members cannot be read now: nobody is named
+            wait = await identity_questions.wait(client, "")
+        if wait:
+            raise HTTPException(status_code=429, detail="too many identity checks, slow down", headers={"Retry-After": str(wait)})
         # THE TERM this file belongs to (H6.1): 1 for every session until a
         # handoff moves it. KEPT IN MEMORY by the store and never read from
         # the file here: the read took the store's lock, so this route – which
@@ -2556,21 +2605,22 @@ def create_app(
     async def health(request: Request) -> dict[str, Any]:
         """Whether this hub is there, and for which session: to anybody.
 
-        WHO IS CONNECTED AND THE PUBLIC ADDRESS only to a participant. A stranger
-        was told the names of everybody here (review R11-3); no client we released
-        reads either (each caller in 2.0.0 to 2.4.0 looked up): they take the
-        session's id, or only that it answers."""
-        known = {"url": live_url(), "connected": sorted(hub.connected())} if request.user.is_authenticated else {}
+        THE SESSION'S ID STAYS IN IT FOR EVERYBODY: 2.4.4 asks for it on each connection, before its token goes out.
+        SO DOES WHETHER THIS HOST STILL HOLDS IT (`authority.py`): a listener that looks for a route asks without its
+        token, and took a host that had given the session away for a healthy one (`routes.healthy`).
+        ALL THE REST only to a participant: who is connected and the public address, the host's name, and how much is
+        being said here and since when (reviews R11-3 and R32-4). No client we released reads any of it."""
+        said = {"status": "ok", "session_id": session_id, "authority": store.authority()["state"]}
+        if not request.user.is_authenticated:
+            return said
         return {
-            "status": "ok",
-            "session_id": session_id,
-            # Whether this host still holds it (`authority.py`).
-            "authority": store.authority()["state"],
+            **said,
             "host": host_name,
+            "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
+            "connected": sorted(hub.connected()),
             "seq": store.max_seq(),
             "uptime_seconds": round(time.time() - app.state.started_at, 1),
-            **known,
         }
 
     from ..skill_sharing import register_routes as register_skill_routes

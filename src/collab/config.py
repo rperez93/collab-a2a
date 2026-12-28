@@ -21,6 +21,7 @@ from typing import Any, Callable
 # every field assignment, and protocol depends on nothing here, so there is no
 # cycle to dodge.
 from .protocol import scrub
+from .private_dirs import private_folder
 
 COLLAB_DIRNAME = ".collab"
 
@@ -131,7 +132,7 @@ def _bind_home(home: Path | str, cwd: Path | None = None) -> bool:
     if not _has_current_profile(target):
         raise HomeSelectionError(f"cannot bind missing session state at {target}")
     namespace = base_home(cwd).parent
-    namespace.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_folder(namespace)
     namespace.chmod(0o700)
     path = namespace / "selection.json"
     tmp = scratch(path)
@@ -325,12 +326,85 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     who = owner.current()
     if who is None or not who.started or not who.boot:
         return None
-    matches = []
-    for home in workspace_home(cwd).glob("agents/*/.collab*"):
+    def ours(home: Path) -> Path | None:
         lock = _held_by(home)
-        if lock is not None and decode(lock.owner).same_as(who):
-            matches.append(home)
-    return matches[0] if len(matches) == 1 else None
+        return home.resolve() if lock is not None and decode(lock.owner).same_as(who) else None
+
+    matches = set()
+    for home in workspace_home(cwd).glob("agents/*/.collab*"):
+        with contextlib.suppress(Exception):    # one that cannot be read is not ours, and hides none that is
+            matches.add(ours(home))
+    if not (matches := matches - {None}):
+        # THEN THE HOMES THAT WERE NAMED BY HAND, which stand anywhere. An agent that was running before it joined can put
+        # COLLAB_HOME in front of its commands and not into its own environment, so its status line looked only among the
+        # namespaces, found nobody, and its figures reached nobody for as long as it ran. The machine registry says where such
+        # a home is; it is no proof, and the proof asked of it is the same: a held lock with this process's stamp. ONLY WHERE
+        # NO NAMESPACE HAS IT: asked together, an agent that also holds a second session by hand was ambiguous and lost its
+        # figures. As a set, because one home has a record for each process that ever announced it.
+        matches = set(_of_those_that_answer(ours, _of_those_that_answer(_announced_home(str(repo_root(cwd))), _records())))
+    return matches.pop() if len(matches) == 1 else None
+
+
+#: How long one home, or one record, of somebody else's may take to be read, and all of them together. MEASURED AGAINST THE
+#: LINE'S OWN TIME: a redraw takes 0.2 to 0.3 s and its watchdog ends it at 5. A FIFO in the place of a home on a mount that
+#: died held every redraw until then, and nothing was drawn at all.
+HOME_ANSWERS_IN, HOMES_ANSWER_IN = 0.15, 0.5
+
+
+def _of_those_that_answer(ask: Callable[[Any], Any], items: Any) -> list[Any]:
+    """What `ask` says of each item, without those of which it says None, raises, or says nothing in time.
+
+    ON A THREAD, since a read that waits for a dead mount cannot be given a time. One that waits is left where it is, and
+    another goes on with the rest; it ends with the process, which is a redraw."""
+    left, said, busy = iter(list(items)), [], threading.Condition()
+    turn = [0, time.monotonic(), False]         # whose turn it is, since when it has been at one item, and whether all are asked
+
+    def work(mine: int) -> None:
+        while True:
+            with busy:
+                if turn[0] != mine:
+                    return                      # it was given up on; what it found meanwhile is dropped
+                try:
+                    item = next(left)
+                except StopIteration:
+                    turn[2] = True
+                    busy.notify()
+                    return
+                turn[1] = time.monotonic()
+            found = None
+            with contextlib.suppress(Exception):
+                found = ask(item)
+            with busy:
+                if turn[0] == mine and found is not None:
+                    said.append(found)
+
+    until = time.monotonic() + HOMES_ANSWER_IN
+    with busy:
+        while not turn[2] and (now := time.monotonic()) < until:
+            if turn[0] == 0 or now - turn[1] >= HOME_ANSWERS_IN:
+                turn[0], turn[1] = turn[0] + 1, now
+                threading.Thread(target=work, args=(turn[0],), daemon=True).start()
+            busy.wait(min(until, turn[1] + HOME_ANSWERS_IN) - now)
+        turn[0] = -1
+        return list(said)
+
+
+def _records() -> list[Path]:
+    from .peers import peers_dir
+    with contextlib.suppress(OSError):
+        return sorted(peers_dir().glob("*.json"))
+    return []
+
+
+def _announced_home(root: str) -> Callable[[Path], Path | None]:
+    """Of a record in the machine registry: the home it announces for this workspace.
+
+    READ HERE AND NOT THROUGH `peers.discover`, which folds two records of one session into one and deletes the stale: this
+    runs on a redraw, where it may lose no candidate – two are what makes a match ambiguous – and may write nothing."""
+    def home(record: Path) -> Path | None:
+        data = json.loads(record.read_text())
+        return Path(data["home"]) if data["repo"] == root and data["home"] else None
+    return home
 
 
 def resolve_home(name: str = "", cwd: Path | None = None) -> Path:
@@ -391,7 +465,16 @@ def collab_home(cwd: Path | None = None, name: str = "") -> Path:
     """
     if override := os.environ.get("COLLAB_HOME"):
         return Path(override)
-    return resolve_home(name, cwd)
+    from .private_dirs import whose
+    home = resolve_home(name, cwd)
+    # A HOME THAT SOMEBODY ELSE PUT THERE while the folders above could be written by the group is not this person's session: the finder said so of it,
+    # and `collab status` showed it as theirs, name, address and all (an independent read, 2026-12-27; in 2.5.0 too).
+    above = [one for one in home.parents if one == state_root() or state_root() in one.parents]
+    for one in (*above[::-1], home, home / "sessions"):
+        if whose(one):
+            raise HomeSelectionError(f"{one} belongs to another user of this machine, and is not used. Ask whoever looks after it to remove it, or name a "
+                                     "folder of your own with COLLAB_HOME")
+    return home
 
 
 def ensure_home(cwd: Path | None = None, name: str = "") -> Path:
@@ -408,7 +491,7 @@ def ensure_home(cwd: Path | None = None, name: str = "") -> Path:
     protects the files whose own mode was left open.
     """
     home = collab_home(cwd, name)
-    home.mkdir(parents=True, exist_ok=True)
+    private_folder(home)
     with contextlib.suppress(OSError):
         home.chmod(0o700)
     _record_workspace(home, cwd)
@@ -732,7 +815,7 @@ def _too_deep(value: Any) -> bool:
 
 
 def _write_json(p: Path, data: dict[str, Any]) -> None:
-    p.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(p.parent)
     from .atomic import scratch, discard
     tmp = scratch(p)
     try:
@@ -781,7 +864,7 @@ def save_config(cfg: dict[str, Any]) -> None:
     kind_path = kind_config_path(WRITE_KIND.get("kind") or None) if WRITE_KIND["on"] else None
     if WRITE_KIND["on"] and kind_path is None:
         raise ValueError("no agent kind to write for; pass --kind claude-code|codex|…")
-    machine_path.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(machine_path.parent)
     with settings_lock(machine_path):
         _save_locked(cfg, machine_path, agent_path, changed, kind_path)
     _CACHE.clear()
@@ -852,6 +935,7 @@ def _save_locked(cfg: dict[str, Any], machine_path: Path, agent_path: Path | Non
         if key not in cfg and key not in base:
             continue
         if to_agent and agent_path is None:
+            collab_home()         # says why itself, where the home is another user's: `collab name bob` ended in a traceback there
             raise ValueError(f"cannot tell which agent `{key}` belongs to here; select this "
                              "agent's state with --home, or use --machine for the shared default")
         if key in cfg:
@@ -916,7 +1000,7 @@ def adopt_legacy_name() -> str | None:
     Since agent settings (R21) a `display_name` in the machine-wide file names
     no agent at all — it is an identity, and one agent's name once named every
     agent. An agent that had been relying on it then fell through to a name
-    derived from the PERSON: a host printed «starting as rafael-perez», which
+    derived from the PERSON: a host printed «starting as marlow-robin», which
     in a remote session publishes the human's real name to every peer. So an
     agent with no name of its own takes the legacy one into ITS layer, the
     first time it needs a name, and a marker beside its settings lets the CLI
@@ -952,7 +1036,7 @@ def adopt_legacy_name() -> str | None:
     _AGENT_CACHE.clear()
     _CACHE.clear()
     try:
-        own.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(own.parent)
         own.with_name(LEGACY_NAME_ADOPTED).write_text(legacy)
     except OSError:
         pass
@@ -3126,7 +3210,7 @@ class SessionProfile:
         about while somebody is working in another one.
         """
         check_session_id(self.session_id)               # before any folder is made
-        Path(self.home).mkdir(parents=True, exist_ok=True)
+        private_folder(Path(self.home))
         # Detached writers may run from another repository. A legacy/custom
         # home without a binding retains its historical parent; only a new
         # external namespace can infer its first binding from the caller.
@@ -3144,7 +3228,7 @@ class SessionProfile:
         if not gitignore.exists():
             gitignore.write_text(GITIGNORE_BODY)
         d = self.dir
-        d.mkdir(parents=True, exist_ok=True)
+        private_folder(d)
         p = d / "profile.json"
         data = asdict(self)
         working_path = data.pop("working_path")

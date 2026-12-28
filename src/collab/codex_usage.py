@@ -7,13 +7,13 @@ threads by scanning the sessions directory or import conversation text.
 """
 from __future__ import annotations
 
-import datetime
 import json
 import os
 from pathlib import Path
 import stat
 import time
 
+from . import instant
 from .telemetry import number
 
 # Two MiB covers recent token events without rereading an ever-growing log on
@@ -80,8 +80,7 @@ def _turn_model(line: bytes) -> dict | None:
         name = (event.get("payload") or {}).get("model")
         if not isinstance(name, str) or not name.strip():
             return None
-        stamp = datetime.datetime.fromisoformat(
-            event["timestamp"].replace("Z", "+00:00")).timestamp()
+        stamp = instant.read(event["timestamp"]).timestamp()
         return {"model": name.strip()[:150], "model_observed_at": stamp}
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
@@ -96,7 +95,7 @@ def _token_usage(line: bytes) -> dict | None:
         info = payload.get("info") or {}
         total = info.get("total_token_usage") or {}
         last = info.get("last_token_usage") or {}
-        stamp = datetime.datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+        stamp = instant.read(event["timestamp"]).timestamp()
         out = {"source": "codex-own-thread", "observed_at": stamp}
         for target, native in (("tokens_in", "input_tokens"), ("tokens_out", "output_tokens"),
                                ("tokens_cached", "cached_input_tokens"), ("tokens_cache_write", "cache_write_input_tokens")):

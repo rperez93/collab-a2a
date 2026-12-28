@@ -33,8 +33,9 @@ member's token goes to a new address only if that address is among them
 (`Question.addresses`, `client/onboard.py`). A relay's own is not, and to change
 one it would need the host's key.
 
-Ed25519 from `cryptography`, which collab already depends on. Imported where it
-is used: the dashboard reads this module's callers and must not pay for it.
+Signing is `cryptography`'s, which collab already depends on: imported where it is
+used, by a host and a standby. CHECKING is `ed25519_check`'s, without that library:
+every listener does it ten times a minute once its session has moved.
 """
 
 from __future__ import annotations
@@ -44,11 +45,14 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
 from pathlib import Path
 from typing import Any, Iterable
+
+from .private_dirs import private_folder
 
 #: The host's own key, in the session's directory.
 FILE = "host-signing.json"
@@ -68,6 +72,9 @@ class Term(int):
     """A term, with the signing key of the host that proved it."""
 
     key: str = ""
+    #: Where it is kept, and why that could not be read (`client/host_term.known`): then nobody can be held to the key in it.
+    file: str = ""
+    unread: str = ""
 
     def __new__(cls, term: int, key: str = "") -> "Term":
         made = super().__new__(cls, term)
@@ -115,13 +122,10 @@ def signed_by(public: Any, what: str, doc: dict[str, Any], signature: Any) -> bo
     raw = key_bytes(public)
     if raw is None or type(signature) is not str or len(signature) != 88:
         return False
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from .ed25519_check import verified
     try:
-        Ed25519PublicKey.from_public_bytes(raw).verify(base64.b64decode(signature, validate=True),
-                                                       _message(what, doc))
-        return True
-    except (InvalidSignature, ValueError, TypeError, RecursionError):
+        return verified(raw, base64.b64decode(signature, validate=True), _message(what, doc))
+    except (ValueError, TypeError, RecursionError):
         return False
 
 
@@ -164,8 +168,9 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
         out["at"] = [at]
         out["at_signature"] = sign(key[0], "identity at", {**said, "at": [at]})
     if type(whose) is str and len(whose) == 64:
-        # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise:
-        # a refusal would tell a stranger which digests are members.
+        # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise: this
+        # answer does not say which digests are members. How OFTEN one is answered can
+        # (`server/identity_limit.py`), to somebody who has the digest already.
         out["first"] = _first(token_hash or os.urandom(32).hex(), said)
     return out
 
@@ -200,8 +205,7 @@ class Question:
         if kept:
             if term == known and key == kept and term == 1:
                 # UNSIGNED FOR TERM 1, which nothing is refused by: a hub from
-                # before all this is served there too. It keeps `cryptography`
-                # out of a dashboard whose session never moved.
+                # before all this is served there too.
                 return Term(term, key)
             reached = follow(session, known, said.get("links")) if term > known else known
             if (int(reached), getattr(reached, "key", "")) != (term, key):
@@ -212,6 +216,14 @@ class Question:
         elif term == 1:
             return Term(term, key)
         return Term(term, key) if signed_by(key, "identity", asked, said.get("signature")) else None
+
+    def shown(self, said: dict[str, Any], session: str, term: int, known: int) -> bool:
+        """Does this answer show the key that `known` came with, or one it handed on? UNDER TERM 1 TOO, where `believed` takes the key's name for
+        it: that name is told to whoever asks, and the signature over our own number is not. It shows that the host signed for THIS question, by whatever way
+        it came to it: whoever can pass the question on to the host can bring this answer too."""
+        if self.believed(said, session, term, known) is None:
+            return False
+        return signed_by(said["key"], "identity", self._said(session, term, said["key"]), said.get("signature"))
 
 
 def _believed_at(question: Question, said: dict[str, Any], session: str, term: int, known: int) -> list[str]:
@@ -257,7 +269,7 @@ def follow(session: str, known: int, links: Any) -> int:
 def write_private(path: Path, doc: dict[str, Any]) -> None:
     """`doc` at `path`, whole or not at all, and readable by this user alone
     from its first byte."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_folder(path.parent)
     tmp = path.with_name(path.name + ".writing")
     tmp.unlink(missing_ok=True)
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -274,6 +286,25 @@ def write_private(path: Path, doc: dict[str, Any]) -> None:
             os.fsync(where)
         finally:
             os.close(where)
+
+
+#: To the host, at the moment a new key is made for a session that had one. It is the only side that can know, and its members cannot be told in the
+#: session: they refuse to hear it.
+KEY_LOST = ("this session's signing key (host-signing.json) is gone, and a new one is made now. Members know this host by the old one: whoever "
+            "reaches it at a plain http:// address on the network refuses it from here on, and after a handoff every member does. Tell them "
+            "yourself, by another way than this session, that the key was made anew: their collab then names the file to delete, host-term.json. "
+            "If you have a copy of host-signing.json, stop the session and put it back instead")
+
+
+def key_lost(directory: Path | str) -> bool:
+    """Had this session a key, and has none now? BY WHAT THE HOST'S OWN LISTENER KEEPS beside it (`client/host_term.py`), which it learnt as any member does. A
+    session that 2.4 made has none yet, and nobody knows it by one. Where the database alone was put back, nothing here can tell."""
+    if (Path(directory) / FILE).exists():
+        return False
+    try:
+        return key_bytes(json.loads((Path(directory) / "host-term.json").read_text()).get("key")) is not None
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def host_key(directory: Path | str) -> tuple[str, str]:
@@ -294,6 +325,8 @@ def _host_key(path: Path) -> tuple[str, str]:
             return private, public
         raise ValueError("not a key")
     except FileNotFoundError:
+        if key_lost(path.parent):
+            logging.getLogger(__name__).warning("%s", KEY_LOST)
         private, public = new_signing_key()
         write_private(path, {"private": private, "public": public})
         return private, public

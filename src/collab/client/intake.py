@@ -193,8 +193,18 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
                       "sent again; `collab intake show` says when it has landed")
 
 
-def _current(profile: Any, intake_id: str) -> dict[str, Any]:
-    """The hub's whole record of an intake this participant is a party to."""
+#: How a reason says already that nothing left this machine: ours, and the client's own (`unreached.said`).
+UNSENT = ("nothing was sent", "nothing of yours was sent", "this request was not sent")
+
+
+def unsent(said: str) -> str:
+    """The end of a command that wanted to send something and could not read what it needed first. Without it whoever typed it
+    could not tell whether to type it again; and said once, where the client's own reason has it already."""
+    return said if any(ending in said.lower() for ending in UNSENT) else f"{said}; nothing was sent"
+
+
+def _current(profile: Any, intake_id: str, *, to_send: bool = True) -> dict[str, Any]:
+    """The hub's whole record of an intake this participant is a party to. `to_send`: it is read for a step that sends."""
     from ..routes import options
     from .hub_client import HubClient, HubError
     try:
@@ -202,7 +212,8 @@ def _current(profile: Any, intake_id: str) -> dict[str, Any]:
                        state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             return hub.intake(intake_id)
     except HubError as exc:
-        raise IntakeError(f"cannot read {intake_id} ({exc})") from None
+        said = f"cannot read {intake_id} ({exc})"
+        raise IntakeError(unsent(said) if to_send else said) from None
 
 
 def _ref(profile: Any, intake_id: str) -> dict[str, Any]:
@@ -352,7 +363,7 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
                 listed = {r.get("id"): r for r in hub.intakes()}
                 held = _held(hub, intake_id, getattr(profile, "participant_id", "")) if intake_id not in listed else None
         except HubError as exc:
-            raise IntakeError(f"cannot list open requests ({exc})") from None
+            raise IntakeError(unsent(f"cannot list open requests ({exc})")) from None
         if held:
             # ALREADY OURS: what was asked for is so. It read «not open to claim».
             revision = int(held["revision"])
@@ -437,7 +448,7 @@ def cancel(profile: Any, intake_id: str, reason: str = "") -> dict[str, Any]:
 
 
 def show(profile: Any, intake_id: str) -> dict[str, Any]:
-    row = _current(profile, intake_id)
+    row = _current(profile, intake_id, to_send=False)
     with contextlib.suppress(Exception):
         remember(profile, intake_id, revision=int(row["revision"]), state=str(row.get("state") or ""))
     return row

@@ -148,7 +148,8 @@ options:
   -h, --help            show this help message and exit
   --name NAME           your display name (default: your global collab name)
   --port PORT           port to bind (default: a free one)
-  --bind BIND           interface to bind; 0.0.0.0 exposes it on your LAN
+  --bind BIND           interface to bind; 0.0.0.0 exposes it on your LAN,
+                        unencrypted over an http:// link
   --focus FOCUS         what you are working on, shown to others
   --home FOLDER         explicit state folder (default: private external
                         repo/agent namespace)
@@ -168,6 +169,7 @@ options:
   --keep                leave it running when this agent quits
   --no-update-check     do not check for a newer collab first
   --update              install a newer collab without asking, if there is one
+                        (never a new major version)
   --fresh               start an empty session instead of resuming this repo's
                         last one
   --resume [SESSION_ID]
@@ -240,26 +242,31 @@ options:
 
 ```text
 usage: collab join [-h] [--agent AGENT] [--local] [--name NAME]
-                   [--focus FOCUS] [--home FOLDER] [--no-daemon] [--keep]
-                   [--no-update-check] [--update]
+                   [--focus FOCUS] [--home FOLDER] [--no-daemon]
+                   [--another-session ID] [--keep] [--no-update-check]
+                   [--update]
                    [url]
 
 positional arguments:
-  url                the join URL (https://host#INVITE), or a session id with
-                     --local
+  url                   the join URL (https://host#INVITE), or a session id
+                        with --local
 
 options:
-  -h, --help         show this help message and exit
-  --agent AGENT      which of this repo's agents is joining
-  --local            join a session running on this machine, no link needed
-  --name NAME        your display name
-  --focus FOCUS      what you are working on, announced on arrival
-  --home FOLDER      explicit state folder (default: private external
-                     repo/agent namespace)
-  --no-daemon        do not start listening
-  --keep             leave it running when this agent quits
-  --no-update-check  do not check for a newer collab first
-  --update           install a newer collab without asking, if there is one
+  -h, --help            show this help message and exit
+  --agent AGENT         which of this repo's agents is joining
+  --local               join a session running on this machine, no link needed
+  --name NAME           your display name
+  --focus FOCUS         what you are working on, announced on arrival
+  --home FOLDER         explicit state folder (default: private external
+                        repo/agent namespace)
+  --no-daemon           do not start listening
+  --another-session ID  a new session, this one, is meant at a plain address
+                        where you are a member of another; for a person to say
+                        after asking its host
+  --keep                leave it running when this agent quits
+  --no-update-check     do not check for a newer collab first
+  --update              install a newer collab without asking, if there is one
+                        (never a new major version)
 ```
 
 ## send
@@ -1775,12 +1782,14 @@ options:
 ## update
 
 ```text
-usage: collab update [-h] [--check] [--yes]
+usage: collab update [-h] [--check] [--yes] [--major]
 
 options:
   -h, --help  show this help message and exit
   --check     only report, do not install
-  --yes, -y   do not ask
+  --yes, -y   do not ask (never enough for a new major version)
+  --major     go to a new major version too, which does not work with the one
+              you have (without a terminal: with --yes)
 ```
 
 ## watch

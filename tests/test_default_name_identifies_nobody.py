@@ -2,7 +2,7 @@
 
 Since agent settings (R21) a machine-wide `display_name` names no agent, and an
 agent that had relied on it fell through to a name derived from the PERSON —
-git's `user.name`, then `$USER`. A host printed «starting as rafael-perez»; in a
+git's `user.name`, then `$USER`. A host printed «starting as marlow-robin»; in a
 remote session that publishes the human's real name to every peer. These tests
 hold the two halves of the fix: a legacy machine name is adopted once into the
 agent's own layer, and the fallback is the agent kind and a stable suffix.
@@ -24,11 +24,11 @@ from collab import config
 @pytest.fixture
 def person(tmp_path, monkeypatch):
     """A machine where everything a person-derived name could come from says
-    «rafael-perez», and this agent has its own home."""
-    monkeypatch.setenv("USER", "rafael-perez")
-    monkeypatch.setenv("USERNAME", "rafael-perez")
+    «marlow-robin», and this agent has its own home."""
+    monkeypatch.setenv("USER", "marlow-robin")
+    monkeypatch.setenv("USERNAME", "marlow-robin")
     git = tmp_path / "gitconfig"
-    git.write_text("[user]\n\tname = Rafael Perez\n")
+    git.write_text("[user]\n\tname = Marlow Robin\n")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(git))
     monkeypatch.delenv("COLLAB_NAME", raising=False)
     monkeypatch.setenv("COLLAB_AGENT_KIND", "claude-code")
@@ -56,7 +56,7 @@ def test_the_default_is_the_agent_kind_and_a_suffix_never_the_person(person):
     an agent with no name of its own publishes says neither."""
     name = config.resolve_name()
     assert re.fullmatch(r"claude-[0-9a-f]{8}", name), name
-    for leak in ("rafael", "perez"):
+    for leak in ("marlow", "robin"):
         assert leak not in name
     assert config._name_fallback() == name, "the settings listing shows the same default"
 

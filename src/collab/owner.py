@@ -58,7 +58,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from . import own_python
 from .client.exclusive import Stamp, decode, stamp_for
+from .private_dirs import private_folder
 
 #: How long after its agent disappears a detached process keeps running.
 #:
@@ -368,7 +370,8 @@ def _is_a_daemon(words: list[str]) -> bool:
     anything that merely names the module. That is the same looseness that once
     made `grep claude` an agent.
 
-    A daemon is `<python> -m collab.daemon_main <session>`. Anything else that
+    A daemon is `<python> -m collab.daemon_main <session>`, and has a first line
+    in place of the `-m` on Python 3.10 (`own_python.module` reads both). Anything else that
     happens to carry the words is not one.
 
     WHICH WAY TO LEAN, stated because the obvious reading is backwards. A false
@@ -383,7 +386,7 @@ def _is_a_daemon(words: list[str]) -> bool:
     """
     if len(words) < 3 or not os.path.basename(words[0]).startswith("python"):
         return False
-    return words[1] == "-m" and words[2] == DAEMON_ARGV
+    return own_python.module(words) == DAEMON_ARGV
 
 
 def current() -> Stamp | None:
@@ -418,7 +421,7 @@ def keep(session_dir: Path | str) -> None:
     or be rewritten. Reconnecting or restarting a listener must not undo it.
     """
     directory = Path(session_dir)
-    directory.mkdir(parents=True, exist_ok=True)
+    private_folder(directory)
     fd = os.open(directory / "keep", os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK, 0o600)
     os.close(fd)
 

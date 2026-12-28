@@ -58,6 +58,7 @@ _WRITES = itertools.count()
 from . import attention
 from .config import reminder_settings
 from .protocol import Envelope, scrub, scrub_block
+from .private_dirs import private_folder
 
 #: Kinds worth a turn. Presence, hello and the roster churn behind them are
 #: bookkeeping — waking an agent to be told that somebody's name is now shown in
@@ -1094,7 +1095,7 @@ def read_config(root: Path) -> WakeConfig:
 
 def write_config(root: Path, config: WakeConfig) -> Path:
     path = config_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(path.parent)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(config.to_dict(), indent=2) + "\n")
     os.replace(tmp, path)
@@ -1419,7 +1420,7 @@ class Waker:
 
     def ensure(self) -> None:
         for path in (self.home, self.batches, self.done):
-            path.mkdir(parents=True, exist_ok=True)
+            private_folder(path)
 
     def config(self) -> WakeConfig:
         return read_config(self.root)
@@ -2111,11 +2112,14 @@ class Waker:
             from .config import SessionProfile
             profile, voices, names = None, {}, None
             for event in events:
-                sender, text = event.get("fromId"), event.get("text")
-                if event.get("kind") != "chat" or not event.get("to") or not sender or not text:
+                # AS `note` WRITES THEM, and nothing else does. This asked for the names that an event has on the wire (`fromId`,
+                # `to`, `toId`), which no line of a batch ever had: in 2.5.0 no woken agent was told once that a brief is its user's.
+                # `direct` is «to one participant», and what reaches this inbox so, and is not our own, is to this one.
+                sender, text = event.get("by"), event.get("text")
+                if event.get("kind") != "chat" or event.get("direct") is not True or not sender or not text:
                     continue
                 profile = profile or SessionProfile.load_from(self.root)
-                if profile is None or event.get("toId") != profile.participant_id:
+                if profile is None or sender == profile.participant_id:
                     continue
                 speaker = who_speaks.orchestrator(profile, str(sender))
                 if who_speaks.brief(speaker, str(text), profile, int(event.get("seq") or 0)):

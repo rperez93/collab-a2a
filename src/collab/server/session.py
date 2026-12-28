@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from pathlib import Path
 
+from .. import own_python
 from .. import peers
 from ..atomic import discard, scratch
 from ..config import collab_home, ensure_home
@@ -20,6 +21,7 @@ from ..client.exclusive import (Stamp, boot_id, decode, parse_stamp,
                                 stamp_for)
 from .store import Store
 from .tokens import new_secret
+from ..private_dirs import private_folder
 
 
 #: How long an invite stays good for, and how many times it may be spent.
@@ -225,7 +227,7 @@ class HubConfig:
         draw from a scheduling accident.
         """
         self._restamp()
-        self.dir.mkdir(parents=True, exist_ok=True)
+        private_folder(self.dir)
         p = self.dir / "hub.json"
         tmp = scratch(p)
         try:
@@ -753,7 +755,7 @@ def invite_lock(session_dir: Path | str, wait: float | None = None):
     from ..client.exclusive import _BUSY
     root = Path(session_dir)
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        private_folder(root)
         fd = os.open(root / INVITE_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         yield
@@ -819,7 +821,7 @@ def resume_lock(session_dir: Path | str, wait: float | None = None):
     from ..client.exclusive import _BUSY
     root = Path(session_dir)
     try:
-        root.mkdir(parents=True, exist_ok=True)
+        private_folder(root)
         fd = os.open(root / RESUME_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         yield False
@@ -940,12 +942,13 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     number: a bare number is trusted as-is and, once reused, names a stranger.
     """
     import subprocess
-    import sys
     from ..client.exclusive import stamp_for
     from ..client.daemon_files import open_log
+    # It stands where the person typed: without that folder on its path (`own_python`).
+    argv, env = own_python.detached("-m", "collab.hub_main", cfg.session_id, env=env)
     with open_log(log_path, trim=trim) as fh:
         child = subprocess.Popen(
-            command or [sys.executable, "-m", "collab.hub_main", cfg.session_id],
+            command or argv,
             stdout=fh, stderr=fh, stdin=subprocess.DEVNULL,
             start_new_session=True, env=env,
         )

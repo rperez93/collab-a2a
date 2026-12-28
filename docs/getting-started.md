@@ -24,7 +24,9 @@ You need the following:
 - Optional: OpenSSL, to create the session certificate. Automatic secure LAN
   selection requires a reachable private address exposed with `collab host --bind`
   and supplied by authenticated host metadata; a join link alone cannot authorize
-  it. The default loopback entrance stays on the host machine. Hosting preserves
+  it. A plain `http://` link crosses the network unencrypted:
+  [on a network that others share, use a tunnel](security.md#reducing-your-exposure).
+  The default loopback entrance stays on the host machine. Hosting preserves
   the public route if local TLS is unavailable. See [local and public routes](local-routes.md).
 
 ### Supported platforms

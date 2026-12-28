@@ -41,7 +41,7 @@ _LOG_URL_RE = re.compile(r'url=(https://[^\s"]+)')
 #: and `collab host` answered with «ngrok was not found» — true of nothing.
 _LOG_ERR_CODE_RE = re.compile(r"ERR_NGROK_\d+")
 #: The sentence ends at a full stop FOLLOWED BY SPACE OR THE END — the message
-#: quotes a domain, and a bare «.» stopped it at «https://willing-settled-iguana»
+#: quotes a domain, and a bare «.» stopped it at «https://your-name»
 #: — or at a logfmt escape (`\n`, `\"`) or the closing quote. `[^\n]` keeps the
 #: search on one line; `_ERR_LINE_CAP` keeps that line short, because a lazy
 #: match with no terminator is quadratic: 200 KB on one line took 9.85 s.

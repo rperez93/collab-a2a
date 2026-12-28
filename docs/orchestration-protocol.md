@@ -196,9 +196,13 @@ a hub that died before fanning out resumes from its stored cursor and misses
 nothing – and sees nothing twice. `cursor` moves past events the reader may
 not see; `committed_seq` is where the log ended when the page was read.
 
-**What collab's own client does.** Every request is written to the
-participant's outbox (`operations.db`) before it is sent. The command makes
-one attempt; the participant's listener sends it again – the same op_id,
+**What collab's own client does.** Every request that a command gets as far as
+making is written to the participant's outbox (`operations.db`) before it is sent.
+A command that first has to read the policy, the goal or the dispute from the hub –
+each `collab goal` command that sets, changes or reports, `collab dispute open` and
+`reopen`, `collab decide` – keeps nothing when the hub does not answer that, and says that
+the request was not sent, or that nothing was: run it again when the host is back. For a request that was made,
+the command makes one attempt; the participant's listener sends it again – the same op_id,
 backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
 the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.
 The outbox holds at most 256 unanswered requests or 1 MiB of them; past that

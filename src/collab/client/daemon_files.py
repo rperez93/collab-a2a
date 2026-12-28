@@ -37,6 +37,7 @@ from typing import Any
 from .. import lockfile, logcap
 from ..config import SessionProfile
 from . import exclusive
+from ..private_dirs import private_folder
 
 
 @dataclass
@@ -404,7 +405,7 @@ def open_log(path: Path, cap: int = LOG_CAP, *, trim: bool = True):
     restarting a hub from inside its event loop — and whose file a
     `collab.logcap.Watcher` thread already keeps under its cap.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_folder(path.parent)
     if trim:
         logcap.trim(path, cap)  # never raises: a log that cannot be rolled is
     return path.open("a")       # still appended to
@@ -471,7 +472,7 @@ def watching(profile: SessionProfile):
     directory = watchers_dir(profile)
     mine = directory / str(os.getpid())
     try:
-        directory.mkdir(parents=True, exist_ok=True)
+        private_folder(directory)
         # THE PROCESS'S OWN START TIME, not the wall clock. A watcher killed
         # with SIGKILL never runs its `finally`, so the file outlives it — and
         # once the kernel reuses that pid for anything at all, `kill(pid, 0)`

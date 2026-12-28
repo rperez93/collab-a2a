@@ -21,8 +21,8 @@ LEAKED = ["abc-123.ngrok-free.app", "api.openai.com", "10.1.2.3:8080", "user=ali
 FREE_FORM = ["build", "error_class", "event", "kind", "outcome", "phase", "proc", "profile", "reason",
              "stage", "trigger", "verification", "wait"]
 SECRETS = LEAKED + ["sk-live-4f9a8b7c6d5e4f3a2b1c", "ghp_0123456789abcdefghijklmnopqrstuv", "hunter2-password",
-           "Bearer eyJhbGciOiJIUzI1NiJ9", "/home/perez/private/notes.txt", "https://intra.example.com/x?t=1",
-           "perez@example.com", "AKIAABCDEFGHIJKLMNOP", "please review my secret plan"]
+           "Bearer eyJhbGciOiJIUzI1NiJ9", "/home/robin/private/notes.txt", "https://intra.example.com/x?t=1",
+           "robin@example.com", "AKIAABCDEFGHIJKLMNOP", "please review my secret plan"]
 
 
 def _v2(lseq, event="launch.started", inst="i_a1b2c3d4", mach="m_b7b7b7b7", **fields):

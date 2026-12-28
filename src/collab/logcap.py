@@ -48,6 +48,9 @@ import time
 from pathlib import Path
 from typing import Iterable
 
+from . import own_python
+from .private_dirs import private_folder
+
 try:                                    # POSIX; without it two trimmers could
     import fcntl                        # race, which costs lines, not the cap
 except ImportError:                     # pragma: no cover
@@ -380,7 +383,7 @@ class CappedFile:
         if self._fd is not None and same:
             return self._fd
         self.close()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        private_folder(self.path.parent)
         self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         st = os.fstat(self._fd)
         self._ino = (st.st_dev, st.st_ino)
@@ -1279,10 +1282,10 @@ def spawn_collected(argv: list[str], log_path: Path | str, **popen):
 
 def _collector(read_end: int, log_path: Path | str, env: dict):
     import subprocess
-    import sys
 
+    argv, env = own_python.detached("-m", "collab.logpipe", str(log_path), env=env)
     return subprocess.Popen(
-        [sys.executable, "-m", "collab.logpipe", str(log_path)],
+        argv,
         stdin=read_end, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, close_fds=True, env=env)
 

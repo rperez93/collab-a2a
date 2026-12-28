@@ -66,6 +66,15 @@ def test_a_uv_tool_is_upgraded_by_uv(not_a_checkout, monkeypatch):
     assert how.command == ["uv", "tool", "upgrade", update.PACKAGE]
 
 
+@pytest.mark.parametrize("left, kind", [("uv-receipt.toml", "uv"), ("pipx_metadata.json", "pipx")])
+def test_an_environment_in_a_folder_of_ones_own_is_known_by_what_its_tool_left_in_it(not_a_checkout, monkeypatch, tmp_path, left, kind):
+    """With UV_TOOL_DIR it was taken for pip's, and the update and the way back to 2.x both said «No module named pip»."""
+    (env := tmp_path / "env").mkdir()
+    (env / left).write_text("")
+    _prefix(monkeypatch, str(env))
+    assert update.installed_as().kind == kind
+
+
 def test_a_venv_uv_merely_created_is_still_pip(not_a_checkout, monkeypatch):
     """`uv venv` produces an ordinary environment that pip upgrades perfectly
     well. Only a uv *tool* environment has its own verb, and the difference is
@@ -100,11 +109,18 @@ def test_a_package_upgrades_itself_without_asking(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     ran = []
     monkeypatch.setattr(update, "apply_update",
-                        lambda: (ran.append(True), (True, ""))[1])
+                        lambda **_: (ran.append(True), (True, ""))[1])
+    # THE REFRESH IS STUBBED TOO. Left real, it ran `skills install --force` for every
+    # agent in the home of whoever ran this suite, and their skills pointed into
+    # the tree under test from then on: dead links once that worktree was removed.
+    monkeypatch.setattr(update, "_version_now", lambda: "1.1.0")
+    refreshed = []
+    monkeypatch.setattr(update, "refresh_installed", lambda: refreshed.append(True) or [])
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is True
     assert ran, "it told the user to run a command instead of running it"
+    assert refreshed, "what the old version wrote into other people's files stayed as it was"
     assert "updated to 1.1.0" in capsys.readouterr().out
 
 
@@ -116,12 +132,14 @@ def test_a_clone_is_still_asked_rather_than_pulled(
     monkeypatch.setattr(update, "repo_dir", lambda: tmp_path)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(update, "apply_update",
-                        lambda: pytest.fail("it pulled somebody's checkout"))
+                        lambda **_: pytest.fail("it pulled somebody's checkout"))
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is False
     out = capsys.readouterr().out
-    assert "git pull" in out and str(tmp_path) in out
+    # OUR OWN COMMAND, which looks at the branch's version first. `git pull && ./install.sh`, as it was
+    # printed here, has no such guard.
+    assert "update with: collab update --yes" in out and "git pull" not in out
 
 
 def test_a_failed_upgrade_does_not_stop_the_session(
@@ -130,7 +148,7 @@ def test_a_failed_upgrade_does_not_stop_the_session(
     version already installed."""
     _prefix(monkeypatch, "/home/someone/.local/pipx/venvs/collab-a2a")
     monkeypatch.setattr(update, "apply_update",
-                        lambda: (False, "network unreachable"))
+                        lambda **_: (False, "network unreachable"))
     info = update.UpdateInfo(current="1.0.0", latest="1.1.0", available=True)
 
     assert update.prompt_and_maybe_update(info) is False

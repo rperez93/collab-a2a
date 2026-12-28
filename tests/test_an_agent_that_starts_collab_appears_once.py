@@ -89,7 +89,9 @@ for line in sys.stdin:
             except OSError as exc:
                 note(f"FILE unreadable {{exc!r}}")
         got = subprocess.run(["collab", "recv", "--json"], env=env, capture_output=True, text=True, timeout=60)
-        note(f"RECV rc={{got.returncode}} out={{got.stdout[-4000:]!r}} err={{got.stderr[-1000:]!r}}")
+        # WHOLE: a case that looks for words in here waited in vain for some that had come and were cut off. One `recv` was
+        # 11,578 characters, and its last 4,000 were kept.
+        note(f"RECV rc={{got.returncode}} out={{got.stdout!r}} err={{got.stderr[-1000:]!r}}")
         for raw in got.stdout.splitlines():
             try:
                 msg = json.loads(raw)
@@ -387,7 +389,7 @@ class World:
             except OSError:
                 continue
             if mark in env or mark in cmd:
-                found[int(entry)] = cmd.decode(errors="replace")[:200]
+                found[int(entry)] = cmd.decode(errors="replace")[:1000]     # on Python 3.10 a line of ours stands before the name
         return found
 
     def running(self, module: str) -> list[int]:

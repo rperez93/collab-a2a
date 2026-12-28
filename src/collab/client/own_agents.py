@@ -29,6 +29,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from .. import own_python
+
 FILE = "own-agents.json"
 
 #: Since when the person at this machine has been shown those that were left, and the seconds they are. NOTHING PUTS A
@@ -62,10 +64,10 @@ def bounds(agent: str, limits: Mapping[str, Any], env: Mapping[str, str]) -> dic
 
 
 def hook_command(home: Any) -> str:
-    """The line Claude Code hands to a shell. `-P`: the agent's folder may hold a `json.py`. It says nothing and ends
-    well whatever happens, a collab that was moved away too: an exit of 2 would hold a sub-agent up."""
-    safe = ["-P"] if sys.version_info >= (3, 11) else []
-    return f"{shlex.join([sys.executable, *safe, '-m', 'collab.client.own_agents', str(home)])} >/dev/null 2>&1 || :"
+    """The line Claude Code hands to a shell. It runs in the agent's folder, which may hold a `json.py` (`own_python`:
+    on 3.10 that one ran in here, and nothing was counted). It says nothing and ends well whatever happens, a collab
+    that was moved away too: an exit of 2 would hold a sub-agent up."""
+    return f"{shlex.join(own_python.argv('-m', 'collab.client.own_agents', str(home)))} >/dev/null 2>&1 || :"
 
 
 def hooked(agent: str, argv: list[str], home: Any) -> list[str]:

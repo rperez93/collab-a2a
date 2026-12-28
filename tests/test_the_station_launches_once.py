@@ -1104,6 +1104,12 @@ def test_one_launch_is_one_thread_of_records_the_report_reads_in_causal_order(
         op_trace.submitted(op, began, "ok")
         diagnostics.begin(record_dir, "station")
         assert _execute(station, op)["state"] == "joined"
+        # UNTIL ITS WORKER IS DONE, not only until it reads `joined`: `launch.started` is written after the journal has it, on
+        # purpose, and at a load of 25 the repeat was received between the two (2026-12-27).
+        end = time.monotonic() + 10
+        while station._inflight and time.monotonic() < end:
+            time.sleep(0.005)
+        assert not station._inflight
         _execute(station, op)                                  # a repeat: answered from the record
         diagnostics.flush()
         result = log_report.report([record_dir])

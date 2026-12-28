@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .private_dirs import private_folder
+
 MAX_TEXT = 16000
 MAX_PENDING = 1000
 #: The main agent's own recent sends kept as worker context (T_c144c7ad2773).
@@ -304,7 +306,7 @@ class Store:
 
     @contextmanager
     def _db(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_folder(self.path.parent)
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
             self.path.chmod(0o600)
@@ -745,6 +747,9 @@ class Store:
             raise ValueError("message exceeds 8000 characters")
         if not to.strip() and not room.strip():
             raise ValueError("a queued message needs a recipient or a room")
+        from .protocol import Envelope, surroundings_refusal
+        if reason := surroundings_refusal(Envelope(kind="chat", room=room, thread=thread)):
+            raise ValueError(f"{reason}; nothing was queued")
         if (len(to) > 200 or len(room) > 200 or len(thread) > 200
                 or any("\0" in value for value in (text, to, room, thread))):
             raise ValueError("invalid message routing or NUL in message")
@@ -791,7 +796,7 @@ class Store:
         if not (to.strip() or room.strip()):
             raise ValueError("a queued file needs a recipient or a room")
         stash_dir = self.path.parent / "outbox-files"
-        stash_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_folder(stash_dir)
         stash = stash_dir / f"{uuid.uuid4().hex}-{source.name[:100]}"
         shutil.copyfile(source, stash)
         stash.chmod(0o600)

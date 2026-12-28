@@ -259,7 +259,8 @@ def _post(client, path: str, body: dict) -> dict:
         # message leaves; a failure in it is therefore «not sent».
         headers = client._headers({"Accept-Encoding": "identity"})
     except HubError as exc:
-        raise _Refused(f"{exc}; nothing was sent") from exc
+        from .intake import unsent
+        raise _Refused(unsent(str(exc))) from exc
     deadline = time.monotonic() + SEND_SECONDS
     try:
         with client._client.stream("POST", f"{client.base_url}{path}", json=body,
@@ -829,14 +830,14 @@ def _stranger() -> str:
     repository that can be the OTHER agent's directory, and a composer there
     would put words in a colleague's mouth. Same conditions, same refusal.
     """
+    from ..config import HomeSelectionError, bound_home, claimed_home, held_homes
     try:
-        from ..config import bound_home, claimed_home, held_homes
         if os.environ.get("COLLAB_HOME") or bound_home() is not None or claimed_home() is not None:
             return ""
         if len(held_homes()) >= 2:
             return ("two or more agents hold collab state here and nothing proves which one this "
                     "viewer is; reopen it with COLLAB_HOME set")
-    except (OSError, ValueError):
+    except (OSError, ValueError, HomeSelectionError):
         return "cannot establish which agent this viewer speaks for"
     return ""
 

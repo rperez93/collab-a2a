@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..private_dirs import folder_for_another, write_as_owner
+
 BEGIN = "# >>> COLLAB-STATUS-LINE (managed by `collab statusline install`) — do not edit by hand"
 END = "# <<< COLLAB-STATUS-LINE"
 BLOCK_RE = re.compile(
@@ -245,7 +247,7 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
             # tmux side was carrying, in the file more people have.
             if (b := _backup(script)) is not None:
                 backups.append(b)
-            script.write_text(wanted)
+            write_as_owner(script, wanted)
             _make_executable(script)
         notes.append(f"kept every existing segment in {script}")
 
@@ -256,8 +258,8 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         script = _new_script_path(scope)
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(
+        folder_for_another(script.parent)
+        write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
             f"{build_block(exe, home)}"
@@ -276,8 +278,8 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         script = _new_script_path(scope)
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(
+        folder_for_another(script.parent)
+        write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
             f"{build_block(exe, home)}"
@@ -297,12 +299,12 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
         settings["statusLine"]["refreshInterval"] = DEFAULT_REFRESH_INTERVAL
         notes.append(f"set refreshInterval to {DEFAULT_REFRESH_INTERVAL}s so connection state stays current")
 
-    spath.parent.mkdir(parents=True, exist_ok=True)
+    folder_for_another(spath.parent)
     fresh = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     # Re-serialising settings.json identically is still a write: it moves the
     # mtime of a file other tools watch, on every update.
     if not spath.exists() or spath.read_text() != fresh:
-        spath.write_text(fresh)
+        write_as_owner(spath, fresh)
     elif action == "unchanged":
         notes.append("already installed, and current")
     return InstallResult(action, script, spath, backups, notes)
@@ -370,10 +372,10 @@ def uninstall_claude_code(scope: str = "global") -> InstallResult:
         settings.pop("statusLine", None)
         notes.append(f"removed {script} (it contained only the collab segment)")
     else:
-        script.write_text(cleaned)
+        write_as_owner(script, cleaned)
         notes.append(f"removed the collab segment from {script}, left everything else")
 
-    spath.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    write_as_owner(spath, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     return InstallResult("removed", script, spath, backups, notes)
 
 
@@ -438,7 +440,7 @@ def install_antigravity(*, executable: str | None = None,
         else:
             if (b := _backup(script)) is not None:
                 backups.append(b)
-            script.write_text(wanted)
+            write_as_owner(script, wanted)
             _make_executable(script)
         notes.append(f"kept every existing segment in {script}")
 
@@ -447,8 +449,8 @@ def install_antigravity(*, executable: str | None = None,
         script = _new_script_path_in(antigravity_dir())
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(
+        folder_for_another(script.parent)
+        write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
             f"{build_block(exe, home)}"
@@ -467,8 +469,8 @@ def install_antigravity(*, executable: str | None = None,
         script = _new_script_path_in(antigravity_dir())
         if (b := _backup(spath)) is not None:
             backups.append(b)
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(
+        folder_for_another(script.parent)
+        write_as_owner(script,
             "#!/usr/bin/env bash\n"
             "input=$(cat)\n"
             f"{build_block(exe, home)}"
@@ -490,10 +492,10 @@ def install_antigravity(*, executable: str | None = None,
     settings["statusLine"].setdefault("type", "command")
     settings["statusLine"].setdefault("command", str(script))
 
-    spath.parent.mkdir(parents=True, exist_ok=True)
+    folder_for_another(spath.parent)
     fresh = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     if not spath.exists() or spath.read_text() != fresh:
-        spath.write_text(fresh)
+        write_as_owner(spath, fresh)
     elif action == "unchanged":
         notes.append("already installed, and current")
     return InstallResult(action, script, spath, backups, notes)
@@ -527,10 +529,10 @@ def uninstall_antigravity() -> InstallResult:
         settings.pop("statusLine", None)
         notes.append(f"removed {script} (it contained only the collab segment)")
     else:
-        script.write_text(cleaned)
+        write_as_owner(script, cleaned)
         notes.append(f"removed the collab segment from {script}, left everything else")
 
-    spath.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    write_as_owner(spath, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     return InstallResult("removed", script, spath, backups, notes)
 
 
@@ -699,7 +701,7 @@ def _write_conf(path: Path, text: str) -> None:
     written back with it — the round trip has to agree at both ends or the
     guarded read merely moves the exception to the line after it.
     """
-    path.write_text(text, errors="surrogateescape")
+    write_as_owner(path, text, errors="surrogateescape")
 
 
 def uninstall_tmux() -> InstallResult:
