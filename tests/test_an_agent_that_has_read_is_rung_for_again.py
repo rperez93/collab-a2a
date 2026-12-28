@@ -464,14 +464,12 @@ def test_the_next_message_rings_again_once_it_has_read(table, monkeypatch, reads
     for n in range(150):
         say(team, "ann", f"message {n}")
 
-    def rings(more, seconds=600):
+    def rings(more, seconds=600, due=0):
         """Whether bob's agent is typed at again, and how often, within so many seconds of their time."""
         before = len(team.typed("bob"))
         if more:
             say(team, "ann", "and now something new")
-        for _ in range(seconds // 30):
-            team.clock.ahead += 30
-            time.sleep(0.05)
+        _passes(team, "bob", seconds, due=due)
         return len(team.typed("bob")) - before
 
     def life(daemons):
@@ -486,7 +484,7 @@ def test_the_next_message_rings_again_once_it_has_read(table, monkeypatch, reads
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             assert cli.cmd_recv(cli.build_parser().parse_args(["recv"])) == 0
         # Within the half hour after that ring: at its end it would be rung for once more.
-        kept["after it has read"], kept["and then"] = rings(True, 1_000), rings(True)
+        kept["after it has read"], kept["and then"] = rings(True, 1_000, due=1), rings(True)
         if lives:
             team.leave(daemons["bob"])
             lives[0].result(30)
@@ -510,7 +508,7 @@ def test_what_came_while_it_had_not_read_rings_for_nobody_once_it_was_told(table
         assert _command()[0] == 0
         kept["nothing new"] = _passes(team, "bob", 3_600, 60)
         say(team, "ann", "new")
-        kept["new"] = _passes(team, "bob", 1_500)
+        kept["new"] = _passes(team, "bob", 1_500, due=1)
     team.run_all(list(team.profiles.values()), life, 300)
     assert kept == {"nothing new": 0, "new": 1}
 
@@ -555,7 +553,7 @@ def test_a_feed_that_drops_between_the_ring_and_the_read_changes_nothing(table, 
         before = len(team.typed("bob"))             # from here: it can ring while the feed is coming back
         say(team, "ann", "new")
         drop()
-        _passes(team, "bob", 1_200)
+        _passes(team, "bob", 1_200, due=1 - (len(team.typed("bob")) - before))
         kept["new, dropped"] = len(team.typed("bob")) - before
     team.run_all(list(team.profiles.values()), life, 300)
     assert kept == {"the record": True, "unread, dropped twice": 0, "read, dropped": 0, "new, dropped": 1}
@@ -620,18 +618,24 @@ open({str(typed)!r}, "a").write(json.dumps(row) + chr(10))
         until(lambda: team.typed("bob") and daemons["bob"].waker.last_delivery, "rung for", 60)
         until(lambda: not attention.pending(root), "its own read answered it", 20)
         say(team, "ann", "new")
-        kept["new"] = _passes(team, "bob", 1_500)
+        kept["new"] = _passes(team, "bob", 1_500, due=1)
         kept["still unread"] = Inbox(profile.dir).unread_count()
     team.run_all(list(team.profiles.values()), life, 300)
     assert kept["new"] == 1 and kept["still unread"] > 0, kept
 
 
-def _passes(team, name, seconds, step=30):
-    """How often this agent is typed at within so many seconds of their time."""
+def _passes(team, name, seconds, step=30, due=0):
+    """How often this agent is typed at within so many seconds of their time. `due`: so many are to come, and are waited for with their clock standing still.
+
+    A LINE NEEDS TIME OF OURS to be typed, and 1,500 seconds of theirs are two and a half of ours: from a message to its ring it took 0.4 to 2.2, and up to 6 on
+    a core that five others shared. «The next message did not ring» was said of one that came a moment later, at any number of unread rows alike."""
     before = len(team.typed(name))
     for _ in range(seconds // step):
         team.clock.ahead += step
         time.sleep(0.05)
+    until = time.monotonic() + (30 if due else 0)
+    while len(team.typed(name)) < before + due and time.monotonic() < until:
+        time.sleep(0.02)
     return len(team.typed(name)) - before
 
 
@@ -663,13 +667,17 @@ def test_whatever_it_has_read_the_next_message_rings_once(table, monkeypatch, fl
             _older(team.profiles["bob"], unread, first)
             first += unread
             say(team, "ann", f"with {unread} unread")
-            rung = _passes(team, "bob", 1_500)
+            rung = _passes(team, "bob", 1_500, due=1)
             assert _command(*flags)[0] == 0
             quiet = _passes(team, "bob", 3_600, 60)
             say(team, "ann", "the next")
-            found[unread] = (rung, quiet, _passes(team, "bob", 1_500))
+            found[unread] = (rung, quiet, _passes(team, "bob", 1_500, due=1))
             assert _command(*flags)[0] == 0
-    team.run_all(list(team.profiles.values()), life, 400)
+        _passes(team, "bob", 3_600, 60)
+        found["in all"] = len(team.typed("bob"))
+    team.run_all(list(team.profiles.values()), life, 700)
+    # AND NONE BESIDE THOSE: one that came too late for its place would have been counted at the next one's.
+    assert found.pop("in all") == 1 + 2 * 7
     assert found == dict.fromkeys((0, 1, 99, 100, 101, 150, 5_000), (1, 0, 1))
 
 
@@ -701,7 +709,7 @@ def test_an_agent_whose_read_broke_off_is_rung_for_again_with_nothing_new(table,
         kept["minutes"] = (waker.last_delivery - first) / 60
         kept["in thirteen hours more"] = _passes(team, "bob", 13 * 3_600, 60)
         say(team, "ann", "new")
-        kept["a new message"] = _passes(team, "bob", 3_600)
+        kept["a new message"] = _passes(team, "bob", 3_600, due=1)
         status = json.loads((d.DaemonPaths(team.profiles["bob"].dir).root / "status.json").read_text())
         kept["said"] = status["wake"]["unanswered"]["times"]
     team.run_all(list(team.profiles.values()), life, 400)
