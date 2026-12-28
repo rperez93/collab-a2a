@@ -120,7 +120,7 @@ def _makes_a_file(node):
         first = node.args[0] if node.args else None
         return may_write(0) and (first is None or isinstance(first, ast.Name) or isinstance(first, ast.Constant) and len(str(first.value)) < 4)
     if last == "connect" and "sqlite3" in name:
-        return "private_db(" not in text and "mode=ro" not in text and "mode='ro'" not in text and "mode=rw'" not in text
+        return "private_db(" not in text and "(to_read(" not in text and "mode=ro" not in text and "mode='ro'" not in text and "mode=rw'" not in text
     if last == "touch":
         return not any(k.arg == "mode" and isinstance(k.value, ast.Constant) and not k.value.value & 0o077 for k in node.keywords)
     return last in ("write_text", "write_bytes", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler") or (
