@@ -80,7 +80,7 @@ unread. `--peek` answers nothing, nor does a `recv` that could not read: it says
 read» and ends with status 1, and the agent runs it again.
 
 An agent that was rung and has not read is rung once more, though nothing new has come:
-half an hour later, or up to a minute after that. After that only a new message rings, and never twice within half an
+half an hour later, or up to a minute after that (30 minutes and 22 seconds measured). After that only a new message rings, and never twice within half an
 hour: each ring is a turn that you pay for. From the second ring on `collab check` and
 NEEDS YOU say so on that agent's machine. A read begins it all anew.
 A monitor in notice mode and a worker-driven agent never mark rows read, so the
