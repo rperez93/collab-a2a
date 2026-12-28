@@ -320,6 +320,13 @@ def _write_logs_on_a_thread() -> None:
     atexit.register(_listener.stop)
 
 
+def end_logging() -> None:
+    """Everything that was logged is on the disk, or its time is over: what `atexit` does, for a program that ends without it (`own_files.again`)."""
+    if _listener is not None:
+        _listener.stop()
+    logcap.flush()
+
+
 def capture_logging_into(path: Path) -> bool:
     """Write this process's `logging` into `path` through the write-time cap.
 

@@ -23,7 +23,8 @@ import sys
 import time
 from typing import Any
 
-from .. import __version__, diagnostics, own_python
+from .. import __version__, diagnostics, logcap, own_python
+from . import daemon_files
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -165,6 +166,9 @@ def again(session: str, module: str = "collab.daemon_main", lock: Any = None) ->
     diagnostics.flush()
     if (rounds := sys.modules.get("collab.standby_round")) is not None:
         rounds.end_all()                                    # else at the end of a program, which this is not to the system
+    # WHAT IS SAID LAST IS WHY IT GOES, and nothing that runs at an ordinary end runs here: the line stood in the queue of the thread that writes
+    # the log, and was gone with it, in 2 of 9 runs on a busy machine.
+    daemon_files.end_logging()
     stand_somewhere()
     argv, env = own_python.detached("-m", module, session, env={**os.environ, **(lock.hand_on() if lock is not None else {})})
     os.execve(sys.executable, argv, env)

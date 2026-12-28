@@ -77,6 +77,11 @@ class Site:
         return now
 
 
+def _mixed(log: str) -> list[str]:
+    """The faults of one version that asks another. Not each traceback: a request that is on its way as the connection goes is told of in one, at any cut."""
+    return re.findall(r"^(?:ImportError|AttributeError|ModuleNotFoundError|NameError|TypeError)\b.*", log, re.M)
+
+
 class Listening:
     """bob's listener, by what is on the disk and in /proc."""
 
@@ -171,7 +176,7 @@ def test_the_connection_is_lost_at_any_moment_around_the_change(two, seconds):
     until(lambda: two.listener.says().get("version") == now, 40)
     two.alice.ok(two.tree, "resume", two.session)
     until(lambda: two.listener.is_live_as(now), 40)
-    assert two.listener.is_the_same() and "Traceback" not in two.listener.log()
+    assert two.listener.is_the_same() and _mixed(two.listener.log()) == []
 
 
 def test_new_files_that_do_not_load_leave_it_as_it_is(two):
@@ -197,7 +202,7 @@ def test_where_the_protocol_is_another_it_ends_with_a_sentence_that_its_agent_re
     assert done.returncode == 1 and said in done.stdout and "daemon start" in done.stdout
     from collab.client.statusbar import daemon_note
     assert daemon_note(two.listener.says()) == "the listener ended at an update — collab check"
-    assert "Traceback" not in two.listener.log()
+    assert _mixed(two.listener.log()) == []
     # STARTED AGAIN it is no word of the next one's.
     two.bob.ok(two.tree, "daemon", "start")
     until(lambda: two.listener.says()["state"] == "live")
@@ -305,7 +310,7 @@ def test_told_to_stop_while_it_changes_over_it_stops(two, seconds):
     time.sleep(seconds)
     assert "stopped" in two.bob.ok(two.tree, "daemon", "stop")
     time.sleep(1)
-    assert _listeners(two.bob.home) == [] and "Traceback" not in two.listener.log()
+    assert _listeners(two.bob.home) == [] and _mixed(two.listener.log()) == []
     assert "ended" not in two.listener.says(), "it was told to: that is no version that did not come up"
 
 
@@ -584,7 +589,8 @@ def test_what_the_updater_prints_is_typed_in_a_terminal_of_the_persons_own_and_w
     out = two.bob.home / "typed"
     subprocess.run(["sh", "-c", f"( setsid sh -c '{typed}' > {out} 2>&1 < /dev/null & )"], cwd=two.bob.home / "work", env={**plain, "PATH": f"{bin_}:/usr/bin:/bin"}, timeout=30)
     until(lambda: _listeners(two.bob.home) == [], 30)
-    assert "stopped" in out.read_text() and lines() == []
+    until(lambda: "stopped" in out.read_text(), 20)            # the command says so once the listener is gone
+    assert lines() == []
 
 
 def test_an_installation_that_is_reached_by_a_link_is_the_same(monkeypatch, tmp_path):
@@ -595,3 +601,15 @@ def test_an_installation_that_is_reached_by_a_link_is_the_same(monkeypatch, tmp_
     for held, counted in ((True, 1), (None, 1), (False, 0)):
         monkeypatch.setattr(exclusive, "taken", lambda folder: held)
         assert len(update._listening()) == counted, "None: a folder that cannot be locked"
+
+
+def test_what_was_said_last_is_in_the_log_before_the_next_program_comes(tmp_path):
+    """WHY IT GOES is the last thing that a program says, on a queue whose thread writes it a moment later; and there is no ordinary end, where that is
+    waited for. The log then had a new program and not a word on what had happened."""
+    log = tmp_path / "daemon.log"
+    code = ("import logging, os, pathlib, sys, time\nfrom collab.client import daemon_files, own_files\n"
+            f"daemon_files.setup_logging(); daemon_files.capture_logging_into(pathlib.Path({str(log)!r}))\n"
+            "handler, = daemon_files._listener.handlers\nemit = handler.emit\nhandler.emit = lambda record: (time.sleep(0.4), emit(record))\n"
+            "os.execve = lambda *a: os._exit(7)\nlogging.getLogger('collab').warning('it starts again as that')\nown_files.again('s_1')\n")
+    done = subprocess.run([sys.executable, "-c", code], stderr=log.open("a"), env={**os.environ, "HOME": str(tmp_path)}, cwd=tmp_path, timeout=30)
+    assert done.returncode == 7 and "it starts again as that" in log.read_text()

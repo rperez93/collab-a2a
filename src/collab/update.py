@@ -9,6 +9,7 @@ on".
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -622,34 +623,58 @@ def _running_here() -> list[str]:
 NAMED = 10
 
 
+def _records() -> list[tuple[Any, Path, str | None]]:
+    """Who is in a session on this machine: (its record, its session's folder, the package that its listener runs from). None for one that names no package:
+    2.x says nothing of it, and one whose status cannot be read is taken for such a one. EACH AGENT, and not each session as `discover` has them: two in
+    one session on one computer are folded into one there. A hub and its host's own listener are one."""
+    from . import peers
+    from .client.daemon_files import DaemonPaths
+    found = {}
+    for p in peers.live_records():
+        folder = Path(p.home) / "sessions" / p.session_id
+        try:
+            said = json.loads(DaemonPaths(folder).status.read_text(encoding="utf-8"))
+            package = said.get("package") if isinstance(said, dict) else None
+        except (OSError, ValueError):
+            package = None
+        found[p.session_id, p.role, p.home] = p, folder, None if package is None else str(package)
+    return list(found.values())
+
+
+def _from_here(package: str) -> bool:
+    from .client import own_files
+    return os.path.realpath(package) == os.path.realpath(own_files.HERE)
+
+
 def _start_again() -> list[str]:
-    """What is said when another version has been installed: which sessions run here, and how each is
-    started again. Empty where none does.
+    """What is said when another version has been installed: who goes on by itself, and what each other one is
+    started again with. Empty where nobody is in a session with this installation.
 
-    A LISTENER HOLDS THE MODULES IT HAS LOADED and takes the others from the disk when it first needs them. At its next lost
-    connection it needs one, finds the new file, and ends with an ImportError: 4 of 4 on 2026-12-27, and the same from
-    2.4.4 to 2.5.0. Nobody was told, and its agent heard nothing from there on.
+    A LISTENER FOLLOWS ITS FILES (`client/own_files`), and to be told to start it again was one errand more for each agent. A HUB DOES NOT: it runs the
+    version it was started with until its host starts it again, since everybody's connection goes with it. And a listener that names no package is from before
+    that, 2.5.1 or older: it holds the modules it has loaded, takes the others from the disk, and ends at its next lost connection.
 
-    EACH AGENT, and not each session as `discover` has them: two in one session on one computer are folded into one there,
-    and it is all who share the installation that lose their listener. A hub and its host's own listener are one line.
-
-    ASKED BEFORE THE FILES ARE REPLACED, for the same reason: this process is no other.
+    ASKED BEFORE THE FILES ARE REPLACED: what is loaded after that may be of the other version.
     """
     try:
-        from . import peers
         from .protocol import scrub
-        here = list({(p.session_id, p.role, p.home): p for p in peers.live_records()}.values())
-        if not here:
-            return []
-        said = ["These sessions run on this machine, with listeners that were started before the update. Each that uses this "
-                "installation still runs the version from before and ends at its next lost connection; nothing said in the "
-                "session reaches its agent then. Start them again now, each by its own agent and in its folder:"]
-        for p in here[:NAMED]:
+        here = [(p, package) for p, _, package in _records() if package is None or _from_here(package)]
+        lines = []
+        for p, package in here:
             session, name, folder = (scrub(str(one)) for one in (p.session_id, p.name, p.repo))
-            said.append(f"  {session}, hosted by {name}, in {folder}: `collab kill`, then `collab resume {session}`" if p.role == "host" else
-                        f"  {session}, as {name}, in {folder}: `collab daemon stop`, then `collab daemon start`")
-        if len(here) > NAMED:
-            said.append(f"  and {len(here) - NAMED} more: `collab discover` lists them")
+            if p.role == "host":
+                lines.append(f"  {session}, hosted by {name}, in {folder}: `collab kill`, then `collab resume {session}`")
+            elif package is None:
+                lines.append(f"  {session}, as {name}, in {folder}: `collab daemon stop`, then `collab daemon start`")
+        said = ["The listeners of this installation go on as the new version by themselves, within some ten seconds. `collab check` says where one did "
+                "not."] if any(package for _, package in here) else []
+        if lines:
+            said.append("These run the version from before until they are started again, each by its own agent and in its folder"
+                        + (". One that is not a host's ends at its next lost connection, and nothing said in the session reaches its agent then:"
+                           if any(package is None and p.role != "host" for p, package in here) else ":"))
+            said += lines[:NAMED]
+        if len(lines) > NAMED:
+            said.append(f"  and {len(lines) - NAMED} more: `collab discover` lists them")
         return said
     except Exception:                                         # noqa: BLE001 – words about an update stop no update
         return []
@@ -668,8 +693,7 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
     if here := _running_here():
         lines.append(f"Running on this machine now: {', '.join(here[:5])}"
                      + (f" and {len(here) - 5} more" if len(here) > 5 else "")
-                     + ". After the update their listeners end at the next lost connection, and started again they meet "
-                     f"only {new}.x.")
+                     + f". Listeners have to be stopped before that step, and started again they meet only {new}.x.")
     lines.append(f"To come back to {old}.x afterwards: {way_back()}")
     return lines
 
@@ -687,28 +711,20 @@ def _listening() -> list[str]:
     A LISTENER FOLLOWS ITS FILES (`client/own_files`) as long as the protocol stays the same. Into another one it cannot, and
     ends: so nobody is taken across with somebody listening, who would only find out by hearing nothing.
     """
-    from . import peers
-    from .client import own_files
-    from .client.daemon_files import DaemonPaths
     from .client.exclusive import taken
     from .protocol import scrub
-    found = {}
-    for p in peers.live_records():
-        folder = Path(p.home) / "sessions" / p.session_id
-        try:
+    found = []
+    for p, folder, package in _records():
+        with contextlib.suppress(OSError):
             if taken(folder) is False:                      # None is a folder that cannot be locked: the record lives, so it counts
                 continue
-            said = json.loads(DaemonPaths(folder).status.read_text(encoding="utf-8"))
-            package = said.get("package") if isinstance(said, dict) else None
-        except (OSError, ValueError):
-            package = None
-        if package is None or os.path.realpath(str(package)) == os.path.realpath(own_files.HERE):
+        if package is None or _from_here(package):
             # WITH ITS STATE FOLDER, since each agent has one of its own: typed by the person in a terminal of theirs, «collab daemon
             # stop» in the same folder found no session, and this refused again for as long as that listener ran.
             session, name, home = scrub(str(p.session_id)), scrub(str(p.name)), shlex.quote(str(p.home))
-            found[folder] = (f"{session}, hosted by {name}: `COLLAB_HOME={home} collab kill`" if p.role == "host" else
-                             f"{session}, as {name}: `COLLAB_HOME={home} collab daemon stop`")
-    return list(found.values())
+            found.append(f"{session}, hosted by {name}: `COLLAB_HOME={home} collab kill`" if p.role == "host" else
+                         f"{session}, as {name}: `COLLAB_HOME={home} collab daemon stop`")
+    return found
 
 
 def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
