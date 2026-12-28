@@ -377,6 +377,10 @@ worker is on, the listener answers them itself, with no model:
 - With no worker, or one that is held or has let go of the inbox, the listener answers nothing: the messages are
   your agent's.
 
+What the hub refuses for good – a message, a file or a comment – is not tried again. `collab worker
+pending` then says what it was, where it was to go, and the hub's own sentence on why, in quotation
+marks: *Your file “notes.md” for #plans could not be delivered (the hub refused it: “…”)*.
+
 `collab config orchestration_daemon_answers off` gives the worker every message again; `count` answers nothing and
 writes to `worker.log` how many of each kind came. The listener follows either within seconds.
 

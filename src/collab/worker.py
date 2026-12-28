@@ -307,9 +307,27 @@ def held_for(record: dict[str, Any]) -> dict[str, Any]:
     return {} if seconds < SAID_FROM else {"held_s": seconds, **({"held_least": True} if least else {})}
 
 
-def refused_with(record: dict[str, Any], status: int) -> str:
-    """The hub's refusal for good, in words where its number does not say it."""
-    return "they are not in the session any more" if status == 404 and record.get("to_id") else f"hub answered {status}"
+def refused_with(record: dict[str, Any], status: int, said: str = "") -> str:
+    """The hub's refusal for good, in the hub's own sentence (`said`) where it gave one: «hub answered 403» told nobody that there is no such room, or that
+    a file is too large. IN QUOTATION MARKS, which nothing in it can close: it goes to an agent inside a line of ours, and a hub is somebody else's."""
+    if record.get("spoilt"):
+        return str(record["spoilt"])
+    if status == 404 and record.get("to_id"):
+        return "they are not in the session any more"
+    from http import HTTPStatus
+
+    from .names import words
+    if status in iter(HTTPStatus) and said == HTTPStatus(status).phrase:
+        said = ""                                           # «Not Found», of a route that is not there: the number in letters, and no reason
+    return f"the hub refused it: {quoted}" if (quoted := words(said)) else f"hub answered {status}"
+
+
+def _what(data: dict[str, Any], target: str) -> str:
+    """What was to be delivered, and where to: a file was called a message, and so was a comment."""
+    from .names import words
+    if data.get("kind") == "file":
+        return f"file {words(data.get('name'), 120)} for {target}"
+    return f"comment on {target}" if data.get("kind") == "comment" else f"message to {target}"
 
 
 def past_their_hour(records: list[dict[str, Any]], state: dict[str, Any]) -> list[str]:
@@ -915,15 +933,19 @@ class Store:
             if data.get("unsure") and not data.get("recipient_id"):
                 # An earlier attempt may have been stored, and its answer lost.
                 self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
-                    f"Your message to {target} may or may not have been delivered: it was sent once and no answer came back, and now "
-                    f"it is refused ({reason}). It is not tried again: {data['text']!r}")})
+                    f"Your {_what(data, target)} may or may not have been delivered: it was sent once and no answer came back, and now "
+                    f"it is refused ({reason}). It is not tried again" + (": " + repr(data["text"]) if data.get("kind") != "file" else ""))})
                 return
             if data.get("recipient_id"):
-                detail = "Remote offer withheld; review its recipient and consent capability before retrying."
+                detail = ": Remote offer withheld; review its recipient and consent capability before retrying."
+            elif data.get("kind") == "file":
+                detail = ". The copy that waited here is gone: share the file again where it can go, or drop it."
+            elif data.get("kind") == "comment":
+                detail = f": {data['text']!r}. Say it again where it can go, or drop it."
             else:
-                detail = f"{data['text']!r}. Resend it to a valid address or drop it."
+                detail = f": {data['text']!r}. Resend it to a valid address or drop it."
             self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
-                f"Your message to {target} could not be delivered ({reason}): " + detail)})
+                f"Your {_what(data, target)} could not be delivered ({reason})" + detail)})
 
     def leaving(self, record_id: str) -> bool:
         """This one goes to the hub NOW: from here on nobody can say that it did not arrive, until an answer does. RETURNS what was

@@ -273,12 +273,36 @@ class _Lazy:
 CONVERSATIONS = 256
 
 
+#: A refusal is one sentence of the hub's, some hundred bytes.
+WHY_MOST, WHY_SECONDS = 8 * 1024, 2.0
+
+
 class _Answered(RuntimeError):
     """An upload that the hub did not take, by the status it gave."""
 
     def __init__(self, status: int) -> None:
         super().__init__(f"upload answered {status}")
         self.status = status
+
+
+async def _why(response: Any) -> str:
+    """The sentence in a refusal, "" where there is none to be read. THE STATUS IS THE ANSWER and has come: what this costs or lacks changes nothing of it,
+    so a few KiB, two seconds and no fault that goes on. Without the bound a host held the listener's sends up, or sent without end."""
+    async def read() -> bytes:
+        raw = bytearray()
+        if response.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+            return b""                                      # packed: one small piece may become megabytes before it can be measured
+        async for piece in response.aiter_bytes():
+            raw += piece[:WHY_MOST + 1 - len(raw)]
+            if len(raw) > WHY_MOST:
+                return b""
+        return bytes(raw)
+    try:
+        found = json.loads(await asyncio.wait_for(read(), WHY_SECONDS)).get("detail")
+        found = found.get("detail") if isinstance(found, dict) else found
+        return found if isinstance(found, str) else ""
+    except Exception:  # noqa: BLE001 – packed, cut off, no JSON, too slow: its number says it then
+        return ""
 
 
 def _may_have_arrived(exc: Exception) -> bool:
@@ -725,7 +749,7 @@ class Conversation:
                              # Never sent: without it a host that only CLAIMS a term is
                              # taken at its word where none is remembered yet.
                              token=getattr(self.daemon.profile, "token", "") or "")
-        store.reject(message["id"], reason=worker.refused_with(message, status), unsure=was)
+        store.reject(message["id"], reason=worker.refused_with(message, status, message.get("refusal", "")), unsure=was)
 
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:
         attempts = 0
@@ -813,6 +837,7 @@ class Conversation:
                                 # A 404 AMONG THEM: whom it was for has left. It was kept for an older hub that had no such
                                 # route, and tried without end; there is none in a session of 3.0.
                                 and response.status_code not in (401, 408, 425, 429)):
+                            message["refusal"] = await _why(response)
                             return response.status_code
                         response.raise_for_status()
                         return 0
@@ -887,7 +912,8 @@ class Conversation:
             # Up to 10 MB read and hashed off the event loop, under the same deadline.
             data = await asyncio.to_thread(read)
             if data is None:
-                return 422  # the private copy changed: never send different bytes
+                message["spoilt"] = "the copy that waited here was changed, and other bytes than yours are not sent"
+                return 422
             params = {k: message[k] for k in ("to", "room") if message.get(k)}
             route = "files"
             if message.get("to_id"):
@@ -917,6 +943,7 @@ class Conversation:
                     timeout=timeout) as response:
                 status = response.status_code
                 if status >= 300:
+                    message["refusal"] = await _why(response)
                     return status
                 body = bytearray()
                 answer = None
