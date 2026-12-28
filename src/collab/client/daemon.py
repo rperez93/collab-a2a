@@ -88,6 +88,8 @@ SNAPSHOT_REFRESH = 9.0
 #: chat delivery never waits for this task. Keep only a dirty bit, not a queue
 #: proportional to the peer's event rate.
 SNAPSHOT_COALESCE = 0.1
+#: What httpx says, in a bare RuntimeError, of a request on a client that was closed.
+CLIENT_CLOSED = "the client has been closed"
 #: How often an unchanged activity is re-asserted, so that its `updated_at`
 #: means «still true» rather than «last edited». Well inside activity.STALE_AFTER,
 #: so a missed one costs nothing.
@@ -4642,6 +4644,11 @@ class Daemon:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if isinstance(exc, RuntimeError) and CLIENT_CLOSED in str(exc):
+                    # NO FAULT OF OURS: the feed went, and its client with it, between the start of this and its request. It had a traceback in the log and
+                    # a record of a crash, for a connection that was lost and came again. A request already on its way ends in an `httpx.HTTPError`.
+                    logger.info("%s refresh: the connection had just gone; made again on the next one", name)
+                    return
                 logger.exception("%s refresh failed; retrying", name)
                 _log_crash(name, exc)
         self._refresh_tasks[name] = asyncio.create_task(guarded())
