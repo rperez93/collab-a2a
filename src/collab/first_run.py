@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .compatibility import PROTOCOL_MAJOR, UPGRADING
+from .private_dirs import text_a_person_named
 
 #: Beside `config.json`. No released 2.x reads it or minds it.
 MARK = "first-run.json"
@@ -122,7 +123,7 @@ def notice(command: str, *, out: Any = None) -> bool:
         due = _had_another_before(where)
         # MARKED FIRST. Where it cannot be, it is not said either: it would be said at every command.
         private_folder(where)                                 # often the first thing of collab's in there: under Ubuntu's umask the group could write to it
-        (where / MARK).write_text(json.dumps({"protocol": PROTOCOL_MAJOR}) + "\n", encoding="utf-8")
+        text_a_person_named(where / MARK, json.dumps({"protocol": PROTOCOL_MAJOR}) + "\n", encoding="utf-8")
         if due:
             print("\n".join(lines(__version__)), file=out or sys.stderr)
         return due

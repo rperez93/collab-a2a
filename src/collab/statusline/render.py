@@ -32,6 +32,7 @@ from ..protocol import scrub
 from ..client.daemon_files import effective_state, is_running, read_status
 from ..client.statusbar import (_counted, daemon_note, hub_note,
                                 state_dir_label, who as _who)
+from ..private_dirs import private_text
 
 RESET = "\033[0m"
 COLORS = {
@@ -731,8 +732,7 @@ def remember_line(profile: Any, line: str) -> None:
     try:
         path = Path(profile.dir) / LAST_LINE_FILE
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"at": time.time(), "line": line,
-                                   "color": _use_color()}))
+        private_text(tmp, json.dumps({"at": time.time(), "line": line, "color": _use_color()}))
         tmp.replace(path)  # atomic: a reader never sees a half file
     except (OSError, TypeError, ValueError):
         # A failed write must not leave its scratch file behind: this runs on

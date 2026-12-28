@@ -59,6 +59,7 @@ from typing import Any, Callable
 
 from . import layout
 from .layout import LayoutError, LayoutRecord, Node, Panel, Split
+from ..private_dirs import private_text
 
 OPS = ("place", "move", "resize", "stack", "hide", "restore", "remove", "undo", "reload", "merge")
 #: The target that is no panel: the whole of what is placed.
@@ -338,8 +339,7 @@ class History:
         from ..atomic import discard, scratch
         tmp = scratch(self.path)
         try:
-            tmp.write_text(json.dumps(self._rows), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(self._rows), encoding="utf-8")
             tmp.replace(self.path)
         except OSError:
             pass

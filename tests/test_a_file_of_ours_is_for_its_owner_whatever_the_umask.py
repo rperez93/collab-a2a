@@ -1,13 +1,16 @@
-"""A file that collab makes is 0600 by its own mode.
+"""Every file that collab makes is 0600 by its own mode.
 
 Messages, the roster, logs and what was sent as a file were 0644, and 0664 under Ubuntu's umask, in 2.5.1 as in all before it: only the 0700
 folder above kept others out. A folder that somebody opens, a copy of a home or a backup that keeps the modes, and they lay open (found 2026-12-27).
 
-ONE PLACE makes them, `private_dirs`.
+ONE PLACE makes them, `private_dirs`; whatever makes a file in another way is named here with its reason.
 """
 from __future__ import annotations
 
+import ast
+import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -18,6 +21,11 @@ from pathlib import Path
 import pytest
 
 from collab import logcap, private_dirs
+from test_a_folder_of_ours_is_for_its_owner_whatever_the_umask import person  # noqa: F401  (fixture)
+from test_a_planned_handoff_loses_nothing import world  # noqa: F401  (fixture)
+
+SRC = Path(private_dirs.__file__).parent
+
 
 def _open(top):
     """What `find TOP -type f -perm /077` lists."""
@@ -27,6 +35,138 @@ def _open(top):
 
 def _mode(path):
     return stat.S_IMODE(os.stat(path).st_mode)
+
+
+# --- every place in the source ------------------------------------------------------------------
+
+THEIRS = "another program's file, or a person's own"
+ASKED = "at the place that a person asked for"
+INSIDE = "in a temporary folder of 0700, which goes with it"
+THERE = "a file that is there: it makes none"
+#: (file, function): why it needs none of the four.
+NAMED = {
+    ("client/hub_client.py", "download_file"): ASKED, ("feedback_cli.py", "run"): ASKED, ("log_export.py", "run"): ASKED,
+    ("client/onboard.py", "_takes"): "blanks, to see whether the disk has room", ("client/settings_tui.py", "run"): "/dev/null",
+    ("client/standby.py", "_install"): THERE, ("server/ordered.py", "for_voters"): THERE,
+    ("server/replica.py", "clear_free_pages"): THERE, ("statusline/watchdog.py", "_drop_a_finished_run"): THERE,
+    ("statusline/watchdog.py", "arm"): "0600 by its own opener: the guard imports nothing of collab's",
+    ("logcap.py", "_made_new"): "the older part of a log, with the mode of the log, which is 0600",
+    ("server/ordered.py", "_tables_after"): INSIDE, ("setting_edit.py", "edit_text"): INSIDE, ("update.py", "apply_update"): INSIDE,
+    ("worker_runtime.py", "_agy_agent"): INSIDE, ("worker_runtime.py", "_prepare"): INSIDE,
+    ("skills.py", "install_shared"): THEIRS, ("skills.py", "_install_locked"): THEIRS, ("skills.py", "_install_instructions"): THEIRS, ("skills.py", "_uninstall_instructions"): THEIRS,
+    ("skills.py", "_install_skills_dir"): THEIRS, ("skills.py", "_drop_legacy_block"): THEIRS, ("statusline/install.py", "_backup"): THEIRS,
+    ("private_dirs.py", "write_as_owner"): THEIRS, ("private_dirs.py", "private_open"): "the one place",
+}
+
+
+BESIDE = "directly in a folder that COLLAB_CONFIG or COLLAB_STATE_DIR names: closed, it would stop the second of two users who named one folder. It holds nobody's words"
+#: (file, function) -> (the file it makes, why it has the umask's mode where a person named the place). In collab's own two folders all of them are 0600.
+OPEN_WHERE_A_PERSON_SAID = {
+    ("config.py", "settings_lock"): ("config.json.lock", BESIDE), ("first_run.py", "notice"): ("first-run.json", BESIDE), ("update.py", "_write_cache"): ("update-check.json", BESIDE),
+    ("client/paid_turn.py", "_lock"): ("reasoning-turn.lock", BESIDE), ("statusline/watchdog.py", "arm"): ("statusline-hang.log", BESIDE),
+    ("learnings.py", "_write_atomically"): ("learnings", "a store that a team shares, by `learnings_dir`"), ("cli.py", "cmd_issue"): ("the draft", ASKED),
+}
+
+
+def _makes_a_file(node):
+    """Whether this call can make a file with the umask's mode."""
+    name, last = ast.unparse(node.func), ast.unparse(node.func).rsplit(".", 1)[-1]
+
+    def mode(place):
+        given = next((k.value for k in node.keywords if k.arg == "mode"), node.args[place] if len(node.args) > place else None)
+        return "r" if given is None else given.value if isinstance(given, ast.Constant) else "w"
+    if name == "os.open":
+        given = node.args[2] if len(node.args) > 2 else None
+        return "O_CREAT" in ast.unparse(node) and not (isinstance(given, ast.Constant) and not given.value & 0o077)
+    if name in ("open", "io.open"):
+        return set(str(mode(1))) & set("wax+") and not ast.unparse(node.args[0]).startswith("os.open(")
+    if last == "open" and isinstance(node.func, ast.Attribute):
+        # A PATH'S: a mode in so many letters. An image, an address and a zip have an `open` too, and give it something else.
+        given = [a.value for a in (*node.args[:1], *(k.value for k in node.keywords if k.arg == "mode")) if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        return any(len(g) < 4 and set(g) & set("wax+") for g in given)
+    if name == "sqlite3.connect":
+        text = ast.unparse(node)
+        return "private_db(" not in text and "mode=ro" not in text and "mode='ro'" not in text and "mode=rw'" not in text
+    return last in ("write_text", "write_bytes", "touch", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler") or (
+        name.startswith("shutil.") and last in ("copy", "copy2", "copyfile", "copytree", "move"))
+
+
+def test_every_place_that_can_make_a_file_goes_through_the_one_or_is_named():
+    """The next `write_text` would be right on this machine, in the folder it is written in, and open in a copy of it."""
+    found = {}
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _makes_a_file(node):
+                inside = [f for f in functions if f.lineno <= node.lineno <= f.end_lineno]
+                where = (str(path.relative_to(SRC)), max(inside, key=lambda f: f.lineno).name if inside else "")
+                found.setdefault(where, []).append(f"{path.relative_to(SRC)}:{node.lineno} {ast.unparse(node)[:100]}")
+    assert {k: v for k, v in found.items() if k not in NAMED} == {}, "through `private_dirs`, or into NAMED with its reason"
+    assert set(NAMED) - set(found) == set(), "named, and not there any more"
+
+
+def test_what_stays_open_in_a_place_that_a_person_named_is_a_list_and_grows_by_nobodys_oversight():
+    """One more here is somebody's decision, with its reason: a file with words in it would lie open in a folder that others read."""
+    found = set()
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (ast.unparse(node.func).rsplit(".", 1)[-1] in ("open_a_person_named", "text_a_person_named") or "0o666" in (ast.get_source_segment(path.read_text(), node) or "")
+                                               and ast.unparse(node.func) == "open"):
+                inside = max((f for f in functions if f.lineno <= node.lineno <= f.end_lineno), key=lambda f: f.lineno)
+                found.add((str(path.relative_to(SRC)), inside.name))
+    assert found - {("private_dirs.py", "text_a_person_named")} == set(OPEN_WHERE_A_PERSON_SAID)
+
+
+# --- by the commands themselves -----------------------------------------------------------------
+
+@pytest.mark.parametrize("umask", [0o002, 0o022])
+def test_after_a_days_work_nothing_of_ours_is_open_to_others(person, umask):  # noqa: F811
+    """A host and a guest: a message, a file, a private room's task, a learning, a mark, the settings, the export of the logs, and the logs that all of it leaves."""
+    person.env["COLLAB_AGENT_ID"] = "ann"
+    done = person(umask, "host", "--name", "ann", "--keep")
+    assert done.returncode == 0, done.stdout + done.stderr
+    session = next(person.home.rglob("profile.json")).parent.name
+    (person.folder / "a.txt").write_text("words")
+    (person.folder / "a.txt").chmod(0o664)
+    person.env["COLLAB_AGENT_ID"] = "bob"
+    assert person(umask, "join", "--local", session, "--name", "bob", "--keep").returncode == 0
+    person.env["COLLAB_AGENT_ID"] = "ann"
+    for words in (("send", "--to", "bob", "between us"), ("file", "send", "a.txt", "--to", "bob"), ("rooms", "--create", "ours", "--private"),
+                  ("task", "propose", "what nobody else is to read", "--room", "ours"), ("learn", "add", "one fact"), ("feedback", "slow", "--last", "--note", "my words"),
+                  ("config", "participant_refresh_interval", "5", "--machine"), ("working", "on it"), ("statusline", "render"), ("issue",), ("stats",), ("who",)):
+        person(umask, *words)
+    person.env["COLLAB_AGENT_ID"] = "bob"
+    person(umask, "recv")
+    time.sleep(4)                                           # a beat, and what it writes
+    kept = [p for p in person.home.rglob("*") if p.is_file() and (".local/state/collab" in str(p) or ".config/collab" in str(p))]
+    names = {p.name for p in kept}
+    assert {"hub.db", "inbox.db", "inbox.jsonl", "snapshot.json", "status.json", "daemon.log", "hub.log", "profile.json", "config.json"} <= names and len(kept) > 40, sorted(names)
+    assert any(p.parent.name == "files" for p in kept), "or the file was not kept, and this shows nothing"
+    assert _open(person.home / ".local" / "state" / "collab") == {} and _open(person.home / ".config" / "collab") == {}
+    before = os.umask(umask)
+    try:
+        assert _mode(person.folder / "a.txt") == 0o664, "a person's own file"
+    finally:
+        os.umask(before)
+
+
+def test_after_a_handoff_neither_host_has_a_file_open_to_others(world, tmp_path):  # noqa: F811
+    """The copy of the session, the grant, the keys, and what the new host's hub makes of it, by processes of their own."""
+    before = os.umask(0o002)
+    try:
+        world.standby()
+        world.member_knows_the_way()
+        assert world.say("cal", "before")
+        assert world.run("alice", "handoff", "bob") == 0
+        assert world.say("bob", "from the new host", base=world.new)
+        mine = world.bob.dir
+        assert (mine / "hub.db").exists() and len([p for p in mine.rglob("*") if p.is_file()]) > 5
+        assert _open(mine) == {} and _open(world.host_dir) == {} and _open(world.cal.dir) == {}
+    finally:
+        os.umask(before)
 
 
 @pytest.fixture
@@ -159,6 +299,34 @@ def test_a_file_that_is_another_users_is_neither_written_nor_changed(tmp_path, m
     assert (planted.read_text(), _mode(planted)) == ("theirs", 0o666)
 
 
+SECOND = """
+import os, subprocess, sys
+top, py, shop = sys.argv[1:4]
+def me(*words):
+    done = subprocess.run(["setpriv", "--bounding-set=-all", "--inh-caps=-all", py, "-c", "import sys; from collab.cli import main; sys.exit(main())", *words],
+                          cwd=shop, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    return done.returncode, done.stdout + done.stderr
+config = os.path.join(top, ".config/collab")
+os.makedirs(config, 0o700)
+planted = os.path.join(config, "config.json.lock")
+open(planted, "w").close(); os.chown(planted, 1, 0)
+for mode in (0o666, 0o600):                                 # one that we may write to, and one that the system refuses us
+    os.chmod(planted, mode)
+    code, said = me("config", "participant_refresh_interval", "5", "--machine")
+    info = os.stat(planted)
+    print(code, oct(info.st_mode & 0o777), info.st_uid, "Traceback" in said, "belongs to another user of this machine" in said)
+"""
+
+
+@pytest.mark.skipif(not all(shutil.which(x) for x in ("unshare", "setpriv")), reason="no user namespaces")
+def test_with_a_real_second_user_a_command_says_whose_the_file_is(person):  # noqa: F811
+    inside = ["unshare", "--user", "--map-root-user", "--map-auto"]
+    if subprocess.run([*inside, "true"], capture_output=True).returncode:
+        pytest.skip("this machine gives no subordinate ids")
+    done = subprocess.run([*inside, sys.executable, "-c", SECOND, str(person.home), sys.executable, str(person.folder)], env=person.env, capture_output=True, text=True, timeout=120)
+    assert done.stdout.splitlines() == ["1 0o666 1 False True", "1 0o600 1 False True"], done.stdout + done.stderr
+
+
 def test_where_no_mode_can_be_changed_the_file_is_written_all_the_same(state, monkeypatch, umask):
     """A Windows drive under WSL. And a new one is closed from the moment it is there, with nothing to change afterwards."""
     def refuses(path, *a, **kw):
@@ -171,3 +339,26 @@ def test_where_no_mode_can_be_changed_the_file_is_written_all_the_same(state, mo
     private_dirs.private_db(state / "made.db")
     assert (_mode(state / "made"), _mode(state / "made.db")) == (0o600, 0o600)
     sqlite3.connect(private_dirs.private_db(state / "f0"))
+
+
+def test_in_folders_that_a_person_named_only_the_named_few_are_open(person):  # noqa: F811
+    """COLLAB_CONFIG and COLLAB_STATE_DIR in folders that a team shares. The settings themselves were 0600 before, too. What lies beside them, a lock, a mark and the
+    guard's log, holds nobody's words, and closed it would stop whoever comes second: no setting could be changed, and no status line had its guard.
+    BY A WALK after a session, so that whatever else comes to lie there is found."""
+    config, state = person.home / "team" / "config", person.home / "team" / "state"
+    for one in (config, state):
+        one.mkdir(parents=True)
+        one.chmod(0o2775)
+        (one / "theirs").write_text("x")
+        (one / "theirs").chmod(0o664)
+    person.env |= {"COLLAB_CONFIG": str(config / "config.json"), "COLLAB_STATE_DIR": str(state)}
+    done = person(0o002, "host", "--name", "ann", "--keep")
+    assert done.returncode == 0, done.stdout + done.stderr
+    for words in (("config", "participant_refresh_interval", "5", "--machine"), ("config", "color", "#00cccc"), ("send", "words"), ("learn", "add", "one fact"), ("statusline", "render"), ("who",)):
+        person(0o002, *words)
+    time.sleep(4)
+    named = {name for name, why in OPEN_WHERE_A_PERSON_SAID.values() if why == BESIDE}
+    there = {**_open(config), **_open(state)}
+    assert set(there) - {"theirs"} <= named and {"config.json.lock", "first-run.json", "statusline-hang.log"} <= set(there), there
+    assert set(there.values()) == {"0o664"} and json.loads((config / "config.json").read_text())
+    person(0o002, "kill")

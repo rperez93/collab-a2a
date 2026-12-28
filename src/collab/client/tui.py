@@ -1457,6 +1457,7 @@ def _body_lines(env: Envelope, width: int, say: "Callable[[Envelope], str | None
 # here drifted from it once already in wording, and two tables that can differ
 # are two calendars on one screen.
 from ..protocol import MONTHS
+from ..private_dirs import private_text
 
 
 def _local_date(ts: str) -> _dt.date | None:
@@ -4105,7 +4106,7 @@ class StopKey:
         from .exclusive import stamp_for
         with contextlib.suppress(OSError):
             private_folder(path.parent)             # `mkdir` with a mode gives it to the last folder alone, and ours begin above that one
-            path.write_text(json.dumps({**self._changed, "session": stamp_for(os.getsid(0)).encode()}), encoding="utf-8")
+            private_text(path, json.dumps({**self._changed, "session": stamp_for(os.getsid(0)).encode()}), encoding="utf-8")
 
     def _unmark(self) -> None:
         if self._changed is not None and (path := _left(self.fd)) is not None:

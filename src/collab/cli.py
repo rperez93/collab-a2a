@@ -82,7 +82,7 @@ from .protocol import (DEFAULT_ROOM, MAX_FILE_BYTES, ROOM_FILE_TTL_SECONDS,
 from .skill_requests import (MAX_OPEN_PER_PEER, REQUEST_ID_RE, SKILL_REQUEST_TTL,  # noqa: F401
                              SKILL_STATES, _skill_requests, _throttle)
 from . import private_dirs
-from .private_dirs import folder_a_person_named, private_folder
+from .private_dirs import folder_a_person_named, private_folder, private_text, private_touch, text_a_person_named
 # NOT AT THE TOP. `server.session` reaches starlette and `server.tunnel`
 # reaches the tunnel client, and between them they were 57 of the 125 ms it
 # took to import this module — paid by `collab status`, by `collab who`, and
@@ -415,7 +415,7 @@ def _legacy_probe_note(*, once: bool = True) -> str | None:
     if marker is not None:
         with contextlib.suppress(OSError):
             private_folder(marker.parent)
-            marker.touch()
+            private_touch(marker)
     probe = str(config_module.load_machine_config().get("stats_command"))
     return (f"the machine file's stats_command {said(probe)!r} no longer reports for this agent, and "
             f"automatic telemetry setup waits until you choose: `collab config stats_command "
@@ -2509,7 +2509,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     def selected(env):
         return (not kinds or env.kind in kinds) and not (getattr(args, "no_activity", False) and env.kind == "activity")
     path = inbox.jsonl
-    path.touch(exist_ok=True)
+    private_touch(path)
 
     if not args.follow:
         for env in inbox.all_events(limit=args.limit):
@@ -7643,7 +7643,7 @@ def _create_theme(name: str, from_theme: str | None = None) -> int:
 
     try:
         private_folder(folder)
-        target.write_text(_themes.template(cleaned, base), encoding="utf-8")
+        private_text(target, _themes.template(cleaned, base), encoding="utf-8")
     except OSError as exc:
         fail(f"cannot write {target} ({exc})")
         return 1
@@ -7841,7 +7841,7 @@ def _agent_create(args: argparse.Namespace) -> int:
     try:
         private_folder(home.parent)
         home.mkdir(mode=0o700)
-        (home / ".gitignore").write_text(GITIGNORE_BODY)
+        private_text(home / ".gitignore", GITIGNORE_BODY)
     except OSError as exc:
         fail(f"cannot create {home} ({exc})")
         return 1
@@ -9316,7 +9316,7 @@ def cmd_issue(args: argparse.Namespace) -> int:
                 / f"issue-{time.strftime('%Y-%m-%d')}.md")
     try:
         folder_a_person_named(path.parent)
-        path.write_text(body, encoding="utf-8")
+        text_a_person_named(path, body, encoding="utf-8")
     except OSError as exc:
         fail(f"could not write {path}: {exc}")
         return 1
@@ -10431,7 +10431,7 @@ def cmd_skills_install_shared(args: argparse.Namespace) -> int:
         elif not terminal:
             review = profile.dir / "skill-reviews" / f"{args.target}-{bound[:12]}.md"  # validated id only
             private_folder(review.parent)
-            review.write_text(bundle, encoding="utf-8")
+            private_text(review, bundle, encoding="utf-8")
             print(f"  full text for your human to read: {review}")
             fail("not installed: your human reviews that file and decides; "
                  f"their approval is `--human-approved --sha256 {bound}`")
