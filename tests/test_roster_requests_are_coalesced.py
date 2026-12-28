@@ -143,14 +143,15 @@ async def test_a_silent_roster_read_is_one_cancellable_task_despite_event_flood(
 
 
 async def test_a_304_revalidates_the_saved_roster_and_an_old_hub_clears_the_validator(profile):
-    """An unchanged response is fresh evidence; an older hub still returns full JSON."""
+    """An unchanged response is fresh evidence; an older hub still returns full JSON. With the hub's time in it, as every roster has: «unchanged» is
+    asked for only where that is known, since it carries none (`hub_time.fresh`)."""
     daemon = Daemon(profile)
     requests = []
     def handle(request):
         requests.append(request)
         if len(requests) == 2:
             return httpx.Response(304)
-        return httpx.Response(200, json={"participants": [], "seq": len(requests)},
+        return httpx.Response(200, json={"participants": [], "seq": len(requests), "server_time": time.time()},
                               headers={"ETag": 'W/"roster"'} if len(requests) == 1 else {})
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
