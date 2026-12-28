@@ -13,10 +13,14 @@ a real hub, `/identity` and `/health` for ANOTHER session, and 401 to anything
 else. The assertions read the RAW request bytes it received.
 
 The cost, against the suite's real hub on loopback: the check is one
-unauthenticated GET per client object. Measured here (WSL2, 2026-12-20), median
-of 20 fresh clients each reading the snapshot once, three runs: 7.2–8.2 ms
-without the check, 8.7–8.9 ms with it – 0.5 to 1.7 ms added a command. The last
-test bounds the difference at 25 ms, for a loaded machine.
+unauthenticated GET per client object, of some 400 bytes. It added 0.5 to 1.7 ms
+to a command as it was written (2026-12-20). Since then the host signs its
+answer and the client verifies it: 6 to 8 ms by the clock, 3.5 to 7 ms of
+processor for both sides together and 1.3 to 1.5 of that for the client
+(2026-12-28, the least of 20 or 30, Python 3.10 to 3.13, load 15 to 52).
+`test_the_right_session_costs_one_small_read` holds what it asks, what comes
+back and what it computes, and not how long that took: 25 ms by the clock were
+passed twice in one night by a busy machine.
 """
 from __future__ import annotations
 
@@ -24,7 +28,6 @@ from this_version import OUR_JOIN
 
 import json
 import socket
-import statistics
 import threading
 import time
 from pathlib import Path
@@ -232,27 +235,52 @@ def test_the_check_is_asked_once_per_client(tmp_path, old_port):
     assert sum(b"/compatibility" in r for r in hub.raw) == 1
 
 
-def test_the_right_session_costs_one_small_read(live_server):
-    """Against the suite's real hub: the right session passes, and the added wall time per
-    command is bounded (measured 0.5–1.7 ms; bound 25 ms, for a loaded machine)."""
+def test_the_right_session_costs_one_small_read(live_server, monkeypatch):
+    """Against the suite's real hub: the right session passes, and a command pays ONE request more for it, with no token in it and under a kilobyte for
+    an answer, however much it asks afterwards; it waits for nothing, and computes little.
+
+    BY WHAT IS DONE AND NOT BY THE CLOCK. What this is for is a check that begins to ask for each request, asks again, reads something large or works
+    hard. The clock said 26 and 53 ms of the same check, for 25 allowed, on a machine at a load above 20. A hub that lets the question WAIT is not seen here:
+    `test_the_identity_route_does_not_wait_for_a_writer`."""
     import httpx
     r = httpx.post(f"{live_server['base']}/ext/collab/v1/join", timeout=10, json={
         **OUR_JOIN, "invite": live_server["invite"], "name": "lee",
         "hello": {}})
     token = r.json()["token"]
     session = httpx.get(f"{live_server['base']}/ext/collab/v1/identity", timeout=5).json()["session_id"]
+    asked, waited, here = [], [], threading.get_ident()
+    request, sleep = httpx.HTTPTransport.handle_request, time.sleep
+
+    def noted(self, one):
+        answer = request(self, one)
+        asked.append((one.url.path.rpartition("/")[2], "authorization" in one.headers, answer.headers))
+        return answer
+
+    def slept(seconds):
+        if threading.get_ident() == here:
+            waited.append(seconds)
+        sleep(seconds)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", noted)
+    monkeypatch.setattr(time, "sleep", slept)
 
     def once(expected):
-        began = time.perf_counter()
+        """What a command with two reads asks for, and what this process, the hub in it too, computes meanwhile."""
+        asked.clear()
+        began = time.process_time()
         with H.HubClient(live_server["base"], token, session=expected) as client:
             client.snapshot()
-        return time.perf_counter() - began
-    for _ in range(3):
-        once(""), once(session)
-    plain = statistics.median(once("") for _ in range(20))
-    checked = statistics.median(once(session) for _ in range(20))
-    print(f"\nL8 cost: plain {plain * 1000:.2f} ms, checked {checked * 1000:.2f} ms")
-    assert checked - plain < 0.025, f"the check added {(checked - plain) * 1000:.1f} ms"
+            client.snapshot()
+        return time.process_time() - began, [(path, with_token) for path, with_token, _ in asked]
+    _, plain = once("")
+    _, checked = once(session)
+    assert plain == [("compatibility", False), ("snapshot", True), ("snapshot", True)]
+    assert checked == [plain[0], ("identity", False), *plain[1:]]
+    assert int(asked[1][2]["content-length"]) < 1024, "and what comes back is small"
+    assert waited == []
+    # THE LEAST OF TWENTY: what else the machine does only ever adds. Measured 3.5 to 7 ms more with the check, at a load of up to 52 too.
+    without, with_it = (min(once(expected)[0] for _ in range(20)) for expected in ("", session))
+    print(f"\nL8 cost: {without * 1000:.2f} ms of processor without the check, {with_it * 1000:.2f} ms with it")
+    assert with_it - without < 0.025, f"the check computes for {(with_it - without) * 1000:.1f} ms"
 
 
 def test_the_listener_reconnecting_to_the_old_port_refuses_before_its_bearer_goes(old_port):
