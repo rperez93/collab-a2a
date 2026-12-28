@@ -427,7 +427,8 @@ def test_listing_disputes_stays_cheap_with_many_open(world):
     clock has three times what it costs now, 22.6–25.1 ms (2026-12-27, load 15, by turns
     with the code before: 34.2–37.9); what is left over that first figure is the rules'
     own, for private rooms and one ticket a party. The BEST of five, since a loaded machine
-    makes any one of them slow. This THREAD's CPU: the process's counts the test hub's
+    makes any one of them slow. BY THE SPEED OF THIS PYTHON HERE (`slower`): on 3.10 it costs 54 to 79 ms where 3.13 takes 25 to 29 (2026-12-27, load 16 to
+    23), so what is three times the one is hardly more than the other, and GitHub's 3.10 read 112. This THREAD's CPU: the process's counts the test hub's
     other threads too, and once read 276 ms."""
     import time
     with world.store._lock:
@@ -454,4 +455,5 @@ def test_listing_disputes_stays_cheap_with_many_open(world):
             db.set_trace_callback(None)
     assert len(read) <= 6, f"who brought in whom was read {len(read)} times for one list"
     print(f"{min(spent) * 1000:.1f} ms for 801 open disputes")
-    assert min(spent) < 0.075
+    from test_the_plans_budgets_hold_together import slower
+    assert min(spent) < 0.075 * slower()
