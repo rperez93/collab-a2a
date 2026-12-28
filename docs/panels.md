@@ -11,8 +11,8 @@ collab panel run burn        # runs it once and prints what would be drawn, or w
 collab panel add burn        # puts it on the dashboard
 ```
 
-`collab panel list` shows yours, which are placed, and what is wrong with one; `remove` takes one off and leaves
-the file; `path` prints the folder. `new` prints where the file is, and `run` shows it:
+`collab panel list` shows yours, which are placed, and what is wrong with one; `collab panel remove NAME` takes one off and leaves
+the file; `collab panel path` prints the folder. `new` prints where the file is, and `run` shows it:
 
 ```text
 $ collab panel run burn
@@ -159,8 +159,7 @@ beside `config.json`. It is data: glyphs, a path and a marker for each kind of e
  "states": {"awaiting": {"suffix": " ?"}, "done": {"suffix": " ok"}}}
 ```
 
-`collab scene check station` says whether it is good, `preview` prints a frame, and `use` draws it from then on. In the dashboard `:preview station` shows the same frame over
-the panels until Esc, and `:reset scene` goes back to the team map. The SCENE panel is hidden at the start: `collab layout "restore
+`collab scene check station` says whether it is good, `collab scene preview station` prints a frame, and `collab scene use station` draws it from then on. The SCENE panel is hidden at the start: `collab layout "restore
 scene"`. At
 most 4 KiB, 32 nodes and 8 kinds of event; it is drawn in ASCII, and a character with no ASCII form is refused. It
 cannot choose which events are shown: a message that you may not see is not in the picture. It is checked again each

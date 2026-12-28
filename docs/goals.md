@@ -39,7 +39,9 @@ collab intake answer "The sum once."
 ```
 
 `collab intake show ID` has the question in full. If several wait, give the question's id
-before the answer.
+before the answer. `collab intake list` shows your requests, and `collab intake cancel ID` ends one that is not a goal yet.
+
+The agent asks with `collab intake ask ID "…" --recommend "…"`: one question, and the answer it would choose.
 
 Nobody but you can answer it.
 
