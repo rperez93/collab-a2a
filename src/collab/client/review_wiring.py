@@ -29,7 +29,6 @@ from typing import Any, Callable, Iterable
 
 from .. import review_rule, unheard
 from ..protocol import KIND_CHAT, KIND_OP
-from ..rendezvous import lowest_by_party
 from . import capabilities, checkpoints, debate, review_loop
 from .followup import Person
 
@@ -110,6 +109,7 @@ class ReviewWiring:
         #: Who put a thread's debate to somebody, and who asked for an answer (`review_loop.View`): the last of each, as many as there are threads.
         self._openers: "OrderedDict[str, str]" = OrderedDict()
         self._askers: "OrderedDict[tuple[str, int], str]" = OrderedDict()
+        self._raisers: "OrderedDict[tuple[str, str, int], str]" = OrderedDict()
         self._left = 0
         self._cut = False               # more goals are open than were read
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
@@ -203,7 +203,7 @@ class ReviewWiring:
                 self._moved.popitem(last=False)
 
     def _note_step(self, env: Any) -> None:
-        """A debate was put to somebody, or an answer asked for: by whom. ONE THREAD OF THE OPEN ROOM IS MEANT, and the operation names no room: the
+        """A debate was put to somebody, an answer asked for, or the hub told of a goal or of an answer that is waited for: by whom. OF A DEBATE one thread of the open room is meant, and the operation names no room: the
         message it was read from has to be one of that thread's here, or a thread of the same name in another room had its opener."""
         body = env.body if isinstance(env.body, dict) else {}
         op, outcome = body.get("op"), body.get("outcome")
@@ -220,11 +220,16 @@ class ReviewWiring:
                   and isinstance(said.get("subject"), str) and type(said.get("evidence_revision")) is int):
                 held, key = self._askers, (said["subject"], said["evidence_revision"])
                 kept = next((t for label, t in self._threads.items() if review_loop.thread_subject(label) == key[0]), None)
+            elif (op.get("kind") == "review.finding" and (said.get("subject_kind"), said.get("condition")) in (("goal", "goal_unheld"), ("thread", debate.UNANSWERED))
+                  and isinstance(said.get("subject"), str) and type(said.get("evidence_revision")) is int):
+                # THESE TWO AND NOTHING ELSE that is the matter with it. Any finding counted, and the last: what the holder's reviewer had found before the
+                # release came to the hub after it, and the goal was that one's for everybody. The line of the person who had been told was gone.
+                held, key, kept = self._raisers, (said["subject_kind"], said["subject"], said["evidence_revision"]), None
             else:
                 return
             held[key] = env.sender_id
             held.move_to_end(key)
-            while len(held) > MAX_THREADS:
+            while len(held) > (MAX_GOALS if held is self._raisers else MAX_THREADS):
                 held.popitem(last=False)
             if kept is not None:
                 kept.looked = False                     # whoever else had found it reads it again, and has it no more
@@ -284,12 +289,12 @@ class ReviewWiring:
 
     def _concerns_us(self, goal: dict[str, Any], mine: Iterable[str], reviewers: list[str]) -> bool:
         """Is this goal ours to watch, AS `one_pass` WILL ASK IT: its holder is
-        one we review; or nobody holds it, or whoever did is gone, and the hash
-        falls on us? Where the two differed, a goal the pass gives us could move
+        one we review; or nobody holds it, or whoever did is gone, and we
+        are to look after it? Where the two differed, a goal the pass gives us could move
         without holding the pass up, and be judged by its old record."""
         holder = self._holder(goal)
-        return holder in mine if holder else lowest_by_party(
-            reviewers, review_loop.party_of(self._members[0] if self._members else ()), str(goal.get("id") or "")) == self.me
+        return holder in mine if holder else review_loop.finder(
+            self._raisers, reviewers, review_loop.party_of(self._members[0] if self._members else ()), goal) == self.me
 
     def _holder(self, goal: dict[str, Any]) -> str:
         """Who holds this goal and is still in the session; "" for nobody."""
@@ -459,12 +464,12 @@ class ReviewWiring:
             first = {label: self._threads[label].first_seq for label in due}
             cited = {label: frozenset(self._threads[label].cited) for label in due if self._threads[label].cited}
             moved = {label: self._threads[label].moved for label in due if self._threads[label].moved}
-            openers, askers = dict(self._openers), dict(self._askers)
+            openers, askers, raisers = dict(self._openers), dict(self._askers), dict(self._raisers)
         return review_loop.View(
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
             threads=threads, first_seqs=first, cited=cited, moved=moved, removed=self._removed,
-            openers=openers, askers=askers, quiet=quiet,
+            openers=openers, askers=askers, raisers=raisers, quiet=quiet,
             complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,

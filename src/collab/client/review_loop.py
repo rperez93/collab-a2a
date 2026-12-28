@@ -110,6 +110,9 @@ class View:
     #: for (`followup.sent`): both as the feed told everybody.
     openers: Mapping[str, str] = field(default_factory=dict)
     askers: Mapping[tuple[str, int], str] = field(default_factory=dict)
+    #: («goal» or «thread», its id, evidence revision) → who told the hub that nobody holds it, or that an answer is waited for: the last whom the hub
+    #: recorded, whose issue it is (`finder`, `one_pass`).
+    raisers: Mapping[tuple[str, str, int], str] = field(default_factory=dict)
     #: Those whose feed is open and from whom nothing came for longer than they let pass by their own word (`unheard.since`).
     quiet: frozenset[str] = frozenset()
     #: Participants KNOWN to have been removed: the hub said so (`withdrawn` in
@@ -265,7 +268,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             if not isinstance(subject, str) or not _IDENT.match(subject):
                 unkeyed += 1
                 continue
-            if lowest_by_party(reviewers, whose, subject) != view.me:
+            if finder(view.raisers, reviewers, whose, goal) != view.me:
                 continue
             coverage = "unheld"
             if not gone:
@@ -308,9 +311,12 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             # NOR IS IT WHOEVER HAS NOT BEEN HEARD FROM: noticing begins now, and it was drawn every time, with its feed open, and told nobody for 40
             # minutes. It keeps what it holds: the hub lets nobody else ask in its place. One that never said how often it reads is not judged.
             took = _took(view, label, stall)
+            # OR TOLD THE HUB that an answer is waited for: nobody else may ask. No step yet, so it is not `whose`: gone before it has asked, it has told no
+            # person either, and holds nobody's line back.
+            has = took or (view.raisers.get(("thread", thread_subject(label), stall.evidence_seq), "") if stall.condition == debate.UNANSWERED else "")
             heard = [r for r in reviewers if r not in view.quiet] or reviewers
             outside = [r for r in heard if r not in stall.parties]
-            if (took if took in heard else lowest_by_party(outside or heard, whose, thread_subject(label))) != view.me:
+            if (has if has in heard else lowest_by_party(outside or heard, whose, thread_subject(label))) != view.me:
                 continue
             if stall.evidence_seq <= 0:
                 unkeyed += 1
@@ -324,6 +330,16 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,
                     unkeyed=unkeyed, dropped=max(0, len(found) - MAX_FINDINGS),
                     next_look=soonest)
+
+
+def finder(raisers: Mapping[tuple[str, str, int], str], reviewers: Sequence[str], whose: Callable[[str], str], goal: Mapping[str, Any]) -> str | None:
+    """Who looks after a goal that nobody holds: WHOEVER TOLD THE HUB OF IT, while that one reviews and is here; else the one that is drawn.
+
+    The issue is that one's at the hub, and another that finds it reads «not ours». Drawn anew at each pass, a reviewer that came later was the one, and did
+    nothing; and the first found the goal no more. No person was told of it any more, and a line that stood in NEEDS YOU was gone."""
+    subject, revision = goal.get("id"), goal.get("evidence_seq")
+    raised = raisers.get(("goal", str(subject), revision), "") if type(revision) is int else ""
+    return raised if raised in reviewers else lowest_by_party(reviewers, whose, str(subject or ""))
 
 
 def _took(view: View, label: str, stall: debate.Stall) -> str:

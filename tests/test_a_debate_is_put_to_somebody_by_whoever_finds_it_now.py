@@ -125,6 +125,12 @@ def test_a_question_that_was_asked_stays_with_whoever_asked_it_and_the_next_one_
     assert [me for me, some in found.items() if some] == [asker]
     found = _finders({THREAD: messages}, here, now, askers={(finding.subject, finding.evidence_revision + 1): asker})
     assert [me for me, some in found.items() if some] == [drawn], "of another evidence: whoever is drawn"
+    # RAISED, AND NOT ASKED YET: it is asked a pass later, and by nobody else, since the hub refuses that.
+    key = finding.subject, finding.evidence_revision
+    found = _finders({THREAD: messages}, here, now, raisers={("thread", *key): asker})
+    assert [(me, some[0].about.whose) for me, some in found.items() if some] == [(asker, "")], "and it holds nobody's line back: it has taken no step"
+    found = _finders({THREAD: messages}, here, now, raisers={("thread", *key): drawn}, askers={key: asker})
+    assert [me for me, some in found.items() if some] == [asker], "whoever asked has it before whoever raised it"
 
 
 @pytest.mark.parametrize("quiet", ["the one drawn", "the one who opened it", "all of them"])
@@ -200,6 +206,45 @@ def test_who_took_the_step_is_known_after_a_start_too(tmp_path):
     wiring.load(inbox)
     inbox.close()
     assert wiring._openers == {"T": "p_x"}
+
+
+def test_who_raised_a_goal_is_read_off_the_feed_and_looks_after_it(tmp_path):
+    """And is asked for in one way by the pass, and by the reading of goals that goes before it: of another evidence, or once it reviews no more, whoever is
+    drawn."""
+    from collab.client.inbox import Inbox
+    from collab.client.review_wiring import MAX_GOALS
+    from collab.protocol import Envelope
+    wiring, _, step = _wired(tmp_path)
+
+    def raised(seq, by, **said):
+        step("review.finding", seq, by, result="recorded", **{"subject": "g_1", "subject_kind": "goal", "condition": "goal_unheld", "evidence_revision": 4, **said})
+    raised(1, "p_x")
+    raised(2, "p_y", subject="T", subject_kind="thread", condition=debate.EXCHANGES)
+    assert wiring._raisers == {("goal", "g_1", 4): "p_x"} and not wiring._askers, "a debate is put to somebody by whoever finds it now"
+    raised(2, "p_y", condition="no_evidence")
+    raised(2, "p_y", subject="g_1", subject_kind="thread", condition="goal_unheld")
+    assert wiring._raisers == {("goal", "g_1", 4): "p_x"}, "what else is the matter with it, and a thread of that name, are nobody's word on it"
+    raised(2, "p_y", subject="T", subject_kind="thread", condition=debate.UNANSWERED)
+    assert wiring._raisers.pop(("thread", "T", 4)) == "p_y"
+    free, here = {"id": "g_1", "evidence_seq": 4, "state": "active"}, ["p_a", "p_b", "p_x"]
+    whose = review_loop.party_of(())
+    drawn = lowest_by_party(here, whose, "g_1")
+    other = next(p for p in here if p != drawn)
+    asks = lambda reviewers, goal=free, by=other: review_loop.finder({("goal", "g_1", 4): by}, reviewers, whose, goal)  # noqa: E731
+    assert (asks(here), asks([p for p in here if p != other]), asks(here, {**free, "evidence_seq": 5})) == (other, drawn, drawn)
+    for me in here:
+        wiring.me, wiring._raisers[("goal", "g_1", 4)] = me, other
+        assert wiring._concerns_us(free, (), here) is (me == other)
+    for n in range(MAX_GOALS + 5):
+        raised(3 + n, "p_x", subject=f"g_{n + 2}")
+    assert len(wiring._raisers) == MAX_GOALS
+    inbox = Inbox(tmp_path)
+    inbox.record(Envelope(seq=1, kind="op", sender="xam", sender_id="p_x", room="general", body={"op": {"kind": "review.finding", "body": {
+        "subject": "g_1", "subject_kind": "goal", "condition": "goal_unheld", "evidence_revision": 7}}, "outcome": {"result": "recorded"}}))
+    again = _wired(tmp_path)[0]
+    again.load(inbox)
+    inbox.close()
+    assert again._raisers == {("goal", "g_1", 7): "p_x"}, "after a start too"
 
 
 def test_whoever_takes_over_waits_before_its_person_is_told(tmp_path):
@@ -520,3 +565,44 @@ def test_a_debate_whose_finder_is_not_heard_from_is_put_by_another(table, silent
     puts = ops(team, "dispute.open")
     assert cut and [result for _, result in puts] == ["opened"] and puts[0][0] != ids["hal"], (puts, kept)
     assert kept["present"] is True and kept["since"] is not None and kept["minutes"] <= 15, kept
+
+
+def test_a_reviewer_that_comes_between_the_finding_and_the_question_leaves_it_asked_and_told(table, monkeypatch):
+    """cal has told the hub that a message waits, and asks a pass later. hal begins to review in between, and is the one drawn; and the hub lets nobody ask but
+    cal, who is here. NOBODY ASKED AND NOBODY WAS TOLD: hal read «not ours», and cal had it no more."""
+    from collab.client import capabilities, review_followup
+    team, told, off = table("ann", "bob", "hal", "cal"), {}, {"hal"}
+    ids = {name: person.id for name, person in team.people.items()}
+    thread = _thread_of(ids, {("ann", "bob"): "hal"})
+    build, held, real = capabilities.build, {"back": True}, review_followup.FollowUps.round
+    monkeypatch.setattr(capabilities, "build", lambda profile, **facts: {**build(profile, **facts), **({"review": "off"} if profile.name in off else {})})
+    monkeypatch.setattr(review_followup.FollowUps, "round", lambda self, now: [] if held else real(self, now))     # no step is taken before hal has come
+
+    def reviews(daemons, by):
+        return all(next((m.reviews for m in (one._review._members or ((),))[0] if m.id == ids["hal"]), None) is by for one in daemons.values())
+
+    def passes(daemons, seconds):
+        for _ in range(seconds // 20):
+            go(team, daemons, 20, 20)
+            _persons(daemons, told, team.clock)
+
+    def life(daemons):
+        until_reviews = lambda by: [passes(daemons, 20) for _ in range(30) if not reviews(daemons, by)]  # noqa: E731
+        go(team, daemons, 120, 20)
+        until_reviews(False)
+        assert reviews(daemons, False)
+        say(team, "bob", "the old one is fine by me", thread=thread)
+        say(team, "ann", "which table is it to be then?", thread=thread)
+        for _ in range(60):
+            passes(daemons, 20)
+            if ops(team, "review.finding"):
+                break
+        assert [who for who, _ in ops(team, "review.finding")] == [ids["cal"]] and not ops(team, "followup.sent")
+        off.clear()
+        until_reviews(True)
+        assert reviews(daemons, True)
+        passes(daemons, 60)
+        held.clear()
+        passes(daemons, 1_300)
+    team.run_all(list(team.profiles.values()), life, 500)
+    assert [who for who, _ in ops(team, "followup.sent")] == [ids["cal"]] and list(told) == ["cal"], (ops(team, "followup.sent"), told)

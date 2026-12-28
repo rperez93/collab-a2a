@@ -193,6 +193,10 @@ class FollowUps:
             if row is not None and _changed_hands(finding, row):
                 continue                    # the next pass has it as it is now
             step = self._step(finding, row, policy, asked, float(served))
+            if step.why == "not_ours" and _only_one_finds(finding) and _long_open(row, float(served)):
+                # THE FLOOR, WHICH RESTS ON NOBODY'S MEMORY. Whoever raised it looks after it (`review_loop.finder`), by what each listener remembers of the
+                # feed; where that is forgotten this one is drawn, and the other finds it no more. A person may then hear of it twice, and hears of it.
+                step = self._step(finding, {**row, "handler": None}, policy, asked, float(served))
             if step.do == NOTHING or step.do == HUMAN and self._not_yet(finding, float(served)):
                 continue
             if step.do in (ASK, OFFER, SETTLE) and not self.sender.can_send(now()):
@@ -494,6 +498,18 @@ class _Once:
         if not self._asked:
             self._asked, self._answer = True, self._ask()
         return self._answer
+
+
+def _only_one_finds(finding: Finding) -> bool:
+    """A thread, a goal that nobody holds, or one whose holder is gone: it has no reviewer by the hub's word, one is drawn, and nobody else has it."""
+    return finding.subject_kind == "thread" or finding.subject_kind == "goal" and (finding.condition == "goal_unheld" or bool(finding.about.gone))
+
+
+def _long_open(row: Mapping[str, Any] | None, now: float) -> bool:
+    """Is this issue open for a whole wait, BY THE HUB'S OWN TIMES? Counted here, it began anew whenever this listener did, or did not find it for a minute:
+    in 240 minutes nobody was told. A time that lies ahead is of a hub whose clock went back, and counts as long ago; so does none."""
+    at = (row or {}).get("at")
+    return type(at) not in (int, float) or not 0 <= now - at < followup.WAIT
 
 
 def _changed_hands(finding: Finding, row: Mapping[str, Any]) -> bool:

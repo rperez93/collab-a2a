@@ -177,7 +177,9 @@ def test_a_released_goal_is_for_whoever_was_elected_and_not_for_its_former_holde
     theirs = issue(free, about="hal", reviewer="liv")
     assert short(step(free, theirs)) == ("handoff", "unheld", "liv")
     assert short(step(free, theirs, choice=NOBODY)) == ("human", "nobody_can", "")
-    assert short(step(free, {**theirs, "handler": "liv"}))[1] == "not_ours", "somebody raised it already"
+    raised, reviews = {**theirs, "handler": "liv"}, {**PEOPLE, "liv": Person(True, reviews=True)}
+    assert short(step(free, raised, people=reviews))[1] == "not_ours", "somebody raised it already"
+    assert short(step(free, raised, people={**PEOPLE, "liv": Person(True)}, choice=NOBODY)) == ("human", "nobody_can", ""), "here, and reviews no more: held back, nobody was told"
     assert short(step(goal(), issue(goal(), reviewer="liv")))[1] == "not_ours", "a held goal is its holder's reviewer's"
 
 
@@ -268,7 +270,9 @@ def test_a_handler_that_is_not_here_leaves_the_step_to_whoever_finds_it(finding,
     """It raised the issue and its machine went to sleep: every other one read «another participant handles it», and nobody asked."""
     theirs = issue(finding, reviewer=None, handler="rev")
     for present, does in ((False, there), (True, "nothing"), (None, "nothing")):
-        assert step(finding, theirs, people={**PEOPLE, "rev": Person(present)}).do == does, present
+        assert step(finding, theirs, people={**PEOPLE, "rev": Person(present, reviews=present is True)}).do == does, present
+    # HERE, AND REVIEWING NOBODY, it holds a goal that nobody holds no more, and everything else as before: a stall has a reviewer, or a question of its own.
+    assert step(finding, theirs, people={**PEOPLE, "rev": Person(True)}).do == ("handoff" if there == "handoff" else "nothing")
     # What it had asked before it went is not asked again; the next step comes in its time, from here.
     asked, away = {**theirs, "state": "asked", "asked_at": NOW - 60}, {**PEOPLE, "rev": Person(False)}
     if there == "ask":
