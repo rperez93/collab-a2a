@@ -553,6 +553,9 @@ def a_daemon(profile):
     # AttributeError, so the symptom is a beat that quietly stops half way.
     daemon._following = owner.Follower(None)
     daemon._said_missing = False
+    # It has no inbox, and the first beat hands this participant's requests over from it: that task died a moment later, where the beat went on that
+    # long, and was heard of in some other test.
+    daemon._forward_operations = lambda: None
     return daemon
 
 
