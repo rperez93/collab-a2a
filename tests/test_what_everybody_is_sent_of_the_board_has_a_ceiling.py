@@ -127,6 +127,40 @@ def test_under_the_filter_goals_are_counted_and_what_was_not_listed_is_not_calle
     assert drawn([]) == ["nothing blocked", *(["900 open tasks not looked through · collab task list --open"] if more else [])]
 
 
+def _panel(width, height, *, blocked=True, more=900, board=()):
+    ctx = Context(snapshot={"tasks": list(board), "tasks_more": more}, events=[], me_id="p", me_name="ann", blocked_only=blocked, now=time.time())
+    return tasks.title(ctx), [text.strip() for text, _ in tasks.render(ctx, width, height)]
+
+
+def test_in_one_row_the_panel_says_what_was_not_looked_through():
+    """«nothing blocked» was left alone there, of a board of which nobody had seen 900 tasks."""
+    assert _panel(90, 1)[1] == ["900 open tasks not looked through · collab task list --open"]
+    assert _panel(90, 2)[1] == ["nothing blocked", "900 open tasks not looked through · collab task list --open"]
+    assert _panel(90, 1, more=0)[1] == ["nothing blocked"]
+
+
+def test_the_heading_says_that_there_may_be_more():
+    assert _panel(90, 5)[0] == "TASKS · blocked (0+)" and _panel(90, 5, more=0)[0] == "TASKS · blocked (0)" and _panel(90, 5, blocked=False)[0] == "TASKS"
+
+
+@pytest.mark.parametrize("width, whole", [(90, True), (61, True), (60, False), (52, False)])
+def test_the_command_stands_there_whole_or_not_at_all(width, whole):
+    """A screen of 80 columns gives this panel 52."""
+    assert _panel(width, 5)[1][-1] == "900 open tasks not looked through" + (" · collab task list --open" if whole else "")
+
+
+def test_a_board_of_which_none_was_listed_is_not_called_empty():
+    """The hub passes over a task that is larger alone than the board's share; one that stood there by itself was «no open tasks»."""
+    assert _panel(60, 5, blocked=False, more=1)[1] == ["+1 more · collab task list --open"]
+    assert _panel(60, 5, blocked=False, more=0)[1] == ["no open tasks"]
+
+
+def test_the_owner_stays_where_the_last_line_takes_the_row_to_go_on_in():
+    long = {"id": "T_0", "state": "working", "title": "a title of forty letters, and some more of it", "owner": "claude-1"}
+    line = _panel(40, 2, blocked=False, board=[long])[1][0]
+    assert line.endswith("claude-1") and len(line) <= 40, "within the panel's width, or it is cut off there"
+
+
 def test_a_readers_own_tasks_are_listed_however_old(board, monkeypatch):
     """A member with one old task said to whoever asked that it held none, and its listener offered it work as to one that had nothing to do."""
     from collab.client import responder

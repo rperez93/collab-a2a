@@ -31,15 +31,18 @@ def not_listed(ctx: Context) -> int:
     return more if type(more) is int and more > 0 else 0
 
 
-def _behind(ctx: Context, hidden: int) -> list[Line]:
+def _behind(ctx: Context, hidden: int, width: int) -> list[Line]:
     """The last line, or none: `hidden` have no room here, goals as well as tasks, and those that the hub did not list are counted with them.
-    BUT NOT AS BLOCKED ONES: of these nobody knows here whether they are, and beside «nothing blocked» stood nothing at all."""
+    BUT NOT AS BLOCKED ONES: of these nobody knows here whether they are, and beside «nothing blocked» stood nothing at all. The command is there
+    whole or not at all: on a screen of 80 columns it was «· collab ta», which nobody can type."""
+    from ...columns import width as columns
     unlisted = not_listed(ctx)
     if not hidden and not unlisted:
         return []
     said = f"+{hidden + unlisted} more" if not ctx.blocked_only else " · ".join(
         filter(None, (f"+{hidden} more" if hidden else "", f"{unlisted} open tasks not looked through" if unlisted else "")))
-    return [(f"  {said}" + (" · collab task list --open" if unlisted else ""), "dim")]
+    command = " · collab task list --open" if unlisted else ""
+    return [(f"  {said}" + (command if columns(f"  {said}{command}") <= width else ""), "dim")]
 
 
 def waits_for(task: dict) -> str:
@@ -84,7 +87,8 @@ def _evidence(task: dict, ctx: Context) -> str:
 
 
 def title(ctx: Context) -> str:
-    return f"TASKS · blocked ({len(blocked(ctx)) + len(blocked_goals(ctx))})" if ctx.blocked_only else "TASKS"
+    """With «+» where the hub has tasks that it did not list, as HEALTH writes «open issues: 1+»."""
+    return f"TASKS · blocked ({len(blocked(ctx)) + len(blocked_goals(ctx))}{'+' if not_listed(ctx) else ''})" if ctx.blocked_only else "TASKS"
 
 
 def _in_place_of_tasks(ctx: Context, width: int, height: int) -> list[Line]:
@@ -110,11 +114,15 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     rows = blocked(ctx) if ctx.blocked_only else board(ctx)
     stuck = blocked_goals(ctx) if ctx.blocked_only else []
     if not rows and not stuck:
-        return [("nothing blocked", "dim"), *_behind(ctx, 0)][:max(height, 1)] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
+        if not ctx.blocked_only and not not_listed(ctx):
+            return _in_place_of_tasks(ctx, width, height)
+        # NONE LISTED IS NOT NONE: one task alone that is larger than the board's share is passed over by the hub. IN ONE ROW the last line stays:
+        # «nothing blocked» by itself is what cannot be said where 900 were not looked through.
+        return [*([("nothing blocked", "dim")] if ctx.blocked_only else []), *_behind(ctx, 0, width)][-max(height, 1):]
     from ...columns import clip, width as columns
     from ...terminal_text import display_line
     from . import flow
-    full = len(rows) + len(stuck) >= height
+    full = len(rows) + len(stuck) + bool(not_listed(ctx)) >= height
     out: list[Line] = []
     # WHAT FAILED FIRST, then the goals, then what only waits: five goals on six rows left «+N more» of the failed tasks.
     behind = next((at for at, task in enumerate(rows) if state_of(task) not in BLOCKED_STATES), len(rows))
@@ -138,7 +146,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         out += stuck
     if len(out) + bool(not_listed(ctx)) > height:
         kept = max(height - 1, 0)
-        out = out[:kept] + _behind(ctx, len(out) - kept)
+        out = out[:kept] + _behind(ctx, len(out) - kept, width)
     else:
-        out += _behind(ctx, 0)
+        out += _behind(ctx, 0, width)
     return flow(out, width, height)
