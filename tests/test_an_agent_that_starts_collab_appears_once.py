@@ -27,9 +27,11 @@ pid read from its own record and checked against its stamp.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -398,15 +400,31 @@ class World:
     def stub_logs(self) -> dict[int, str]:
         return {int(p.stem): p.read_text() for p in self.logs.glob("*.log")}
 
-    @staticmethod
-    def wait(check, what: str, seconds: float = 60):
+    def listeners_said(self, what: str, lines: int = 30) -> str:
+        """The end of the `daemon.log` of whoever `what` names, and of the builder; of the one that wrote last where it is neither. Listeners are processes
+        of their own, and pytest captures nothing of them: «timed out» was all that a run on another machine left."""
+        found = {}
+        with contextlib.suppress(OSError):
+            for profile in self.root.rglob("sessions/s_*/profile.json"):
+                with contextlib.suppress(OSError, ValueError):
+                    log = profile.parent / "daemon.log"
+                    found[str(json.loads(profile.read_text()).get("name"))] = (log.stat().st_mtime, log)
+        named = [name for name in sorted(found) if name == "builder" or re.search(rf"\b{re.escape(name)}\b", what)]
+        out = ""
+        for name in named or sorted(found, key=lambda one: found[one][0])[-1:]:
+            with contextlib.suppress(OSError):
+                out += f"\n--- the listener of {name}, its last lines\n" + "\n".join(
+                    line[:300] for line in found[name][1].read_text(errors="replace").splitlines()[-lines:])
+        return out
+
+    def wait(self, check, what: str, seconds: float = 60):
         until, last = time.monotonic() + seconds, None
         while time.monotonic() < until:
             last = check()
             if last:
                 return last
             time.sleep(0.1)
-        raise AssertionError(f"timed out after {seconds:g} s waiting for {what}; last={last!r}")
+        raise AssertionError(f"timed out after {seconds:g} s waiting for {what}; last={last!r}{self.listeners_said(what)}")
 
     def teardown(self) -> list[str]:
         """Stop the world through its own doors; REPORT, never pattern-kill, what remains.
