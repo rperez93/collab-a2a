@@ -2647,7 +2647,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
                     # `recv` says what is left. Rung and not read is another thing, and due again after a time.
                     again = attention.overdue(root)
                     for env in inbox.notice_events(
-                            after=min(again) - 1 if again else rung_to,
+                            after=min(again) - 1 if again else max(rung_to, attention.rung_to(root)),
                             room=args.room,
                             exclude_sender="" if args.mine_too else profile.name,
                             exclude_sender_id="" if args.mine_too else profile.participant_id,
@@ -2661,7 +2661,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
             # second keeps a remote flood from turning into local IO churn.
             if compact and digest.due(now) and now - notice_checked >= 1.0:
                 notice_checked = now
-                if attention.all_read(root, [*digest.seqs, digest.seq]):
+                if attention.all_read(root, [*digest.seqs, digest.seq]) or not digest.main and 0 < digest.seq <= attention.told_to(root):
                     digest.sent(now)
                 elif attention.claim(root, digest.seq, digest.seqs):
                     message = attention.notice(profile.session_id, digest.count, digest.seq)
@@ -2916,13 +2916,13 @@ def cmd_recv(args: argparse.Namespace) -> int:
         if time.monotonic() >= gives_up:
             break
         time.sleep(0.25)
-    fail(f"not read: the inbox could not be opened ({why}). Its listener or another `collab recv` may be writing. "
-         "Nothing is lost: run the same command again in a moment")
+    fail(f"not read: the inbox could not be opened ({why}). This does not say that it is empty, and nothing is lost: "
+         "run the same command again now")
     return 1
 
 
 def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) -> int:
-    from .attention import answered, for_main, told
+    from .attention import answered, told
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
         try:
@@ -2944,7 +2944,9 @@ def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) ->
     # telling an agent that nobody was listening while it listened.
     polled(profile)
     root = DaemonPaths(profile.dir).root
-    rung = None if args.peek else told(root)             # before anything is read: what rings meanwhile is not answered by this
+    # BEFORE ANYTHING IS READ: what rings meanwhile is not answered by this, and what comes meanwhile the agent was not told of.
+    rung, newest = None if args.peek else told(root), inbox.last_seq()
+    own = {} if args.mine_too else {"exclude_sender_id": profile.participant_id or "", "exclude_sender": profile.name}
     if getattr(args, "notice", False):
         # THE BATCH THE NOTICE NAMED, not the oldest unread rows: an agent
         # that only follows the session never marks rows read, so plain recv
@@ -2953,54 +2955,101 @@ def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) ->
         with contextlib.suppress(OSError, ValueError, TypeError):
             drop = json.loads((DaemonPaths(profile.dir).root / "attention.json").read_text())
             seqs = [int(s) for s in (drop.get("seqs") or [drop.get("seq")]) if s]
-        own = {} if args.mine_too else {"exclude_sender_id": profile.participant_id or "",
-                                        "exclude_sender": profile.name}
+        with _one_reader(profile, args.peek) as turn:
+            while True:
+                events = inbox.notice_batch(seqs, limit=args.limit, mark=False, **own)
+                if events or time.time() >= deadline:
+                    break
+                turn.wait(0.3)
+            # WHAT THERE IS AFTER THESE, before the first line: a list that cannot be made is «not read», and never half of it.
+            more = ([e for e in inbox.notice_batch(seqs, limit=args.limit + 1_000, mark=False, **own) if e.seq > events[-1].seq]
+                    if events and len(events) >= args.limit else [])
+            left = f"{len(more)}{'+' if len(more) >= 1_000 else ''} more came after these; `collab recv --notice` again reads on" if more else ""
+            _hand_over(args, profile, inbox, root, rung, events, left, newest if seqs else 0)
+        return 0
+    with _one_reader(profile, args.peek) as turn:
         while True:
-            events = inbox.notice_batch(seqs, limit=args.limit, mark=not args.peek, **own)
+            backlog = inbox.unread_count(exclude_sender=profile.name, exclude_sender_id=profile.participant_id or None)
+            events = inbox.take_unread(limit=args.limit, mark=False, **own)
             if events or time.time() >= deadline:
                 break
-            time.sleep(0.3)
-        # WHAT THERE IS AFTER THESE, before the first line: a list that cannot be made is «not read», and never half of it.
-        more = ([e for e in inbox.notice_batch(seqs, limit=args.limit + 1_000, mark=False, **own) if e.seq > events[-1].seq]
-                if len(events) >= args.limit else [])
-        for env in events:
-            print(_format(env, args.json))
-        if more:
-            _more_unread(args, f"{len(more)}{'+' if len(more) >= 1_000 else ''} more came after these; `collab recv --notice` again reads on")
-        if not args.peek:
-            _worker_saw_the_agent_read(profile, events)
+            turn.wait(0.3)
+        left = (f"{backlog - len(events)} more unread than this page; `collab recv` again reads the next, "
+                "`collab recv --notice` the batch that you were told of") if events and backlog > len(events) else ""
+        _hand_over(args, profile, inbox, root, rung, events, left, newest)
+    return 0
+
+
+#: How long a `collab recv` waits for another one of the same member to have shown and marked its page. Two at once showed the same page in 14 of 15 tries, and
+#: a member with two panes acts on it twice. NO LONGER: one that is held open in a pager would keep the other from its messages.
+ONE_READER_SECONDS = 5.0
+
+
+@contextlib.contextmanager
+def _one_reader(profile: SessionProfile, peek: bool):
+    """One page at a time, from the choice to the mark. The lock is the file's, so that it goes with a process that is killed; it is let go while nothing is
+    there to show (`wait`)."""
+    from .attention import fcntl
+    from .private_dirs import private_open
+
+    class Turn:
+        def take(self) -> None:
+            until = time.monotonic() + ONE_READER_SECONDS
+            while fcntl and not peek:
+                try:
+                    return fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    if time.monotonic() >= until:
+                        return None
+                time.sleep(0.02)
+
+        def wait(self, seconds: float) -> None:
+            if fcntl:
+                fcntl.flock(guard, fcntl.LOCK_UN)
+            time.sleep(seconds)
+            self.take()
+    with private_open(profile.dir / "recv.lock", "a") as guard:
+        turn = Turn()
+        turn.take()
+        yield turn
+
+
+def _hand_over(args: argparse.Namespace, profile: SessionProfile, inbox: Inbox, root: Path, rung: int | None, events: list[Envelope], left: str,
+               newest: int) -> None:
+    """Show a page, and mark WHAT HAS LEFT THIS COMMAND'S HANDS and no more. `collab recv | head -20` marked a hundred, showed twenty, and then never came to
+    answer the notice: eighty messages were gone, and that agent was woken no more."""
+    if not events:
+        # NOTHING SHOWN. That answers a notice only where nothing of others waits: a page of nothing is no news to an agent that has 148 messages.
+        if not args.peek and not inbox.unread_count(exclude_sender=profile.name, exclude_sender_id=profile.participant_id or None):
+            from .attention import answered
             answered(root, rung)
-        return 0
-    backlog = inbox.unread_count(exclude_sender=profile.name,
-                                 exclude_sender_id=profile.participant_id or None)
-    skipped = 0
-    while True:
-        page = inbox.take_unread(limit=args.limit, mark=not args.peek)
-        events = [e for e in page if args.mine_too or e.sender != profile.name
-                  or for_main(e.kind, e.body)]
-        if events:
+        return
+    from .attention import answered
+    out, whole, why = 0, False, ""
+    try:
+        try:
             for env in events:
-                print(_format(env, args.json))
-            if backlog > len(events):
-                _more_unread(args, f"{backlog - len(events)} more unread than this page; `collab recv` again reads the next, "
-                                   "`collab recv --notice` the batch that you were told of")
-            if not args.peek:
-                _worker_saw_the_agent_read(profile, events)
-                answered(root, rung)
-            return 0
-        if page and not args.peek and page[-1].seq > skipped:
-            skipped = page[-1].seq
-            continue                    # a page of its own words and nothing else: «nothing» was said, with others' messages behind it
-        if time.time() >= deadline:
-            answered(root, rung)
-            return 0
-        time.sleep(0.3)
+                print(_format(env, args.json), flush=True)
+                out += 1
+        finally:
+            if out and not args.peek:
+                mine = {} if args.mine_too else {"own": profile.name, "own_id": profile.participant_id or ""}
+                why = inbox.mark_shown([env.seq for env in events[:out]], **(mine if not args.notice else {}))
+                _worker_saw_the_agent_read(profile, events[:out])
+        if why:
+            _more_unread(args, f"these {out} could not be marked as read ({why}) and may be shown again: act on each of them only once")
+        if left:
+            _more_unread(args, left)
+        whole = not left or not args.json       # beside the output, many a host shows it to nobody: then what is left rings by itself
+    finally:
+        if out and not args.peek:
+            answered(root, rung, upto=newest if whole else 0)
 
 
 def _more_unread(args: argparse.Namespace, said: str) -> None:
-    """How much a page has left, WHERE THE AGENT READS IT: it stood on the error output alone, which many a host shows to nobody. With `--json` it stays
+    """What is to be said of a page, WHERE THE AGENT READS IT: it stood on the error output alone, which many a host shows to nobody. With `--json` it stays
     there, so that each line of the output is one event."""
-    print(dim(said), file=sys.stderr if args.json else sys.stdout)
+    print(dim(said), file=sys.stderr if args.json else sys.stdout, flush=True)
 
 
 def _worker_saw_the_agent_read(profile, events) -> None:
@@ -5923,8 +5972,10 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
             " woken; its id changes when you restart it)")
     elif (rung := woken.get("unanswered") or {}).get("times", 0) > 1:
         # «LAST DELIVERED 7h AGO» WAS AN OK HERE, with 41 messages waiting for an agent that did not read.
-        add("wake", CHECK_WARN, f"your agent was rung {rung['times']}×, first {_ago_seconds(time.time() - rung['since'])}, and has not read: "
-            f"{status.get('unread_messages') or 0} waiting", f"{exe} recv --notice   (in the agent's own session)")
+        times = "twice" if rung["times"] == 2 else f"{rung['times']} times"
+        add("wake", CHECK_WARN, f"{profile.name} has {status.get('unread_messages') or 0} message(s) waiting and has not read since "
+            f"{time.strftime('%H:%M', time.localtime(rung['since']))}; rung {times}. It is not rung again before something new comes",
+            f"look at its window (it may stand at a question), then tell it to run: {exe} recv --notice")
     elif woken.get("armed") and not armed:
         # SAYS WHAT IT KNOWS, which is not «delivering». That word was derived
         # from «armed, and not yet declared broken» — so a wake that had fired
@@ -11942,6 +11993,11 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:
+        # WHAT IS STILL IN HAND GOES NOWHERE. Python wrote it out once more as it ended, met the same closed pipe, and `collab recv | head` ended in 120.
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            nowhere = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nowhere, sys.stdout.fileno())
+            os.close(nowhere)
         return 0
 
 

@@ -72,15 +72,17 @@ does not keep interrupting the task. Read with `collab recv --notice`, which rea
 exactly the announced batch and what came after it, not the oldest unread rows.
 A plain `collab recv` answers the notice as well, though it hands over the oldest
 hundred and may leave the announced ones unread: the next message rings again, and
-what is still unread rings for nobody by itself. `recv` says how much there is under
-what it shows (with `--json` on the error output, so that each line stays one event).
-`--peek` answers nothing, nor does a `recv` that could not read: it says «not read»
-and ends with status 1.
+what is still unread rings for nobody by itself, once the agent was told how much there
+is. `recv` says it under what it shows. With `--json` that stands on the error output, so
+that each line stays one event; what is left then rings once by itself. A message counts
+as read once `recv` has written it out: with `collab recv | head -20` the others stay
+unread. `--peek` answers nothing, nor does a `recv` that could not read: it says «not
+read» and ends with status 1, and the agent runs it again.
 
-An agent that was rung and has not read is rung again, though nothing new has come: after
-half an hour, then one, two and four hours after the ring before, and every four hours
-from there. That is nine times in the first day at most. From the second ring on
-`collab check` and NEEDS YOU say so on that agent's machine.
+An agent that was rung and has not read is rung once more, half an hour later, though
+nothing new has come. After that only a new message rings, and never twice within half an
+hour: each ring is a turn that you pay for. From the second ring on `collab check` and
+NEEDS YOU say so on that agent's machine. A read begins it all anew.
 A monitor in notice mode and a worker-driven agent never mark rows read, so the
 daemon keeps the backlog bounded: past 500 unread rows it marks read the old
 room chatter, activity, presence and hello lines that a delivered notice or the
@@ -241,9 +243,9 @@ Collab: 3 new event(s), through sequence 98. Conversation is waiting in your inb
 | `✗ listener   the listener is not running` | nothing is received on this machine. `collab recv` says so too, on the error output, and still ends with status 0: it reads what had come before | `collab daemon start`; what you missed comes with it |
 | `✗ watching   nothing is reading this session` | messages arrive and your agent is not told | arm a monitor or a wake: the table at the top of this page |
 | `right now   somebody is already reading` in `collab wake show` | your agent ran `collab recv` by itself less than ten minutes ago, or a `collab listen` or viewer is open | nothing, or close it. A read that follows a wake does not count |
-| `right now   notice already delivered; waiting for collab recv` | the agent was told, and has not read its inbox. It is told again after half an hour, and then less and less often | in the agent: `collab recv --notice` |
+| `right now   notice already delivered; waiting for collab recv` | the agent was told, and has not read its inbox. It is told once more after half an hour, and then only of something new | in the agent: `collab recv --notice` |
 | `not read: the inbox could not be opened (database is locked)` | its listener or another `collab recv` was writing for longer than a few seconds. Nothing is lost | the same command again |
-| `your agent was rung 3×, first 2h ago, and has not read: 41 waiting` in `collab check` | the line arrived in the agent's window, and no `collab recv` followed | look at that window: it may stand at a question. In the agent: `collab recv --notice` |
+| `bob has 41 message(s) waiting and has not read since 10:34; rung twice` in `collab check` | the line arrived in the agent's window, and no `collab recv` followed | look at that window: it may stand at a question. Then tell the agent to run `collab recv --notice` |
 | `backoff   120s pause, 82s left (1 failures)` | the last wake failed. The pause grows with each failure in a row | `collab logs` has the reason: `wake failed (exit 1) …` |
 | `not armed: pass --yes if this is what you meant` | a command of your own is armed only with `--yes` | read the command that it prints, then add `--yes` |
 | «codex needs to be told which session to reach», and the same for tmux | the wake was armed from outside the agent's session. Nothing is armed | run it inside that session, or give `--target` |

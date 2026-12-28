@@ -269,9 +269,10 @@ and does not reassure you.
   to nobody else, cut at 160 characters, or shorter where the command would not fit
   after it; `collab intake show` has all of it;
 - «your answer to hal waits for the hub: “…” · collab status» – it goes out by itself;
-- «your agent was rung 3× since 10:34 and has not read: 41 messages waiting · look at its
-  window» – from the second ring on, half an hour after the first. It goes when the agent
-  has read ([how often it is rung](listening.md));
+- «bob has 41 messages waiting and has not read since 10:34; rung twice · look at its
+  window, and tell it to run collab recv --notice» – from the second ring on, half an hour
+  after the first. By time it is not rung again. The line goes when the agent has read
+  ([how often it is rung](listening.md));
 - «team request in_… from ann · unclaimed» – somebody asked the team for
   something and nobody has taken it up. Only its id and who asked are shown,
   never what they asked: that stays between them and whoever claims it. Your

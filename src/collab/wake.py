@@ -1696,6 +1696,13 @@ class Waker:
                       if attention.relevant(event.get("kind"), event.get("body"))]
             if events and attention.all_read(self.root, [e.get("seq") or 0 for e in events]):
                 return False, "queued messages have already been read"
+            # THE AGENT READ, AND WAS TOLD HOW MANY MORE THERE ARE. Those rang by themselves after the read all the same, and the next new message then did
+            # not, since that ring was not answered yet. With the next new one they come along. Never the agent's own business.
+            if events and (upto := attention.told_to(self.root)) and all(
+                    0 < (e.get("seq") or 0) <= upto and not attention.for_main(e.get("kind"), e.get("body"))
+                    or attention.was_read(self.root, e.get("seq") or 0) for e in events):
+                left = "the agent has read since, and was told how many are left"
+                return (True, "a reminder is due") if self.reminder_due(start=start_clock) else (False, left)
         now = self.now()
         # THE MESSAGE CLOCK, not the attempt clock. `min_gap` is how often
         # other people's messages may start a turn, and reading it off every

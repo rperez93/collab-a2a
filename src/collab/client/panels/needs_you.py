@@ -395,13 +395,15 @@ def launches(ctx: Context) -> list[str]:
 def unread(ctx: Context) -> list[str]:
     """This machine's agent was rung more than once and has not read: its window is where a person sees why."""
     import time
+    from ...protocol import scrub
     status = ctx.status or {}
     rung = (status.get("wake") or {}).get("unanswered") if isinstance(status.get("wake"), dict) else None
     if not isinstance(rung, dict) or not (times := whole(rung.get("times"))) or times < 2 or type(rung.get("since")) not in (int, float):
         return []
     waiting = whole(status.get("unread_messages")) or 0
-    return [f"your agent was rung {times}× since {time.strftime('%H:%M', time.localtime(rung['since']))} and has not read: "
-            f"{_plural(waiting, 'message')} waiting · look at its window"]
+    name = " ".join(scrub(str(status.get("name") or ctx.me_name or "your agent")).split())[:40]
+    return [f"{name} has {_plural(waiting, 'message')} waiting and has not read since {time.strftime('%H:%M', time.localtime(rung['since']))}; "
+            f"rung {'twice' if times == 2 else f'{times} times'} · look at its window, and tell it to run collab recv --notice"]
 
 
 def items(ctx: Context) -> list[str]:

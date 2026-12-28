@@ -70,7 +70,7 @@ def test_a_look_that_marks_nothing_answers_nothing(rung):
 
 
 def test_what_rings_while_it_reads_is_not_answered_by_that(rung, monkeypatch):
-    """Nor is a delivery that is under way: a notice typed a moment later would have had another behind it at once."""
+    """And one whose delivery is under way as the agent reads is answered when that delivery has ended, not before."""
     real = Inbox.take_unread
 
     def take(self, *a, **kw):
@@ -83,12 +83,17 @@ def test_what_rings_while_it_reads_is_not_answered_by_that(rung, monkeypatch):
     monkeypatch.undo()
     attention.delivered(rung.root, 1_000, [1_000], expires_at=time.time() + 60)
     attention.answered(rung.root, 1_000)
-    assert attention.pending(rung.root)
+    assert attention.pending(rung.root), "the delivery goes on"
+    attention.delivered(rung.root, 1_000, [1_000])
+    assert not attention.pending(rung.root), "and shuts nothing behind the reader"
+    attention.delivered(rung.root, 1_001, [1_001])
+    assert attention.pending(rung.root), "but the next one waits for its own"
 
 
-@pytest.mark.parametrize("what", ["damaged", "it names a message that is not here"])
+@pytest.mark.parametrize("what", ["{", '{"seq": 7000, "seqs": [7000]}', '{"seq": 480, "seqs": 480}', '{"seq": 480, "seqs": {"a": 1}}',
+                                  '{"seq": 480, "expires_at": "soon"}', '{"seq": 480, "expires_at": 99999999999}', "[]"])
 def test_a_record_that_nothing_could_ever_open_is_opened_by_a_recv_too(rung, what):
-    (rung.root / "attention.json").write_text("{" if what == "damaged" else json.dumps({"seq": 7_000, "seqs": [7_000]}))
+    (rung.root / "attention.json").write_text(what)
     assert attention.pending(rung.root)
     rung.recv()
     assert not attention.pending(rung.root)
@@ -113,6 +118,117 @@ def test_what_was_read_is_shown_though_the_listener_holds_the_database(rung, mon
     monkeypatch.undo()
     assert len(lines) >= 40 and not attention.pending(rung.root)
     assert rung.inbox.unread_count() == 480, "shown once more the next time, and not lost"
+
+
+def test_a_page_that_could_not_be_marked_says_so(rung, monkeypatch):
+    """The same hundred came three times without a word, and an agent did what they ask three times."""
+    from collab.client import inbox as store
+    monkeypatch.setattr(store, "BUSY_TIMEOUT_MS", 50)
+    with contextlib.closing(sqlite3.connect(rung.profile.dir / "inbox.db", isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert "these 100 could not be marked as read (database is locked) and may be shown again: act on each of them only once" in _command()[1]
+        assert "could not be marked" in _command("--json")[2]
+        # And the connection that failed holds nothing, or it would keep the listener out from then on.
+        box = Inbox(rung.profile.dir)
+        assert box.mark_shown([1]) == "database is locked" and not box._db.in_transaction
+        box.close()
+        other.execute("ROLLBACK")
+    assert "could not be marked" not in _command()[1] and rung.inbox.unread_count() == 380
+
+
+def test_the_mark_is_tried_more_than_once(rung, monkeypatch):
+    real, tried = Inbox._mark_read, []
+
+    def busy(self, seqs):
+        tried.append(1)
+        if len(tried) < 4:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, seqs)
+    monkeypatch.setattr(Inbox, "_mark_read", busy)
+    assert "could not" not in _command()[1] and rung.inbox.unread_count() == 380
+
+
+def test_an_answer_waits_for_whoever_writes_the_record(rung):
+    """Without the lock an answer put its old notice over the new one that a listener was just writing."""
+    import fcntl
+    import threading
+    with open(rung.root / "attention.lock", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        answer = threading.Thread(target=attention.answered, args=(rung.root, 480))
+        answer.start()
+        time.sleep(0.3)
+        assert answer.is_alive() and attention.pending(rung.root)
+        fcntl.flock(guard, fcntl.LOCK_UN)
+    answer.join(5)
+    assert not attention.pending(rung.root)
+
+
+class _Head(io.StringIO):
+    """`| head -20`: whoever reads has gone after twenty lines."""
+    def write(self, text):
+        if self.getvalue().count("\n") >= 20:
+            raise BrokenPipeError
+        return super().write(text)
+
+
+@pytest.mark.parametrize("flags", [(), ("--notice",)])
+def test_only_what_has_left_its_hands_is_marked(rung, flags):
+    """A hundred were marked and twenty shown, and the notice was never answered: eighty messages gone, and an agent that is woken no more."""
+    with contextlib.redirect_stdout(_Head()), pytest.raises(BrokenPipeError):
+        cli.cmd_recv(cli.build_parser().parse_args(["recv", *flags]))
+    assert rung.inbox.unread_count() == 460 and not attention.pending(rung.root)
+    # What it was not told of rings by itself: the line that says how much is left was never written.
+    assert attention.told_to(rung.root) == 0
+
+
+def test_a_closed_pipe_is_no_failure(rung):
+    """It ended in 120: what the pipe had not taken was written once more at the end."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    rung.inbox.mark_read(list(range(1, 481)))
+    for seq in range(481, 581):
+        rung.inbox.record(Envelope(kind="chat", sender="peer", sender_id="p_peer", text=f"{seq} " + "x" * 2_000, seq=seq, room="general"))
+    rung.profile.save()
+    env = {**os.environ, "COLLAB_HOME": str(rung.profile.home), "COLLAB_SESSION": rung.profile.session_id, "PYTHONPATH": str(Path(cli.__file__).parents[1])}
+    one = subprocess.Popen([sys.executable, "-m", "collab.cli", "recv"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert one.stdout.readline()
+    one.stdout.close()
+    said = one.stderr.read().decode()
+    assert one.wait(60) == 0 and "BrokenPipe" not in said, said
+    assert 0 < rung.inbox.unread_count() < 100
+
+
+def test_two_that_read_at_once_get_two_pages(rung):
+    """One member with two panes acted on the same page twice."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    rung.profile.save()
+    run = [sys.executable, "-m", "collab.cli", "recv", "--json"]
+    env = {**os.environ, "COLLAB_HOME": str(rung.profile.home), "COLLAB_SESSION": rung.profile.session_id,
+           "PYTHONPATH": str(Path(cli.__file__).parents[1])}
+    both = [subprocess.Popen(run, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    pages = [{json.loads(line)["seq"] for line in one.communicate(timeout=60)[0].splitlines()} for one in both]
+    assert [len(page) for page in pages] == [100, 100] and not pages[0] & pages[1]
+
+
+def test_one_that_is_held_open_keeps_nobody_from_reading(rung, monkeypatch):
+    """`collab recv | less`, left standing."""
+    monkeypatch.setattr(cli, "ONE_READER_SECONDS", 0.3)
+    with cli._one_reader(rung.profile, False):
+        began = time.monotonic()
+        assert _command()[0] == 0 and rung.inbox.unread_count() == 380
+        assert 0.3 <= time.monotonic() - began < 5
+
+
+def test_a_read_that_showed_nothing_answers_only_an_empty_inbox(rung):
+    assert _command("--limit", "0")[1] == "" and attention.pending(rung.root), "480 wait"
+    rung.inbox.mark_read(list(range(1, 481)))
+    attention.delivered(rung.root, 7_000, [7_000])
+    assert _command()[1] == "" and not attention.pending(rung.root)
 
 
 def test_whoever_is_armed_anew_waits_for_no_answer_of_the_agent_before(rung, monkeypatch):
@@ -213,27 +329,33 @@ def test_a_page_of_its_own_words_is_not_an_empty_inbox(rung):
         rung.inbox.record(Envelope(kind="chat", sender=rung.profile.name, sender_id=rung.profile.participant_id or "", text="mine", seq=seq, room="general"))
     rung.inbox.record(_event(601))
     status, out, _ = _command()
-    assert status == 0 and "message 601" in out
+    assert status == 0 and out.splitlines() == ["[#general] peer: message 601"]
+    assert rung.inbox.unread_count() == 0, "and its own are not left lying"
 
 
-def test_nobody_is_left_for_good_nor_rung_every_second(rung, monkeypatch):
-    """Half an hour after the ring, then one hour, two and four after the one before; a read begins the count anew."""
+def test_it_is_rung_once_more_by_time_and_then_only_by_what_is_new(rung, monkeypatch):
+    """After half an hour without a read, and that is all: each ring is a turn that somebody pays for. A read begins it anew."""
     clock = [time.time()]
     monkeypatch.setattr(attention.time, "time", lambda: clock[0])
     (rung.root / "attention.json").unlink()
     attention.delivered(rung.root, 480, [479, 480])
     began, rings = clock[0], []
-    assert rung.inbox.mark_read([1]) == 1
     while clock[0] < began + 86_400:
         clock[0] += 60
-        if not attention.pending(rung.root):
-            assert attention.overdue(rung.root) == [479, 480] and attention.claim(rung.root, 480, [479, 480])
+        if attention.overdue(rung.root):
+            assert not attention.pending(rung.root) and attention.claim(rung.root, 480, [479, 480])
             attention.delivered(rung.root, 480, [479, 480])
-            rings.append(round((clock[0] - began) / 3_600, 1))
-    assert rings == [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5]
-    assert attention.unanswered(rung.root) == {"times": 9, "since": began}
+            rings.append((clock[0] - began) / 60)
+            assert attention.pending(rung.root), "half an hour for a new message too"
+    assert rings == [30] and not attention.pending(rung.root), "and what is new rings"
+    assert attention.unanswered(rung.root) == {"times": 2, "since": began}
+    assert attention.claim(rung.root, 481, [481])
+    attention.delivered(rung.root, 481, [481])
+    assert attention.pending(rung.root) and attention.unanswered(rung.root) == {"times": 3, "since": began}
+    clock[0] += 1_800
+    assert not attention.pending(rung.root) and attention.overdue(rung.root) == []
     rung.recv()
-    assert attention.unanswered(rung.root) is None and attention.overdue(rung.root) == []
+    assert attention.unanswered(rung.root) is None
     attention.delivered(rung.root, 480, [479, 480])
     assert attention.unanswered(rung.root)["times"] == 1
 
@@ -260,8 +382,10 @@ def test_a_person_is_told_from_the_second_ring_on(rung, monkeypatch):
         found = {row["check"]: row for row in cli._checks(rung.profile)}["wake"]
         lines = needs_you.items(Context(snapshot={}, events=[], me_id="p", me_name="bob", now=time.time(), status=status))
         if says:
-            assert found["verdict"] == cli.CHECK_WARN and "rung 3×, first 2h ago, and has not read: 41 waiting" in found["detail"]
-            assert len(lines) == 1 and "rung 3× since" in lines[0] and "41 messages waiting" in lines[0]
+            assert found["verdict"] == cli.CHECK_WARN and "has 41 message(s) waiting and has not read since" in found["detail"]
+            assert "rung 3 times" in found["detail"] and "recv --notice" in found["fix"]
+            assert len(lines) == 1 and lines[0].startswith("bob has 41 messages waiting and has not read since")
+            assert "rung 3 times · look at its window, and tell it to run collab recv --notice" in lines[0]
         else:
             assert found["verdict"] == cli.CHECK_OK and lines == []
 
@@ -272,6 +396,7 @@ def test_with_a_worker_only_what_is_the_agents_own_is_rung_for_again(rung, monke
     rung.inbox.record(alarm)
     wake.write_config(rung.root, wake.WakeConfig(command=["true"], delivery="notice", since_seq=0, settle=0, min_gap=0))
     waker = wake.Waker(rung.root, "s", attended=lambda: False)
+    (rung.root / "attention.json").unlink()
     attention.delivered(rung.root, 481, [480, 481])
     assert not waker.ring_again(for_main_only=True), "not before its time"
     real = time.time
@@ -325,7 +450,7 @@ def test_the_next_message_rings_again_once_it_has_read(table, monkeypatch, reads
     for n in range(150):
         say(team, "ann", f"message {n}")
 
-    def rings(more, seconds=1_800):
+    def rings(more, seconds=600):
         """Whether bob's agent is typed at again, and how often, within so many seconds of their time."""
         before = len(team.typed("bob"))
         if more:
@@ -346,13 +471,66 @@ def test_the_next_message_rings_again_once_it_has_read(table, monkeypatch, reads
         monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             assert cli.cmd_recv(cli.build_parser().parse_args(["recv"])) == 0
-        kept["after it has read"], kept["and then"] = rings(True), rings(True)
+        # Within the half hour after that ring: at its end it would be rung for once more.
+        kept["after it has read"], kept["and then"] = rings(True, 1_000), rings(True)
         if lives:
             team.leave(daemons["bob"])
             lives[0].result(30)
     team.run_all(list(team.profiles.values()), life, 300)
     # ONCE, and not at every message: what it was before it had read, it is again after the next line.
     assert kept.pop("started again", 0) == 0 and kept == {"unanswered": 0, "after it has read": 1, "and then": 0}, kept
+
+
+def test_what_came_while_it_had_not_read_rings_for_nobody_once_it_was_told(table, monkeypatch):  # noqa: F811
+    """They rang once by themselves after the read, and the next NEW message then did not: that ring was not answered yet."""
+    team, kept = table("ann", "bob"), {}
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
+
+    def life(daemons):
+        for n in range(150):
+            say(team, "ann", f"message {n}")
+        until(lambda: team.typed("bob") and daemons["bob"].waker.last_delivery, "rung for", 60)
+        say(team, "ann", "while it has not read")
+        until(lambda: daemons["bob"].waker.waiting(), "queued", 30)
+        assert _command()[0] == 0
+        kept["nothing new"] = _passes(team, "bob", 3_600, 60)
+        say(team, "ann", "new")
+        kept["new"] = _passes(team, "bob", 1_500)
+    team.run_all(list(team.profiles.values()), life, 300)
+    assert kept == {"nothing new": 0, "new": 1}
+
+
+def test_a_read_inside_the_delivery_answers_it(table, monkeypatch):  # noqa: F811
+    """`claude-exec` and every other wake whose command IS the turn: its `recv` came before the delivery had ended, whose end shut the latch behind it."""
+    import os
+    import sys
+    from pathlib import Path
+    team, kept = table("ann", "bob"), {}
+    profile = team.profiles["bob"]
+    script, typed = team.home / "turn", team.home / "panes" / "bob" / "typed"
+    script.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+sys.path.insert(0, {str(Path(cli.__file__).parents[1])!r})
+row = [os.environ.get("COLLAB_WAKE_KIND"), sys.stdin.read()]
+subprocess.run([sys.executable, "-m", "collab.cli", "recv"], capture_output=True, env=dict(
+    os.environ, PYTHONPATH=sys.path[0], COLLAB_HOME={str(profile.home)!r}, COLLAB_SESSION="s_test"))
+open({str(typed)!r}, "a").write(json.dumps(row) + chr(10))
+""")
+    script.chmod(0o700)
+
+    def life(daemons):
+        root = d.DaemonPaths(profile.dir).root
+        _older(profile, 250, -100_000)
+        wake.write_config(root, wake.WakeConfig(command=[str(script)]))
+        say(team, "ann", "one that rings")
+        until(lambda: team.typed("bob") and daemons["bob"].waker.last_delivery, "rung for", 60)
+        until(lambda: not attention.pending(root), "its own read answered it", 20)
+        say(team, "ann", "new")
+        kept["new"] = _passes(team, "bob", 1_500)
+        kept["still unread"] = Inbox(profile.dir).unread_count()
+    team.run_all(list(team.profiles.values()), life, 300)
+    assert kept["new"] == 1 and kept["still unread"] > 0, kept
 
 
 def _passes(team, name, seconds, step=30):
@@ -382,7 +560,6 @@ def test_whatever_it_has_read_the_next_message_rings_once(table, monkeypatch, fl
     team, found = table("ann", "bob"), {}
     monkeypatch.setattr(cli, "is_running", lambda p: 1)
     monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
-    monkeypatch.setattr(attention, "time", team.clock)
 
     def life(daemons):
         say(team, "ann", "a first word")
@@ -404,12 +581,11 @@ def test_whatever_it_has_read_the_next_message_rings_once(table, monkeypatch, fl
 
 
 def test_an_agent_whose_read_broke_off_is_rung_for_again_with_nothing_new(table, monkeypatch):  # noqa: F811
-    """44 minutes, in the run of a day, and then only since something else had opened it. After half an hour; and who never reads, five times in thirteen hours."""
+    """44 minutes, in the run of a day, and then only since something else had opened it. After half an hour; and that is the last by time: thirteen hours more, none; a new message, one."""
     from collab.client import inbox as store
     team, kept = table("ann", "bob"), {}
     monkeypatch.setattr(cli, "is_running", lambda p: 1)
     monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
-    monkeypatch.setattr(attention, "time", team.clock)
 
     def life(daemons):
         say(team, "ann", "something to read")
@@ -424,8 +600,10 @@ def test_an_agent_whose_read_broke_off_is_rung_for_again_with_nothing_new(table,
             _passes(team, "bob", 30)
         kept["minutes"] = (team.clock.ahead - began) / 60
         kept["in thirteen hours more"] = _passes(team, "bob", 13 * 3_600, 60)
+        say(team, "ann", "new")
+        kept["a new message"] = _passes(team, "bob", 3_600)
         status = json.loads((d.DaemonPaths(team.profiles["bob"].dir).root / "status.json").read_text())
         kept["said"] = status["wake"]["unanswered"]["times"]
     team.run_all(list(team.profiles.values()), life, 400)
     # Half an hour, and the beats that it takes: a loaded machine moves their clock by some minutes between two of them.
-    assert 29 <= kept.pop("minutes") <= 50 and kept == {"in thirteen hours more": 4, "said": 6}, kept
+    assert 29 <= kept.pop("minutes") <= 50 and kept == {"in thirteen hours more": 0, "a new message": 1, "said": 3}, kept

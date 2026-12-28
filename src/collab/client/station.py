@@ -1341,7 +1341,7 @@ def _arm_wake(station: Station, profile: Any, identity: Any, launched: bool = Fa
     `launched`: by this launch, whose program has to show first that it stays (`_pane_command`). NOT FOR ONE FOUND RUNNING
     after a restart: a second for each was spent inside the one request that settles them, and with five it timed out.
     """
-    from .. import wake
+    from .. import attention, wake
     from .daemon_files import DaemonPaths
     if identity.backend != "tmux":
         return None
@@ -1354,7 +1354,9 @@ def _arm_wake(station: Station, profile: Any, identity: Any, launched: bool = Fa
         what = ""                                             # never armed on tmux's own name
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
-    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
+    root = DaemonPaths(profile.dir).root
+    wake.write_config(root, wake.WakeConfig(command=command))
+    attention.answered(root, attention.told(root))      # the notice before went to whoever sat there before
     return int((since - settling) * 1000)
 
 

@@ -455,28 +455,42 @@ class Inbox:
                 (limit,)).fetchall()
         return [Envelope.from_dict(json.loads(row["payload"])) for row in reversed(rows)]
 
-    def take_unread(self, limit: int = 100, *, mark: bool = True) -> list[Envelope]:
+    def take_unread(self, limit: int = 100, *, mark: bool = True, exclude_sender: str | None = None,
+                    exclude_sender_id: str | None = None) -> list[Envelope]:
+        """The oldest unread. WITH A SENDER LEFT OUT IT IS LEFT OUT BEFORE THE PAGE IS CUT: a hundred of the reader's own words were a page of their own, and
+        it was shown nothing, with status 0, while others' messages lay behind them."""
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        others = f" AND (kind='system' OR ({others.removeprefix(' AND ')}))" if others else ""
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq, payload FROM inbox WHERE read=0 ORDER BY seq LIMIT ?", (limit,)
+                f"SELECT seq, payload FROM inbox WHERE read=0{others} ORDER BY seq LIMIT ?", (*args, limit)
             ).fetchall()
-            if mark and rows:
-                self._mark_shown([r["seq"] for r in rows])
+        if mark and rows:
+            self.mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
 
-    def _mark_shown(self, seqs: list[int]) -> None:
-        """Under the lock: of what is about to be shown. THE WORDS ARE IN HAND, and are shown whether or not the mark can be made: a listener that held the
-        database for a second ended the command in a traceback, with everything it had read unsaid, and the notice that had sent the agent here was
-        never answered. Tried for some four seconds; then they stay unread, and are shown once more the next time, which is the better way to be wrong."""
+    def mark_shown(self, seqs: list[int], *, own: str = "", own_id: str = "") -> str:
+        """Of what has been shown: "" once it is marked, and why not where it cannot be. Tried for some four seconds, since the listener may be writing. THEN
+        IT IS SAID AND NOT RAISED: the words are out already, and a traceback behind them, or before them, took them for lost. `own`: the reader's own words
+        up to there go with them; nobody is shown those."""
+        why = ""
         for attempt in range(4):
             try:
-                self._mark_read(seqs)
-                return
-            except sqlite3.OperationalError:
-                with contextlib.suppress(sqlite3.Error):
-                    self._db.rollback()
+                with self._lock:
+                    self._mark_read(seqs)
+                    if own or own_id:
+                        others, args = _not_mine(own, own_id)
+                        self._db.execute(f"UPDATE inbox SET read=1 WHERE read=0 AND seq <= ? AND kind<>'system' AND NOT ({others.removeprefix(' AND ')})",
+                                         (max(seqs), *args))
+                        self._db.commit()
+                return ""
+            except sqlite3.OperationalError as exc:
+                why = str(exc)
+                with self._lock, contextlib.suppress(sqlite3.Error):
+                    self._db.rollback()             # or this connection goes on holding what it had begun
                 if attempt < 3:
                     time.sleep(0.05)
+        return why
 
     def mark_read(self, seqs: list[int]) -> int:
         """These events have been put in front of the agent. Says how many
@@ -542,8 +556,8 @@ class Inbox:
                 rows = list(reversed(self._db.execute(
                     f"SELECT seq, payload FROM inbox WHERE read=0 AND {relevant}{mine} "
                     "ORDER BY seq DESC LIMIT ?", (*mine_args, limit)).fetchall()))
-            if rows and mark:
-                self._mark_shown([r["seq"] for r in rows])
+        if rows and mark:
+            self.mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
 
     def aged_count(self) -> int:

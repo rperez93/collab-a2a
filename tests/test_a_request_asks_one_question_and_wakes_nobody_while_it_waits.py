@@ -50,7 +50,7 @@ PARTYS_OWN = r"(inbox|operations)\.db(-wal|-shm)?|inbox\.jsonl|intake-notice-[0-
 #: Every module of the two sides that writes a time the other reads. ONE THAT IS MISSING TELLS THE REAL ONE: without
 #: `server.goals` a reviewer that had just read the list of goals believed it was two hours earlier, and nothing was
 #: overdue until it read the roster. «Never asked» was the end of it, once in some fifteen runs.
-CLOCKED = ("server.goals", "wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
+CLOCKED = ("attention", "server.goals", "wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
            "client.goal_delivery", "client.goal_trace", "client.followup_notices", "client.capabilities", "server.operations",
            "server.store", "server.review", "server.budget", "server.authority", "server.hub", "server.app",
            "server.auth", "server.capabilities")
