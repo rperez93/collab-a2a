@@ -74,6 +74,11 @@ With [the host out of reach](host-away.md) a new agent is queued for five minute
 It writes down a launch before it makes it. If the machine stops in between, the launch is reported as uncertain and never
 simply made again. `collab kill` ends it, unless an agent it started still runs: that one is yours to close, and is named.
 
+**When it says that an agent has joined.** collab says so once the program has lived for a second. An agent CLI that is installed as a script of node or python takes about three seconds until collab says that it has joined,
+on every machine; one that is a program of its own takes about one. One that ends within that time is called failed.
+
+**If an agent ends later,** nobody is told. Its window closes and its slot is `exited`, but `collab who` goes on showing the member as online, because its listener still runs. `collab start` starts it again as the same member.
+
 ## Who plans
 
 | Mode | |

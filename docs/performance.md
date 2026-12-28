@@ -426,6 +426,9 @@ without the start of a listener.
 
 At most a twentieth of a second more for a join, and at most 20 ms for a command. In two of three comparisons a join took no longer that could be told.
 
+**The check that the host is the session's own** adds one small request to each command: 6 to 8 ms, since the host signs its answer and the member verifies it, where it was 0.5 to 1.7 ms before it was signed.
+Measured on 28 December 2026 with Python 3.10 to 3.13, at a load of 15 to 52; 1.3 to 1.5 ms of it are the member's own processor.
+
 ## 3.0 – what the list of members costs
 
 A listener asks for the list of members every 3 seconds and is sent it whole: with 500 members and 8 listeners that is 4.7 MiB and 6 to 7 seconds of
