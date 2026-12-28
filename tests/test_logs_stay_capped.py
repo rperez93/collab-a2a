@@ -970,27 +970,35 @@ def test_the_writer_keeps_up_with_a_flood_cheaply(tmp_path):
 
 def test_a_full_queue_is_well_under_a_megabyte(tmp_path, monkeypatch):
     """`LINES_MAX` worker lines held while the disk is stalled: what they
-    cost in memory, so «bounded» has a figure."""
+    cost in memory, so «bounded» has a figure.
+
+    COUNTED WHILE IT IS STALLED. Asked after the gate was opened, the writer had now and then emptied the queue first: «0 == 1000», once in a whole suite.
+    And stalled from before the first of them until then, by events and no clock."""
     import threading
     import tracemalloc
 
-    gate = threading.Event()
-    monkeypatch.setattr(logcap, "_write_lines", lambda batch, cap, *rest: gate.wait(10))
+    gate, stalled = threading.Event(), threading.Event()
+
+    def stands_still(batch, cap, *rest):
+        stalled.set()
+        gate.wait()
+    monkeypatch.setattr(logcap, "_write_lines", stands_still)
     path = tmp_path / "worker.log"
     writer = logcap.LineWriter()
     writer.put(path, _line())
-    time.sleep(0.05)
     tracemalloc.start()
     try:
+        assert stalled.wait(30), "the writer never began"
         before = tracemalloc.take_snapshot()
         for n in range(3 * logcap.LINES_MAX):
             writer.put(path, _line(n))
         after = tracemalloc.take_snapshot()
+        waiting = len(writer._pending)
     finally:
         tracemalloc.stop()
         gate.set()
     held = sum(s.size_diff for s in after.compare_to(before, "filename"))
-    assert len(writer._pending) == logcap.LINES_MAX
+    assert waiting == logcap.LINES_MAX
     assert held < 1024 * 1024, f"{held / 1024:.0f} KiB"
 
 
