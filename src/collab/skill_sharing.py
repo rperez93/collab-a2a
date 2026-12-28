@@ -287,6 +287,8 @@ def register_routes(app, store, require_user) -> None:
             # form below is unchanged for every reader that does not.
             page = await asyncio.to_thread(caps.page, store, user.id, args[0], args[1], listed)
             return roster_response(page, request, conditional=True)
+        # THE COUNTER FIRST, as `capabilities.page` has it: read behind the lists it had what was published in between, and they had not.
+        top = store.roster_rev()
         people = await asyncio.to_thread(store.participants)
         rows = await asyncio.to_thread(store.capability_rows)
         import time as _time
@@ -298,7 +300,7 @@ def register_routes(app, store, require_user) -> None:
         # reader ignores and a newer one starts paging from.
         return roster_response({'participants': [listed(p, rows.get(p.id), user.id, {}, now)
                                                  for p in people],
-                                'roster_rev': store.roster_rev(),
+                                'roster_rev': top,
                                 'untrusted': True}, request, conditional=True)
 
     @app.get(f'{EXT_PREFIX}/shared-skills')
