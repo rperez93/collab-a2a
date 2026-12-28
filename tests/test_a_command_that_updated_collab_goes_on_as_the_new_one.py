@@ -108,7 +108,8 @@ class Machine:
         return sorted({p.name for top in ("state", "s", "work") for p in (self.where / top).rglob("sessions/s_*")})
 
     def over(self) -> None:
-        subprocess.run([sys.executable, "-m", "collab.cli", "kill"], cwd=self.where / "work", env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        # BY THE SCRIPT: `-m` would run what lies in that folder, and a hub outlived the test that puts a `collab` there.
+        subprocess.run([sys.executable, str(self.script), "kill"], cwd=self.where / "work", env=self.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
 
 
 #: With a bare `collab` that asks, and a `start`; what `host` and `join` of every release do is in `test_a_command_that_updated_itself_is_typed_again.py`.
