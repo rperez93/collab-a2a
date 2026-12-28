@@ -474,3 +474,10 @@ def test_what_a_machine_says_of_itself_is_not_told_as_a_request_not_run(tmp_path
         box.settle(op["op_id"], "refused" if len(ids) % 2 else "expired", {"code": "x"}, background=True)
         ids.append(op["op_id"])
     assert [row["op_id"] for row in box.untold()] == ids[-1:] == [row["op_id"] for row in box.figures()["not_run"]]
+    # A row that is no JSON emptied the status's whole list, and one without a kind was hidden there while the agent was told of it.
+    with box._db() as db:
+        for op_id, text in (("op_torn", '{"kind'), ("op_nameless", '{"body":{}}'), ("op_null", '{"kind":null}')):
+            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at, finished_at, background, told, answer)"
+                       " VALUES (?,?,1,'refused',1,1,1,0,'{}')", (op_id, text))
+    shown = {row["op_id"] for row in box.figures()["not_run"]}
+    assert shown == {row["op_id"] for row in box.untold()} == {ids[-1], "op_torn", "op_nameless", "op_null"}

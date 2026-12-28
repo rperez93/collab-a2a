@@ -683,7 +683,7 @@ class Outbox:
             with contextlib.suppress(sqlite3.Error):     # a file from before the columns
                 not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
                     "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
-                    f" ('refused','expired'){_not_kept(db)} AND json_extract(op, '$.kind') NOT IN ({','.join('?' * len(NOBODY_ASKED))})"
+                    f" ('refused','expired'){_not_kept(db)} AND COALESCE(CASE WHEN json_valid(op) THEN json_extract(op, '$.kind') END, '') NOT IN ({','.join('?' * len(NOBODY_ASKED))})"
                     " ORDER BY finished_at LIMIT 10", NOBODY_ASKED)]        # as `untold`: ten of those hid a person's own behind them
             waiting = db.execute("SELECT COUNT(*) FROM ops WHERE state='queued' AND op LIKE ?", (f'%"kind":"{MESSAGE}"%',)).fetchone()[0]
             # A quote inside somebody's words is escaped in JSON: nothing but the kind itself reads like this.
