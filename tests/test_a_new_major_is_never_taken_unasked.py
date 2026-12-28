@@ -74,7 +74,8 @@ def _wheel(folder: Path, version: str, package: Path | None = None) -> Path:
     if package is None:
         # NOTHING OF COLLAB'S IN IT, but that it says how it was started: one module of the old one's, loaded after the update, and there is a traceback.
         files |= {"collab/__init__.py": f'__version__ = "{version}"\n', "collab/update.py": "", "collab/cli.py":
-                  f"import os, sys\ndef main(argv): print('STARTED', '{version}', os.environ.pop('COLLAB_WAS_UPDATED_FROM', ''), *argv)\n"}
+                  f"import os, sys\ndef main(argv): print('STARTED', '{version}', os.environ.pop('COLLAB_WAS_UPDATED_FROM', ''), *argv)\n"
+                  "if __name__ == '__main__': main(sys.argv[1:])\n"}
     else:
         files |= {f"collab/{p.relative_to(package)}": p.read_bytes() for p in package.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts}

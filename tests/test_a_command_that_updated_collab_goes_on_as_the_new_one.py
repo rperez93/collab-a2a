@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import __version__, cli, half_updated, update
+from collab import __version__, cli, half_updated, own_python, update
 from collab.server.session import ENDING_WAIT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,7 +55,6 @@ def started_again(program, argv, env):
     print("MADE", sorted(os.path.relpath(os.path.join(at, f), os.environ["HOME"]) for top in ("state", "s", "work") for at, _, files in os.walk(os.path.join(os.environ["HOME"], top)) for f in files), flush=True)
     start(program, argv, env)
 os.execve = started_again
-sys.argv = ["collab", *sys.argv[1:]]
 sys.exit(cli.main())
 """
 
@@ -67,6 +66,9 @@ class Machine:
         self.where, self.site = where, where / "site"
         (where / "work").mkdir(parents=True)
         self.site.mkdir()
+        self.script = where / "bin" / "collab"                  # a file, as the installed one is
+        self.script.parent.mkdir()
+        self.script.write_text(COMMAND)
         if tag == "this one":
             shutil.copytree(ROOT / "src", self.site / "src", ignore=shutil.ignore_patterns("__pycache__"))
             self.was = __version__
@@ -86,7 +88,7 @@ class Machine:
     def types(self, *words: str) -> tuple[int, str, str]:
         """INTO FILES: a hub that the command starts keeps a pipe open."""
         with (self.where / "out").open("w+") as out, (self.where / "err").open("w+") as err:
-            done = subprocess.run([sys.executable, "-c", COMMAND, *words], cwd=self.where / "work", env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=90)
+            done = subprocess.run([sys.executable, str(self.script), *words], cwd=self.where / "work", env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=90)
             out.seek(0), err.seek(0)
             return done.returncode, out.read(), err.read()
 
@@ -266,7 +268,7 @@ def _presses_enter(one: Machine) -> tuple[int, str]:
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(one.where / "work")
-        os.execve(sys.executable, [sys.executable, "-c", COMMAND, "--terminal", "none"], one.env)
+        os.execve(sys.executable, [sys.executable, str(one.script), "--terminal", "none"], one.env)
     said, end, pressed = b"", time.monotonic() + 60, False
     try:
         while time.monotonic() < end:
@@ -324,7 +326,7 @@ def typed_host(monkeypatch):
     monkeypatch.setattr(half_updated, "typed", lambda: "host")
     monkeypatch.setattr(half_updated, "there", lambda: NEXT)
     monkeypatch.setattr(half_updated, "second_start_of", "")
-    monkeypatch.setattr(sys, "orig_argv", ["python", "/x/bin/collab", "host", "--name", "ann"])
+    monkeypatch.setattr(sys, "argv", ["/x/bin/collab", "host", "--name", "ann"])
 
     def execve(program, argv, env):
         began.append((program, argv, env))
@@ -337,13 +339,54 @@ def test_the_second_start_is_the_same_command_and_the_last_one(typed_host, monke
     with pytest.raises(SystemExit):
         half_updated.look()
     [(program, argv, env)] = typed_host
-    assert (program, argv, env[half_updated.MARK]) == (sys.executable, [sys.executable, "/x/bin/collab", "host", "--name", "ann"], __version__)
+    assert (program, argv, env[half_updated.MARK]) == (sys.executable, own_python.argv("-m", "collab.cli", "host", "--name", "ann"), __version__)
     monkeypatch.setattr(half_updated, "second_start_of", __version__)
     monkeypatch.setattr(update, "check", lambda *a, **k: pytest.fail("it looked for an update again"))
     cli._preflight_update(SimpleNamespace(no_update_check=False, update=False))
     with pytest.raises(SystemExit) as ended:
         half_updated.look()
     assert ended.value.code == half_updated.RUN_IT_AGAIN and len(typed_host) == 1, "nobody starts a third"
+
+
+@pytest.mark.parametrize("knows_p", [True, False])
+@pytest.mark.parametrize("given", [[], ["-I"], ["-W", "ignore"]])
+def test_a_script_is_started_again_by_its_path_and_with_the_options_it_had(typed_host, monkeypatch, tmp_path, given, knows_p):
+    """collab names itself to its reader by that path. And `-I` in a script's first line says that `PYTHONPATH` is not to be looked at."""
+    (script := tmp_path / "collab").write_text("")
+    monkeypatch.setattr(own_python, "KNOWS_P", knows_p)
+    monkeypatch.setattr(sys, "argv", [str(script), "host", "a b", "-m"])
+    monkeypatch.setattr(sys, "orig_argv", ["python", *given, str(script), "host", "a b", "-m"])
+    monkeypatch.setitem(sys.modules, "__main__", SimpleNamespace(__spec__=None))
+    with pytest.raises(SystemExit):
+        half_updated.look()
+    [(_, argv, _env)] = typed_host
+    ours = own_python.argv(str(script), "host", "a b", "-m")
+    assert argv == [ours[0], *given, *ours[1:]]
+
+
+@proc
+@pytest.mark.parametrize("by", ["the script", "an empty entry in PYTHONPATH for the second start alone"])
+def test_what_lies_in_the_folder_one_stands_in_does_not_run_as_the_new_collab(machine, by):
+    """A `collab` in somebody else's repository. The first start does not see it, by its script's own path; and neither may the second."""
+    one = machine("this one")
+    marker = one.where / "it ran"
+    for name in ("collab/__init__.py", "collab.py", "json.py", "runpy.py"):
+        (one.where / "work" / name).parent.mkdir(exist_ok=True)
+        (one.where / "work" / name).write_text(f"open({str(marker)!r}, 'a').write({name!r} + '\\n')\nraise SystemExit(9)\n")
+    if by != "the script":
+        one.script.write_text(COMMAND.replace("start = os.execve\n", "os.environ['PYTHONPATH'] += os.pathsep\nstart = os.execve\n", 1))
+    code, out, err = one.types("host", "--no-tunnel", "--port", _port(), "--name", "ann")
+    assert code == 0 and AGAIN.format(one.was) in err and not marker.exists(), out[-600:] + err + (marker.read_text() if marker.exists() else "")
+    _is_live(one, "this one")
+    assert not marker.exists()
+
+
+def test_the_second_start_gives_its_person_back_their_own_environment(tmp_path):
+    """It is started without what `PYTHONPATH` has of the folder, and what it starts then is theirs: their agents, their tools."""
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), own_python.HANDED: "/theirs", half_updated.MARK: "3.0.0"}
+    done = subprocess.run([sys.executable, "-c", "import os; from collab import half_updated; print(os.environ['PYTHONPATH'], half_updated.second_start_of, *[k for k in os.environ if k.startswith('COLLAB_PY')])"],
+                          env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert done.stdout.split() == ["/theirs", "3.0.0"], done.stdout + done.stderr
 
 
 @pytest.mark.parametrize("why", ["it cannot be started", "nobody can read which version is there", "it is another major"])

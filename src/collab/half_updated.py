@@ -33,7 +33,7 @@ import os
 import re
 import sys
 import threading
-from typing import NoReturn
+from typing import Any, NoReturn
 
 #: The first package that is this side of the break. Written here and not taken from `compatibility`, which
 #: the old process may have in memory as its own; a test holds the two together.
@@ -51,6 +51,10 @@ STARTS_AGAIN = ("host", "join", "start")
 
 #: The version that began this command, where this is its second start; else "".
 second_start_of = os.environ.pop(MARK, "")
+if second_start_of:
+    # IT WAS STARTED WITHOUT THE FOLDER IT STANDS IN, and what it starts for its person is not (`own_python.restore`).
+    from . import own_python
+    own_python.restore()
 
 
 def began_as() -> str:
@@ -109,13 +113,30 @@ def _say(words: str) -> None:
             pass
 
 
+def _the_same_words(own_python: Any) -> list[str]:
+    """The command line that starts what was typed once more, by the one place that starts our Python (`own_python`): WITHOUT THE FOLDER ONE
+    STANDS IN, where a `collab` of somebody else's may lie. A script by its own path, since collab names itself by that to its reader; and
+    with the options that this Python was given, `-I` in the first line of one for example, which says where it may look at all."""
+    script = sys.argv[0]
+    words = [os.path.abspath(script)] if os.path.isfile(script) and typed_by_a_script() else ["-m", "collab.cli"]
+    first = script if words[0] != "-m" else "-m"
+    given = sys.orig_argv[1:sys.orig_argv.index(first)] if first in sys.orig_argv else []
+    argv = own_python.argv(*words, *sys.argv[1:])
+    return [argv[0], *(one for one in given if one != "-P"), *argv[1:]]
+
+
+def typed_by_a_script() -> bool:
+    return getattr(sys.modules.get("__main__"), "__spec__", None) is None
+
+
 def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoReturn:
     """The rest of a command whose collab is another one by now: by a new process, or typed again. `known`: the new one was asked, and answered, and
     its installer did not fail: what it says of that is to be read, and not to scroll away under a session."""
     if typed() in STARTS_AGAIN and known and not second_start_of and was.partition(".")[0] == now.partition(".")[0] and sys.platform != "win32":
         _say(f"collab was updated from {was} to {now}: the command starts again as {now}")
         try:
-            os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, MARK: was})
+            from . import own_python
+            os.execve(sys.executable, _the_same_words(own_python), {**own_python.environment(), MARK: was})
         except (OSError, ValueError):
             pass
     end(was, now, begun=begun)
