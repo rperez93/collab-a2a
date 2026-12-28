@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..atomic import to_read
 from ..held import HELD_MAX, SAID_FROM, length, stamp, waited
 from ..private_dirs import private_open
 
@@ -151,7 +152,7 @@ def _rows(directory: Path | str) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     found = []
-    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+    with contextlib.closing(sqlite3.connect(to_read(path), uri=True, timeout=2)) as db:
         db.row_factory = sqlite3.Row
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='kept_reports'").fetchone():
             return []

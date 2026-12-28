@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .atomic import to_read
 from .held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
 from .private_dirs import private_db, private_folder, private_open
 
@@ -268,7 +269,7 @@ def pending_count_readonly(root) -> int:
         return 0
     try:
         # timeout=0: never wait on a writer; a busy database just skips the banner.
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=0)
         try:
             rows = db.execute("SELECT data FROM records WHERE kind IN ('escalation','quarantine')").fetchall()
         finally:

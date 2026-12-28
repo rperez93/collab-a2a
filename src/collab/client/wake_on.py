@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..atomic import to_read
 from .. import attention
 
 #: What is said to everybody there, where neither of the two below holds. Not in the setting: it is what a list leaves out.
@@ -181,7 +182,7 @@ def goals(directory: Path | str) -> list[dict[str, Any]]:
     path = Path(directory) / "goal-deliveries.db"
     if not path.exists():
         return []
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     try:
         rows = db.execute("SELECT goal_id, revision, brief, updated_at FROM goals WHERE state='pending' AND reason=''"
                           " AND goal_id NOT IN (SELECT goal_id FROM typed UNION SELECT goal_id FROM goals WHERE state IN ('typing','delivered','uncertain'))"

@@ -32,6 +32,7 @@ import sqlite3
 import stat
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
+from ..atomic import to_read
 from ..private_dirs import private_open, private_text
 
 #: State homes looked through for one participant, and operations of its outbox.
@@ -125,7 +126,7 @@ def _sent(speaker: Speaker, kinds: tuple[str, ...], op_id: str = "") -> Iterator
     path = Path(speaker.profile.dir) / "operations.db"
     if not path.is_file() or not _own(path):
         return
-    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+    with contextlib.closing(sqlite3.connect(to_read(path), uri=True, timeout=2)) as db:
         rows = db.execute("SELECT op FROM ops WHERE state NOT IN ('refused', 'expired') AND (?='' OR op_id=?)"
                           " ORDER BY queued_at DESC LIMIT ?", (op_id, op_id, OPS))
         for (text,) in rows:

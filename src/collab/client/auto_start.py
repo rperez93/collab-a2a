@@ -95,16 +95,14 @@ def _write_file(path: Path, data: dict[str, Any]) -> bool:
 
 def slots(session_id: str) -> dict[str, dict[str, Any]]:
     """The station's own record of its slots, {} where there is none. Creates nothing."""
+    # READ HERE, as `SlotBook.all` reads it and without its module: a listener asks this every few seconds, and `station` is 0.2 MiB that it
+    # kept for the answer. Loaded only where the book is there, it would have come from the next version's files under a listener that is still this one.
     from .station_ipc import station_dir
     try:
-        book = station_dir(str(session_id), create=False) / "slots.json"
-        if not book.exists():
-            # MOST LISTENERS HAVE NO STATION, and each asks this every few seconds: `station` is 0.2 MiB that they kept for the answer.
-            return {}
-        from .station import SlotBook
-        return SlotBook(book).all()
+        found = json.loads((station_dir(str(session_id), create=False) / "slots.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return {name: row for name, row in found.items() if isinstance(row, dict)} if isinstance(found, dict) else {}
 
 
 def mine(profile: Any) -> dict[str, Any] | None:

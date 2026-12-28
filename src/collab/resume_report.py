@@ -47,6 +47,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable
 
+from .atomic import to_read
 from . import unheard
 
 #: Names listed per part before «and N more».
@@ -81,7 +82,7 @@ def _ro(path: Path, sql: str, args: tuple = ()) -> list[sqlite3.Row] | None:
     if not path.is_file():
         return []
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     except sqlite3.Error:
         return None
     try:

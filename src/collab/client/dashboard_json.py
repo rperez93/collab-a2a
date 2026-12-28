@@ -112,9 +112,10 @@ def _readable(profile: Any) -> None:
     import sqlite3
     from contextlib import closing
     from pathlib import Path
+    from ..atomic import to_read
     path = Path(profile.dir) / "goal-deliveries.db"
     if path.exists():
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+        with closing(sqlite3.connect(to_read(path), uri=True, timeout=2)) as db:
             db.execute("SELECT state FROM goals LIMIT 1").fetchone()
 
 

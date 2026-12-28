@@ -805,8 +805,12 @@ class Daemon:
                 logger.warning("a kept report could not be looked at (%s)", type(exc).__name__)
             due, theirs = box.due(back=back), False
             if "former_host_words" in there and time.monotonic() >= self._ask_of_ours_at:
-                from . import given_back
-                theirs = given_back.due(self.profile)
+                try:
+                    from . import given_back
+                    theirs = given_back.due(self.profile)
+                except Exception as exc:                      # noqa: BLE001 – the outbox is sent all the same
+                    # LOADED NOW, IT MAY BE THE NEXT VERSION'S, where the files were replaced under this listener, and not fit the rest of it.
+                    logger.warning("which of our words the session is to be asked for could not be told (%s)", type(exc).__name__)
             if not due and not theirs:
                 return 0
             with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
@@ -6361,8 +6365,8 @@ def saved_hub_address(profile: SessionProfile, *, prefer_local: bool = False) ->
     to a tunnel is never re-pointed at a loopback address it cannot reach.
     """
     cfg = None
-    if (Path(profile.dir) / "hub.json").exists():
-        # ONLY WHERE THERE IS ONE: a guest has none, and asked here all the same it loaded the hub's session and its whole
+    if profile.is_host or (Path(profile.dir) / "hub.json").exists():
+        # A HOST'S, OR WHERE THERE IS ONE, as of a host that handed over: a guest has none, and asked here all the same it loaded the hub's session and its whole
         # store at the first drop of its feed, 0.5 MiB for as long as it ran, to be told so.
         from ..server.session import HubConfig
         cfg = HubConfig.load(profile.session_id, profile.home)

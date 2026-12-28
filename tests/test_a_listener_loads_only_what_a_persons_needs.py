@@ -83,3 +83,13 @@ print(saved_hub_address(me, prefer_local=True), *sorted(name for name in sys.mod
     assert done.returncode == 0, done.stderr[-800:]
     said = done.stdout.split()
     assert ("http://127.0.0.1:4321" in said and "collab.server.store" in said) if host else not said, said
+
+
+@pytest.mark.parametrize("text", ['{"a": {"slot": "a", "participant_id": "p_1"}, "b": 3}', "[1]", "3", "{", "", None])
+def test_the_slots_are_read_as_the_station_reads_them_and_without_it(tmp_path, monkeypatch, text):
+    """Two that read one file: what the station would take for no slot is none here either, and nothing raises."""
+    from collab.client import auto_start, station, station_ipc
+    monkeypatch.setattr(station_ipc, "station_dir", lambda session, create=True: tmp_path)
+    if text is not None:
+        (tmp_path / "slots.json").write_text(text)
+    assert auto_start.slots("s_t") == station.SlotBook(tmp_path / "slots.json").all() == ({"a": {"slot": "a", "participant_id": "p_1"}} if text and "slot" in text else {})

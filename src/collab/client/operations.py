@@ -35,6 +35,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from ..atomic import to_read
 from ..private_dirs import private_db
 
 #: Unanswered operations one participant may have waiting: the plan's own figure for the durable queue (Z8.1). It was 256.
@@ -649,7 +650,7 @@ class Outbox:
 
     def rare(self) -> frozenset[str]:
         """Which of the two tables that few participants ever have is here. Read-only, and creates nothing."""
-        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)) as db:
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(to_read(self.path), uri=True, timeout=2)) as db:
             return _rare(db)
         return frozenset()
 
@@ -665,7 +666,7 @@ class Outbox:
         # status command that makes files is the `collab url` fault again. No
         # write lock either, so a sender mid-transaction does not hold it up.
         try:
-            db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)
+            db = sqlite3.connect(to_read(self.path), uri=True, timeout=2)
         except sqlite3.Error:
             return empty
         not_run: list[dict[str, Any]] = []

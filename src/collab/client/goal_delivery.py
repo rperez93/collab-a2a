@@ -36,6 +36,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from ..atomic import to_read
 from ..private_dirs import private_db
 
 #: The most of the objective and of each check put in the line that is typed.
@@ -388,7 +389,7 @@ class Deliveries:
         """Those that wait for a thread to be bound. To be READ, by whoever's listener it is not: creates nothing."""
         if not self.path.exists():
             return []
-        with contextlib.closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)) as db:
+        with contextlib.closing(sqlite3.connect(to_read(self.path), uri=True, timeout=2)) as db:
             rows = db.execute("SELECT goal_id, revision, issuer, brief FROM goals WHERE state='pending' ORDER BY seq LIMIT 64").fetchall()
         return [{"goal_id": g, "revision": r, "issuer": who} for g, r, who, brief in rows if json.loads(brief).get("unbound")]
 
@@ -1748,7 +1749,7 @@ def figures(profile: Any) -> dict[str, Any]:
     if not path.exists():
         return empty
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     except sqlite3.Error:
         return empty
     try:

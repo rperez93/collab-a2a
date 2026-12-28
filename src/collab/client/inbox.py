@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..atomic import to_read
 from ..protocol import KIND_CHAT, Envelope
 from ..private_dirs import private_db, private_folder, private_open
 
@@ -132,7 +133,7 @@ class Inbox:
         rather than of the file — because the daemon is writing while this
         reads, which is the whole reason the file is in WAL mode.
         """
-        db = sqlite3.connect(f"file:{self.dir / 'inbox.db'}?mode=ro",
+        db = sqlite3.connect(to_read(self.dir / 'inbox.db'),
                              uri=True, check_same_thread=False)
         db.row_factory = sqlite3.Row
         db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")

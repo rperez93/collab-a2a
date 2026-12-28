@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from typing import Any
+from ..atomic import to_read
 
 #: The most of an answer that is read, and the time for the whole of it: the hub waits six seconds for the other listener.
 MAXIMUM, DEADLINE = 4096, 10.0
@@ -38,7 +39,7 @@ def names(profile: Any) -> list[str]:
     path = Inbox(profile.dir).path
     if not path.exists():
         return []
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     try:
         row = db.execute("SELECT target,digest FROM local_binding WHERE singleton=1").fetchone()
     finally:

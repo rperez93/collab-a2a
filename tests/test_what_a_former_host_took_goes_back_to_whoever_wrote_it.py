@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
@@ -588,6 +589,43 @@ async def test_the_session_is_asked_once_a_minute_and_after_what_waited_here_has
         d._send_outbox()
         await d._outbox_sending
     assert done == ["sent", "asked", "sent", "sent"]
+
+
+async def test_what_waits_goes_out_though_the_module_of_the_words_does_not_load(ann, monkeypatch):
+    """It is loaded only once there are such words, and that may be after the files were replaced under the listener. The next version's did not fit, and at each look
+    nothing at all left the outbox (played with a real listener, 2026-12-28)."""
+    from collab import client
+    from collab.client import hub_client
+    d, done = _listener(ann, monkeypatch), []
+    ann.url, ann.token = "http://127.0.0.1:1", "t"
+    given_back.heard(ann, telling([words()]), succession.Term(3, OLD[1]))
+    monkeypatch.setattr(operations.Outbox, "due", lambda self, **kw: ["op_1"])
+    monkeypatch.setattr(operations, "send", lambda *a, **kw: (done.append("sent"), {})[1])
+
+    class Hub:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+    monkeypatch.setattr(hub_client, "HubClient", Hub)
+    monkeypatch.delattr(client, "given_back")
+    monkeypatch.setitem(sys.modules, "collab.client.given_back", None)      # an ImportError for whoever asks
+    d._send_outbox()
+    await d._outbox_sending
+    assert done == ["sent"]
+
+
+async def test_a_look_right_after_the_hub_is_back_says_so_to_the_kept_reports(ann, monkeypatch):
+    """Else a report waits for the pause of its last try, up to a minute, at a hub that answers."""
+    from collab.client import kept_reports
+    d, told = _listener(ann, monkeypatch), []
+    with operations.Outbox(ann.dir)._db() as db:
+        db.execute(kept_reports._TABLE)
+    monkeypatch.setattr(kept_reports, "make", lambda profile, *, back=False: told.append(back))
+    d._outbox_back = True
+    for _ in range(2):
+        d._send_outbox()
+        await d._outbox_sending
+    assert told == [True, False]
 
 
 @pytest.mark.parametrize("reaches", [True, False])
