@@ -497,19 +497,19 @@ stays under the bound.** Only the next long run, on a head with these mends, can
 
 **A listener that only hears messages rises as one of 2.5.1 does, and stands 1.1 MiB higher.** Small sessions, in real time, without agents at work; a listener's own memory, its rise in MiB an hour, the mean of two:
 
-| | | Hours 1 to 3 | Hours 3 to 5 | Hours 1 to 5 |
-|---|---|---|---|---|
-| A message every 30 seconds | 3.0 | 0.26 | 0.26 | 0.25 |
-| | 2.5.1 | 0.19 | 0.25 | 0.22 |
-| The same, with a small SQLite cache | 3.0 | 0.25 | 0.24 | 0.25 |
-| | 2.5.1 | 0.14 | 0.22 | 0.19 |
-| No message | 3.0 | 0.18 | 0.10 | 0.13 |
-| | 2.5.1 | 0.23 | 0.05 | 0.12 |
+| | | Hours 1 to 3 | Hours 3 to 5 | Hours 1 to 5 | Hours 5 to 8 |
+|---|---|---|---|---|---|
+| A message every 30 seconds | 3.0 | 0.26 | 0.26 | 0.25 | 0.09 |
+| | 2.5.1 | 0.19 | 0.25 | 0.22 | 0.11 |
+| The same, with a small SQLite cache | 3.0 | 0.25 | 0.24 | 0.25 | 0.05 |
+| | 2.5.1 | 0.14 | 0.22 | 0.19 | 0.03 |
+| No message | 3.0 | 0.18 | 0.10 | 0.13 | 0.06 |
+| | 2.5.1 | 0.23 | 0.05 | 0.12 | 0.04 |
 
-By a rule written before the trial, a difference under 0.10 over hours 1 to 5 is not called one; it was 0.03, and 0.06 with the small cache. At one hour they stood at 36.2 MiB against 35.1: that is there from the start and does not grow. The trial began before a guest's listener was made to load less, so part of this 1.1 MiB may be gone; that was not measured here. Without messages the rise is half. None of the eight took a step in five hours. The trial's second
-half is still to come.
+In eight hours a listener of 3.0 rose as one of 2.5.1 does, about 0.25 MiB an hour with a message each half minute, slowing to 0.1 after five hours; it stood 1.1 MiB higher: 36.2 against 35.1 at one hour, 37.5 against 36.3 at eight. By a rule written before the trial, a difference under 0.10 is not called one. None of the eight took a step.
+The trial ran on `ee113858`, before a guest's listener was made to load less, and says nothing of a newer head.
 
-**In short: a listener of 3.0 stands about 1 MiB higher than one of 2.5.1, and from the sixth hour on both rise alike, by about 0.2 MiB an hour.** In the session of eight at work, with the steps counted out; own memory, the rise in MiB an hour, the median of seven listeners, one run each:
+**In short, on `ee113858`: a listener of 3.0 stands about 1 MiB higher than one of 2.5.1, and from the sixth hour on both rise alike, by about 0.2 MiB an hour.** In the session of eight at work, with the steps counted out; own memory, the rise in MiB an hour, the median of seven listeners, one run each:
 
 | | Hours 1 to 3 | Hours 3 to 6 | Hours 6 to 8.4 |
 |---|---|---|---|
@@ -519,22 +519,41 @@ half is still to come.
 The steps are half of the difference in hours 3 to 6. The distance between the versions grows from 0.4 to 1.1 MiB in these hours and then stays: the same 1.1 that the small sessions have from their first hour. In a second run, its time pressed, with a handoff, tasks, wakes and private messages, both rose alike up to hour 3.2, by 0.57 MiB an hour in 2.5.1 and 0.58 in 3.0.
 This takes nothing from what was seen: two of seven were over the bound. Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
 
-**The next long run: its first hour, and no more.** It has run since 11:22 on 28 December 2026 on `3c9a703d`, which has the mends named here, in the same way as the two before it. One run, one hour, in MiB:
+**The next long run: its first three hours.** It has run since 11:22 on 28 December 2026 on `3c9a703d`, which has the mends named here, in the same way as the two before it. One run each, at the same age, in MiB:
 
-| After one hour | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d` |
-|---|---|---|---|
-| Seven listeners | 52.9–53.6 | 53.4–53.8 | 52.2–52.7 |
-| … their own memory, the median | 37.9 | 38.3 | 37.3 |
-| The hub that took the session over, 1 and 20 minutes after the handoff | 105 → 138 | 94 → 125 | 99 → 101 |
+| | | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d` |
+|---|---|---|---|---|
+| Seven listeners | after 1 hour | 52.9–53.6 | 53.4–53.8 | 52.2–52.7 |
+| | 2.6 hours | 53.7–54.6 | 54.5–55.0 | 53.6–54.0 |
+| | 3.3 hours | 53.9–54.8 | 54.8–55.4 | 54.2–54.8 |
+| Their own memory, the median | after 1 hour | 37.9 | 38.3 | 37.3 |
+| | 2.6 hours | 38.8 | 39.5 | 38.7 |
+| | 3.3 hours | 39.1 | 39.8 | 39.3 |
+| The listener of the former standby | 3.3 hours | 60.7 | 56.1 | 54.9 |
 
-That hub stood level where the other two climbed by 33 and 31. It is a first sign that the mend of its TLS entrance (below) is what it needed, and no verdict: the earlier ones fell back after about 77 minutes, and this one has not run so long. Whether the listeners stay under their bound is not said by an hour either: in the run on `ee113858` the first passed it after six and a half.
+**Its lead shrinks.** After one hour a listener's own memory was 0.6 MiB below that of 2.5.1, and after 3.3 hours it is no longer below it; against the 3.0 run before it was 1.0 less, and is 0.5 less. So nothing is said here of a megabyte won. None has taken a step since its first minutes. Whether the listeners stay under their bound three hours do not say either:
+in the run on `ee113858` the first passed it after six and a half.
 
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
 **A hub that others reach over its own TLS entrance climbed by some 50 MiB and fell back about every 77 minutes,** in 2.5.1 as in 3.0. Where a connection ended badly, before its handshake was through or after, the error and the connection held each other, in most
 cases with a buffer of 256 KiB, until Python's next full collection; 200 made on purpose left some 55 MiB, and leave nothing now.
-That such connections are what made the long run climb is inferred from the size and not shown; if it is so, the next long run on this version shows no such teeth in the second hub, from the handoff on.
+
+In the next long run the climb and its falls are gone. The hub that took the session over, at the minutes after the end of each run's handoff, in MiB:
+
+| Minutes | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d` |
+|---|---|---|---|
+| 5 | 118.2 | 104.9 | 99.9 |
+| 20 | 137.8 | 125.5 | 100.9 |
+| 76, before the first fall | 143.0 | 169.2 | 100.5 |
+| 77, after it | 104.1 | 113.8 | 99.6 |
+| 153, before the second | 151.7 | 170.1 | 101.9 |
+| 154, after it | 120.2 | 138.9 | 101.3 |
+| 160 | 140.9 | 144.6 | 101.4 |
+| Highest | 151.7 | 170.1 | 102.4 |
+
+From minute 20 to minute 160 it gained 0.5 MiB. This is one run, and two hours and forty minutes of that hub; other changes came with the mend, and the load beside it was lower than beside the other two at that age.
 
 Side by side with the time pressed, the hub that had taken the session over stood at 102.4 MiB with 2.5.1 and at 105.1 with 3.0 after 3.3 hours of that time, one run each. There is no bound for what a hub holds as a whole, neither in the plan nor in
 a test; tests hold what one member can make it hold.
