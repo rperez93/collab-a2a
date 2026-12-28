@@ -214,7 +214,9 @@ def _route(ctx: Context) -> Line | None:
     from ...protocol import scrub
     state = check.get("state") if isinstance(check.get("state"), str) else ""
     tunnel = (getattr(ctx, "status", None) or {}).get("tunnel")
-    if isinstance(tunnel, dict) and tunnel.get("state") == "none" and (state == "unchecked" or tunnel.get("why") == "no_ngrok"):
+    # NO TUNNEL IS NOT NO ADDRESS: one that its owner leads here is checked like any other, and until then it is said to be unchecked.
+    if isinstance(tunnel, dict) and tunnel.get("state") == "none" and not tunnel.get("address") \
+            and (state == "unchecked" or tunnel.get("why") == "no_ngrok"):
         return None                                  # no route of this machine's that anybody could check, or that was to be there
     if state == "unchecked":
         return ("public route: not checked yet (the hub's own check)", "dim")

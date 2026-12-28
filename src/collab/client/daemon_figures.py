@@ -114,7 +114,9 @@ def tunnel(profile: Any, *, now: float | None = None) -> dict[str, Any] | None:
     # WHAT NOBODY ASKED FOR HAS NOT FAILED. Without ngrok on the machine the plan says «none – this session stays on this machine», the hub
     # tries all the same, and HEALTH said «tunnel (proxy): failed» and «public route: UNREACHABLE» on a new person's first
     # screen (2026-12-27). Not where somebody named an address (`--domain`), or where links to one are out: those are missed.
-    never = bool(cfg.tunnel_error) and not cfg.public_url and cfg.domain_from != "flag" and not cfg.root_published and _no_ngrok()
+    # AN ADDRESS THAT IS NOT A TUNNEL'S: its owner leads one here by means of their own, and members were told it.
+    address = bool(cfg.public_url or cfg.fixed_url)
+    never = bool(cfg.tunnel_error) and not address and cfg.domain_from != "flag" and not cfg.root_published and _no_ngrok()
     if cfg.no_tunnel or never or cfg.tunnel in ("", "none"):
         state = "none"
     elif cfg.tunnel_error:
@@ -123,7 +125,8 @@ def tunnel(profile: Any, *, now: float | None = None) -> dict[str, Any] | None:
         state = "up"
     else:
         state = "absent"
-    row = {"state": state, "kind": "none" if never else cfg.tunnel or "none", "age": round(age, 1), **({"why": "no_ngrok"} if never else {})}
+    row = {"state": state, "kind": "none" if never else cfg.tunnel or "none", "age": round(age, 1), **({"why": "no_ngrok"} if never else {}),
+           **({"address": True} if address else {})}
     if state == "error":
         # The class, never ngrok's own words: they can carry the address.
         row["error"] = str(cfg.tunnel_error).split(":", 1)[0][:40]

@@ -173,3 +173,22 @@ def test_what_waits_in_the_outbox_is_on_the_dashboard(profile, monkeypatch):
         inbox.close()
     assert out["operations"]["queued"] == 1 and out["operations"]["oldest_age_s"] >= 299
     assert out["operations"]["full"] is False and out["operations"]["deferred_until"] is None
+
+
+@pytest.mark.parametrize("fields, said", [
+    ({}, False), ({"public_url": "https://x.example"}, True), ({"fixed_url": "https://x.example"}, True),
+    ({"fixed_url": "https://x.example", "tunnel_error": "no ngrok"}, True)])
+def test_an_address_that_no_tunnel_makes_is_not_passed_over(profile, monkeypatch, fields, said):
+    """`collab standby serve --url` has one, led here by its owner. Taken with «no tunnel» for none at all, neither HEALTH nor
+    `collab status` said that nobody had checked it yet."""
+    from collab.client import public_route
+    from collab.client.panels import Context, health
+    monkeypatch.setattr(figures, "_no_ngrok", lambda: True)
+    (profile.dir / "hub.json").write_text(json.dumps({
+        "session_id": "s_dash", "host_name": "alice", "port": 1, "bind": "127.0.0.1", "invite": "y", "host_token": "x", "tunnel": "none", **fields}))
+    status, snapshot = {"tunnel": figures.tunnel(profile)}, {"route_check": {"state": "unchecked"}}
+    assert "x.example" not in json.dumps(status), "that there is one, and never which"
+    assert "why" not in status["tunnel"], "«this session stays on this machine» would not be so"
+    lines = [text for text, _ in health.said(Context(snapshot=snapshot, events=[], me_id="p", me_name="alice", now=0.0, status=status))]
+    assert any(line.startswith("public route: not checked yet") for line in lines) is said, lines
+    assert ("not checked yet" in public_route.status_line(snapshot, status=status)) is said
