@@ -162,7 +162,7 @@ brings one in, and `4` opens TIMELINE at any time. Under TEAM each participant a
 now)» when the reviewer is away or has its reviews off – until the hub confirms
 another, nobody is looking – and «watches itself, nobody else does» for a
 participant that is its machine's only reviewer. A first line, «nobody reviews:
-ann, bob», names those who are here with nobody looking. It is the hub's own
+codex-1», names those who are here and hold a goal with nobody looking; of somebody without a goal it is not said, since a review looks at goals. It is the hub's own
 list, read every ten seconds; while the hub does not answer, the last one stays.
 
 **On a small window** – under 100 columns or 30 rows – HEALTH is left out while nothing in it is a

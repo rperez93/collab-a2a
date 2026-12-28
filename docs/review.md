@@ -26,7 +26,7 @@ Sessions made before 2.5 keep the rule they had: there, `complete` finishes a ta
 
 The hub gives each participant a reviewer: another participant's daemon, on
 another machine if there is none nearer. The dashboard shows it («reviewed by
-codex-1») and names whoever nobody reviews.
+codex-1») and names whoever holds a goal that nobody reviews.
 
 Once a minute the daemon looks at the goals of those it reviews. **It calls no model
 for that.** When a goal has stopped moving:

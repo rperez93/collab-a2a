@@ -706,11 +706,15 @@ alone hold, once it has let go. [What happens then, and when nothing ends it](st
 
 ## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
 
-Each daemon can look over the participants assigned to it, once a minute by
-default (`collab config orchestration_review_interval_seconds`; `0` turns it
-off), and calls no model to do it. In this release a pass is written to the
-diagnostic trace and sends nothing to the session, so these lines are what you
-will see. They are not a fault.
+Neither is a fault by itself. Each daemon looks once a minute at the goals of those it reviews ([what comes of it](review.md#daemons-that-look-over-goals)),
+and takes them on at such a round.
+
+- «reviews: nobody is assigned any» stands in HEALTH for about the first minute of a session, and goes by itself.
+- «nobody reviews: codex-1» names somebody who holds a goal and has no reviewer now. Somebody who has just joined gets one
+  within about a minute, and the screen follows within ten seconds.
+
+If one of them stays, no daemon that could do it is there: the others are offline, or have their reviews off.
+`collab config orchestration_review_interval_seconds` says it for your machine; `0` is off, and `60` is the default.
 
 ## My task says «awaiting independent verification»
 
