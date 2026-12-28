@@ -257,7 +257,10 @@ def test_the_wait_is_none_of_the_requests_own_time(at, member, monkeypatch, aske
     host = _busy(at("host"), 1, 1)
     profile, real, ahead = member(host.url), time.monotonic, [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: real() + ahead[0])
-    monkeypatch.setattr(asks_first.time, "sleep", lambda seconds: ahead.__setitem__(0, ahead[0] + 40.0))
+    # IN THAT WAIT AND IN NO OTHER: the short pause before a question is put a second time sleeps by the same name, and so does whatever else runs here.
+    # On a busy machine one of them came first, and the question itself was late: «no answer within 5 seconds».
+    rest = time.sleep
+    monkeypatch.setattr(asks_first.time, "sleep", lambda seconds: ahead.__setitem__(0, ahead[0] + 40.0) if seconds > 10 else rest(seconds))
     monkeypatch.setattr(asks_first.random, "random", lambda: 39.0)
     with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
         hub.be_patient(60.0)
