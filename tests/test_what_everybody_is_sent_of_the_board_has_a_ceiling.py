@@ -108,6 +108,25 @@ def _bob(board, n=1):
     return board.store.add_participant("bob" if n == 1 else f"bob{n}", f"token-of-bob-{n}-" + "x" * 24, meta={"focus": "the parser"}).id
 
 
+@pytest.mark.parametrize("more, height, last", [
+    (0, 8, None), (0, 6, "+3 more"), (900, 9, "900 open tasks not looked through · collab task list --open"),
+    (900, 8, "+1 more · 900 open tasks not looked through · collab task list --open"), (900, 6, "+3 more · 900 open tasks not looked through · collab task list --open")])
+def test_under_the_filter_goals_are_counted_and_what_was_not_listed_is_not_called_blocked(monkeypatch, more, height, last):
+    """Five goals and three tasks. The count was of the tasks alone, and 900 that nobody had looked at stood in it as if they were blocked."""
+    from collab.client.panels import work
+    goals = {f"g_{n}": work.Goal(f"g_{n}", stage="blocked", objective="x") for n in range(5)}
+    monkeypatch.setattr(work, "goals", lambda ctx: goals)
+    failed = [{"id": f"T_{n}", "state": "failed", "title": "CSV"} for n in range(3)]
+    def drawn(board):
+        ctx = Context(snapshot={"tasks": board, "tasks_more": more}, events=[], me_id="p", me_name="ann", blocked_only=True, now=time.time())
+        return [text.strip() for text, _ in tasks.render(ctx, 90, height)]
+    out = drawn(failed)
+    assert len(out) <= height and [one.split()[0] for one in out[:3]] == ["T_0", "T_1", "T_2"]
+    assert out[-1] == last if last else out[-1].startswith("goal g_4")
+    goals.clear()
+    assert drawn([]) == ["nothing blocked", *(["900 open tasks not looked through · collab task list --open"] if more else [])]
+
+
 def test_a_readers_own_tasks_are_listed_however_old(board, monkeypatch):
     """A member with one old task said to whoever asked that it held none, and its listener offered it work as to one that had nothing to do."""
     from collab.client import responder

@@ -31,6 +31,17 @@ def not_listed(ctx: Context) -> int:
     return more if type(more) is int and more > 0 else 0
 
 
+def _behind(ctx: Context, hidden: int) -> list[Line]:
+    """The last line, or none: `hidden` have no room here, goals as well as tasks, and those that the hub did not list are counted with them.
+    BUT NOT AS BLOCKED ONES: of these nobody knows here whether they are, and beside «nothing blocked» stood nothing at all."""
+    unlisted = not_listed(ctx)
+    if not hidden and not unlisted:
+        return []
+    said = f"+{hidden + unlisted} more" if not ctx.blocked_only else " · ".join(
+        filter(None, (f"+{hidden} more" if hidden else "", f"{unlisted} open tasks not looked through" if unlisted else "")))
+    return [(f"  {said}" + (" · collab task list --open" if unlisted else ""), "dim")]
+
+
 def waits_for(task: dict) -> str:
     """«waits for T_a, T_b» for a task the hub says is blocked on its dependencies; "" otherwise."""
     if task.get("blocked") is not True:
@@ -99,7 +110,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     rows = blocked(ctx) if ctx.blocked_only else board(ctx)
     stuck = blocked_goals(ctx) if ctx.blocked_only else []
     if not rows and not stuck:
-        return [("nothing blocked", "dim")] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
+        return [("nothing blocked", "dim"), *_behind(ctx, 0)][:max(height, 1)] if ctx.blocked_only else _in_place_of_tasks(ctx, width, height)
     from ...columns import clip, width as columns
     from ...terminal_text import display_line
     from . import flow
@@ -125,11 +136,9 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
             out.append((head, tone))
     if behind == len(rows):
         out += stuck
-    # THOSE THAT THE HUB DID NOT LIST are counted with what has no room here, goals as well as tasks.
-    unlisted = not_listed(ctx)
-    if len(out) + bool(unlisted) > height:
+    if len(out) + bool(not_listed(ctx)) > height:
         kept = max(height - 1, 0)
-        out = out[:kept] + [(f"  +{len(out) - kept + unlisted} more" + (" · collab task list --open" if unlisted else ""), "dim")]
-    elif unlisted:
-        out.append((f"  +{unlisted} more · collab task list --open", "dim"))
+        out = out[:kept] + _behind(ctx, len(out) - kept)
+    else:
+        out += _behind(ctx, 0)
     return flow(out, width, height)
