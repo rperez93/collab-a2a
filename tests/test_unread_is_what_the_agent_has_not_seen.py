@@ -289,6 +289,8 @@ def test_the_badge_tracks_what_bob_has_not_seen(streaming_guest, live_server, se
     daemon, profile, base = (streaming_guest[k] for k in ("daemon", "profile", "base"))
     bob = streaming_guest["bob"]
     inbox = daemon.inbox
+    # THE FEED ALONE RUNS HERE, and no heartbeat, which has the last word of several messages in half a second.
+    monkeypatch.setattr(d, "STATUS_AFTER_EVENTS", 0.0)
 
     def landed(seq):
         _wait(lambda: inbox.last_seq() >= seq, what=f"seq {seq} in bob's inbox")

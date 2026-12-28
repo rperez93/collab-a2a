@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..protocol import Envelope
+from ..protocol import KIND_CHAT, Envelope
 from ..private_dirs import private_folder
 
 #: How many unread rows an agent keeps before old room chatter is aged out.
@@ -86,6 +86,14 @@ def _without(kinds: tuple[str, ...]) -> tuple[str, list[Any]]:
     if not kinds:
         return "", []
     return f" AND kind NOT IN ({','.join('?' * len(kinds))})", list(kinds)
+
+
+def _not_mine(name: str | None, participant_id: str | None) -> tuple[str, list[Any]]:
+    """The clause that leaves out what this participant sent itself (`Inbox.unread_count` says by what)."""
+    if participant_id:
+        return (" AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ?"
+                " ELSE sender = ? END)"), [participant_id, name or ""]
+    return (" AND sender <> ?", [name]) if name else ("", [])
 
 
 class Inbox:
@@ -383,21 +391,23 @@ class Inbox:
         on, and counting them told an agent it had «1 unread — nobody has acted
         on them» because a colleague had walked in.
         """
-        sql = "SELECT COUNT(*) AS c FROM inbox WHERE read=0"
-        args: list[Any] = []
-        if exclude_sender_id:
-            sql += (" AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ?"
-                    " ELSE sender = ? END)")
-            args += [exclude_sender_id, exclude_sender or ""]
-        elif exclude_sender:
-            sql += " AND sender <> ?"
-            args.append(exclude_sender)
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        sql = f"SELECT COUNT(*) AS c FROM inbox WHERE read=0{others}"
         if kinds:
             sql += f" AND kind IN ({','.join('?' * len(kinds))})"
             args.extend(kinds)
         with self._lock:
             row = self._db.execute(sql, tuple(args)).fetchone()
         return int(row["c"])
+
+    def unread_figures(self, *, exclude_sender: str | None = None, exclude_sender_id: str | None = None) -> tuple[int, int]:
+        """`unread_count` of everything and of what somebody said, in ONE pass over the rows: whoever writes the status wants both, often,
+        and every row that is unread is looked at each time."""
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        with self._lock:
+            row = self._db.execute(f"SELECT COUNT(*) AS c, COALESCE(SUM(kind = ?), 0) AS said FROM inbox WHERE read=0{others}",
+                                   (KIND_CHAT, *args)).fetchone()
+        return int(row["c"]), int(row["said"])
 
     def notice_events(self, *, limit: int = 100, room: str | None = None,
                       exclude_sender: str = "", exclude_sender_id: str = "",

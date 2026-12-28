@@ -67,6 +67,11 @@ QUICK_FOR = 300.0
 #: the connection is dead rather than quiet.
 READ_TIMEOUT = 45.0
 STATUS_HEARTBEAT = 3.0
+#: After an event the status is written at most this often. IT COUNTS ALL THAT IS UNREAD, and in a new member's first replay that is all there
+#: is so far: written after each, 20,000 messages took 224 s and 158 s of processor, and every message more than the one before; so they take
+#: 56 s and 19. A message that comes alone is shown at once, since nothing was written for one just before it; in a burst the heartbeat
+#: writes the last word.
+STATUS_AFTER_EVENTS = 0.5
 #: A participant's `hello` is published while they join, which is *before*
 #: their own feed subscribes — so a roster read triggered by that event still
 #: shows them offline. Re-read it on a timer as well as on events.
@@ -1936,6 +1941,9 @@ class Daemon:
 
     # --- status ---------------------------------------------------------------
 
+    #: When the status was last written for an event.
+    _events_shown_at = float("-inf")
+
     def write_status(self) -> None:
         """The status line reads only this file — never the network."""
         people = self.snapshot.get("participants", [])
@@ -1944,6 +1952,12 @@ class Daemon:
         me = self.profile.participant_id
         others = [p for p in people
                   if (p.get("id") != me if me else p.get("name") != self.profile.name)]
+        # Our own words are left out BY ID, the same way `others` above
+        # leaves us out: by name, a rename turned our own history into
+        # unread mail and a same-named colleague's words into read mail.
+        # The name is still passed, for rows an older hub never stamped.
+        unread, unread_messages = self.inbox.unread_figures(
+            exclude_sender=self.profile.name, exclude_sender_id=me)
         payload = {
             "session_id": self.profile.session_id,
             "name": self.profile.name,
@@ -1954,12 +1968,7 @@ class Daemon:
             "bridge_port": self.bridge.port,
             "others_connected": sum(1 for p in others if p.get("connected")),
             "others_total": len(others),
-            # Our own words are left out BY ID, the same way `others` above
-            # leaves us out: by name, a rename turned our own history into
-            # unread mail and a same-named colleague's words into read mail.
-            # The name is still passed, for rows an older hub never stamped.
-            "unread": self.inbox.unread_count(
-                exclude_sender=self.profile.name, exclude_sender_id=me),
+            "unread": unread,
             # Rows Inbox.age marked read because nothing would ever read them.
             "aged": self.inbox.aged_count(),
             # The same count, narrowed to things somebody said. `unread` above
@@ -1967,9 +1976,7 @@ class Daemon:
             # anything to answer — fine for a badge, misleading as evidence
             # that nobody is acting. What the status line draws as ✉ — and
             # «unread» there means NOT DELIVERED: see `Inbox.mark_read`.
-            "unread_messages": self.inbox.unread_count(
-                exclude_sender=self.profile.name, exclude_sender_id=me,
-                kinds=(KIND_CHAT,)),
+            "unread_messages": unread_messages,
             # Whether anybody is actually reading what we deliver. The bridge
             # can see its own subscribers; the line stream registers itself.
             "ws_clients": self.bridge.clients,
@@ -5944,7 +5951,10 @@ class Daemon:
                     finally:
                         if env.kind in REFRESHES_THE_SNAPSHOT:
                             self._request_snapshot(client)
-                        self.write_status()
+                        # BY ITS OWN CLOCK, not by when the file was written last: a beat a moment before would hide a message that comes alone.
+                        if time.monotonic() - self._events_shown_at >= STATUS_AFTER_EVENTS:
+                            self.write_status()
+                            self._events_shown_at = time.monotonic()
 
 
 async def run_daemon(profile: SessionProfile, *, bridge_port: int = 0) -> None:

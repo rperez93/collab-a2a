@@ -254,6 +254,7 @@ a dozen times over.
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
 | Each daemon, resident, reviewing, in its first minutes | 45.9–46.6 MiB (about 49 MB), read again on 2026-12-27 | 60 MB |
 | … with a thousand requests waiting | 36.0 MiB, beside 32.5 for a new one with none; at most 42.3 while they go | 60 MB |
+| A new member's first replay, 10,000 and 20,000 messages of 0.6 KB (2026-12-27, load 7) | 27 s and 56 s, its listener's processor 8.4 and 19.2 s; in 2.5.1, 10,000 took 70 s and 50 s | none |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
 | Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
