@@ -28,6 +28,17 @@ for _elsewhere in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COLLAB_AGENT_HOME", "ANTI
                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(_elsewhere, None)          # each names a folder of theirs, whatever HOME says
 
+# A SOCKET'S PATH HAS ROOM FOR 107 CHARACTERS (103 on macOS), and the tests that start a tmux name its socket after themselves, their
+# process and a number: up to 33. In a folder that was named after a run and its seven-digit process that made 109, tmux said «File name too long»,
+# and the nine tests of one file that start one failed, twice in two long runs and in no run that was made to see it again: their folders had
+# shorter names (2026-12-28). So whoever hands the suite too long a folder for tmux has it put into a short one, once and for all files.
+if len(f"{os.environ.get('TMUX_TMPDIR') or '/tmp'}/tmux-{os.getuid()}/") + 40 > 103:
+    import atexit
+    import shutil
+    import tempfile
+    os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="collab-t-", dir="/tmp")
+    atexit.register(shutil.rmtree, os.environ["TMUX_TMPDIR"], ignore_errors=True)
+
 from collab import config, process_reads, themes
 from collab.client import tui
 from collab.config import SessionProfile
