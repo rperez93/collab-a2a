@@ -722,6 +722,48 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     assert len(team.lines("ann", QUESTION)) == 1 and team.typed("bob") == []
 
 
+@here_only
+def test_an_acknowledgement_that_came_too_late_is_told_to_no_agent(team, monkeypatch):  # noqa: F811
+    """Between hal's two goals its agent was typed «Collab request: your goal.ack request op_… was refused by the hub», seen on a slow machine: the listener's
+    own word, of which the first try had no answer, met a goal that was verified by then. It is nobody's request, and each line is a turn that is paid for."""
+    from collab.client.operations import Outbox
+    model, tried = Scripted(ready()), {}
+    send = HubClient.submit_op
+
+    def slow(self, op, *a, **kw):
+        if op["kind"] == "goal.ack" and tried.setdefault(op["op_id"], 0) < 1:
+            tried[op["op_id"]] += 1
+            raise HubError("no answer in time")
+        return send(self, op, *a, **kw)
+    monkeypatch.setattr(HubClient, "submit_op", slow)
+
+    def refining(daemon):
+        return None if daemon.profile.name != "hal" else F.Refining(
+            daemon.profile, hub=lambda: HubClient(team.live["base"], "hal-token"), reasoner=lambda c: model, read=lambda: Settings(on=True),
+            first=lambda: True, clock=team.clock.time, lock=team.home / "lock")
+    wire(monkeypatch, refining)
+    refused = []
+
+    def life(daemons):
+        intake.create(team.profiles["ann"], "tidy the changelog", to=team.people["hal"].id)
+        team.until(lambda: team.handed("hal", OBJECTIVE), "the goal before its holder")
+        first = team.op("hal", "goal.complete", {"goal_id": team.rows("SELECT goal_id FROM goals")[0][0], "revision": 1, "evidence": [
+            {"id": "e1", "kind": "commit", "sha": "abc1234"}]})["goal_id"]
+        team.op("bob", "goal.verify", {"goal_id": first, "revision": 1, "result": "verified"})
+        box = Outbox(team.profiles["hal"].dir)
+
+        def late():
+            with box._db() as db:
+                refused[:] = db.execute("SELECT op_id FROM ops WHERE state='refused' AND background=1").fetchall()
+            return refused
+        team.until(late, "the acknowledgement refused")
+        team.pass_time(daemons, 1_200)
+        team.quiet(daemons)
+        assert box.untold() == [] and box.figures()["not_run"] == []
+    team.live_with(life, 200)
+    assert refused and [kind for kind, _ in team.typed("hal")] == ["goal"], team.typed("hal")
+
+
 async def test_a_request_that_the_pass_has_holds_up_no_line_behind_it(world):
     daemon = d.Daemon.__new__(d.Daemon)
     daemon.profile, daemon._waking, put = world.profiles["hal"], None, []

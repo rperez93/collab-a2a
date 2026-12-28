@@ -464,7 +464,7 @@ class Outbox:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
         a former host had taken, ten in one row; then
-        what else it had taken, as counts, and what it gave back whole. Not our loops' (R3.1): nobody asked for those. `told` takes a
+        what else it had taken, as counts, and what it gave back whole. Not what a machine says of itself (`NOBODY_ASKED`). `told` takes a
         row's `op_id`."""
         if not self.path.exists():
             return []
@@ -485,7 +485,9 @@ class Outbox:
                 op = json.loads(text)
                 kind = str(op.get("kind", ""))
                 kept = {"message": op} if kind == MESSAGE else {}
-            if kind in OUR_LOOPS:
+            if kind in NOBODY_ASKED:
+                # `goal.ack` TOO, which the listener sends by itself. Where its first try had no answer in time and the goal was verified meanwhile, the
+                # agent was typed «your goal.ack request was refused», a turn of its own for something that it had never asked for.
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
@@ -681,7 +683,8 @@ class Outbox:
             with contextlib.suppress(sqlite3.Error):     # a file from before the columns
                 not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
                     "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
-                    f" ('refused','expired'){_not_kept(db)} ORDER BY finished_at LIMIT 10")]
+                    f" ('refused','expired'){_not_kept(db)} AND json_extract(op, '$.kind') NOT IN ({','.join('?' * len(NOBODY_ASKED))})"
+                    " ORDER BY finished_at LIMIT 10", NOBODY_ASKED)]        # as `untold`: ten of those hid a person's own behind them
             waiting = db.execute("SELECT COUNT(*) FROM ops WHERE state='queued' AND op LIKE ?", (f'%"kind":"{MESSAGE}"%',)).fetchone()[0]
             # A quote inside somebody's words is escaped in JSON: nothing but the kind itself reads like this.
             for (text,) in db.execute("SELECT op FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at LIMIT 10",

@@ -458,3 +458,19 @@ def test_a_budget_operation_refused_in_a_round_is_not_told_as_a_request_not_run(
         box.enqueue(op)
         box.settle(op["op_id"], "refused", {"code": "x"}, background=True)
     assert [row["kind"] for row in box.untold()] == ["goal.release"]
+
+
+def test_what_a_machine_says_of_itself_is_not_told_as_a_request_not_run(tmp_path):
+    """«Your goal.ack request was refused», to an agent that had made none, and in `collab status` until somebody had read it. Ten such hid a person's own."""
+    from collab import orchestration_schema as schema
+    from collab.client.operations import NOBODY_ASKED, Outbox
+    box = Outbox(tmp_path)
+    assert "goal.ack" in NOBODY_ASKED and "goal.progress" not in NOBODY_ASKED
+    ids = []
+    for kind, body in [("goal.ack", {"goal_id": f"g_{n}", "revision": 1, "stage": "stored"}) for n in range(11)] + [
+            ("goal.release", {"goal_id": "g_1", "revision": 1})]:
+        op = schema.validate({"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body})
+        box.enqueue(op)
+        box.settle(op["op_id"], "refused" if len(ids) % 2 else "expired", {"code": "x"}, background=True)
+        ids.append(op["op_id"])
+    assert [row["op_id"] for row in box.untold()] == ids[-1:] == [row["op_id"] for row in box.figures()["not_run"]]
