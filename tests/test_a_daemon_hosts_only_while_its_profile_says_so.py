@@ -168,14 +168,14 @@ def test_a_drop_after_the_handoff_starts_no_hub(host, monkeypatch):
     _hand_over(host.profile, False)
 
     async def drop(profile):
-        host._stop.set()
         raise RuntimeError("the hub is gone")
 
     async def once():
         host._stop, host.failures, host.state = asyncio.Event(), 0, "live"
         monkeypatch.setattr(routes, "select", drop)
         monkeypatch.setattr(d.Daemon, "_follow_url_change", lambda self: None)
-        monkeypatch.setattr(d.Daemon, "write_status", lambda self: None)
+        # STOPPED ONLY AFTER IT HAS LOOKED: one that is leaving already asks nothing any more, and starts no hub.
+        monkeypatch.setattr(d.Daemon, "write_status", lambda self: host._stop.set())
         await host._connect_forever()
 
     asyncio.run(once())
@@ -184,6 +184,14 @@ def test_a_drop_after_the_handoff_starts_no_hub(host, monkeypatch):
     _hand_over(host.profile, True)
     asyncio.run(once())
     assert asked, "and a host still does"
+    asked.clear()
+
+    async def drop_as_it_leaves(profile):
+        host._stop.set()
+        raise RuntimeError("the hub is gone")
+    drop = drop_as_it_leaves
+    asyncio.run(once())
+    assert asked == [], "but not on its way out: that hub would be started by a listener that goes, from files that may be the next version's"
 
 
 @pytest.mark.parametrize("written", ["", "[]", "{}", '{"is_host": "no"}', '{"is_host": 0}', None])
