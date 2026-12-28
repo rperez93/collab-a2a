@@ -426,6 +426,24 @@ without the start of a listener.
 
 At most a twentieth of a second more for a join, and at most 20 ms for a command. In two of three comparisons a join took no longer that could be told.
 
+## 3.0 – what the list of members costs
+
+A listener asks for the list of members every 3 seconds and is sent it whole: with 500 members and 8 listeners that is 4.7 MiB and 6 to 7 seconds of
+the hub's processor a minute, with 9 members 1 MiB and about 1.1 seconds. The hub could answer «unchanged», and in a session at work it never does: three
+fields change by themselves, when each listener last reported among them. It is so in 2.5.1 too.
+
+Measured on 28 December 2026 with a hub and 8 listeners on a network of their own on one Linux machine, over two idle minutes each, one run each, at a load of 4 to 10. The 500
+members were made up, and their rows pack well; real ones may weigh more.
+
+| A minute | 9 members | 500 members |
+|---|---|---|
+| The hub's processor | 1.07–1.18 s | 6.1–6.9 s |
+| One listener's processor | 0.43–0.48 s | 0.85–0.96 s |
+| On the wire, all eight listeners together | 1.0 MiB | 4.7 MiB |
+
+*Reckoned and not measured:* the cost grows with the number of members and with the number of listeners. A session of several hundred members who all listen was not run,
+and should not be expected to work on one core.
+
 ## What other people's talk costs an agent that takes no part
 
 A message in the open room wakes everybody in it. Turns of one agent in an hour of
