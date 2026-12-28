@@ -13,7 +13,8 @@ on the machine (load average 6-7), then one «loaded», with 28 busy loops besid
 it (37). CPU is read in clock ticks from /proc over one idle window shared by
 all of them. It is the processes' own, and still costs up to half as much again
 where every core is taken twice over, so there – a load average above the
-number of cores – the CPU bounds are doubled (`allowed`). The last section names every budget of the plan that
+number of cores – the CPU bounds are doubled (`allowed`), and a slower Python or
+processor has as much more as it takes for the same work (`slower`). The last section names every budget of the plan that
 is held in another file, that differs from what was built, or that nothing
 measures – and why.
 """
@@ -23,6 +24,7 @@ import ast
 import compileall
 import concurrent.futures
 import fcntl
+import functools
 import json
 import os
 import pty
@@ -68,13 +70,56 @@ def _rss(pid: int) -> int:
                 if line.startswith("VmRSS"))
 
 
+#: Processor time of `_fixed_work` where these bounds were measured: here, on Python 3.13.18, at rest.
+FIXED_WORK_S = 0.0120
+
+
+def _fixed_work() -> None:
+    """What collab does most of the time, always as much of it: records to JSON and back, lines put together, sorted and measured."""
+    row = {"id": "p_1", "name": "claude-1", "stats": {"q": [1.5, 2.25, None], "w": {"a": "é", "b": True}}, "text": "x" * 60}
+    for _ in range(60):
+        said = json.dumps([{**row, "k": k} for k in range(40)])
+        lines = [f"{r['name']:<12} {r['k']:>4} · {r['text'][:20]}" for r in json.loads(said)]
+        sum(len(" ".join(line.split())) for line in sorted(lines, key=lambda line: (line[5], line)))
+        sum(1 for char in said[:3000] if char.isalnum())
+
+
+@functools.lru_cache(maxsize=1)
+def slower() -> float:
+    """How many times as long this Python on this processor takes for the same work: 1 where it is as quick or quicker, never over 2.
+
+    A SHARE OF A CORE IS WORK BY THE SPEED OF THE CORE, and the bounds knew only how many wanted it. Python 3.10 takes 1.25 to 1.3 times as
+    long as 3.13 here. On GitHub's machine two bounds were passed on 3.10 alone, by 3 % and by 1 %, with nothing wrong in collab."""
+    took = []
+    for _ in range(7):
+        began = time.process_time()
+        _fixed_work()
+        took.append(time.process_time() - began)
+    return min(max(min(took) / FIXED_WORK_S, 1.0), 2.0)
+
+
 def allowed(bound: float, run) -> float:
-    """The plan's CPU bound, or twice it on a machine with more to run than cores.
+    """The plan's CPU bound for the speed of this machine (`slower`), or twice it on one with more to run than cores.
 
     The same idle dashboard read 0.67-0.69% on a busy machine and 1.04% on an
     oversubscribed one. Doubled and not skipped: a process that spins is a
     hundred times over, and is still caught."""
-    return bound * (2 if run.load > (os.cpu_count() or 1) else 1)
+    return bound * max(slower(), 2 if run.load > (os.cpu_count() or 1) else 1)
+
+
+def test_a_bound_knows_the_speed_of_the_machine_and_gives_no_more_than_twice_itself(monkeypatch):
+    """By the clock of the process alone, so that others who want the core do not count as slowness."""
+    from types import SimpleNamespace
+    here = sys.modules[__name__]
+    for each, times in ((0.006, 1.0), (0.012, 1.0), (0.0156, 1.3), (0.6, 2.0)):
+        at = iter(n * each for n in range(100))
+        monkeypatch.setattr(here.time, "process_time", lambda: next(at))
+        slower.cache_clear()
+        assert slower() == pytest.approx(times), each
+        assert allowed(0.010, SimpleNamespace(load=0.1)) == pytest.approx(0.010 * times)
+        assert allowed(0.010, SimpleNamespace(load=10_000.0)) == pytest.approx(0.020), "and not one on top of the other"
+    monkeypatch.undo()
+    slower.cache_clear()
 
 
 def p95(values: list[float]) -> float:
@@ -905,7 +950,8 @@ def test_every_budget_of_the_plan_is_held_by_a_test_that_exists_or_named_as_unme
     assert {b for b, where in BUDGETS.items() if where is None} == set(NOT_MEASURED)
     mine = {f"{HERE}::{n}" for n in globals() if n.startswith("test_")}
     listed = {e for where in BUDGETS.values() for e in where or () if e.startswith(HERE)}
-    assert mine - listed == {f"{HERE}::{sys._getframe().f_code.co_name}"}, "a budget test the list does not name"
+    of_no_budget = {sys._getframe().f_code.co_name, "test_a_bound_knows_the_speed_of_the_machine_and_gives_no_more_than_twice_itself"}
+    assert mine - listed == {f"{HERE}::{one}" for one in of_no_budget}, "a budget test the list does not name"
     for budget, (module, name, planned, built) in DIFFERS.items():
         assert budget in BUDGETS and planned != built
         assert getattr(importlib.import_module(module), name) == built, f"{budget}: update DIFFERS"
