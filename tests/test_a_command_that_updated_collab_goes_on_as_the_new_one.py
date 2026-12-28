@@ -396,7 +396,7 @@ def test_the_second_start_gives_its_person_back_their_own_environment(tmp_path):
     assert done.stdout.split() == ["/theirs", "3.0.0"], done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("why", ["it cannot be started", "nobody can read which version is there", "it is another major"])
+@pytest.mark.parametrize("why", ["it cannot be started", "the old one has not what is asked of it", "nobody can read which version is there", "it is another major"])
 def test_where_it_does_not_start_again_it_says_so_and_ends(typed_host, monkeypatch, capsys, why):
     """ACROSS A MAJOR nobody was asked, by 2.5.0 and older: whoever typed it reads that first."""
     was = "2.5.0" if why.endswith("major") else __version__
@@ -405,6 +405,8 @@ def test_where_it_does_not_start_again_it_says_so_and_ends(typed_host, monkeypat
         raise OSError("no such file")
     if was == __version__:
         monkeypatch.setattr(os, "execve", refused)
+    if why.startswith("the old one"):
+        monkeypatch.delattr(own_python, "environment")
     with pytest.raises(SystemExit) as ended:
         half_updated.go_on(was, NEXT, known=not why.startswith("nobody"))
     out = capsys.readouterr()

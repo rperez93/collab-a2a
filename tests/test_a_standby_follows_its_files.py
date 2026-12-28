@@ -17,13 +17,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import own_python, standby_main
+from collab import own_python, standby_main, succession
 from collab.client import own_files
 from collab.client.exclusive import decode
 from collab.compatibility import PROTOCOL_MAJOR
 from majors import trees  # noqa: F401 – a fixture
 from test_a_listener_follows_its_files import Site
-from test_a_planned_handoff_loses_nothing import _freeze, _try, _until, no_real_prompt, world  # noqa: F401 – two are fixtures
+from test_a_planned_handoff_loses_nothing import _freeze, _port, _try, _until, no_real_prompt, world  # noqa: F401 – two are fixtures
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="a process's own start is read from /proc here")
 
@@ -148,6 +148,64 @@ def test_a_stop_after_it_has_decided_is_the_last_word(monkeypatch):
     follower.EVERY, follower.files = 0.0, SimpleNamespace(look=lambda: "new")
     follower.run()
     assert decided == ["again"] and follower.follow == "" and publisher.stopping, "and it takes nothing over any more"
+
+
+@pytest.mark.parametrize("decided", [True, False])
+def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, caplog, decided):  # noqa: F811
+    """THE TUNNEL IS ENDED ON THE WAY, and what that loads late comes from the new files. The standby was gone then, and the host counted on it.
+    Where nobody is to follow it, a fault is one as ever."""
+    from collab.server import tunnel
+    world.standby(serve=False)
+
+    class Tunnel:
+        last_error = ""
+
+        def __init__(self, *a, **k): ...
+
+        def start(self):
+            return "https://team.example.app"
+
+        def ensure(self):
+            return self.start(), False
+
+        def stop(self):
+            raise ImportError("cannot import name 'x'")
+
+    class Decided(threading.Thread):
+        def __init__(self, publisher, close):
+            super().__init__(daemon=True)
+            self.close, self.follow, self.why = close, "", ""
+
+        def run(self):
+            self.follow = "again" if decided else ""
+            self.close()
+
+        def stop(self): ...
+    came = []
+    monkeypatch.setattr(tunnel, "TunnelSupervisor", Tunnel)
+    monkeypatch.setattr(standby_main, "Follower", Decided)
+    monkeypatch.setattr(standby_main.Publisher, "run", lambda self: None)
+    monkeypatch.setattr(own_files, "again", lambda *a, **k: came.append(a[1]))
+    monkeypatch.setenv("COLLAB_HOME", world.bob.home)
+    monkeypatch.setattr(sys, "argv", ["standby_main", "s_test"])
+    monkeypatch.setattr("collab.logcap.watch", lambda *paths: None)
+    monkeypatch.setattr("collab.client.daemon_files.setup_logging", lambda: None)
+    monkeypatch.setattr("collab.client.daemon_files.capture_logging_into", lambda path: None)
+    succession.write_private(world.here / standby_main.CHOSEN, {"domain": "team.example.app", "url": "", "bind": "127.0.0.1", "port": _port()})
+    kept = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        if decided:
+            assert standby_main.main() == 0
+        else:
+            with pytest.raises(ImportError):
+                standby_main.main()
+    finally:
+        for sig, handler in kept.items():
+            signal.signal(sig, handler)
+        (world.here / standby_main.RUNNING).unlink(missing_ok=True)     # it names this process, which the fixture would end
+    assert came == (["collab.standby_main"] if decided else [])
+    assert [r.message for r in caplog.records if "holds nobody back" in r.message] == (
+        ["a fault on the way out holds nobody back (ImportError: cannot import name 'x')"] if decided else [])
 
 
 def test_into_another_protocol_it_does_not_go_and_says_so(waiting):

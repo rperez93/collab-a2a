@@ -644,8 +644,14 @@ def main() -> int:
                 signal.signal(sig, signal.SIG_IGN)
         publisher.stop()
         publisher.join(timeout=2.0)
-        if supervisor is not None:
-            supervisor.stop()
+        try:
+            if supervisor is not None:
+                supervisor.stop()
+        except Exception as exc:                        # noqa: BLE001
+            # AS A LISTENER'S (`client.daemon.run_daemon`): what is loaded on the way out comes from the new files, and holds the next one not back.
+            if follower is None or not follower.follow:
+                raise
+            logger.warning("a fault on the way out holds nobody back (%s: %s)", type(exc).__name__, exc)
         listener.close()
         if follower is None or not follower.follow:     # else it is this process still, for whoever wants to stop it
             (directory / RUNNING).unlink(missing_ok=True)

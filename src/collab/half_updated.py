@@ -137,7 +137,9 @@ def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoR
         try:
             from . import own_python
             os.execve(sys.executable, _the_same_words(own_python), {**own_python.environment(), MARK: was})
-        except (OSError, ValueError):
+        except Exception:                                       # noqa: BLE001
+            # NOT OSError ALONE: `own_python` is the old version's, loaded long ago, and may not have what this file asks of it by then.
+            # Then it is typed again, as where it cannot be started, and is no traceback.
             pass
     end(was, now, begun=begun)
 

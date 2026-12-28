@@ -77,6 +77,16 @@ class Site:
         return now
 
 
+def _comes(two, now: str) -> None:
+    """The next version is there. WITH WHAT ITS LISTENER SAID, where it is not: «it never came» on another machine told nothing of why."""
+    try:
+        until(lambda: two.listener.says().get("version") == now, 40)
+    except AssertionError:
+        said = two.listener.says()
+        raise AssertionError(f"{now} never came: {said.get('state')}, ended {said.get('ended')!r}, process there: {Path('/proc', str(two.listener.pid)).exists()}; its log ends\n"
+                             + two.listener.log()[-3000:]) from None
+
+
 def _mixed(log: str) -> list[str]:
     """The faults of one version that asks another. Not each traceback: a request that is on its way as the connection goes is told of in one, at any cut."""
     return re.findall(r"^(?:ImportError|AttributeError|ModuleNotFoundError|NameError|TypeError)\b.*", log, re.M)
@@ -173,7 +183,7 @@ def test_the_connection_is_lost_at_any_moment_around_the_change(two, seconds):
     now = two.site.replaced()
     time.sleep(seconds)
     _cut(two)
-    until(lambda: two.listener.says().get("version") == now, 40)
+    _comes(two, now)
     two.alice.ok(two.tree, "resume", two.session)
     until(lambda: two.listener.is_live_as(now), 40)
     assert two.listener.is_the_same() and _mixed(two.listener.log()) == []
@@ -372,11 +382,34 @@ def test_the_feed_that_falls_over_the_new_files_as_it_is_left_holds_nobody_back(
     two.listener = Listening(two.listener.folder)
     now = two.site.replaced()
     os.kill(two.hub()["pid"], signal.SIGKILL)
-    until(lambda: two.listener.says().get("version") == now, 40)
+    _comes(two, now)
     assert "a fault on the way out holds nobody back (ImportError: " in two.listener.log(), "it was that moment"
     two.alice.ok(two.tree, "resume", two.session)
     until(lambda: two.listener.is_live_as(now), 40)
     assert two.listener.is_the_same() and "ended" not in two.listener.says()
+
+
+@pytest.mark.parametrize("decided, raised", [("again", False), ("another protocol", False), ("nothing", True), ("a stop came after it", True)])
+def test_a_fault_is_passed_over_only_where_the_next_one_was_decided_upon(tmp_path, monkeypatch, caplog, decided, raised):
+    """ANY OTHER ends the listener with its traceback and its status, as ever: that is how one that died is told from one that was ended."""
+    profile = SessionProfile(session_id="s_1", url="http://127.0.0.1:9", name="bob", host_name="alice", token="t", home=str(tmp_path))
+    monkeypatch.setattr(own_files, "again", lambda *a, **k: "it comes")
+
+    async def run(self):
+        if decided != "nothing":
+            self._go_on_as("9.9.9", PROTOCOL_MAJOR + (decided == "another protocol"))
+        if decided.startswith("a stop"):
+            self._stop_as_told()
+        raise ImportError("cannot import name 'x'")
+    monkeypatch.setattr(daemon.Daemon, "run", run)
+    if raised:
+        with pytest.raises(ImportError):
+            asyncio.run(daemon.run_daemon(profile))
+        return
+    after = asyncio.run(daemon.run_daemon(profile))
+    assert (after and after()) == ("it comes" if decided == "again" else None)
+    [line] = [r for r in caplog.records if "holds nobody back" in r.message]
+    assert "ImportError: cannot import name 'x'" in line.message and line.exc_info is None, "one line, and no traceback"
 
 
 # --- the net: files that no look at a version tells of --------------------------------------------------------------
