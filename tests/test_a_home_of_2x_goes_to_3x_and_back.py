@@ -197,7 +197,9 @@ def test_a_layout_a_panel_and_a_scene_of_somebodys_own_go_there_and_back(trees, 
     ann.ok(old, "layout", "hide health")
     scene = ann.home / "c" / "scenes" / "harbour.json"
     scene.parent.mkdir(parents=True, exist_ok=True)
+    scene.parent.chmod(0o700)               # neither collab takes a scene that others may write to, or its folder, and under Ubuntu's umask they might
     scene.write_text(json.dumps({"scene": 1, "name": "harbour", "nodes": {"participant": {"glyph": "[=]"}}}))
+    scene.chmod(0o600)
     ann.ok(old, "scene", "use", "harbour")
     views = {"layout": ("layout", "show", "--json"), "panels": ("panel", "list"), "scenes": ("scene", "list")}
 
