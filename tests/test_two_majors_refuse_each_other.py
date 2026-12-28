@@ -149,8 +149,7 @@ def test_the_hosts_own_person_is_told_that_their_hub_is_the_old_one(trees, tmp_p
         assert done.returncode == 1 and "the hub of this session runs on this machine" in done.stderr
         session = alice.status(old)["session_id"]
         assert f"`collab kill`, then `collab resume {session}`" in done.stderr
-        # …and that is the way: run as it is written. ON THE PORT IT HAD, or no guest finds it: `host --resume`,
-        # which the sentence named at first, takes a free one.
+        # …and that is the way: run as it is written. ON THE PORT IT HAD, or no guest finds it.
         alice.ok(three, "kill")
         alice.ok(three, "resume", session)
         record = json.loads(next((alice.home / "state").rglob("hub.json")).read_text())

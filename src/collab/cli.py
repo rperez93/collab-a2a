@@ -1010,7 +1010,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
 
     # WHERE IT WAS, whoever brings it back: `collab resume`, a bare `collab` and `collab host` alike come through here, and
     # whatever was not typed is taken from the record. Guests on other machines come back by themselves to the address they
-    # have, and to no other. Only `resume` handed it on; after the hub had died a bare `collab` took a port of chance, and each
+    # have, and to no other. BEFORE 3.0 only `resume` handed it on: `collab host --resume` and a bare `collab` took a port of chance, and each
     # guest stayed «reconnecting» for good, and was refused its own name with the new link until a `collab kick`. The address is
     # below (`where_it_was`), once it is known whether the session is kept local.
     back = previous[0] if previous and not args.fresh else None

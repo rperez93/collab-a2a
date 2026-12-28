@@ -521,8 +521,9 @@ def own_hub(directory: Any) -> str:
     upgraded. `directory` is the profile's; a machine that hosted once and is a member
     now has the hub's record too, and no `is_host`.
 
-    `resume` WITH THE ID, and not `host --resume`: that one takes a free port, and every
-    guest's saved address was then wrong.
+    `resume` WITH THE ID, and not `host --resume`: it names the one session, whichever was
+    used last. (Both keep the port. Before 3.0 `host --resume` took a free one, and every
+    guest's saved address was then wrong.)
     """
     import json
     from pathlib import Path
