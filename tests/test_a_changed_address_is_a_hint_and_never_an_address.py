@@ -7,8 +7,8 @@ import asyncio
 import logging
 import time
 
-import httpx
 import pytest
+from listener_stand_ins import between
 
 from collab import routes
 from collab.client import daemon as d
@@ -31,12 +31,8 @@ def world(live_server, tmp_path, monkeypatch):
 
 def test_the_event_makes_it_look_and_the_hubs_answer_is_what_it_goes_by(world, monkeypatch, caplog):
     """The roster is polled once an hour here, so what is seen in seconds was seen for the event."""
-    asked, get = [], httpx.AsyncClient.request
-
-    async def request(self, method, url, **kw):
-        asked.append((time.monotonic(), str(url)))
-        return await get(self, method, url, **kw)
-    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    asked = []
+    between(monkeypatch, asked=asked)
     caplog.set_level(logging.DEBUG)
 
     def meanwhile(daemon):
@@ -48,11 +44,11 @@ def test_the_event_makes_it_look_and_the_hubs_answer_is_what_it_goes_by(world, m
                        body={"event": "url-changed", "url": NAMED})
         hub = world.live["app"].state.hub
         asyncio.run_coroutine_threadsafe(hub.publish(env), hub_loop(world)).result(10)
-        until(lambda: any(t > at and u.endswith("/participants") for t, u in asked), "the roster read again", 3)
+        until(lambda: any(t > at and u.endswith("/participants") for t, _, u in asked), "the roster read again", 3)
         time.sleep(0.5)
         assert routes.load(daemon.profile) == before and daemon.profile.url == url
     world.run(meanwhile)
-    assert not [u for _, u in asked if "attacker" in u]
+    assert not [u for _, _, u in asked if "attacker" in u]
     # The hub is in this process too, and its server logs every event it sends.
     assert not [r for r in caplog.records if r.name.startswith("collab") and "attacker" in r.getMessage()]
 
@@ -65,17 +61,13 @@ def hub_loop(world):
 
 def test_the_address_the_hub_itself_answers_with_is_kept_for_when_the_feed_drops(world, monkeypatch):
     """The other half: its own answer, to its own token, is believed at once, and is there for the next reconnect."""
-    get, answers = httpx.AsyncClient.get, {"to": ""}
+    answers = {"to": ""}
     moved = "https://moved.example/s/x"
 
-    async def with_the_new_address(self, url, **kw):
-        response = await get(self, url, **kw)
-        if answers["to"] and str(url).endswith("/participants") and response.status_code == 200:
-            body = response.json()
-            body["routes"]["public_url"] = answers["to"]
-            response = httpx.Response(200, json=body, request=response.request)
-        return response
-    monkeypatch.setattr(httpx.AsyncClient, "get", with_the_new_address)
+    def with_the_new_address(path, said):
+        if answers["to"] and path.endswith("/participants"):
+            return {**said, "routes": {**said["routes"], "public_url": answers["to"]}}
+    between(monkeypatch, change=with_the_new_address)
 
     def meanwhile(daemon):
         until(lambda: routes.load(daemon.profile), "its routes")

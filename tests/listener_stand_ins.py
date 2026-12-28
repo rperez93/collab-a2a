@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 
 import httpx
 
@@ -28,3 +29,26 @@ def feed_of(events, then=None):
             if then is not None:
                 await then()
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Feed(), request=httpx.Request("GET", "http://hub/events"))
+
+
+def between(monkeypatch, *, asked=None, change=None):
+    """Between a real listener and its hub. EVERY REQUEST OF A LISTENER GOES OUT AS A STREAM, for its answers are read under a bound; `.get`, `.post` and
+    `.request` of the client are asked for nothing any more, and a stand-in for one of those stood by and saw nothing. `asked` is a list for (when,
+    method, address) of each. `change(path, said)` gives the JSON that the listener is to have in place of a 200's, or None for what was said; the feed
+    is left alone."""
+    real = httpx.AsyncClient.stream
+
+    @contextlib.asynccontextmanager
+    async def stream(self, method, url, **how):
+        if asked is not None:
+            asked.append((time.monotonic(), method, str(url)))
+        async with real(self, method, url, **how) as answer:
+            if change is None or answer.status_code != 200 or "json" not in answer.headers.get("content-type", ""):
+                yield answer
+                return
+            await answer.aread()
+            other = change(answer.request.url.path, answer.json())
+            headers = {k: v for k, v in answer.headers.items() if k not in ("content-encoding", "content-length", "transfer-encoding", "etag")}
+            yield httpx.Response(200, headers=headers, request=answer.request,
+                                 stream=httpx.ByteStream(answer.content if other is None else httpx.Response(200, json=other).content))
+    monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
