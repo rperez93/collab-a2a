@@ -15,7 +15,9 @@ fails, and says which did, which picture no page shows, and which page shows one
 it makes the handoff between three machines too; `--hosts` names another folder with it.
 
 **Each clip is there twice**: as a GIF, which GitHub shows in a page, and as a cast beside it, which is text and a tenth or less of the size.
-`asciinema play docs/media/start.cast` plays it in your own terminal, where its words can be selected. Both come from one recording.
+`asciinema play docs/media/start.cast` plays it in your own terminal, where its words can be selected. Both come from one recording,
+and so do the stills: each is what the terminal had been told by the moment the story asked for it. They are drawn at twice the size of a clip, where the line
+beside a heading is two pixels high and is still there when a page shows the picture at half its width.
 
 **They are made again for a release, not for a change.** Every remake stays in the
 repository's history for good. The whole set stays under 8 MB, a clip under about one,
@@ -57,9 +59,9 @@ show what its page says?
 
 | File in `docs/media/make/` | What it is |
 |---|---|
-| `Dockerfile` | The terminal recorder [vhs](https://github.com/charmbracelet/vhs), pinned by its digest, with asciinema and its [agg](https://github.com/asciinema/agg) for the clips, tmux and what collab depends on |
+| `Dockerfile` | A plain Debian, pinned by its digest, with tmux, what collab depends on, and [agg](https://github.com/asciinema/agg), which draws a recorded terminal, pinned by its checksum |
 | `stories/*.json` | One recording each, a clip or only pictures: what the person types, what each stand-in does at its start and when something reaches it, and where a picture is taken |
-| `world/record.py` | Records a story, and keeps the pictures it asks for |
+| `world/record.py` | Records a story's terminal as text, and draws from that the clip and the pictures it asks for |
 | `world/person.py` | Types the person's part, reading ids off the screen as a person would |
 | `world/stand_in.py` | The agents |
 | `handoff.py` | The story of three machines: it opens a pane on each and records them as text, and `record.py` draws that |

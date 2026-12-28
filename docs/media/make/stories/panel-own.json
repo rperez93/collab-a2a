@@ -1,7 +1,6 @@
 {
  "clip": false,
  "hide": 44,
- "show": 40,
  "person": [
   {
    "pause": 1
@@ -44,7 +43,7 @@
    "for": ""
   },
   {
-   "ask": "collab panel add burn right tasks 30%",
+   "ask": "collab panel add burn right tasks 45%",
    "for": ""
   },
   {

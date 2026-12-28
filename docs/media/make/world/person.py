@@ -9,7 +9,7 @@ does, and types what it finds there or what a command answers.
   {"at": 28}                  not before this many seconds: the start that the clip leaves out
   {"tmux": ["…"]}             a command of tmux's own, off screen: a second pane, say
   {"in": "work:0.1"}          the pane that this step and those after it are typed into and read from
-  {"picture": "name"}         this is one of the story's pictures; hold still for it. With "rows": 5, its last five rows alone
+  {"picture": "name"}         this is one of the story's pictures; it is looked at for two seconds. With "rows": 5, its last five rows alone
 """
 import json
 import os
@@ -61,10 +61,11 @@ def main() -> None:
         if "at" in step:
             time.sleep(max(0.0, began + step["at"] - time.monotonic()))
         if "picture" in step:
-            pictures[step["picture"]] = time.monotonic() - began
+            time.sleep(0.4)                                 # what was asked for is seen in tmux, and has to reach the terminal too
+            pictures[step["picture"]] = time.monotonic()
             if "rows" in step:
                 rows[step["picture"]] = step["rows"]
-            time.sleep(4)
+            time.sleep(2)
         if "pause" in step:
             time.sleep(step["pause"])
         for letter in step.get("type", ""):
@@ -72,7 +73,7 @@ def main() -> None:
             time.sleep(0.04)
         if "key" in step:
             tmux("send-keys", "-t", pane, step["key"])
-    (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "rows": rows, "ended": time.monotonic() - began}))
+    (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "rows": rows, "ended": time.monotonic()}))
 
 
 if __name__ == "__main__":
