@@ -459,16 +459,22 @@ Both versions side by side on one Linux machine, their time made to run 15 times
 | Messages, wakes and tasks for five hours, first and last | 50.3 → 51.2 | 50.6 → 51.7 |
 | Cut off from the hub thirty times, more than before | 2.8 | 2.0 |
 
-**In a session of eight at work,** in real time and with a handoff at minute 40, after six hours, in MiB. A listener may have 60 MB, which is 57.2:
+**In a session of eight at work,** in real time and with a handoff at minute 40, in MiB. A listener may have 60 MB, which is 57.2:
 
-| | 2.5.1 | 3.0 |
+| After seven and a half hours | 2.5.1 | 3.0 |
 |---|---|---|
-| Seven listeners | 54.8–56.2 | 56.1–56.9 |
-| Their rise an hour, own memory, hours 1 to 3 and 3 to 6, medians | 0.51, 0.34 | 0.60, 0.54 |
-| The listener of the standby that became the host | 61.4 | **57.9** |
+| Seven listeners | 55.2–56.6, none over | 56.6–57.7, **two over** |
+| … the median | 55.6 | 56.9 |
+| Their rise an hour, own memory, hours 1 to 3, 3 to 6 and 6 to 7.5, medians | 0.51, 0.34, 0.24 | 0.60, 0.54, 0.21 |
+| The listener of the standby that became the host | **61.1** | **58.1** |
 
-**The last is over the bound,** since four and a half hours after the start. The first of the other seven had 0.3 MiB left; it was reckoned to pass the bound at about six and a half hours, and most of them by about eight and a half, unless they slow down
-as those of 2.5.1 did after the sixth hour. One run each, beside different loads. A listener that is started again begins anew: side by side, one of 3.0 stood at about
+On the release candidate a listener at work stands at 56.6 to 57.7 MiB after seven and a half hours, and two of seven are over the 57.2 we hold; on 2.5.1 none, at 55.2 to 56.6. They passed it after about six and a half and seven and a half
+hours, by 0.43 and 0.03 MiB. That of the former standby is over it since four and a half hours after the start.
+
+After the sixth hour the listeners of both versions slow down, to the same pace. What is left between them is a level, 1.3 MiB in the median, and steps: four of the eight of 3.0 had each taken one of 0.62 to 0.69 MiB, and one of the eight of 2.5.1 one of 0.52. What
+a step is, is not known yet. One run each, beside different loads. This was measured on `ee113858`.
+
+A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
 **A hub that others reach over its own TLS entrance climbed by some 50 MiB and fell back about every 77 minutes,** in 2.5.1 as in 3.0. Where a connection ended badly, before its handshake was through or after, the error and the connection held each other, in most
