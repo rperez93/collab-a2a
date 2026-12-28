@@ -2904,20 +2904,24 @@ def cmd_recv(args: argparse.Namespace) -> int:
     """Drain unread messages; optionally wait for one to arrive."""
     import sqlite3
     profile = _require_profile(args)
-    for attempt in range(4):
+    deadline, gives_up = time.time() + args.wait, 0.0
+    while True:
         try:
-            return _recv(args, profile)
+            return _recv(args, profile, deadline)
         except sqlite3.OperationalError as exc:
             # NOTHING HAS BEEN SHOWN: only the opening and the reading come out here (`_mark_shown` keeps its own to itself). It was a traceback, which an
-            # agent took for an empty inbox. The notice stays unanswered, so that this agent is rung for once more.
-            why = exc
+            # agent took for an empty inbox. The notice stays unanswered, so that this agent is rung for once more. BY THE CLOCK and not by a count of
+            # tries: with the file held for good one try takes six seconds by itself, five of them sqlite's own at the opening.
+            why, gives_up = exc, gives_up or time.monotonic() + 3
+        if time.monotonic() >= gives_up:
+            break
         time.sleep(0.25)
     fail(f"not read: the inbox could not be opened ({why}). Its listener or another `collab recv` may be writing. "
          "Nothing is lost: run the same command again in a moment")
     return 1
 
 
-def _recv(args: argparse.Namespace, profile: SessionProfile) -> int:
+def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) -> int:
     from .attention import answered, for_main, told
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
@@ -2951,7 +2955,6 @@ def _recv(args: argparse.Namespace, profile: SessionProfile) -> int:
             seqs = [int(s) for s in (drop.get("seqs") or [drop.get("seq")]) if s]
         own = {} if args.mine_too else {"exclude_sender_id": profile.participant_id or "",
                                         "exclude_sender": profile.name}
-        deadline = time.time() + args.wait
         while True:
             events = inbox.notice_batch(seqs, limit=args.limit, mark=not args.peek, **own)
             if events or time.time() >= deadline:
@@ -2970,7 +2973,6 @@ def _recv(args: argparse.Namespace, profile: SessionProfile) -> int:
         return 0
     backlog = inbox.unread_count(exclude_sender=profile.name,
                                  exclude_sender_id=profile.participant_id or None)
-    deadline = time.time() + args.wait
     skipped = 0
     while True:
         page = inbox.take_unread(limit=args.limit, mark=not args.peek)

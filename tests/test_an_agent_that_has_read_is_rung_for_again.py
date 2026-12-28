@@ -173,6 +173,29 @@ def test_a_recv_waits_for_an_inbox_that_is_busy_for_a_moment(rung):
     assert status == 0 and "message 1" in out
 
 
+@pytest.mark.parametrize("flags, read", [((), "take_unread"), (("--notice",), "notice_batch")])
+def test_a_reading_that_is_locked_out_once_is_tried_again(rung, monkeypatch, flags, read):
+    """The opening waits by itself; what the listener took after it did not."""
+    real, tried = getattr(Inbox, read), []
+
+    def once(self, *a, **kw):
+        tried.append(1)
+        if len(tried) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Inbox, read, once)
+    status, out, _ = _command(*flags)
+    assert status == 0 and ("message 45" in out if flags else "message 1" in out)
+    assert len(tried) >= 2 and not attention.pending(rung.root)
+
+
+def test_it_does_not_try_for_ever_nor_wait_anew(rung, monkeypatch):
+    """With `--wait` each try would have begun its time again."""
+    monkeypatch.setattr(Inbox, "take_unread", lambda self, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
+    began = time.monotonic()
+    assert _command("--wait", "60")[0] == 1 and time.monotonic() - began < 6
+
+
 def test_what_a_page_leaves_is_said_where_the_agent_reads_it(rung):
     """It was on the error output alone. With `--json` it stays there: each line is one event."""
     assert "380 more unread than this page; `collab recv` again reads the next, `collab recv --notice`" in _command()[1]

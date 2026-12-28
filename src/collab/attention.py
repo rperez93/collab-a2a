@@ -314,8 +314,7 @@ def answered(root: Path, seq: int | None) -> None:
                 path.unlink(missing_ok=True)            # damaged: closed for good, whatever was read
                 return
             data = json.loads(path.read_text())
-            if not data.get("expires_at"):
-                _write(root, {**data, "answered": True})
+            _write(root, {**data, "answered": True})     # of a delivery that is under way it changes nothing: its lease holds, and its end writes anew
         finally:
             fcntl.flock(guard, fcntl.LOCK_UN)
 
