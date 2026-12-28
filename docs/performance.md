@@ -354,6 +354,20 @@ and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.p
 holds the bounds and lists what it does not measure or finds not met, and why. It looks at a listener about a minute old, in a session never handed
 over: it does not guard the 60 MB over time.
 
+<!-- OPEN(r2): waits for no-plain (1d2bddbd) on the line; measured by hosts against the line just before it, 95a176bd -->
+## 3.0 – what the proof of the host costs
+
+A member asks its host to prove itself, and to say where its protected entrance is, before anything goes to a plain address on the network.
+Measured on 28 December 2026 over a network of its own on one Linux machine, at a load of 5 to 6: three pairs by turns, 15 joins by a plain link and 15 commands in each run, medians,
+without the start of a listener.
+
+| | before | with it |
+|---|---|---|
+| A join | 414 · 378 · 351 ms | 410 · 382 · 398 ms |
+| A command, `collab who` | 238 · 249 · 237 ms | 257 · 254 · 232 ms |
+
+At most a twentieth of a second more for a join, and at most 20 ms for a command. In two of three comparisons a join took no longer that could be told.
+
 ## What other people's talk costs an agent that takes no part
 
 A message in the open room wakes everybody in it. Turns of one agent in an hour of
