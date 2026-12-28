@@ -43,14 +43,41 @@ def person(tmp_path):
             "COLLAB_AGENT_ID": "the-person-of-these-tests"}
 
     def types(umask, *words, program="import sys; from collab.cli import main; sys.exit(main())"):
-        return subprocess.run([sys.executable, "-c", program, *words], cwd=folder, env=env, umask=umask, capture_output=True, text=True,
+        # IN THE FOLDER THAT THE TEST NAMED (`types.folder`), and not in the one of before: every layout below was typed beside the repository it is about.
+        return subprocess.run([sys.executable, "-c", program, *words], cwd=types.folder, env=env, umask=umask, capture_output=True, text=True,
                               timeout=120, start_new_session=True)
     types.home, types.folder, types.env = home, folder, env
     yield types
-    types(0o022, "kill", "--all")
-    for home_ in types.home.glob(".local/state/collab/repositories/*/agents/*/.collab*"):
-        subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main())", "kill"], cwd=folder,
-                       env={**env, "COLLAB_HOME": str(home_)}, capture_output=True, timeout=60)
+    # EVERY SESSION THAT THERE IS, by the record it keeps, wherever its folders are. Looked for where the state is by default, those of a test that puts
+    # it elsewhere were missed: a hub and a listener stayed behind for each, for days, where no agent was above the test to be known by.
+    hubs = list(tmp_path.rglob("sessions/*/hub.json"))
+    for home_ in {hub.parents[2] for hub in hubs}:
+        for words in (("daemon", "stop"), ("kill",)):               # the listener first: it brings back a hub that is gone
+            subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main())", *words], cwd=types.folder,
+                           env={**env, "COLLAB_HOME": str(home_)}, capture_output=True, timeout=60)
+    left = {f"{file.name} {pid}" for hub in hubs for file in (hub, hub.with_name("daemon.pid")) if (pid := _pid(file)) and _ours(pid, tmp_path)}
+    until = time.monotonic() + 20
+    while left and time.monotonic() < until:
+        time.sleep(0.1)
+        left = {one for one in left if _ours(int(one.split()[1]), tmp_path)}
+    assert not left, "still running after the test that started them"
+
+
+def _pid(file):
+    try:
+        said = json.loads(file.read_text())
+    except (OSError, ValueError):
+        return 0
+    said = said.get("pid") if isinstance(said, dict) else said
+    return said if type(said) is int else 0
+
+
+def _ours(pid, top):
+    """Does it run, and in a folder of this test's: a number is used again."""
+    try:
+        return os.readlink(f"/proc/{pid}/cwd").startswith(str(top)) and Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
 
 
 def _modes(home):
