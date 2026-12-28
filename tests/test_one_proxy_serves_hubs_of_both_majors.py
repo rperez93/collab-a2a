@@ -45,7 +45,10 @@ def test_a_guest_of_the_hubs_major_gets_in_and_one_of_the_proxys_is_refused_in_w
         _, done = joins("eve", proxy_is)
         said = done.stdout + done.stderr
         assert done.returncode == 1, said
-        assert ("requires a newer Collab protocol (3)" if hub_is == "3.x" else "hosted with Collab 2.x and this machine runs Collab 3.x") in said
+        # Through a proxy nobody signs which version the hub runs: it is said as the word of whoever answers, and no way back is named on it.
+        assert ("requires a newer Collab protocol (3)" if hub_is == "3.x" else
+                "whoever answers there says that this session is hosted with Collab 2.x; this machine runs Collab 3.x") in said
+        assert hub_is == "3.x" or not any(way in said for way in ("collab-a2a<", "git checkout", "goes back to")), said
         assert "no invite or bearer was submitted" in said
         assert "eve" not in json.dumps(json.loads(alice.ok(tree[hub_is], "who", "--json")))
         assert proxy.poll() is None

@@ -39,7 +39,8 @@ def test_the_old_host_is_still_the_host_and_a_member_writes_on(trees, tmp_path, 
     newer = host_is == "3.x"
     offered, away, there = _run(three if newer else old, old if newer else three, tmp_path)
     assert offered["host"].startswith("3" if newer else "2.5.0")
-    refusal = "requires a newer Collab protocol (3)" if newer else "hosted with Collab 2.x and this machine runs Collab 3.x"
+    # The other machine comes by a plain address, where nobody signs which version the host runs: it is said as the word of whoever answers.
+    refusal = "requires a newer Collab protocol (3)" if newer else "whoever answers there says that this session is hosted with Collab 2.x; this machine runs Collab 3.x"
     assert offered["offer"][0] == 1 and refusal in offered["offer"][1] and offered["offers"] == []
     for case in (away, there):
         assert case["sync"][0] == 1 and refusal in case["sync"][1], "it stops following"
