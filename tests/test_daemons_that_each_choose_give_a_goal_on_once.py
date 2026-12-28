@@ -181,40 +181,65 @@ def test_when_a_person_overrules_a_choice_the_agent_that_read_the_goal_is_told_t
     assert not [kind for kind, _ in team.typed("ann") if kind == "check"] and holders(team, made)[-1] == (team.people["ann"].id, "active")
 
 
-@pytest.mark.parametrize("comes", [True, False], ids=["published after the first refusal", "never published"])
+@pytest.mark.parametrize("comes", ["after the first refusal", "after a person was told", "never"])
 def test_a_choice_refused_before_the_hub_has_heard_of_the_setting_is_made_again(choosing, monkeypatch, comes):
     """A person switches it on, and the hub goes by what the machine has PUBLISHED, which is up to 15 s behind. The hub
-    refuses here itself; only the publishing is held up. One refusal used up the one choice this goal gets."""
+    refuses here itself; only the publishing is held up. One refusal used up the one choice this goal gets.
+
+    THE ORDER IS SET AND NOT LEFT TO THE CLOCK. The machine publishes every 15 s and chooses every 60, so four times between two choices. Here a minute went by
+    at a stroke: both began in the same beat, and where the machine was busy the second choice was at the hub first. Refused for a minute, the
+    goal is a person's, and a setting that arrives after that changes nothing: it is given to nobody by itself any more. Never twice, and never without a word."""
+    import threading
+
     from collab.client import capabilities
     from collab.client.daemon_files import read_status
-    team, kept, publish = choosing, {}, capabilities.publish  # noqa: F811
+    team, kept, publish, there = choosing, {}, capabilities.publish, threading.Event()  # noqa: F811
     team.here = "session"
 
+    def told():
+        # OF A GOAL THAT NOBODY HOLDS. The time of these daemons goes on by a second at each look that this test takes, and on a busy machine it
+        # takes many: past half an hour, whoever was given the goal here and says nothing of it is told of as well, and rightly so.
+        return [line for n in team.profiles for line in (read_status(team.profiles[n]).get("review") or {}).get("needs_person") or [] if "goal unheld" in line]
+
+    def on_its_way():
+        return not team.sent if comes == "after the first refusal" else comes == "never" or not kept.get("a person was told")
+
     def late(profile, **kw):
-        if team.here == "running" and not (comes and team.sent):
+        if team.here == "running" and on_its_way():
             return None                     # still on its way
-        return publish(profile, **kw)
+        answer = publish(profile, **kw)
+        if team.here == "running" and profile.name == team.sent[0][0]:
+            there.set()
+        return answer
     monkeypatch.setattr(capabilities, "publish", late)
+    submit = operations.submit
+
+    def in_order(profile, op):
+        if "chosen" in op["body"] and team.sent and comes == "after the first refusal":
+            there.wait(60)                  # the second choice leaves once the setting is at the hub, however slow that was
+        return submit(profile, op)
+    monkeypatch.setattr(operations, "submit", in_order)
 
     def life(daemons):
         kept["made"] = made = goal(team, "bob", "do A")
         team.until(lambda: team.handed("bob", "do A"), "the goal before bob")
         team.here = "running"
         team.op("bob", "goal.release", {"goal_id": made, "revision": 1})
-        rounds(team, daemons)
+        for _ in range(12):
+            rounds(team, daemons, 1)
+            kept["a person was told"] = bool(told())
+        assert comes == "never" or there.wait(60), "the setting never came to the hub"
         kept["held"] = holders(team, made)
-        # OF A GOAL THAT NOBODY HOLDS. The time of these daemons goes on by a second at each look that this test takes, and on a busy machine it
-        # takes many: past half an hour, whoever was given the goal here and says nothing of it is told of as well, and rightly so.
-        kept["told"] = [line for n in daemons for line in (read_status(team.profiles[n]).get("review") or {}).get("needs_person") or [] if "goal unheld" in line]
+        kept["told"] = told()
 
     team.live_with(life, 400)
     codes = [code for _, code in team.sent]
-    assert codes[0] == "assigning_off", codes
-    if not comes:
-        assert set(codes) == {"assigning_off"} and 2 <= len(codes) <= 3 and len(kept["held"]) == 1, codes
+    assert codes[0] == "assigning_off" and len({who for who, _ in team.sent}) == 1, team.sent
+    if comes != "after the first refusal":
+        assert set(codes) == {"assigning_off"} and 2 <= len(codes) <= 3 and len(kept["held"]) == 1 and there.is_set() == (comes != "never"), (codes, kept)
         [line] = kept["told"]
         assert "The hub takes no choice from this machine" in line
         return
-    assert codes == ["assigning_off", "recorded"] and len({who for who, _ in team.sent}) == 1 and kept["told"] == [], (codes, kept["told"])
+    assert codes == ["assigning_off", "recorded"] and kept["told"] == [], (codes, kept["told"])
     new = next(n for n, person in team.people.items() if person.id == kept["held"][-1][0])
     assert new != "bob" and len(team.handed(new, f"Collab goal {kept['made']}")) == 1
