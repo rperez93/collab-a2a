@@ -36,6 +36,8 @@ CHUNK_BYTES = 64 * 1024
 # The hub emits SSE keepalives every 15s. A 60s idle deadline tolerates delayed
 # keepalives without putting a lifetime limit on a healthy, long-lived feed.
 IDLE_SECONDS = 60.0
+#: For how long a client may take over its handshake.
+HANDSHAKE_SECONDS = 3.0
 MAX_CERT_BYTES = 8192
 
 
@@ -202,6 +204,17 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
                 path.unlink()
 
 
+class _Accepted(asyncio.StreamReaderProtocol):
+    """The end of a connection whose handshake is through, so that it can be let go also where whoever waited for it has given up. asyncio has it by then
+    and hands it to nobody: it closes it politely, and holds its socket until the other side has answered or 30 s are over."""
+
+    transport: asyncio.Transport | None = None
+
+    def connection_made(self, transport: asyncio.Transport) -> None:
+        self.transport = transport
+        super().connection_made(transport)
+
+
 class LocalTLS:
     """Bounded raw TCP forwarding; HTTP/SSE framing and gzip remain opaque."""
 
@@ -243,6 +256,7 @@ class LocalTLS:
             task.add_done_callback(self.tasks.discard)
 
     async def _from_socket(self, connection: socket.socket) -> None:
+        protocol = None
         try:
             # Manual accepts retain proto=0, bypassing asyncio's automatic
             # _set_nodelay guard (which requires IPPROTO_TCP). In an owned
@@ -253,17 +267,27 @@ class LocalTLS:
             connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             loop = asyncio.get_running_loop()
             reader = asyncio.StreamReader(limit=CHUNK_BYTES)
-            protocol = asyncio.StreamReaderProtocol(reader)
-            transport, _ = await asyncio.wait_for(loop.connect_accepted_socket(
-                lambda: protocol, connection, ssl=self.context,
-                ssl_handshake_timeout=3), timeout=3.1)
+            protocol = _Accepted(reader)
+            # NO SECOND CLOCK AROUND IT: asyncio ends a handshake that is over its time itself, socket and all. One of 3.1 s stood here, and with the loop late just then it
+            # gave up a handshake that had that moment come through (2026-12-27: 37 connections turned away within 29 s).
+            transport, _ = await loop.connect_accepted_socket(
+                lambda: protocol, connection, ssl=self.context, ssl_handshake_timeout=HANDSHAKE_SECONDS)
             writer = asyncio.StreamWriter(transport, protocol, reader, loop)
             await self._forward(reader, writer)
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
-            connection.close()
+        except (OSError, asyncio.TimeoutError, ssl.SSLError, RuntimeError):
+            self._let_go(connection, protocol)
         except asyncio.CancelledError:
-            connection.close()
+            self._let_go(connection, protocol)
             raise
+
+    @staticmethod
+    def _let_go(connection: socket.socket, protocol: _Accepted | None) -> None:
+        """NEVER THE NUMBER OF A SOCKET THAT ASYNCIO HOLDS: closed underneath it, the number went to the next connection, asyncio refused that one, and the
+        next, for the 30 s in which it still waited for the first. What has no transport of ours yet asyncio has ended already, or never had."""
+        if protocol is not None and protocol.transport is not None:
+            protocol.transport.abort()
+        else:
+            connection.close()
 
     async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream = None
