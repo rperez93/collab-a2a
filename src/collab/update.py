@@ -540,8 +540,7 @@ def refresh_installed(*, runner=None) -> list[str]:
     replacing them safe.
 
     THROUGH THE NEW EXECUTABLE, NOT THIS PROCESS. The running interpreter still
-    holds the version that was current when it started — `apply_update` says
-    «re-run your command to use it» for exactly that reason — so calling the
+    holds the version that was current when it started, so calling the
     installers in-process would carefully write the OLD skills out again and
     report success.
 
@@ -726,18 +725,17 @@ def _version_now() -> str:
 #: What a new process found after this one had an installer run; None while it ran none.
 _found_after: str | None = None
 
-#: For «it could not be read», which no version is.
-NOT_KNOWN = "a version that could not be read"
 
+def replaced_by() -> str | None:
+    """The version on the disk, where an update that THIS process ran put another one there; "" for one that nobody can read; None for no other.
 
-def replaced_by() -> str:
-    """The version on the disk, where an update that THIS process ran put another one there, else "".
-
-    BY THE DISK, and not by whether the update «went well»: a checkout is pulled and its installer
-    fails, an index has 3.1.0 where 3.2.0 was announced. Both are «not installed», and the files are
-    others all the same. One that nobody can read is another one too.
+    BY THE DISK, and not by whether the update «went well»: a checkout is pulled and its installer fails, an index has 2.5.2
+    where 2.5.3 was announced. Both are «not installed», and the files are others all the same.
     """
-    return "" if _found_after in (None, __version__) else _found_after or NOT_KNOWN
+    from .half_updated import there
+    if _found_after == __version__ or _found_after == "" and there() == __version__:     # asked too slowly, and the files are the same
+        return None
+    return _found_after
 
 
 def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:

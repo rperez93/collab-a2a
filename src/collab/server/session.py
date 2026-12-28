@@ -408,6 +408,13 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # An unlimited-use invite, valid for a day; the host can always mint another
     # with `collab url --rotate`, without ending the session.
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
+    _seed(store, cfg, mode)
+    store.close()
+    return cfg
+
+
+def _seed(store: Store, cfg: HubConfig, mode: str) -> None:
+    """What a session has from its first moment: its host, the open room and a policy."""
     # THE HOST IS THIS BUILD, and its row says so from the start (review G-c).
     # The host never passes through /join: its marker used to come only from
     # the one best-effort hello `collab host` sends afterwards, and if that
@@ -431,8 +438,29 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
                      set_by=host.id,
                      body={"policy": {**DEFAULT_SESSION_POLICY,
                                       "permissions_profile": f"{mode}-v1"}})
-    store.close()
-    return cfg
+
+
+def finish_making(cfg: HubConfig, mode: str | None = None) -> bool:
+    """Make a session whole that was never made to its end; True where it was one.
+
+    A COMMAND THAT UPDATED COLLAB UP TO 2.5.0 died between the record and the host's own row, and left a session that nobody
+    is in, its host neither: `collab host` brought that back as «resumed», every request of its host was «invalid or revoked token»,
+    and its listener was never live (2026-12-27, from 2.5.0 to 2.5.1, for whoever had no session there).
+
+    NOBODY HAS EVER BEEN IN IT, by the only thing that says so: there is no participant, not a removed one either. Whoever leaves
+    or is removed is marked and never deleted, and the host's row is written with the session: one that anybody was in has at least that, and is not touched.
+    """
+    store = Store(cfg.db_path)
+    try:
+        if store.participants(include_revoked=True):
+            return False
+        if mode is None:
+            from ..runtime_settings import get
+            mode = get("orchestration_mode")
+        _seed(store, cfg, mode)
+        return True
+    finally:
+        store.close()
 
 
 def hosted_sessions(home: Path | str | None = None) -> list[HubConfig]:
@@ -543,6 +571,7 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
         # so its invite – which its file could not record – stays as it is.
         cfg.save()
         return cfg
+    finish_making(cfg)
     rotate_invite(cfg)
     save_keeping_invite(cfg)                    # the port and the rest: no hub of this session runs, or it is not resumed
     return cfg

@@ -180,7 +180,7 @@ def _preflight_update(args: argparse.Namespace) -> None:
     started and nothing sent. Until 3.0 it said «re-run your command» and went on, half
     of it the old collab and half the new: a traceback, or an invite sent and then refused.
     """
-    if getattr(args, "no_update_check", False):
+    if getattr(args, "no_update_check", False) or half_updated.began_as:
         return
     try:
         info = update.check()
@@ -193,8 +193,8 @@ def _preflight_update(args: argparse.Namespace) -> None:
         info = update.only_within(info)
     if info.available:
         update.prompt_and_maybe_update(info, assume_yes=getattr(args, "update", False))
-        if now := update.replaced_by():
-            half_updated.end(__version__, now)
+        if (now := update.replaced_by()) is not None:
+            half_updated.go_on(__version__, now or "a version that could not be read", known=bool(now))
 
 
 def stop_daemon(profile: SessionProfile) -> bool:
@@ -1344,6 +1344,9 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                                  text=args.focus, body=ctx_gather(args.focus)))
     except HubError as exc:
         warn(f"could not announce yourself: {exc}")
+        if getattr(exc, "status", 0) == 401:
+            # «RESUMED» STOOD ABOVE IT, and nothing worked from there on, with not a word on what would.
+            warn("this session does not know its own host, so nothing works in it: `collab kill`, then `collab host --fresh` begins a new one")
     status = ({} if args.no_daemon else
               onboard.ensure_daemon(profile, follow=not _keeping(args)))
     _take_lock(profile, role="host", hub_pid=cfg.pid)

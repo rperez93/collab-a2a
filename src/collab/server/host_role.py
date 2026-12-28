@@ -46,6 +46,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .. import half_updated
+
+half_updated.look()                     # the first that a bare `collab` loads that brings a kept session back
+
 from . import authority, held_here
 from .session import HubConfig, InviteBusy, ResumeBusy, update_fields
 

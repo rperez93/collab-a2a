@@ -26,9 +26,9 @@ from typing import Any
 
 from . import half_updated
 
-# FIRST OF ALL, AND HERE: the first of our files that a 2.x command loads after it has updated itself.
-half_updated.stop_the_command()
-from .private_dirs import private_folder
+half_updated.look()                     # FIRST OF ALL, AND HERE: the first of our files that `host` and `join` load after they have updated collab
+
+from .private_dirs import private_folder  # noqa: E402
 
 IDENTITY_FILE = "identity.json"
 
