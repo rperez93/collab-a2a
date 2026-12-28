@@ -102,8 +102,13 @@ def reviewed(person: dict, ctx: Context) -> str:
 
 
 def uncovered(ctx: Context) -> list[str]:
-    """Names of the connected participants nobody is looking at: with no reviewer
+    """Names of the connected participants who hold a goal that is not over and whom nobody is looking at: with no reviewer
     assigned, or one that does not count now.
+
+    ONLY WHO HOLDS ONE, since a review looks at the goals that its subject holds and at nothing else of theirs. Said of everybody, a
+    person who had started a team a minute ago read their own name there in yellow, until each listener had taken those it reviews.
+    WHAT IS LOST: that somebody without a goal has no reviewer is not said before a goal is given to them; and a goal that whoever
+    looks may not see, or of whose giving they have no event here, is not counted.
 
     Empty while NOBODY is assigned – a session that does not review is not one
     with eight gaps in it, and HEALTH says it – and where the hub's list was cut,
@@ -112,7 +117,9 @@ def uncovered(ctx: Context) -> list[str]:
     assigned = found.get("assigned")
     if not assigned or found.get("more_assigned"):
         return []
-    return [str(p.get("name") or "?") for p in people(ctx) if p.get("connected")
+    from . import work
+    holding = {goal.holder for goal in work.goals(ctx).values() if not goal.over}
+    return [str(p.get("name") or "?") for p in people(ctx) if p.get("connected") and p.get("id") in holding
             and not (reviewed(p, ctx) and assigned[p["id"]].get("counts"))]
 
 
