@@ -449,7 +449,7 @@ and should not be expected to work on one core.
 
 ## 3.0 – what a listener and a hub hold
 
-**A listener holds about 0.9 MiB more than one of 2.5.1, once and from its start, and then rises as that one does.** Nothing was found that it keeps with each round of what is new in it.
+**A listener holds about 0.9 MiB more than one of 2.5.1 from its start, and in a session at work it rises faster.** With both versions side by side and their time pressed, nothing was found that it keeps with each round and that one of 2.5.1 does not; why it rises faster at work is not known.
 
 Both versions side by side on one Linux machine, their time made to run 15 times as fast, three listeners each, 28 December 2026, in MiB:
 
@@ -459,8 +459,16 @@ Both versions side by side on one Linux machine, their time made to run 15 times
 | Messages, wakes and tasks for five hours, first and last | 50.3 → 51.2 | 50.6 → 51.7 |
 | Cut off from the hub thirty times, more than before | 2.8 | 2.0 |
 
-**In a session of eight at work,** in real time and with a handoff at minute 40, the listeners of 3.0 stood at 55.1 to 56.3 MiB after four hours: about 0.9 above those of 2.5.1 at that age, and under the 60 MB (57.2 MiB) that a listener may have.
-Those of 2.5.1 stood at 55.3 to 56.6 after eight hours. If those of 3.0 go on in the same way, some pass the bound at about the eighth hour. That is reckoned and not seen; the run goes on for a day.
+**In a session of eight at work,** in real time and with a handoff at minute 40, after six hours, in MiB. A listener may have 60 MB, which is 57.2:
+
+| | 2.5.1 | 3.0 |
+|---|---|---|
+| Seven listeners | 54.8–56.2 | 56.1–56.9 |
+| Their rise an hour, own memory, hours 1 to 3 and 3 to 6, medians | 0.51, 0.34 | 0.60, 0.54 |
+| The listener of the standby that became the host | 61.4 | **57.9** |
+
+**The last is over the bound,** since four and a half hours after the start. The first of the other seven had 0.3 MiB left; it was reckoned to pass the bound at about six and a half hours, and most of them by about eight and a half, unless they slow down
+as those of 2.5.1 did after the sixth hour. One run each, beside different loads. A listener that is started again begins at about 50.
 
 **A hub that has taken a session over is not explained yet.** After the handoff its highest was 170 MiB, against 152 for one of 2.5.1, in one run each. It does not climb. There is no bound for what a hub holds as a whole, neither in the plan nor in
 a test; tests hold what one member can make it hold.
