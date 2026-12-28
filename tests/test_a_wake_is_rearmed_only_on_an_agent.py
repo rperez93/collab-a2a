@@ -154,8 +154,13 @@ def test_an_agent_in_the_pane_rearms_on_itself(pane, profile, tmp_path):
     pane re-arms the wake on itself, on the pane's process and the agent's
     name – exactly what delivery's own check then finds in that pane."""
     _arm(profile, pane, _dead_pid(), "claude")
+    from collab import attention
+    from collab.client.daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
+    attention.delivered(root, 5, [5])
     said = _run(pane, tmp_path, "agent", "agent")
     assert "the wake now reaches claude" in said and "generation" in said, said
+    assert not attention.pending(root), "the notice that the agent before got is waited for in nobody's name"
     armed = _armed(profile)
     assert armed["pid"] == pane.pid and armed["command"] == "claude"
     holds, what = wake.pane_holds_an_agent(pane.id, pane.runner, expect_pid=str(armed["pid"]),

@@ -2896,7 +2896,7 @@ def _roster_names(profile) -> dict[str, str]:
 
 def cmd_recv(args: argparse.Namespace) -> int:
     """Drain unread messages; optionally wait for one to arrive."""
-    from .attention import for_main
+    from .attention import answered, for_main, told
     profile = _require_profile(args)
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
@@ -2918,6 +2918,8 @@ def cmd_recv(args: argparse.Namespace) -> int:
     # polling is the documented fallback, and it used to leave `collab status`
     # telling an agent that nobody was listening while it listened.
     polled(profile)
+    root = DaemonPaths(profile.dir).root
+    rung = None if args.peek else told(root)             # before anything is read: what rings meanwhile is not answered by this
     if getattr(args, "notice", False):
         # THE BATCH THE NOTICE NAMED, not the oldest unread rows: an agent
         # that only follows the session never marks rows read, so plain recv
@@ -2938,6 +2940,7 @@ def cmd_recv(args: argparse.Namespace) -> int:
             print(_format(env, args.json))
         if not args.peek:
             _worker_saw_the_agent_read(profile, events)
+            answered(root, rung)
         return 0
     # ON STDERR, so `recv --json` stays one event per line; own rows not counted.
     backlog = inbox.unread_count(exclude_sender=profile.name,
@@ -2955,8 +2958,10 @@ def cmd_recv(args: argparse.Namespace) -> int:
                 print(_format(env, args.json))
             if not args.peek:
                 _worker_saw_the_agent_read(profile, events)
+                answered(root, rung)
             return 0
         if time.time() >= deadline:
+            answered(root, rung)
             return 0
         time.sleep(0.3)
 
@@ -6566,6 +6571,8 @@ def cmd_wake(args: argparse.Namespace) -> int:
             # discovering it from silence at three in the morning.
             warn(f"{config.command[0]!r} is not on PATH here")
         wk.write_config(root, config)
+        from .attention import answered, told
+        answered(root, told(root))              # whoever is armed now was not there for the notice before, and would have been rung for by none after it
         ok(f"armed: {shlex.join(config.command)}")
         print(dim(f"  delivery: {config.delivery}; notices stay outstanding until read"))
         print(dim(f"  fires when messages are unread for {int(config.settle)}s"

@@ -67,9 +67,13 @@ collab config worker_auto_start false          # for the next ones
 While it is on, `collab send` goes out through it.
 
 Without a worker, automatic delivery is a compact inbox notice, with no peer message text. One
-outstanding notice stays latched until the announced batch is read with
-`collab recv --notice`, which reads exactly that batch and what came after it,
-not the oldest unread rows; later chatter does not keep interrupting the task.
+outstanding notice stays latched until the agent has read its inbox; later chatter
+does not keep interrupting the task. Read with `collab recv --notice`, which reads
+exactly the announced batch and what came after it, not the oldest unread rows.
+A plain `collab recv` answers the notice as well, though it hands over the oldest
+hundred and may leave the announced ones unread: the next message rings again, and
+what is still unread rings for nobody by itself (`recv` says how much there is).
+`--peek` answers nothing.
 A monitor in notice mode and a worker-driven agent never mark rows read, so the
 daemon keeps the backlog bounded: past 500 unread rows it marks read the old
 room chatter, activity, presence and hello lines that a delivered notice or the
@@ -230,7 +234,7 @@ Collab: 3 new event(s), through sequence 98. Conversation is waiting in your inb
 | `✗ listener   the listener is not running` | nothing is received on this machine. `collab recv` says so too, on the error output, and still ends with status 0: it reads what had come before | `collab daemon start`; what you missed comes with it |
 | `✗ watching   nothing is reading this session` | messages arrive and your agent is not told | arm a monitor or a wake: the table at the top of this page |
 | `right now   somebody is already reading` in `collab wake show` | your agent ran `collab recv` by itself less than ten minutes ago, or a `collab listen` or viewer is open | nothing, or close it. A read that follows a wake does not count |
-| `right now   notice already delivered; waiting for collab recv` | the agent was told once, and is not told again until it has read | in the agent: `collab recv --notice` |
+| `right now   notice already delivered; waiting for collab recv` | the agent was told once, and is not told again until it has read its inbox | in the agent: `collab recv --notice` |
 | `backoff   120s pause, 82s left (1 failures)` | the last wake failed. The pause grows with each failure in a row | `collab logs` has the reason: `wake failed (exit 1) …` |
 | `not armed: pass --yes if this is what you meant` | a command of your own is armed only with `--yes` | read the command that it prints, then add `--yes` |
 | «codex needs to be told which session to reach», and the same for tmux | the wake was armed from outside the agent's session. Nothing is armed | run it inside that session, or give `--target` |

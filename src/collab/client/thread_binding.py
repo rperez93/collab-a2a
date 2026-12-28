@@ -563,6 +563,8 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
                                           collab=str(config.command[0]))
     wake.write_config(root, wake.WakeConfig(**{**config.to_dict(), "command": command}))
+    from ..attention import answered, told
+    answered(root, told(root))                  # the notice before was typed to the agent that is gone: waiting for ITS `recv`, this one was rung for by none
     bound = bind_from_wake(profile)
     return (f"{was}: the wake now reaches {what} (process {pid}), thread generation "
             f"{bound['generation']}; goals addressed to the replaced one are refused")

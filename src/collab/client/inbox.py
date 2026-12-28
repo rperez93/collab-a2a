@@ -458,8 +458,22 @@ class Inbox:
                 "SELECT seq, payload FROM inbox WHERE read=0 ORDER BY seq LIMIT ?", (limit,)
             ).fetchall()
             if mark and rows:
-                self._mark_read([r["seq"] for r in rows])
+                self._mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
+
+    def _mark_shown(self, seqs: list[int]) -> None:
+        """Under the lock: of what is about to be shown. THE WORDS ARE IN HAND, and are shown whether or not the mark can be made: a listener that held the
+        database for a second ended the command in a traceback, with everything it had read unsaid, and the notice that had sent the agent here was
+        never answered. Tried for some four seconds; then they stay unread, and are shown once more the next time, which is the better way to be wrong."""
+        for attempt in range(4):
+            try:
+                self._mark_read(seqs)
+                return
+            except sqlite3.OperationalError:
+                with contextlib.suppress(sqlite3.Error):
+                    self._db.rollback()
+                if attempt < 3:
+                    time.sleep(0.05)
 
     def mark_read(self, seqs: list[int]) -> int:
         """These events have been put in front of the agent. Says how many
@@ -526,7 +540,7 @@ class Inbox:
                     f"SELECT seq, payload FROM inbox WHERE read=0 AND {relevant}{mine} "
                     "ORDER BY seq DESC LIMIT ?", (*mine_args, limit)).fetchall()))
             if rows and mark:
-                self._mark_read([r["seq"] for r in rows])
+                self._mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
 
     def aged_count(self) -> int:

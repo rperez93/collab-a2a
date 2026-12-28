@@ -140,6 +140,8 @@ def pending(root: Path) -> bool:
             return True
         if data.get("expires_at") and time.time() >= float(data["expires_at"]):
             return False
+        if data.get("answered") is True:
+            return False
         seqs = data.get("seqs") or [int(data["seq"])]
         if not isinstance(seqs, list) or len(seqs) > 41:
             return True
@@ -173,14 +175,14 @@ def all_read(root: Path, seqs: list[int]) -> bool:
 
 
 def delivered(root: Path, seq: int, seqs: list[int] | None = None,
-              *, expires_at: float = 0) -> None:
+              *, expires_at: float = 0, answered: bool = False) -> None:
     from .atomic import scratch, discard
     private_folder(root)
     path = root / "attention.json"
     selected = list(dict.fromkeys([*(seqs or [])[:40], seq]))
     tmp = scratch(path)
     try:
-        private_text(tmp, json.dumps({"seq": seq, "seqs": selected, "expires_at": expires_at}))
+        private_text(tmp, json.dumps({"seq": seq, "seqs": selected, "expires_at": expires_at, **({"answered": True} if answered else {})}))
         os.replace(tmp, path)
     finally:
         discard(tmp)
@@ -206,6 +208,42 @@ def claim(root: Path, seq: int, seqs: list[int] | None = None,
                 return False
             delivered(root, seq, seqs, expires_at=time.time() + lease)
             return True
+        finally:
+            fcntl.flock(guard, fcntl.LOCK_UN)
+
+
+def told(root: Path) -> int | None:
+    """The notice that a `recv` which begins now can be the answer to: its sequence, 0 for a record that cannot be read, None where there is none."""
+    try:
+        data = json.loads((root / "attention.json").read_text())
+        return int(data["seq"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return 0
+
+
+def answered(root: Path, seq: int | None) -> None:
+    """The agent has read its inbox since that notice, WHATEVER PAGE OF IT: the next message rings again.
+
+    Only every message that the notice had named used to open it, and a plain `collab recv` hands over the oldest hundred. With more than that unread, the
+    newest was not among them: the command ended well, the listener said «waiting for collab recv», and nobody rang for that agent any more – 7 hours and 44
+    minutes in a run of 24, with 41 messages waiting, and each of them made it worse. What is still unread rings for nobody by itself; the command says that
+    there is more. A NOTICE THAT CAME MEANWHILE stands, and so does a delivery under way: `seq` is what stood as the reading began."""
+    if fcntl is None or seq is None:
+        return
+    with contextlib.suppress(OSError), private_open(root / "attention.lock", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        try:
+            if told(root) != seq:
+                return
+            path = root / "attention.json"
+            if seq == 0:
+                path.unlink(missing_ok=True)            # damaged: closed for good, whatever was read
+                return
+            data = json.loads(path.read_text())
+            if not data.get("expires_at"):
+                delivered(root, seq, data.get("seqs"), answered=True)
         finally:
             fcntl.flock(guard, fcntl.LOCK_UN)
 
