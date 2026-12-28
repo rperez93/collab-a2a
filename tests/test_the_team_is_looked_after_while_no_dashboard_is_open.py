@@ -18,6 +18,8 @@ since one process has one settings file.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from collab import activity, diagnostics, peers
@@ -72,6 +74,16 @@ def go(team, daemons, seconds, step=10):
         until(lambda: all(team.beats.get(n, 0) >= was.get(n, 0) + 2 for n in daemons) and rests(), "a beat of every daemon", 60)
 
 
+def comes_to(team, daemons, so, what):
+    """The daemons' time goes on until it is so, FOR A MINUTE OF OURS AT THE MOST. A word that one of them sends goes over a real connection to a real hub, and
+    from there to the next, while minutes of their time pass in a second of ours: looked at after so many of those, it was now and then still on its way."""
+    ends = time.monotonic() + 60
+    while not so():
+        assert time.monotonic() < ends, f"not within a minute: {what}"
+        go(team, daemons, 5, 5)
+        time.sleep(0.1)
+
+
 def reviewer_of(team, who):
     """Who is confirmed for `who`, while it counts, by the hub's own list as the dashboard reads it."""
     from collab.client.hub_client import HubClient
@@ -120,6 +132,7 @@ def test_a_stall_is_asked_about_once_a_long_test_is_let_be_and_a_reviewer_that_s
 
         # EVERYBODY HERE IS LOOKED AFTER by dee or eve, and far, alone on its machine, by itself.
         go(team, daemons, 120)
+        comes_to(team, daemons, lambda: all(reviewer_of(team, who) for who in ("cal", "bob", "ida", "dee", "eve", "far")), "somebody for everybody")
         first = {who: reviewer_of(team, who) for who in ("cal", "bob", "ida", "dee", "eve", "far")}
         assert set(first[w] for w in ("cal", "bob", "ida")) <= {"dee", "eve"}, first
         assert (first["dee"], first["eve"], first["far"]) == ("eve", "dee", "far"), first
@@ -147,7 +160,7 @@ def test_a_stall_is_asked_about_once_a_long_test_is_let_be_and_a_reviewer_that_s
         # IT RETURNS, and takes back what is its by the rule; nobody is asked twice for it.
         again = back(team, daemons, gone)
         go(team, daemons, 240)
-        assert {w: reviewer_of(team, w) for w in first} == first
+        comes_to(team, daemons, lambda: {w: reviewer_of(team, w) for w in first} == first, "everybody with whom they were")
         assert len(asked(team)) == 1, "asked again by the one that came back"
 
         # A DASHBOARD, for the first time: what was found, that it was asked about, and what is left to do.
@@ -159,11 +172,12 @@ def test_a_stall_is_asked_about_once_a_long_test_is_let_be_and_a_reviewer_that_s
         # BOTH STOP REVIEWING: far is eligible, and from another machine.
         team.every["dee"] = team.every["eve"] = 0
         go(team, daemons, 180)
-        assert {reviewer_of(team, w) for w in ("cal", "bob", "ida", "dee", "eve")} == {"far"}
+        comes_to(team, daemons, lambda: {reviewer_of(team, w) for w in ("cal", "bob", "ida", "dee", "eve")} == {"far"}, "all of them with far")
 
         # NOBODY IS LEFT to do it: the gap is said, and what was found is still there.
         team.every["far"] = 0
         go(team, daemons, 60)
+        comes_to(team, daemons, lambda: {reviewer_of(team, w) for w in first} == {None}, "nobody with anybody")
         viewer = _open(team.profiles[other])
         kept["nobody"] = _drawn(viewer)
         _close(viewer)
