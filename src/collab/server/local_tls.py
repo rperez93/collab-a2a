@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from .unheard import give_up_on_silence
+from ..ended import cancelled
 from ..private_dirs import private_folder
 
 logger = logging.getLogger(__name__)
@@ -370,9 +371,8 @@ class LocalTLS:
         except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
             _without_its_frames(exc)
         finally:
-            for task in pipes:
-                task.cancel()
-            await asyncio.gather(*pipes, return_exceptions=True)
+            # NOT ONCE: a pump that is just done with a piece may not hear it (`ended`), and then waited for the client's next one, with nothing left that counts the time.
+            await cancelled(*pipes)
             for task in pipes:
                 try:
                     task.result()                               # ASKED FOR: since Python 3.11 a task keeps the traceback beside its error until then
