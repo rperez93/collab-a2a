@@ -8800,8 +8800,8 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     status = onboard.ensure_daemon(profile, follow=not _keeping(args))
     ok(f"daemon {_effective(profile, status)}")
     from .client import away
-    if (seen := away.seen(read_status(profile))) and seen["how"] in away.OTHER_MAJOR:
-        # NOT LEFT TO `status`: «reconnecting» is what every start says for a second, and this one never ends.
+    if (seen := away.seen(read_status(profile))) and seen["how"]:
+        # NOT LEFT TO `status`: «reconnecting» is what every start says for a second, and where something answers in the host's place that may never end.
         for line in away.lines(seen, time.time()):
             print(f"       {line}")
     return 0

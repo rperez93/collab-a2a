@@ -275,3 +275,24 @@ def test_an_agent_on_its_loop_is_told_what_no_waiting_mends(tmp_path, monkeypatc
 def test_and_of_an_ordinary_drop_that_it_retries(tmp_path, monkeypatch, capsys):
     code, said = _checked(tmp_path, monkeypatch, capsys)
     assert code == 0 and said["detail"] == "the daemon is reconnecting" and "retries on its own" in said["fix"]
+
+
+@pytest.mark.parametrize("how", ["", *sorted({*away.ANSWERS, *away.AT_ONCE})])
+def test_the_start_of_a_listener_says_what_keeps_it_out(tmp_path, monkeypatch, capsys, how):
+    """It said «daemon reconnecting» of a firewall and of a host that is not updated yet, as every start says for a second, and more of another major version alone."""
+    from collab import cli
+    from collab.client import onboard
+    from collab.config import SessionProfile
+    profile = SessionProfile(session_id="s_1", url="http://10.0.0.7:1", name="bob", host_name="ann", token="t", home=str(tmp_path / "home"), participant_id="p_bob",
+                             working_path=str(tmp_path))
+    profile.dir.mkdir(parents=True)
+    status = _status(time.time(), gone=1.0, ever=False, how=how)
+    (profile.dir / "status.json").write_text(json.dumps(status))
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_effective", lambda *args: "reconnecting")
+    monkeypatch.setattr(onboard, "ensure_daemon", lambda *args, **more: status)
+    assert cli.main(["daemon", "start"]) == 0
+    said = capsys.readouterr().out
+    assert "daemon reconnecting" in said
+    words = away.lines(away.seen(status), time.time())
+    assert all(line in said for line in words) if how else not any(line in said for line in words), said
