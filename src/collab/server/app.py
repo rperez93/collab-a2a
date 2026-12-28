@@ -1012,12 +1012,14 @@ def create_app(
         return {"seq": env.seq, "ts": env.ts}
 
     @app.get(f"{EXT_PREFIX}/history", tags=["collab"])
-    async def history(request: Request, room: str | None = None, limit: int = 50) -> dict[str, Any]:
+    async def history(request: Request, room: str | None = None, limit: int = 50, before: int = 0) -> dict[str, Any]:
+        """`before` in the answer: the page was ended by its size, and the older ones are asked for with it."""
         user = _require(request)
-        items = await asyncio.to_thread(
-            store.history, room=room, viewer=user.id, limit=min(limit, 500)
+        items, further = await asyncio.to_thread(
+            store.history_page, room=room, viewer=user.id, limit=min(limit, 500), before=min(max(0, before), 2**63 - 1)
         )
-        return {"events": [e.to_dict() for e in items if event_visible_to_receiver(e, request.headers.get('Collab-Remote-Consent') == '2')]}
+        return {"events": [e.to_dict() for e in items if event_visible_to_receiver(e, request.headers.get('Collab-Remote-Consent') == '2')],
+                **({"before": further} if further else {})}
 
     @app.get(f"{EXT_PREFIX}/replay", tags=["collab"])
     async def replay(request: Request, after: int = 0, through: int | None = None,

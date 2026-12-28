@@ -620,11 +620,34 @@ class HubClient:
         return found[0]
 
     def history(self, room: str | None = None, limit: int = 50) -> list[Envelope]:
-        params: dict[str, Any] = {"limit": limit}
-        if room:
-            params["room"] = room
-        data = self._request("GET", f"{EXT_PREFIX}/history", maximum=WHOLE_MOST, params=params)
-        return [Envelope.from_dict(e) for e in data["events"]]
+        """The newest `limit`, oldest first. A hub ends a page by its size too and names in `before` where it got to.
+        Five hundred of the largest are 56 MB, more than is read of one answer."""
+        found: list[Envelope] = []
+        before, until = 0, time.monotonic() + ANSWER_WITHIN * 2
+        while True:
+            data = self._request("GET", f"{EXT_PREFIX}/history", maximum=WHOLE_MOST, params={
+                "limit": limit - len(found), **({"room": room} if room else {}), **({"before": before} if before else {})})
+            found[:0] = [Envelope.from_dict(e) for e in data["events"]]
+            further = data.get("before")
+            if type(further) is not int or further < 1 or (before and further >= before) or len(found) >= limit:
+                return found
+            if time.monotonic() > until:
+                raise TooLarge(f"the history did not end within {ANSWER_WITHIN * 2:.0f} seconds; ask for fewer than {limit}")
+            before = further
+
+    def _smaller(self, rows: int, until: float, ask: Callable[[int], Any]) -> Any:
+        """The page that `ask` gets with so many rows, or with half as many, down to one, while it is too large to be read. Our own hub ends
+        one by size (`store.PAGE_BYTES`). THE TWO NUMBERS ARE IN TWO PROGRAMS: where they did not fit, the same page came each time, for ever.
+        WITHIN ONE TIME FOR ALL OF THEM, and for a small page alone: a hub that floods is asked eight times, and has sent eight times the bound."""
+        rows = min(rows, self._rows or rows)
+        while True:
+            try:
+                return ask(rows)
+            except TooLarge:
+                if rows <= 1 or time.monotonic() > until:
+                    raise
+                rows //= 2
+                self._rows = rows                               # the page behind it is as large, and would be read twice again
 
     def replay_page(self, after: int = 0, *, through: int | None = None,
                     limit: int = 200) -> dict[str, Any]:
@@ -633,9 +656,11 @@ class HubClient:
         if through is not None:
             params["through"] = through
         # Eight MiB fits 200 complete 8,000-character messages even when
-        # every character occupies four bytes. Compatibility needs only 64 KiB.
-        return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
-                                 maximum=8 * 1024 * 1024, label="replay")
+        # every character occupies four bytes. NOT WHAT TRAVELS BESIDE THEM:
+        # 200 learnings at their limit are 14, and `recv --repair` failed on
+        # them each time it was run.
+        return self._smaller(limit, time.monotonic() + 15, lambda rows: self._bounded_get(
+            f"{EXT_PREFIX}/replay", params={**params, "limit": rows}, maximum=8 * 1024 * 1024, label="replay"))
 
     def intakes(self) -> list[dict[str, Any]]:
         """Unclaimed requests this participant could claim: ids, revisions,
@@ -1171,6 +1196,9 @@ class HubClient:
             return None                                     # asked for nothing, the hub gives the whole board
         rows = self._request("GET", f"{EXT_PREFIX}/tasks", params={"task": task_id})["tasks"]
         return next((row for row in rows if isinstance(row, dict) and row.get("id") == task_id), None)
+
+    #: How many rows a page was cut to that was too large, or 0.
+    _rows = 0
 
     def _pages(self, page: Callable[[str], dict[str, Any]], what: str, instead: str) -> list[dict[str, Any]]:
         """A whole list by its pages. BOUNDED ALTOGETHER, as one answer was, and in time: a host that always names a next page never ends."""

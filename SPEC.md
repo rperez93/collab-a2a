@@ -215,8 +215,8 @@ public.
 | `PUT` | `/ext/collab/v1/remote-goal` | **host only**: the goal offered to whoever joins (`docs/remote-requests.md`) |
 | `GET` | `/ext/collab/v1/participant-skills` | the names of the skills each participant's agent has |
 | `GET`, `POST` | `/ext/collab/v1/approval/…` | strong approval: enrolling a key, asking, approving and using an approval. It has a page of its own, `docs/strong-approval-api-v1.md` |
-| `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=` |
-| `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; cursor advances across hidden DMs |
+| `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=&before=`; a page also ends by size, and `before` in the answer is where the older ones begin |
+| `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; a page ends by number or by size, and cursor advances across hidden DMs |
 | `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private A private creation answers with `room: {name, private: true, members}` – the only answer that confirms privacy; asking for a private room under the name of an open one is refused `409 room_exists_open` and nothing is announced. A private room's files, like its messages, reach a member from the moment they were added |
 | `POST` | `/ext/collab/v1/rooms/members` | `{room, add: [...], remove: [...]}`: any member adds; a member removes themselves, the room's creator (by participant id) anyone |
 | `GET` | `/ext/collab/v1/participants` | roster; private ETag validation with `If-None-Match` may return 304 |

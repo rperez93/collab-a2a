@@ -38,6 +38,10 @@ from . import skill_approval_policy
 from ..private_dirs import private_folder
 
 
+#: Where a page of the log ends, whatever its number of events, in bytes as they are stored. A reader takes 8 MiB of `/replay` and 32 of `/history`;
+#: the largest message is 200 KB stored and 113 KB sent.
+PAGE_BYTES = 4 * 1024 * 1024
+
 #: How long after an operation expires its record still answers a retry. The
 #: longest an operation may live (`orchestration_schema.TTL_MAX`, one hour):
 #: a client retries while it still holds the operation in its dispatch journal,
@@ -1474,23 +1478,41 @@ class Store:
 
     def since(self, seq: int, *, viewer: str | None = None, limit: int = 500) -> list[Envelope]:
         """Events after ``seq`` that ``viewer`` (a participant id) may see."""
-        return self.since_page(seq, viewer=viewer, limit=limit)[0]
+        return self.since_page(seq, viewer=viewer, limit=limit, max_bytes=0)[0]
+
+    def _so_many(self, sql: str, args: Any, max_bytes: int) -> tuple[list[Any], bool]:
+        """The rows of a page until they are `max_bytes` (0: all), the first one in any case, and whether that ended it. READ ONE BY ONE and not
+        fetched whole: five hundred learnings at their limit took 129 MiB
+        here, and 323 for a history, which reads three rows for one, each time somebody asked. Hidden rows count, since they are held as well."""
+        rows, size = [], 0
+        with self._lock:
+            found = self._db.execute(sql, args)
+            try:
+                for row in found:
+                    size += len(row["payload"])
+                    if max_bytes and rows and size > max_bytes:
+                        return rows, True
+                    rows.append(row)
+            finally:
+                found.close()                                   # one left open keeps the log of writes from being taken in
+        return rows, False
 
     def since_page(self, seq: int, *, viewer: str | None = None,
-                   limit: int = 500, through: int | None = None) -> tuple[list[Envelope], int]:
+                   limit: int = 500, through: int | None = None, max_bytes: int = PAGE_BYTES) -> tuple[list[Envelope], int]:
         """One page of ``since``, plus how far the read actually got.
 
         The cursor is the last seq READ, not the last one returned. They differ
         whenever a page is filtered — a run of somebody else's direct messages
         comes back empty — and paging by what was returned would then ask for
         the same page for ever, or stop early and leave a hole.
+
+        AND IT ENDS AT `max_bytes` TOO: two hundred learnings at their limit were
+        14 MB, a reader takes 8, and it was refused the same page each time.
         """
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
-                " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
-                (seq, through, through, limit),
-            ).fetchall()
+        rows, _ = self._so_many(
+            "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
+            " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
+            (seq, through, through, limit), max_bytes)
         visible = self._reader(viewer)
         out = [Envelope.from_dict(json.loads(r["payload"])) for r in rows if visible(r)]
         return out, int(rows[-1]["seq"]) if rows else seq
@@ -1590,12 +1612,21 @@ class Store:
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
+        return self.history_page(room=room, viewer=viewer, limit=limit, max_bytes=0)[0]
+
+    def history_page(self, *, room: str | None = None, viewer: str | None = None, limit: int = 50, before: int = 0,
+                     max_bytes: int = PAGE_BYTES) -> tuple[list[Envelope], int]:
+        """The newest `limit` events (older than `before`), oldest first, and 0 – or, where `max_bytes` ended it, how far back it
+        got: the `before` of the page that follows."""
         sql = "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events e"
         args: list[Any] = []
         clauses = []
         if room:
             clauses.append("room = ?")
             args.append(room)
+        if before:
+            clauses.append("seq < ?")
+            args.append(before)
         if viewer is not None:
             # A private room's lines, only to its members and only from the
             # moment each joined. In the query, so the over-fetch below is not
@@ -1608,8 +1639,7 @@ class Store:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY seq DESC LIMIT ?"
         args.append(limit * 3)  # over-fetch, then filter for visibility
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
+        rows, cut = self._so_many(sql, args, max_bytes)
         # THE ONE PREDICATE decides (review V2); the SQL clause above only
         # keeps the over-fetch from being eaten by rows nobody here may read.
         visible = self._reader(viewer)
@@ -1619,8 +1649,9 @@ class Store:
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
             if len(out) >= limit:
+                cut = False
                 break
-        return list(reversed(out))
+        return list(reversed(out)), int(rows[-1]["seq"]) if cut else 0
 
     def _sees_operations(self, viewer: str | None) -> bool:
         """Whether `viewer` may be handed operation events at all.
