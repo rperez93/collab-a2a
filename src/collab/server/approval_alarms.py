@@ -11,6 +11,7 @@ import json
 import logging
 import secrets
 
+from ..ended import cancelled
 from ..protocol import DEFAULT_ROOM, Envelope, KIND_SYSTEM, scrub
 
 MAX_PENDING = 256
@@ -209,7 +210,7 @@ def install(app, hub, core):
     async def stop():
         task = getattr(app.state, "approval_alarm_task", None)
         if task is not None:
-            task.cancel()
+            await cancelled(task)               # not once: `loop` may not hear it as an alarm is told (`ended`), and the hub never stopped
             try:
                 await task
             except asyncio.CancelledError:

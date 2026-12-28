@@ -1,5 +1,5 @@
 """Under Python 3.10 and 3.11 a cancel that comes in the turn in which an `asyncio.wait_for` is over is dropped (`collab.ended`). The TLS entrance kept the place of a
-connection that the hub had closed (2026-12-28). `deaf` makes that turn last, on every Python."""
+connection that the hub had closed, and a hub that was to stop waited for its alarms (2026-12-28). `deaf` makes that turn last, on every Python."""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab.ended import cancelled
-from collab.server import local_tls
+from collab.server import approval_alarms, local_tls
 
 LASTS = 0.05
 
@@ -89,3 +89,27 @@ async def test_the_entrance_lets_go_of_a_connection_that_the_hub_has_closed(deaf
     entrance = SimpleNamespace(target_host="", target_port=0, _closing=False)
     assert await _ends(local_tls.LocalTLS._forward(entrance, client, End("client"))), "it waits for the client's next piece"
     assert deaf and sorted(closed) == ["client", "hub"]
+
+
+async def test_a_hub_stops_as_an_alarm_is_told(deaf, monkeypatch):
+    hooks, drained = {}, []
+    app = SimpleNamespace(state=SimpleNamespace(), router=SimpleNamespace(add_event_handler=hooks.__setitem__))
+
+    async def drain(*args, **how):
+        drained.append(1)
+    monkeypatch.setattr(approval_alarms, "drain", drain)
+    monkeypatch.setattr(approval_alarms, "RETRY_SECONDS", 60)
+    wake = approval_alarms.install(app, None, None)
+    await hooks["startup"]()
+    while not drained:
+        await asyncio.sleep(0)
+    await asyncio.sleep(LASTS / 5)
+    wake.set()
+    await asyncio.sleep(LASTS / 5)
+    try:
+        assert await _ends(hooks["shutdown"]()), "it waits for its alarms"
+        assert deaf and app.state.approval_alarm_task.cancelled()
+    finally:
+        while not app.state.approval_alarm_task.done():
+            app.state.approval_alarm_task.cancel()
+            await asyncio.sleep(LASTS)
