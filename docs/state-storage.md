@@ -417,7 +417,16 @@ closes the two and says so. Where that cannot be done, because the disk knows no
 folder that others may write to is refused. **No folder that you made is changed**: one that
 `COLLAB_STATE_DIR` or `COLLAB_CONFIG` names, or that lies in it, keeps its mode, and so does what a
 link leads to; look after those yourself. The one exception is a session's own folder, `COLLAB_HOME` too, which has
-always been closed. Two sessions that both fit are shown as two; nothing picks between
+always been closed.
+
+Each file in those folders is 0600 by its own mode as well; [what is closed, and what is not](security.md#local-file-permissions).
+Files from before are closed once for a home, which leaves the mark `.files-closed` there; in a folder that you
+named, only what lies in a session of collab's. **In a folder that you named with `COLLAB_CONFIG` or `COLLAB_STATE_DIR`
+five files keep your umask's mode**, so that a second user who names the same folder can use them too:
+`config.json.lock`, `first-run.json`, `update-check.json`, `statusline-hang.log` and `reasoning-turn.lock`. They hold no message,
+no token and no key.
+
+Two sessions that both fit are shown as two; nothing picks between
 them for you.
 
 ## The station

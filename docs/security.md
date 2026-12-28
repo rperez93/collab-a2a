@@ -276,11 +276,17 @@ folder is made from it, and a join is never saved over a host's profile.
 
 ### Local file permissions
 
-collab keeps its state directory private to your user (mode 0700), and writes
-each secret file — the bearer token, the invite, the host token, an armed wake
-command — with owner-only permissions (mode 0600).
+collab keeps its state directory private to your user (mode 0700), and gives every file
+in it a mode of its own that is as closed (0600), whatever your umask is: tokens and keys,
+messages, the roster, what was sent as a file, and logs.
 On a shared machine, another local user cannot read your messages, your tokens,
-or your roster.
+or your roster, also where the folder above was opened or a file was copied with its mode.
+
+Up to 2.5.1 only the files with a token or a key were closed by themselves, and the folder kept
+others from the rest. The first command after an update to 3.0 closes those once, and says how many
+there were. A file there that belongs to another user is refused, and neither written nor changed.
+What you ask for at a place of your own has your umask's mode: `collab file get`, `collab logs
+export --output`, a `learnings_dir` that a team shares.
 
 ### What a learning sends, and what it never sends
 

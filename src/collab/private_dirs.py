@@ -18,8 +18,8 @@ followed.
 
 A FILE HAS A MODE OF ITS OWN: 0600, by `private_text`, `private_open`, `private_db` and `private_touch`. Messages, logs and the roster were 0644, or 0664 under
 Ubuntu's umask, and the folder above was all that kept others out: a copy of a home, a folder that somebody opened, a backup with the modes in it, and they lay open.
-One that is there and open is closed as it is written to, since a listener from before an update goes on making such.
-What a person asked for at a place of their own (`--output`, a download, a team's learnings) has the umask's mode.
+One that is there and open is closed as it is written to, since a listener from before an update goes on making such; `close_files_from_before`
+does it once for a whole home. What a person asked for at a place of their own (`--output`, a download, a team's learnings) has the umask's mode.
 
 NOT HERE, and older: the home of a session, `COLLAB_HOME` too, is closed by `config.ensure_home`, and `peers` by `peers.py`.
 """
@@ -286,6 +286,48 @@ def _close(path: str) -> bool:
                 and _chmod(path, info.st_mode & 0o700))
 
 
+#: In a place whose files were looked at once.
+FILES_CLOSED = ".files-closed"
+
+
+def _with_our_files() -> list[tuple[Path, list[Path]]]:
+    """(where the mark goes, the folders in which every file is collab's). Of a folder that COLLAB_STATE_DIR names only the repositories' own; of one that
+    COLLAB_CONFIG names nothing: the file it names is closed as it is written."""
+    from .config import global_config_path, state_root
+    state, config = state_root(), global_config_path().parent
+    found = []
+    if is_ours(state):
+        found.append((state, [state]))
+    else:
+        with contextlib.suppress(OSError):
+            found.append((state / "repositories", [one / "agents" for one in (state / "repositories").iterdir() if _REPOSITORY.fullmatch(one.name)]))
+    if is_ours(config):
+        found.append((config, [config]))
+    if home := os.environ.get("COLLAB_HOME"):
+        found.append((path := Path(os.path.abspath(os.path.expanduser(home))), [path] if _is_home(path.name) else [path / "sessions"]))
+    return found
+
+
+def close_files_from_before() -> list[str]:
+    """Every file of ours that was made open to others, once for a home, by the first command that a person or an agent types; a line for each place that had any.
+    NOT BY THE STATUS LINE, which has no time for it and leaves the mark to the next."""
+    said = []
+    for where, folders in _with_our_files():
+        if (where / FILES_CLOSED).exists() or not where.is_dir() or whose(where):
+            continue
+        closed = 0
+        for top in folders:
+            for folder, below, files in os.walk(top):
+                below[:] = [one for one in below if not whose(os.path.join(folder, one))]
+                closed += sum(_close(os.path.join(folder, one)) for one in files)
+        with contextlib.suppress(OSError):
+            private_touch(where / FILES_CLOSED)
+        if closed:
+            said.append(f"{closed} file{'s' if closed > 1 else ''} in {where} could be read by others of this machine but for the folder above; "
+                        f"{'they are' if closed > 1 else 'it is'} for you alone now (0600)")
+    return said
+
+
 def write_as_owner(path: Path, text: str, **how: str) -> None:
     """Write a file in ANOTHER program's folder that this program then runs or obeys: a status line's script, its settings, a `tmux.conf`. One
     that we make is for nobody else to write, whatever the umask; of one that is there the mode is its owner's and stays."""
@@ -323,5 +365,5 @@ def copied_for_another(path: Path | str) -> None:
                 _for_no_other_to_write(one)
 
 
-__all__ = ["AnotherUsers", "copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "open_a_person_named", "private_db", "private_fd",
+__all__ = ["AnotherUsers", "close_files_from_before", "copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "open_a_person_named", "private_db", "private_fd",
            "private_folder", "private_open", "private_text", "private_touch", "put_right_from_before", "text_a_person_named", "tighten", "whose", "write_as_owner"]

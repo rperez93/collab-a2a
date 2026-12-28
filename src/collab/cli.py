@@ -11834,7 +11834,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.typed = sys.argv[1:] if argv is None else list(argv)
     private_dirs.quiet = getattr(args, "command", None) == "statusline"
-    for line in private_dirs.put_right_from_before():
+    for line in (*private_dirs.put_right_from_before(), *(() if private_dirs.quiet else private_dirs.close_files_from_before())):
         if not private_dirs.quiet:
             print(warn_text(line), file=sys.stderr)
     try:

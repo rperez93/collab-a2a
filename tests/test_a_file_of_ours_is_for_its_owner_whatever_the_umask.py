@@ -1,4 +1,4 @@
-"""Every file that collab makes is 0600 by its own mode.
+"""Every file that collab makes is 0600 by its own mode, and one from before is closed once.
 
 Messages, the roster, logs and what was sent as a file were 0644, and 0664 under Ubuntu's umask, in 2.5.1 as in all before it: only the 0700
 folder above kept others out. A folder that somebody opens, a copy of a home or a backup that keeps the modes, and they lay open (found 2026-12-27).
@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from collab import logcap, private_dirs
+from majors import trees  # noqa: F401  (fixture)
 from test_a_folder_of_ours_is_for_its_owner_whatever_the_umask import person  # noqa: F401  (fixture)
 from test_a_planned_handoff_loses_nothing import world  # noqa: F401  (fixture)
 
@@ -169,6 +170,28 @@ def test_after_a_handoff_neither_host_has_a_file_open_to_others(world, tmp_path)
         os.umask(before)
 
 
+# --- a home from before ---------------------------------------------------------------------------
+
+def test_a_home_of_2_5_1_is_closed_by_the_first_command_which_says_so_once(person, trees):  # noqa: F811
+    old, ours = trees.of("v2.5.1"), person.env["PYTHONPATH"]
+    person.env["PYTHONPATH"] = str(old / "src")
+    assert person(0o002, "host", "--name", "ann", "--keep").returncode == 0
+    person(0o002, "send", "words from before")
+    person(0o002, "learn", "add", "one fact")
+    time.sleep(4)
+    person(0o002, "kill")
+    state, config = person.home / ".local" / "state" / "collab", person.home / ".config" / "collab"
+    was = {**_open(state), **_open(config)}
+    assert {Path(p).name for p in was} >= {"hub.db", "inbox.db", "inbox.jsonl", "daemon.log"}, was
+    person.env["PYTHONPATH"] = ours
+    drawn = person(0o002, "statusline", "render")
+    assert _open(state) and "for you alone" not in drawn.stdout + drawn.stderr, "a status line has no time for it"
+    said = person(0o002, "who").stderr
+    assert _open(state) == {} and _open(config) == {}
+    assert f"files in {state} could be read by others of this machine but for the folder above; they are for you alone now (0600)" in said
+    assert "for you alone" not in person(0o002, "who").stderr
+
+
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     for name in ("COLLAB_HOME", "COLLAB_STATE_DIR", "COLLAB_CONFIG"):
@@ -188,6 +211,57 @@ def _left_open(folder, count, mode=0o664):
         one = folder / f"f{n}"
         one.write_text("x")
         one.chmod(mode)
+
+
+def test_what_closing_a_large_home_costs_the_command_that_does_it(state):
+    """MEASURED (2026-12-27, load 8): 5,000 files in 50 folders took 0.03 s of processor, and the look at each command after it 0.2 ms.
+    The bounds are far above both: they are for a walk that would read the files, or go round at every command."""
+    for n in range(50):
+        _left_open(state / "repositories" / ("a" * 64) / "agents" / "k" / ".collab" / "sessions" / f"s_{n:08x}", 100)
+    began = time.process_time()
+    (said,) = private_dirs.close_files_from_before()
+    took = time.process_time() - began
+    began = time.process_time()
+    for _ in range(100):
+        assert private_dirs.close_files_from_before() == []
+    again = (time.process_time() - began) / 100
+    print(f"5,000 files: {took:.3f} s of processor; each command afterwards {again * 1000:.3f} ms")
+    assert said.startswith("5000 files in ") and _open(state) == {}
+    assert took < 0.6 and again < 0.003
+
+
+def test_only_what_is_ours_is_closed_where_a_person_named_the_folder(state, tmp_path, monkeypatch):
+    """COLLAB_STATE_DIR=~ and COLLAB_CONFIG=~/collab.json: all of a home lies «below» them."""
+    top = tmp_path / "all of mine"
+    ours = [top / "repositories" / ("b" * 64) / "agents" / "k" / ".collab" / "sessions" / "s_0badc0de", top / "shop" / ".collab" / "sessions" / "s_0badc0de"]
+    theirs = [top, top / "repositories" / "mine", top / "repositories" / ("b" * 64) / "src", top / "learnings", top / "shop", top / "agents" / "k"]
+    for one in (*ours, *theirs):
+        _left_open(one, 2)
+    for name, value in {"COLLAB_STATE_DIR": top, "COLLAB_CONFIG": top / "collab.json", "COLLAB_HOME": top / "shop" / ".collab"}.items():
+        monkeypatch.setenv(name, str(value))
+    assert len(private_dirs.close_files_from_before()) == 2
+    assert {_mode(one / "f0") for one in ours} == {0o600} and {_mode(one / "f0") for one in theirs} == {0o664}
+
+
+def test_a_home_with_a_name_of_its_persons_own_has_its_sessions_closed_and_no_more(state, tmp_path, monkeypatch):
+    home = tmp_path / "states" / "mine"
+    for one in (home, home / "sessions" / "s_0badc0de"):
+        _left_open(one, 1)
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    assert len(private_dirs.close_files_from_before()) == 1
+    assert (_mode(home / "f0"), _mode(home / "sessions" / "s_0badc0de" / "f0")) == (0o664, 0o600)
+
+
+def test_a_link_is_not_followed_and_what_a_file_may_do_for_its_owner_stays(state, tmp_path):
+    """A panel's script is run by its owner; and nothing outside is changed by a link that lies in ours."""
+    outside = tmp_path / "outside"
+    _left_open(outside, 1)
+    (state / "linked").symlink_to(outside / "f0")
+    (state / "folder").symlink_to(outside)
+    (state / "script").write_text("x")
+    (state / "script").chmod(0o775)
+    private_dirs.close_files_from_before()
+    assert (_mode(outside / "f0"), _mode(state / "script")) == (0o664, 0o700)
 
 
 # --- the four ways of making one ------------------------------------------------------------------
@@ -339,6 +413,7 @@ def test_where_no_mode_can_be_changed_the_file_is_written_all_the_same(state, mo
     private_dirs.private_db(state / "made.db")
     assert (_mode(state / "made"), _mode(state / "made.db")) == (0o600, 0o600)
     sqlite3.connect(private_dirs.private_db(state / "f0"))
+    assert private_dirs.close_files_from_before() == [] and (state / private_dirs.FILES_CLOSED).exists()
 
 
 def test_in_folders_that_a_person_named_only_the_named_few_are_open(person):  # noqa: F811
