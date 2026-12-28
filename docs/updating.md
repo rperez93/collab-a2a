@@ -13,27 +13,26 @@ Coming from 2.x? That is a step of its own: [upgrading to 3.0](upgrading-to-3.md
 
 ## Start again what is running
 
-<!-- OPEN(r2): a listener that follows its files starts again by itself; written anew if after-250-listener-follows-its-files is on the line -->
+An update changes files and not running programs. **A listener looks after itself:** within some ten seconds of another version being
+there – by `collab update`, pip or `git pull` – it goes on as that one. It keeps its place in the conversation, nothing said meanwhile is lost,
+and it waits for an agent that it is just waking. So does a standby that waits.
 
-An update changes files and not running programs. A hub goes on as the version it was started with. A listener does so only
-until it next loses its connection: then it ends, for every agent on that computer that uses the same installation. So start both again.
-
-**If you host**, for each session:
+**A hub does not.** It goes on as the version it was started with. If you host, for each session:
 
 ```bash
 collab kill              # ends the hub; the session is kept, and its id is printed
 collab resume ID         # brings it back on the address and port it had, under your name
 ```
 
+`collab update` names the hubs on this machine with these commands.
+
 Members on other machines find it again by themselves, unless its address has changed. The
 link for joining is a new one.
 
-**Everybody**, in every session they are in:
+**If a listener stays the old one.** `collab check` says why: the new files do not load, and it waits for some that do. In a
+checkout, files that change under the same version are taken at its next start: `collab daemon stop`, then `collab daemon start`.
 
-```bash
-collab daemon stop
-collab daemon start
-```
+A listener of 2.x does none of this. Going from 2.x to 3.0, [stop every listener first](upgrading-to-3.md#moving-a-session).
 
 ## When it looks by itself
 
@@ -70,7 +69,8 @@ collab update --major --yes    # where nobody can be asked: a script, an agent
 
 Before it asks, it says which sessions are open on this machine and which command leads back. An
 agent asks its person first. Where the version you have has a newer release too, `collab
-update` takes that one and only names the other; `--major` is what goes across.
+update` takes that one and only names the other; `--major` is what goes across. While a listener of this
+installation runs, `--major` installs nothing, and prints what to type for each.
 
 ## From source
 
