@@ -78,9 +78,15 @@ def test_a_goal_that_depends_on_another_is_handed_over_when_that_is_verified_and
         team.pass_time(daemons, 600, 30)
         assert team.handed("hal", "do B") == []
         team.op("hal", "goal.verify", {"goal_id": kept["a"], "revision": 1, "result": "verified"})
-        before = team.clock.time()
-        team.until(lambda: team.handed("hal", "do B"), "the goal that waited")
-        assert team.clock.time() - before < goal_delivery.Waits.AGAIN + 30, "not at the moment, but at the next look"
+        # AT THE LISTENER'S NEXT LOOK: that it looks each half minute and leaves a quarter between two wakes is a pace of its own, promised to nobody.
+        # COUNTED IN ROUNDS of ten of its seconds, each with two beats of every daemon: four to six of them, counted, and half as many again allowed.
+        # By the clock, which `until` moves by a second at every look of the TEST, a slow machine used up the minute that was allowed with fewer beats:
+        # 62.4 s on Python 3.10 in a whole suite, and nothing was late.
+        rounds = 0
+        while not team.handed("hal", "do B"):
+            assert rounds < 9, "not at the moment, but at the next look"
+            team.pass_time(daemons, 10, 10)
+            rounds += 1
         team.pass_time(daemons, 600, 30)
 
     team.live_with(first, 200)
