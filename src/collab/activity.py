@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .private_dirs import private_folder, private_text
+from .private_dirs import private_folder, private_text_whole
 from .protocol import one_line
 
 WORKING = "working"
@@ -387,7 +387,9 @@ def write_local(profile: Any, activity: dict[str, Any], *, ours: str = "") -> bo
     stamped = {**activity, OWNER_KEY: _owner_of(profile), **({OURS_KEY: ours} if ours and ours == activity.get("task") else {})}
     try:
         private_folder(Path(profile.dir))
-        private_text(Path(profile.dir) / ACTIVITY_FILE, json.dumps(stamped))
+        # WHOLE: the listener reads it at any moment, and nothing in it is «this agent has said nothing». A wake that began just then put «woken by
+        # collab» in the place of the agent's own words, and everybody saw its files and its task as given up.
+        private_text_whole(Path(profile.dir) / ACTIVITY_FILE, json.dumps(stamped))
     except (OSError, TypeError, ValueError):
         return False
     return True

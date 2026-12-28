@@ -3,13 +3,15 @@ pause, was told «no listener» of one that ran, and «no session» of the one t
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import threading
+import types
 
 import pytest
 
-from collab import private_dirs
+from collab import activity, private_dirs
 from collab.client import daemon, exclusive
 from collab.config import SessionProfile
 
@@ -61,6 +63,28 @@ def test_the_session_one_stands_in_is_there_at_every_look(profile):
     with _again_and_again(profile.save) as times:
         found = {one and one.session_id for one in (SessionProfile.current() for _ in range(LOOKS // 4))}
     assert found == {"s_1"} and len(times) > 20
+
+
+def test_what_an_agent_says_of_its_work_is_not_replaced_by_its_listener(profile):
+    """Read while it was empty, it was an agent that had said nothing: a wake that began then told everybody «woken by collab», without the files and the
+    task; and the next look took the agent for one that had just started something, the moment at which its context may be compacted."""
+    mine = activity.sanitise({"state": "working", "what": "the parser", "files": ["a.py"], "task": "T_1"})
+    activity.write_local(profile, mine)
+    one = daemon.Daemon.__new__(daemon.Daemon)
+    one.profile, one._wake_activity, one._was_working, one._boundary_at = profile, None, True, 0.0
+    said = []
+
+    async def published(words):
+        said.append(words)
+    one._publish_activity = published
+
+    async def looks():
+        for _ in range(LOOKS // 4):
+            await one._say_it_is_working(types.SimpleNamespace(events=list))
+            one._watch_for_a_boundary()
+    with _again_and_again(lambda: activity.write_local(profile, mine)) as times:
+        asyncio.run(looks())
+    assert said == [] and one._boundary_at == 0.0 and len(times) > 20
 
 
 def test_what_could_not_be_written_leaves_the_old_text_and_nothing_beside_it(tmp_path, monkeypatch):
