@@ -188,7 +188,7 @@ class Probe:
 
     # --working-directory always, and always before -e: without one, 1.3.0 adds its
     # own at the END, behind -e, and the command gets it as an argument of its own
-    # (run there: «sh -c … --working-directory=/home/probe»; ``touch f`` failed).
+    # (run there: «sh -c … --working-directory=/home/demo»; ``touch f`` failed).
     def new_tab(self, label: str, beside: str, **options) -> subprocess.CompletedProcess:
         return self.call(self.ghostty, "+new-tab", f"--class={self.name}", f"--surface-id={beside}",
                          f"--working-directory={self.scratch}", f"--title={label}", "-e", *self.witness_argv(label, **options))
