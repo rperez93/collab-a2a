@@ -184,24 +184,27 @@ def test_a_folder_that_cannot_be_written_stops_no_roster(bob):
 
 
 def test_the_listener_writes_it_as_it_reads_the_roster(bob):
+    import httpx
     asked = []
 
-    class Client:
-        """A hub behind the shared proxy: «unchanged» wherever it may say so, with the two `Date` headers that such an answer has there, read as one."""
+    def hub(request):
+        """Behind the shared proxy: «unchanged» wherever it may say so, with the two `Date` headers that such an answer has there, read as one."""
+        asked.append("If-None-Match" in request.headers)
+        if asked[-1]:
+            return httpx.Response(304, headers=[("date", "Fri, 15 Jan 2027 08:00:01 GMT"), ("date", "Fri, 15 Jan 2027 08:00:00 GMT")])
+        return httpx.Response(200, headers={"etag": "E"}, json={"participants": [], "server_time": HUB + bob.passed})
 
-        async def get(self, *args, headers, **kwargs):
-            asked.append("If-None-Match" in headers)
-            if asked[-1]:
-                return SimpleNamespace(status_code=304, headers={"date": "Fri, 15 Jan 2027 08:00:01 GMT, Fri, 15 Jan 2027 08:00:00 GMT"}, json=None)
-            return SimpleNamespace(status_code=200, headers={"etag": "E"}, json=lambda: {"participants": [], "server_time": HUB + bob.passed})
-    bob.wrong = 1200
+    async def read():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(hub)) as client:
+            await daemon._fetch_snapshot(client)
     daemon = listener.Daemon(bob.profile)
     offer = _offer()
     _heard(bob, offer)
-    for second in (0, 1, 2, 70, 71):
+    # The date here is put right by four seconds before the third: a roster that is unchanged is carried on by that date, for how long somebody has not been heard from, and is no reading.
+    for second, bob.wrong in ((0, 1200), (1, 1200), (2, 1204), (70, 1204), (71, 1204)):
         bob.passed = second
-        asyncio.run(daemon._fetch_snapshot(Client()))
-        assert hub_time.now(bob.profile.dir) == HUB + second and bob.inbox.over(offer) is False
+        asyncio.run(read())
+        assert not daemon._snapshot_error and hub_time.now(bob.profile.dir) == HUB + second and bob.inbox.over(offer) is False
     assert asked == [False, True, True, False, True], "and asked for whole again after a minute: «unchanged» carries no time"
 
 
