@@ -133,6 +133,33 @@ def test_a_members_body_that_stops_coming_is_given_up(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_feed_that_two_wait_on_is_not_held_to_the_time_of_a_body(monkeypatch):
+    """The feed's own library waits for the reader to go, and so does the hub's side of it. Under Python 3.10 both were in before the one message there is
+    had come, and the one without it had the minute of a body: every listener was dropped once a minute (2026-12-28; 2.5.1 did it too). Said here by a message
+    that comes a moment late, so that it is so on every Python."""
+    monkeypatch.setattr(paced, "ARRIVING", 0.2)
+    heard = []
+
+    async def feed(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        async def waits():
+            heard.append((await receive())["type"])
+        two = [asyncio.create_task(waits()) for _ in range(2)]
+        await asyncio.wait(two, timeout=1.0)
+        for one in two:
+            one.cancel()
+        await asyncio.gather(*two, return_exceptions=True)
+
+    async def life():
+        asked = Asked(paced.PacedAnswers(feed), path="/events", method="GET")
+        await asyncio.sleep(0.05)
+        await asked.comes(0, last=True)
+        await asked.task
+    asyncio.run(life())
+    assert heard == ["http.request"]
+
+
 def test_of_a_file_only_the_beginning_is_counted_and_only_on_the_two_ways_that_take_one():
     async def run():
         layer = _layer()

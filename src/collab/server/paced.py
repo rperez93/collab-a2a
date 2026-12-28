@@ -227,7 +227,9 @@ class PacedAnswers:
 
     async def _received(self, scope: Any, receive: Any, send: Any, member: str, asked: _Asked, wanted: Any) -> None:
         """`_answer`, with a body that arrives in its time and is no larger than it may be."""
-        until, whole, said, refused, size = time.monotonic() + STRANGER, False, False, False, 0
+        # WITHOUT A BODY IT HAS ARRIVED. A feed is read by two at once, who both wait for its end; under Python 3.10 the second came in before the first had
+        # its message, was held to the time of a body, and every feed was ended after a minute.
+        until, whole, said, refused, size = time.monotonic() + STRANGER, asked.bodyless, False, False, 0
         a_file = scope.get("method") == "POST" and scope.get("path", "") in (EXT_PREFIX + "/files", EXT_PREFIX + "/files/by-id")
         most = FILE_BODY if a_file else BODY
 

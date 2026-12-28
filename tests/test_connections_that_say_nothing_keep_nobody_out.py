@@ -348,7 +348,7 @@ def test_a_strangers_body_has_a_time_on_a_route_that_waits_for_it(monkeypatch):
 
         async def send(message):
             said.append(message.get("status"))
-        await paced.PacedAnswers(app)({"type": "http", "method": "POST", "headers": [], **scope}, receive, send)
+        await paced.PacedAnswers(app)({"type": "http", "method": "POST", "headers": [(b"transfer-encoding", b"chunked")], **scope}, receive, send)
     asyncio.run(ask())
     assert (said, seen) == ([408, None], ["http.disconnect"]), "one answer, and the route is told that nobody is there"
     said.clear()
