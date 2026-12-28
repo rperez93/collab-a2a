@@ -549,7 +549,7 @@ def test_a_host_that_died_with_the_grant_unheard_hands_the_same_one_over_when_it
                                env={**os.environ, "COLLAB_HOME": str(home), "COLLAB_NO_TUNNEL": "1"})
     try:
         _until(lambda: HubConfig.load("s_test", home).ready_pid == process.pid)
-        world.bob.url = cfg.local_url
+        world.bob.url = HubConfig.load("s_test", home).local_url         # where it serves: it moves on where somebody has the port meanwhile
         assert takeover.attempt(world.bob, CHOSEN) is True
     finally:
         process.terminate()
