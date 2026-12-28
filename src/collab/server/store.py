@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS invites (
     uses       INTEGER NOT NULL DEFAULT 0
 );
 
--- Up to which row the rooms were made that a hub before 2.5.2 took words, tasks
+-- Up to which row the rooms were made that a hub before 3.0 took words, tasks
 -- and files for without there being one (`_make_the_rooms_in_use`).
 CREATE TABLE IF NOT EXISTS rooms_in_use (
     one    INTEGER PRIMARY KEY CHECK (one = 1),
