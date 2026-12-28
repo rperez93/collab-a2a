@@ -95,10 +95,14 @@ def _write_file(path: Path, data: dict[str, Any]) -> bool:
 
 def slots(session_id: str) -> dict[str, dict[str, Any]]:
     """The station's own record of its slots, {} where there is none. Creates nothing."""
-    from .station import SlotBook
     from .station_ipc import station_dir
     try:
-        return SlotBook(station_dir(str(session_id), create=False) / "slots.json").all()
+        book = station_dir(str(session_id), create=False) / "slots.json"
+        if not book.exists():
+            # MOST LISTENERS HAVE NO STATION, and each asks this every few seconds: `station` is 0.2 MiB that they kept for the answer.
+            return {}
+        from .station import SlotBook
+        return SlotBook(book).all()
     except (OSError, ValueError):
         return {}
 

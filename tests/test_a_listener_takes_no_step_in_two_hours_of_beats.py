@@ -42,6 +42,11 @@ STEPS = sys.version_info >= (3, 13)
 STEP = 1.4 * MIB
 MOST = 60_000_000
 
+#: Not in a listener that has no station, no report kept for its hub and no words given back: `station` alone is 0.2 MiB, asked for a file that is not
+#: there. And httpx's command line, 4.9 MiB: WITHOUT `httpx_alone` BEFORE ANYTHING ELSE this script's own listener had it, as no listener of a person's has,
+#: and on Python 3.12.3 that one stood at 57.8 MiB of the 57.2 it may have, where a real one stands at 53.
+NOT_LOADED = {"collab.client.station", "collab.client.kept_reports", "collab.client.given_back", "click", "rich", "pygments"}
+
 FAST = """
 import asyncio, sys, time, types, warnings
 TIMES, mended, beats, session = 80.0, sys.argv[1] == "mended", sys.argv[2], sys.argv[3]
@@ -55,6 +60,7 @@ class Policy(asyncio.DefaultEventLoopPolicy):
         return Loop()
 asyncio.set_event_loop_policy(Policy())
 time.monotonic = lambda: began + (real() - began) * TIMES
+from collab import httpx_alone                              # FIRST, as `daemon_main` has it
 from collab.client import asks_first, daemon, light_http
 asks_first.time = light_http.time = types.SimpleNamespace(**{**vars(time), "monotonic": real})
 daemon.STATUS_HEARTBEAT /= TIMES
@@ -64,6 +70,9 @@ write, done = Daemon.write_status, 0
 def counted(self, *args, **more):
     global done
     done += sys._getframe(1).f_code.co_name == "_heartbeat_loop"
+    if done == 200:
+        with open(beats + ".modules", "w") as out:
+            out.write(" ".join(sys.modules))
     with open(beats, "w") as out:
         out.write(str(done))
     return write(self, *args, **more)
@@ -133,6 +142,8 @@ def test_a_listener_takes_no_step_in_two_hours_of_beats_and_one_without_the_mend
         for kind in rows:
             at = json.loads(next((tmp_path / kind.split()[0] / "home").rglob("status.json")).read_text())
             assert at["state"] == "live", f"{kind}: it was not at its hub, and did not do what one does"
+            loaded = set((tmp_path / kind.split()[0] / "beats.modules").read_text().split())
+            assert "collab.client.daemon" in loaded and not loaded & NOT_LOADED, f"{kind}: {sorted(loaded & NOT_LOADED)}"
     finally:
         for one in listeners.values():
             one.terminate()

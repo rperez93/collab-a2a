@@ -128,6 +128,12 @@ def _same_request(old: dict[str, Any], new: dict[str, Any]) -> bool:
         return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
 
 
+def _rare(db: sqlite3.Connection) -> frozenset[str]:
+    """`kept_reports` and `former_host_words`, where they are. ASKED BEFORE THE MODULE OF EACH IS LOADED: every listener looks each time it writes its
+    status and each time it sends, nearly none has either, and both modules stayed in all of them for days (0.1 MiB of the 60 MB)."""
+    return frozenset(name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE name IN ('former_host_words', 'kept_reports')"))
+
+
 def _not_kept(db: sqlite3.Connection) -> str:
     """Leaves out the entry of a report that `kept_reports` still has: it is not over with that entry, and is not told as not run."""
     return (" AND op_id NOT IN (SELECT op_id FROM kept_reports)" if db.execute(
@@ -500,11 +506,13 @@ class Outbox:
     @staticmethod
     def _others_untold(db: sqlite3.Connection) -> list[tuple[str, dict[str, Any], float]]:
         """The counts that are still to be said, each without what came whole (`given_back`), which is told by itself."""
-        from . import given_back
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
             return []
-        now = time.time()
-        return [(which, over, at) for which, text, at in db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall()
+        now, untold = time.time(), db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall()
+        if not untold:
+            return []
+        from . import given_back
+        return [(which, over, at) for which, text, at in untold
                 if (over := given_back.left(db, json.loads(text), at, now)) is not None]
 
     def told(self, op_id: str) -> None:
@@ -639,6 +647,12 @@ class Outbox:
                 out.append(shown(json.loads(text), now))
         return out
 
+    def rare(self) -> frozenset[str]:
+        """Which of the two tables that few participants ever have is here. Read-only, and creates nothing."""
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)) as db:
+            return _rare(db)
+        return frozenset()
+
     def figures(self, *, now: float | None = None) -> dict[str, Any]:
         """What the dashboard and `collab status` show: what waits, how long,
         whether the hub asked to wait, and whether the outbox is full."""
@@ -658,7 +672,7 @@ class Outbox:
         former: list[str] = []
         notices = back = 0
         messages: list[dict[str, Any]] = []
-        waiting = 0
+        waiting = back = 0
         try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
@@ -677,14 +691,18 @@ class Outbox:
             # UNTIL IT IS SENT AGAIN OR ITS DAY IS OVER, told or not: said once in passing, it has to be found again.
             former = [r[0] for r in db.execute("SELECT op_id FROM ops WHERE state=? ORDER BY finished_at LIMIT 10", (FORMER_HOST,))]
             notices = len(self._others_untold(db))
-            from . import given_back
-            back = given_back.waiting(db)
+            there = _rare(db)
+            if "former_host_words" in there:
+                from . import given_back
+                back = given_back.waiting(db)
         except sqlite3.Error:
             return empty
         finally:
             db.close()
-        from .kept_reports import shown as reports_shown
-        reports = reports_shown(self.path.parent)
+        reports: list[dict[str, Any]] = []
+        if "kept_reports" in there:
+            from .kept_reports import shown as reports_shown
+            reports = reports_shown(self.path.parent)
         return {"queued": count, "queued_bytes": size,
                 "oldest_age_s": round(now - oldest) if oldest else 0,
                 "deferred_until": deferred if deferred and deferred > now else None,
