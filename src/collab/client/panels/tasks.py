@@ -122,7 +122,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     from ...columns import clip, width as columns
     from ...terminal_text import display_line
     from . import flow
-    full = len(rows) + len(stuck) + bool(not_listed(ctx)) >= height
+    # TWO ROWS FOR EACH, or one for all: with one row to spare three long titles went on in it, and two owners were «cla…».
+    full = 2 * len(rows) + len(stuck) + bool(not_listed(ctx)) > height
     out: list[Line] = []
     # WHAT FAILED FIRST, then the goals, then what only waits: five goals on six rows left «+N more» of the failed tasks.
     behind = next((at for at, task in enumerate(rows) if state_of(task) not in BLOCKED_STATES), len(rows))

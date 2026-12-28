@@ -314,6 +314,24 @@ def test_the_filter_for_what_is_blocked_shows_a_blocked_goal_too():
     assert line.startswith("goal g_1 STOPPED") and tone == "warn" and tasks.title(ctx("stopped")) == "TASKS · blocked (1)"
 
 
+@pytest.mark.parametrize("goals", [0, 2])
+@pytest.mark.parametrize("more", [0, 900])
+@pytest.mark.parametrize("width", [60, 44])
+def test_whose_a_task_is_stays_whole_however_few_rows_are_to_spare(width, more, goals, monkeypatch):
+    """Three long titles on four rows: one went on in the row that was to spare, and of two owners there was «cla…». Drawn as the screen
+    has it, cut to its width."""
+    from collab.client.panels import work
+    stuck = {f"g_{n}": work.Goal(f"g_{n}", stage="blocked", objective="x") for n in range(goals)}
+    monkeypatch.setattr(work, "goals", lambda ctx: stuck)
+    board = [{"id": f"T_{n}", "state": "failed", "owner": "claude-backend", "title": "a title that is long enough to want more than its room, all of it"} for n in range(3)]
+    ctx = P.Context(snapshot={"participants": [], "tasks": board, "tasks_more": more}, events=[], me_id="p", me_name="ann", blocked_only=True, now=2.0)
+    for height in range(2, 10):
+        drawn = [text for text, _ in P.render("tasks", ctx, width, height)]
+        tasks_shown = sum(text.startswith("T_") for text in drawn)
+        assert len(drawn) <= height and all(columns(text) <= width for text in drawn)
+        assert tasks_shown and sum("claude-backend" in text for text in drawn) == tasks_shown, (height, drawn)
+
+
 def test_of_what_is_blocked_the_failed_tasks_are_never_behind_the_count(tmp_path, monkeypatch):
     """Five goals stood before them, and on six rows the tasks that had failed were «+N more», in the tone of what is well."""
     from collab.client import panels as P
