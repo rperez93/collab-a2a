@@ -515,6 +515,52 @@ def test_what_came_while_it_had_not_read_rings_for_nobody_once_it_was_told(table
     assert kept == {"nothing new": 0, "new": 1}
 
 
+def test_a_feed_that_drops_between_the_ring_and_the_read_changes_nothing(table, live_server, monkeypatch):  # noqa: F811
+    """The hub ends a feed, and the listener is back in seconds: that is no read, no answer and no other ring, and what came meanwhile is told once."""
+    from collab.client import daemon_files
+    team, kept = table("ann", "bob"), {}
+    hub, bob = live_server["app"].state.hub, team.profiles["bob"].participant_id
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
+    monkeypatch.setattr(daemon_files, "time", team.clock)
+
+    def life(daemons):
+        root = daemons["bob"].paths.root
+
+        def drop(meanwhile=""):
+            [sub] = hub._subs[bob]
+            sub.closed = True
+            sub.close_reason = "the test ends it"
+            sub.queue.put_nowait(None)
+            until(lambda: sub not in hub._subs.get(bob, []), "the feed gone", 30)
+            if meanwhile:
+                say(team, "ann", meanwhile)
+            until(lambda: hub.is_connected(bob), "bob back", 60)
+
+        def record():
+            data = json.loads((root / "attention.json").read_text())
+            return data["times"], data.get("answered"), data["seq"]
+        say(team, "ann", "one that rings")
+        until(lambda: team.typed("bob") and daemons["bob"].waker.last_delivery, "rung for", 60)
+        until(lambda: not json.loads((root / "attention.json").read_text())["expires_at"], "delivered", 20)
+        before = record()
+        drop("while it was away")
+        drop()
+        kept["the record"] = record() == before
+        kept["unread, dropped twice"] = _passes(team, "bob", 1_200)
+        until(lambda: Inbox(team.profiles["bob"].dir).unread_count(kinds=("chat",)) == 2, "what was said meanwhile", 30)
+        assert _command()[0] == 0
+        drop()
+        kept["read, dropped"] = _passes(team, "bob", 600)
+        before = len(team.typed("bob"))             # from here: it can ring while the feed is coming back
+        say(team, "ann", "new")
+        drop()
+        _passes(team, "bob", 1_200)
+        kept["new, dropped"] = len(team.typed("bob")) - before
+    team.run_all(list(team.profiles.values()), life, 300)
+    assert kept == {"the record": True, "unread, dropped twice": 0, "read, dropped": 0, "new, dropped": 1}
+
+
 @pytest.mark.parametrize("pages", [1, 2])
 def test_a_late_read_does_not_hold_the_next_message_back(table, monkeypatch, pages):  # noqa: F811
     """Rung, and read a quarter of an hour later: that read passed for somebody who reads by themselves, and a new message lay for ten minutes behind it."""
