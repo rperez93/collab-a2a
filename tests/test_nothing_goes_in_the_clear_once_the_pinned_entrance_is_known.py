@@ -397,7 +397,7 @@ def test_the_entrance_keeps_its_port_and_its_certificate_and_says_when_it_cannot
             assert ann("resume", first["session_id"], "--no-daemon").returncode == 0
             other, told = up()
         assert told == other["secure_port"] != first["secure_port"] and other["secure_port_was"] == other["secure_port"], "and there it is looked for next time: members have learnt of it by then"
-        assert f"port {first['secure_port']}, by which members reach the protected entrance, is taken" in "".join(
+        assert f"port {first['secure_port']}, by which members reach the protected entrance, could not be had" in "".join(
             path.read_text() for path in ann.home.rglob("hub.log"))
     finally:
         ann("kill")

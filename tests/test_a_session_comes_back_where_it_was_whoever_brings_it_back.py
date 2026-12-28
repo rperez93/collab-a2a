@@ -258,7 +258,7 @@ def test_a_tls_port_that_the_hub_before_is_still_letting_go_of_is_waited_for(tmp
         now = HubConfig.load("s", tmp_path)
         assert now.secure_port == now.secure_port_was == was
     store.close()
-    assert "is taken by another program" not in caplog.text
+    assert "could not be had" not in caplog.text
 
 
 def test_the_hubs_log_names_both_ports_of_a_tls_entrance_that_moved(tmp_path, caplog):
@@ -277,4 +277,4 @@ def test_the_hubs_log_names_both_ports_of_a_tls_entrance_that_moved(tmp_path, ca
             now = HubConfig.load("s", tmp_path)
             assert now.secure_port == now.secure_port_was != was
         store.close()
-    assert f"port {was}, by which members reach the protected entrance, is taken by another program: it is on {now.secure_port} now" in caplog.text
+    assert f"port {was}, by which members reach the protected entrance, could not be had: it is on {now.secure_port} now" in caplog.text

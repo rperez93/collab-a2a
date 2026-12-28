@@ -627,7 +627,7 @@ def create_app(
                 logger.warning("local TLS listener unavailable; %s", WITHOUT)
                 return
             if wanted and forwarder.port != wanted:
-                logger.warning("port %s, by which members reach the protected entrance, is taken by another program: it is on %s now. A firewall that was opened for "
+                logger.warning("port %s, by which members reach the protected entrance, could not be had: it is on %s now. A firewall that was opened for "
                                "the first one keeps them out", wanted, forwarder.port)
             cfg.secure_port = cfg.secure_port_was = forwarder.port
             certificate = read_certificate(cfg.dir)
