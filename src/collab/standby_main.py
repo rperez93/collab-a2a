@@ -362,6 +362,10 @@ class Publisher(threading.Thread):
         #: Was it the HOST that could not be reached or trusted, when last it was asked to publish? Then nobody has looked at this
         #: machine's address, and «check that it leads to this machine's port» sent its owner to the wrong end.
         self.host_away = False
+        #: While the session is being taken over: nothing else is begun then.
+        self.taking = threading.Lock()
+        #: A takeover was tried and ended by a fault; what it was is with `Follower` to find out.
+        self.failed = threading.Event()
 
     def wake(self) -> None:
         self.called = True
@@ -380,12 +384,16 @@ class Publisher(threading.Thread):
         if profile is None:
             return
         try:
-            self.took = takeover.attempt(profile, _read(self.directory / CHOSEN))
+            with self.taking:
+                if self.stopping:
+                    return
+                self.took = takeover.attempt(profile, _read(self.directory / CHOSEN))
         except Exception as exc:                               # noqa: BLE001
             if getattr(exc, "code", "") == "granted_to_another":
                 forget_choice(self.directory)
                 self.ended("another machine with this one's keys was handed the session")
                 return
+            self.failed.set()
             self.gap = WAKE_GAP if self.gap >= POLL else min(self.gap * 2, POLL)
             if str(exc) != self.said:                   # a hub that is away says one thing all night
                 self.said = str(exc)
@@ -466,6 +474,70 @@ class Publisher(threading.Thread):
                 WAKE_GAP if self.called or self.gap < TUNNEL_CHECK else TUNNEL_CHECK, due - time.monotonic())))
 
 
+class Follower(threading.Thread):
+    """Has another version come in this process's place when its files are that version's, as a listener does (`client/own_files`).
+
+    WHAT A TAKEOVER NEEDS IS LOADED WHEN IT COMES, 16 modules of ours and 158 of others', and after an update those came from the
+    next version: it failed at the one moment that a standby is there for. ALL OF IT FROM THE START would be 17.7 MiB on 49.4
+    (measured on 2026-12-27), for as long as it waits.
+
+    AND WHERE A TAKEOVER HAS FAILED with the files others than at the start, whatever they call themselves: then the next one is
+    this process's successor's to make, and it is the first thing that it does. NEVER IN THE MIDDLE OF ONE (`Publisher.taking`).
+    """
+
+    EVERY = 3.0
+
+    def __init__(self, publisher: Publisher, close: Any) -> None:
+        super().__init__(daemon=True, name="standby-files")
+        from .client import own_files
+        from .compatibility import PROTOCOL_MAJOR
+        self.files, self.publisher, self.close = own_files.Files(), publisher, close
+        self.ours = PROTOCOL_MAJOR              # read here: later it might be the next version's
+        #: "again" once another program is to come after this one; `why`: that none can.
+        self.follow, self.why, self.stopping = "", "", threading.Event()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.follow = ""
+
+    def run(self) -> None:
+        from .client import own_files
+        tried = b""
+        while not self.stopping.wait(self.EVERY):
+            word, found = self.files.look(), b""
+            if word != "new":
+                if not (self.publisher.failed.is_set() and self.files.others()):
+                    continue
+                if not (found := self.files.stand_still()) or found == tried:
+                    continue
+            try:
+                there = own_files.there_now()
+            except own_files.NoAnswer:
+                continue
+            if there is None:
+                logger.warning("collab's files were replaced and do not load; this standby goes on as it is")
+                tried = found
+                if word == "new":
+                    self.files.leave()
+                continue
+            if self._decided(*there):
+                return
+
+    def _decided(self, version: str, protocol: int) -> bool:
+        with self.publisher.taking:
+            if self.publisher.took or self.stopping.is_set():
+                return True
+            if protocol == self.ours:
+                self.follow = "again"
+                logger.warning("collab is %s now; this standby starts again as that", version)
+            else:
+                self.why = f"collab was changed to {version} under this standby, which works with no session of the version before"
+                logger.warning("%s", self.why)
+            self.publisher.stopping = True              # it takes nothing over from here on
+        self.close()
+        return True
+
+
 def _listen(bind: str, port: int) -> socket.socket:
     # TCP by name, or asyncio leaves Nagle's delay on (`hub_main.claim_port`).
     sock = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
@@ -504,7 +576,8 @@ def main() -> int:
     logcap.watch(directory / "serve.log")
     capture_logging_into(directory / "serve.log")
     chosen = _read(directory / CHOSEN)
-    from .client import takeover
+    # `away` HERE, though only a question needs it: loaded at the first one after an update, it left that without an answer.
+    from .client import away, takeover
     if takeover.pending(directory):
         # Handed the session, and died before a hub served it. Nothing to wait
         # for and nobody to ask: the grant is here.
@@ -534,7 +607,6 @@ def main() -> int:
     def unconnected() -> str:
         """What this participant's own listener says, by the file it writes; "" while it has its feed. LOOKED UP ONCE IN
         `ASKED_AGAIN` seconds: anybody may ask, and each question read the file."""
-        from .client import away
         from .client.daemon_files import read_status
         if time.monotonic() >= known[0]:
             known[:] = time.monotonic() + ASKED_AGAIN, away.TO_ANYBODY if away.seen(read_status(profile)) else ""
@@ -545,7 +617,11 @@ def main() -> int:
         logger.warning("%s; its address is no longer served", why)
         door.close()
 
+    follower: Follower | None = None
+
     def asked_to_stop(signum: int, frame: Any) -> None:
+        if follower is not None:
+            follower.stop()                             # the last word, whatever it was about to do
         door.close()
     # From here a SIGTERM is a stop, the tunnel's start included.
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -558,21 +634,33 @@ def main() -> int:
                 publisher.note(state="no tunnel", why=supervisor.last_error or "ngrok did not start")
         publisher.note(state="starting")
         publisher.start()
+        follower = Follower(publisher, door.close)
+        follower.start()
         if not door.closed:
             door.run(listener)
     finally:
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, signal.SIG_IGN)
+        if follower is None or not follower.follow:     # else one that comes now is a stop still, and nothing follows
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, signal.SIG_IGN)
         publisher.stop()
         publisher.join(timeout=2.0)
         if supervisor is not None:
             supervisor.stop()
         listener.close()
-        (directory / RUNNING).unlink(missing_ok=True)
+        if follower is None or not follower.follow:     # else it is this process still, for whoever wants to stop it
+            (directory / RUNNING).unlink(missing_ok=True)
         if publisher.took:
             # AFTER THE PORT AND THE TUNNEL ARE FREE: the hub takes both.
             takeover.start(SessionProfile.load(profile.session_id) or profile)
         logcap.flush()
+    if follower is not None and not publisher.took:
+        if follower.why:
+            succession.write_private(directory / RUNNING, {"state": "failed", "why": follower.why})
+        elif follower.follow:
+            from .client import own_files
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, signal.SIG_DFL)          # what is ignored here would be ignored there
+            own_files.again(profile.session_id, "collab.standby_main", lock)
     return 0
 
 
