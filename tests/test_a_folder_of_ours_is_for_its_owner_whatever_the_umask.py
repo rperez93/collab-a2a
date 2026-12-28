@@ -50,12 +50,13 @@ def person(tmp_path):
     yield types
     # EVERY SESSION THAT THERE IS, by the record it keeps, wherever its folders are. Looked for where the state is by default, those of a test that puts
     # it elsewhere were missed: a hub and a listener stayed behind for each, for days, where no agent was above the test to be known by.
-    hubs = list(tmp_path.rglob("sessions/*/hub.json"))
-    for home_ in {hub.parents[2] for hub in hubs}:
+    # A GUEST'S TOO, which has no record of a hub: its listener stayed behind.
+    sessions = {kept.parent for name in ("hub.json", "profile.json") for kept in tmp_path.rglob(f"sessions/*/{name}")}
+    for home_ in {one.parents[1] for one in sessions}:
         for words in (("daemon", "stop"), ("kill",)):               # the listener first: it brings back a hub that is gone
             subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main())", *words], cwd=types.folder,
                            env={**env, "COLLAB_HOME": str(home_)}, capture_output=True, timeout=60)
-    left = {f"{file.name} {pid}" for hub in hubs for file in (hub, hub.with_name("daemon.pid")) if (pid := _pid(file)) and _ours(pid, tmp_path)}
+    left = {f"{file.name} {pid}" for one in sessions for file in (one / "hub.json", one / "daemon.pid") if (pid := _pid(file)) and _ours(pid, tmp_path)}
     until = time.monotonic() + 20
     while left and time.monotonic() < until:
         time.sleep(0.1)
@@ -64,8 +65,9 @@ def person(tmp_path):
 
 
 def _pid(file):
+    """Of a hub's record, or of a listener's file: its number, and in the next line when that process began. Read as one, no listener was ever seen here."""
     try:
-        said = json.loads(file.read_text())
+        said = json.loads(file.read_text() if file.suffix == ".json" else file.read_text().partition("\n")[0])
     except (OSError, ValueError):
         return 0
     said = said.get("pid") if isinstance(said, dict) else said
