@@ -176,11 +176,11 @@ def _preflight_update(args: argparse.Namespace) -> None:
     starting or joining is exactly when this is worth raising. It never blocks:
     offline, rate-limited, or nobody at the terminal all mean carry on.
 
-    WHERE IT CHANGED WHAT IS INSTALLED THE COMMAND ENDS HERE (`half_updated`), with nothing
-    started and nothing sent. Until 3.0 it said «re-run your command» and went on, half
-    of it the old collab and half the new: a traceback, or an invite sent and then refused.
+    WHERE IT CHANGED WHAT IS INSTALLED this process does not go on (`half_updated`): the command starts again as the new
+    version, or ends. Until 3.0 it said «re-run your command» and went on, half of it the old collab and half the new: a
+    traceback, or an invite sent and then refused.
     """
-    if getattr(args, "no_update_check", False) or half_updated.began_as:
+    if getattr(args, "no_update_check", False) or half_updated.second_start_of:
         return
     try:
         info = update.check()

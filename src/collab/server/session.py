@@ -440,6 +440,25 @@ def _seed(store: Store, cfg: HubConfig, mode: str) -> None:
                                       "permissions_profile": f"{mode}-v1"}})
 
 
+class StoreLost(InviteBusy):
+    """A session that somebody was in, whose store holds nobody any more. Printed by the same commands, for the same reason: it is not brought back."""
+
+
+def _was_in_use(folder: Path) -> bool:
+    """Was this session's host ever let in? TWO SIGNS, written by two programs at two moments, and either is enough: the id that the hub gave it, in the
+    profile that the command keeps, and the first line that its listener heard. The store is what is in question, and is not asked. A sign that cannot
+    be read is one."""
+    try:
+        if (inbox := folder / "inbox.jsonl").exists() and inbox.stat().st_size:
+            return True
+        profile = json.loads((folder / "profile.json").read_text(encoding="utf-8"))
+        return not isinstance(profile, dict) or bool(profile.get("participant_id"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def finish_making(cfg: HubConfig, mode: str | None = None) -> bool:
     """Make a session whole that was never made to its end; True where it was one.
 
@@ -449,11 +468,17 @@ def finish_making(cfg: HubConfig, mode: str | None = None) -> bool:
 
     NOBODY HAS EVER BEEN IN IT, by the only thing that says so: there is no participant, not a removed one either. Whoever leaves
     or is removed is marked and never deleted, and the host's row is written with the session: one that anybody was in has at least that, and is not touched.
+
+    BUT A STORE THAT WAS EMPTIED looks the same: a real session with nothing left in it came back as `live`, with no message and nobody,
+    and its members were never let in again. So what lies beside the store is asked too (`_was_in_use`), and that loss is said (`StoreLost`).
     """
     store = Store(cfg.db_path)
     try:
         if store.participants(include_revoked=True):
             return False
+        if _was_in_use(cfg.dir):
+            raise StoreLost(f"session {cfg.session_id} was in use, and {cfg.db_path} holds nobody and nothing any more; nothing was started. If you "
+                            "have a copy of that file, put it back and try again. `collab host --fresh` begins a new session")
         if mode is None:
             from ..runtime_settings import get
             mode = get("orchestration_mode")

@@ -17,7 +17,7 @@ import pytest
 
 from collab import half_updated
 from collab.compatibility import MINIMUM_VERSION
-from majors import RELEASED, Person, Recorder, port, trees  # noqa: F401
+from majors import RELEASED, THREE, Person, Recorder, port, trees  # noqa: F401
 
 #: The released command as its `collab` script starts it. The question and the installer are stand-ins, and nothing else.
 COMMAND = """
@@ -63,7 +63,7 @@ def hosts(trees, tmp_path_factory):  # noqa: F811
 def _stopped(code, said, tag):
     assert "UPDATED" in said, said
     assert code == half_updated.RUN_IT_AGAIN == 75 and "Traceback" not in said, said
-    assert f"collab was updated from {tag[1:]} to 3.x: nothing was started, and nothing was sent – run the same command again" in said, said
+    assert f"collab was updated from {tag[1:]} to {THREE}: nothing was started, and nothing was sent – run the same command again" in said, said
     assert "upgrade the host and guest" not in said
 
 

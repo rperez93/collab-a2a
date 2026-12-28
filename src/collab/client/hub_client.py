@@ -589,8 +589,7 @@ class HubClient:
             # different problems, and guessing sends people the wrong way.
             said = _loaded(r.content)
             detail = str(said.get("detail") or "")[:2000] if isinstance(said, dict) else ""
-            raise HubError(detail or "the hub rejected this token — you may have "
-                                     "been removed from the session")
+            raise _with_status(HubError(detail or "the hub rejected this token — you may have been removed from the session"), r)
         if r.status_code >= 300:
             _refuse_without_authority(r.status_code, said := _loaded(r.content))
             detail = said.get("detail") if isinstance(said, dict) else ""

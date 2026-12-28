@@ -390,7 +390,7 @@ def test_what_the_update_asks_afterwards_is_loaded_before_the_files_are_replaced
 
 
 def test_a_version_that_nobody_can_read_afterwards_is_another_one(monkeypatch):
-    for found, said in ((None, ""), (__version__, ""), ("", update.NOT_KNOWN), (WITHIN, WITHIN)):
+    for found, said in ((None, None), (__version__, None), ("", ""), (WITHIN, WITHIN)):
         monkeypatch.setattr(update, "_found_after", found)
         assert update.replaced_by() == said
 

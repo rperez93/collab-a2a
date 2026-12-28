@@ -8,7 +8,7 @@ What you have on disk is read as it is: settings, your team, kept sessions, what
 waiting to be sent. There is a [way back](#going-back-to-2x).
 
 **2.5.0 and older, installed from PyPI, take 3.0 by themselves**, without asking and in the middle of `collab host` or
-`collab join`. That command then ends with «collab was updated from 2.5.0 to 3.x: nothing was started, and nothing was
+`collab join`. That command then ends with «collab was updated from 2.5.0 to 3.0.0: nothing was started, and nothing was
 sent – run the same command again». To choose the moment yourself, be on 2.5.1 before: it asks first.
 
 ## Moving a session
@@ -140,9 +140,11 @@ and the `ghostty` that 2.5 wrote beside `tmux` in `terminal_layout` is read past
 | 2.5.1 | stays where it is, and goes to 3.x only on your yes at a terminal or with both words, `--major --yes` |
 | 3.x | takes a newer 3.x at the start of `collab host` and `collab join` when it is installed from PyPI, and from a checkout when you say yes. It never takes 4.0 unasked |
 
-**A command that has updated collab ends there.** It says «collab was updated from 3.0.0 to 3.0.1: nothing was started, and
-nothing was sent – run the same command again», and exits with status 75, which is no failure of the command: a
-script may run the same line once more. An update that changed nothing holds nothing up.
+**A command that has updated collab does not go on as the old one.** Within 3.x `collab host`, `collab join` and `collab
+start` start again by themselves, once, with the words you typed, and say so on stderr. A bare `collab` ends there, since it
+has asked you something already: «collab was updated from 3.0.0 to 3.0.1: nothing was started, and nothing was sent – run
+the same command again». So does every command that went from 2.x to 3.x. It exits with status 75, which is no failure of the
+command: a script may run the same line once more. An update that changed nothing holds nothing up.
 
 A hub and a listener that are running are not touched by an update. They go on as the version they were started with,
 the status line names it, and the new one is there when they are started again.

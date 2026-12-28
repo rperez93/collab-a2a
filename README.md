@@ -1344,9 +1344,15 @@ and have not activated the venv, read it as `.venv/bin/collab`.
 ## Updating
 
 **Installed from PyPI, collab updates itself.** When a session starts and a
-newer release exists, it upgrades in place and ends there, with status 75 and the
-word to run your command again: nothing was started or sent. Nothing to type, and nothing to decline — the upgrade replaces only
-files that install owns, and running it again changes nothing.
+newer release exists, it upgrades in place and goes on as the new version:
+`collab host`, `collab join` and `collab start` start again by themselves, with
+the words you typed, before they have made or sent anything. Nothing to type, and
+nothing to decline — the upgrade replaces only files that install owns.
+
+A bare `collab` ends there with one sentence, since it has asked you something
+already: type it again. **For scripts:** a command that has to be typed again for
+this reason ends with status **75** («try again»), and says so on stderr. The
+three above do that only where they cannot start again.
 
 **Installed from source, it asks.** A checkout is your working copy: it may
 hold edits, a branch, a rebase halfway through, and pulling into that is your

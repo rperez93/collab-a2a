@@ -10,13 +10,21 @@ IT STARTS AGAIN IN ITS OWN PLACE, with the words that were typed: a new program 
 itself from the new files. That is safe at one moment only, before anything is made, started or sent, and that is where it is
 asked. ONCE: the second start does not look for an update, and tells of itself by `MARK`.
 
-WHERE IT CANNOT, IT ENDS with a sentence and `RUN_IT_AGAIN`: a bare `collab`, whose person has answered what was on the screen
-and is asked again only when they come back; and a start that fails.
+WHERE IT DOES NOT, IT ENDS with a sentence and `RUN_IT_AGAIN`:
+* ACROSS A MAJOR. 2.5.0 and older take 3.0 without having asked anybody, and it works with no session of theirs. Whoever typed that
+  reads it before they host or join as 3.x, and typed again it does so.
+* a bare `collab`, whose person has answered what was on the screen and is asked again only when they come back;
+* a start that fails, and a version that nobody can read.
 
-FROM 2.5.2 ON the updater leads here itself (`cli._preflight_update`). A RELEASE BEFORE THAT CANNOT, and nothing in it will change; only
-our files can do it, where they are loaded first: `collab.identity`, for `host` and `join` in each of 2.4.4, 2.5.0 and 2.5.1;
-and for a bare `collab`, which has that one from its start, `collab.server.goal_parts` for a new session and `collab.server.host_role`
-for a kept one, both before a hub is started. 2.4.4 asks nothing at a bare `collab`.
+FROM 3.0 ON the updater leads here itself (`cli._preflight_update`). A RELEASE BEFORE THAT CANNOT, and nothing in it will change; only
+our files can do it, where they are loaded first: `collab.identity`, for `host` and `join` in every release from 2.0.0 to 2.5.1, and for
+whatever joins by the same way: `start`, and a bare `collab`. A bare `collab` that HOSTS has that one from its start, so for it
+`collab.server.goal_parts` for a new session and `collab.server.host_role` for a kept one, both before a hub is started. Releases before
+2.5.0 have no `start`, and ask nothing at a bare `collab`. `compatibility.incompatibility` asks once more, should another way lead to a
+host: no invite goes out.
+
+THE WAYS TO THE UPDATE, all there are: `cmd_host` and `cmd_join`, typed or called by a bare `collab` (`launch_cli.run_bare`), and `cmd_join`
+called by `start` (`launch_cli.enter_existing`). `resume` and `start` host with `--no-update-check`. A TEST FINDS THE NEXT ONE.
 """
 
 from __future__ import annotations
@@ -27,6 +35,10 @@ import sys
 import threading
 from typing import NoReturn
 
+#: The first package that is this side of the break. Written here and not taken from `compatibility`, which
+#: the old process may have in memory as its own; a test holds the two together.
+FIRST = (3, 0, 0)
+
 #: What a command ends with that has to be typed again: EX_TEMPFAIL of `sysexits.h`, «try again». NOT 1, which is a command that failed.
 RUN_IT_AGAIN = 75
 
@@ -34,15 +46,27 @@ RUN_IT_AGAIN = 75
 #: listener that it starts would have it as well.
 MARK = "COLLAB_WAS_UPDATED_FROM"
 
+#: The commands that start again: until they are here they have made nothing, sent nothing and asked nobody. `start` joins a running session in its own process.
+STARTS_AGAIN = ("host", "join", "start")
+
 #: The version that began this command, where this is its second start; else "".
-began_as = os.environ.pop(MARK, "")
+second_start_of = os.environ.pop(MARK, "")
+
+
+def began_as() -> str:
+    """The 2.x that this process runs, or "" where the running code and the files are of one side."""
+    from . import __version__                           # the RUNNING one: the package itself was loaded first of all
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)", str(__version__))
+    if found is None or tuple(map(int, found.groups())) >= FIRST:
+        return ""
+    return str(__version__)
 
 
 def typed() -> str | None:
     """The command that a person or an agent typed: "host", …, "" for `collab` alone; None where this is another program of
     collab's, or not one of its commands at all. A hub and a listener load our files late too, and go on."""
     main = getattr(getattr(sys.modules.get("__main__"), "__spec__", None), "name", None)
-    if main not in (None, "collab.cli", "collab.__main__") or threading.current_thread() is not threading.main_thread():
+    if main not in (None, "collab.cli") or threading.current_thread() is not threading.main_thread():
         return None
     words = iter(sys.argv[1:])
     for word in words:
@@ -63,10 +87,15 @@ def there() -> str:
     return found[1] if found else ""
 
 
+def sentence(was: str, now: str, *, begun: bool = False) -> str:
+    return (f"collab was updated from {was} to {now}: " + ("no session runs yet" if begun else "nothing was started")
+            + ", and nothing was sent – run the same command again")
+
+
 def end(was: str, now: str, *, begun: bool = False) -> NoReturn:
     """On stderr, since what a command prints on the other may be read by a program. `begun`: the old code has written a new session's record
     already, and the next start finishes it (`server.session.finish_making`)."""
-    _say(f"collab was updated from {was} to {now}: " + ("no session runs yet" if begun else "nothing was started") + ", and nothing was sent – run the same command again")
+    _say(sentence(was, now, begun=begun))
     raise SystemExit(RUN_IT_AGAIN)
 
 
@@ -82,7 +111,7 @@ def _say(words: str) -> None:
 
 def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoReturn:
     """The rest of a command whose collab is another one by now: by a new process, or typed again. `known`: the new one was asked, and answered."""
-    if typed() in ("host", "join") and known and not began_as and sys.platform != "win32":
+    if typed() in STARTS_AGAIN and known and not second_start_of and was.partition(".")[0] == now.partition(".")[0] and sys.platform != "win32":
         _say(f"collab was updated from {was} to {now}: the command starts again as {now}")
         try:
             os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, MARK: was})
@@ -93,11 +122,11 @@ def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoR
 
 def look(*, begun: bool = False) -> None:
     """Called where a released 2.x loads its first new file after it has updated itself. Whoever else loads it goes on."""
-    if typed() not in ("host", "join", ""):
+    if typed() not in (*STARTS_AGAIN, ""):
         return
     from . import __version__                                   # the RUNNING one: the package itself was loaded first of all
     if (now := there()) and now != __version__:
         go_on(str(__version__), now, begun=begun)
 
 
-__all__ = ["MARK", "RUN_IT_AGAIN", "began_as", "end", "go_on", "look", "there", "typed"]
+__all__ = ["FIRST", "MARK", "RUN_IT_AGAIN", "STARTS_AGAIN", "began_as", "end", "go_on", "look", "second_start_of", "sentence", "there", "typed"]
