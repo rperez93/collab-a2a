@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from collab.client import tui as T
-from test_a_dashboard_without_keys_costs_no_core import DASHBOARD, DEMO, DEMO_BOTH, SETTINGS, Screen, own, stat, until
+from test_a_dashboard_without_keys_costs_no_core import DASHBOARD, DEMO, DEMO_BOTH, SETTINGS, Screen, end, own, stat, until
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
 
@@ -121,8 +121,7 @@ class Desk(Screen):
         assert until(lambda: not (self.root / "fg").exists() and stat(self.pid)[0] != "T", 5)
 
     def close(self) -> None:
-        if stat(self.pid)[0] not in "ZX":
-            os.killpg(self.pid, signal.SIGKILL)
+        end(self.pid, self.began, by=os.killpg)
         super().close()
 
 

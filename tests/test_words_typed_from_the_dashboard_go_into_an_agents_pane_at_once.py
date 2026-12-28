@@ -9,6 +9,7 @@ In a real tmux, with a program of an agent's name that writes down what it reads
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import shutil
 import signal
@@ -138,7 +139,8 @@ def room(tmp_path, monkeypatch):
         subprocess.run(["tmux", "-S", made.socket, "kill-server"], capture_output=True, timeout=10)
         for one in made.started:                            # behind a shell of its own it outlived the pane
             if one.alive():
-                os.kill(one.pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):       # gone since that look, with its pane: as good
+                    os.kill(one.pid, signal.SIGKILL)
 
 
 @needs_tmux

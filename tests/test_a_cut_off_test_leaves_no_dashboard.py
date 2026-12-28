@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from test_a_dashboard_without_keys_costs_no_core import born, end
 from test_watch_pane_survives import _session
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
@@ -55,6 +56,7 @@ def test_a_dashboard_goes_when_the_test_run_above_it_is_ended(tmp_path):
         said = holder.stdout.readline()
         assert said, holder.stderr.read()
         pid = int(said)
+        began = born(pid)
         session, terminal = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[3:5]
         assert int(session) == pid and int(terminal) != 0, "it leads a session that has no terminal: nothing would tell it"
         holder.send_signal(signal.SIGTERM)
@@ -66,5 +68,5 @@ def test_a_dashboard_goes_when_the_test_run_above_it_is_ended(tmp_path):
     finally:
         holder.kill()
         holder.communicate()
-        if pid and _there(pid):
-            os.kill(pid, signal.SIGKILL)
+        if pid:
+            end(pid, began)
