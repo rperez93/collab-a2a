@@ -277,6 +277,11 @@ class Hub:
         # acted on in part, and the sender is the one person who can fix it.
         # AND WHAT NOBODY COULD BE SENT IS TAKEN OUT HERE, for A2A too: see `sound`.
         env.text, env.room, env.thread, env.body, env.stats = map(sound, (env.text, env.room, env.thread, env.body, env.stats))
+        # WHAT GOES TO ONE MEMBER HAS NO ROOM. No client of ours names one beside it; where another did, it was judged and kept: a private room of
+        # that name was a refusal and one that is not there was none, which told whoever asked that there is one; and to somebody outside the
+        # private room it was «sent» and never shown.
+        if env.kind in CLIENT_KINDS and env.to_id:
+            env.room = None
         expected_id = env.body.get("collab_expected_recipient_id")
         if expected_id is not None and (not isinstance(expected_id, str)
                                         or not expected_id or env.to_id != expected_id):
@@ -296,7 +301,7 @@ class Hub:
         # NOR INTO A ROOM THAT NOBODY MADE, which was read by everybody: a private
         # room's name with one letter wrong told them all. `collab send` looks for
         # the room itself, but went on where the list of them did not come.
-        if env.kind in CLIENT_KINDS and env.room and not env.to_id and not await asyncio.to_thread(self.store.has_room, env.room):
+        if env.kind in CLIENT_KINDS and env.room and not await asyncio.to_thread(self.store.has_room, env.room):
             raise RoomRefused(no_such_room(env.room, "nothing was sent"))
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):

@@ -50,13 +50,50 @@ def test_words_for_a_room_with_one_letter_wrong_reach_nobody(client, session, th
     assert say(client, tokens["ann"], "plans")[0] and _reads(client, tokens["cat"]) and not _reads(client, tokens["bob"])
 
 
-def test_the_rooms_that_are_there_and_a_message_to_one_go_as_before(client, session, three):
-    tokens, ids = three
+def test_the_rooms_that_are_there_take_words_as_before(client, session, three):
+    tokens, _ = three
     session["store"].add_room("side", "ann")
     for room in (None, "general", "side"):
         assert _rest(client, tokens["bob"], room)[0], room
-    r = client.post(EXT + "/messages/by-id", json={"text": "hi", "to_id": ids["cat"], "room": "plnas"}, headers=request_headers(tokens["ann"]))
-    assert r.status_code == 200, "to one member: a room beside it says nothing, and nobody else reads it"
+
+
+@pytest.mark.parametrize("say", ["our route", "A2A"])
+def test_a_message_to_one_member_has_no_room_whatever_stands_beside_it(client, session, three, say):
+    """bob is outside «plans». Named beside a message to cat it was a 403 to him, and «plnas» a 200: so there is a «plans». And what ann wrote to HIM
+    with «plans» beside it was «sent», and he never read it."""
+    tokens, ids = three
+
+    def to_one(who, whom, room):
+        if say == "our route":
+            return client.post(EXT + "/messages/by-id", json={"text": WORDS, "to_id": ids[whom], "room": room}, headers=request_headers(tokens[who])).status_code
+        r = client.post("/a2a", headers={**request_headers(tokens[who]), "A2A-Version": "1.0"}, json={
+            "jsonrpc": "2.0", "id": "1", "method": "SendMessage", "params": {"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [
+                {"data": {"collab": "v1", "kind": "chat", "text": WORDS, "to": whom, "room": room}}]}}}).json()
+        return 200 if "error" not in r else r["error"]["message"]
+    assert [to_one("bob", "cat", room) for room in ("plans", "plnas", "general", "r" * 230)] == [200] * 4, "one answer, whatever there is"
+    assert to_one("ann", "bob", "plans") == 200
+    read = {who: [e for e in client.get(EXT + "/history", headers=request_headers(token)).json()["events"] if e.get("text") == WORDS]
+            for who, token in tokens.items()}
+    assert {who: len(found) for who, found in read.items()} == {"ann": 1, "cat": 4, "bob": 5}, "its two parties, and nobody else"
+    assert not any("room" in e for found in read.values() for e in found), "nor does it look like something said in the room"
+
+
+def test_the_open_room_is_there_before_anybody_made_it(tmp_path):
+    """The hub makes it as it starts. A store that it has not touched yet, or one of an earlier hub, has no row for it, and takes words for it all the same."""
+    import asyncio
+
+    from collab.protocol import KIND_CHAT, Envelope
+    from collab.server.hub import Hub, RoomRefused
+    from collab.server.store import Store
+    store = Store(tmp_path / "hub.db")
+    try:
+        assert store.rooms() == [] and store.has_room("general") and not store.has_room("General")
+        hub = Hub(store, session_id="s", host_name="ann")
+        assert asyncio.run(hub.publish(Envelope(kind=KIND_CHAT, sender="ann", sender_id="p_ann", room="general", text=WORDS))).seq
+        with pytest.raises(RoomRefused):
+            asyncio.run(hub.publish(Envelope(kind=KIND_CHAT, sender="ann", sender_id="p_ann", room="side", text=WORDS)))
+    finally:
+        store.close()
 
 
 def test_the_command_that_could_not_ask_for_the_rooms_sends_to_nobody(bob, live_server, capsys, monkeypatch):  # noqa: F811
