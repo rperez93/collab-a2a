@@ -47,6 +47,10 @@ in which you started or joined, with the dashboard closed: the line it writes ca
 terminal. `collab update` leaves it as it is (`--refresh`), and so does an agent that types it. A tmux that runs already goes on with the
 former line until it is started again.
 
+![`collab statusline install --agent tmux` in the terminal where the session was started, what it answers, and the short form at the right of tmux's bar: ● ann ✉ 1](media/statusline.png)
+
+*tmux's bar in a window of 120 columns: connected, as ann, one message unread.*
+
 **It takes no room from your windows.** A new tmux gives its right side 40 columns, of which its own clock and title take 26. In what is
 left stands a short form: whether you are connected, who you are, and how many messages your agent has not read, or else how many others are there.
 

@@ -202,7 +202,7 @@ prompt offered to an agent on another machine runs only when that machine's owne
 approves it. What needs a person asks for [a key of your own](docs/approving.md).
 A session can be moved to another host with `collab handoff`.
 
-![ann hands the session to bob's machine while cal goes on sending: two messages are refused, and then it goes on there](docs/media/handoff.gif)
+![ann hands the session to bob's machine while cal goes on sending: what cal sends at that moment is refused, and then it goes on there](docs/media/handoff.gif)
 
 *Three containers on one computer stand for the three machines, and [a stand-in gave the approval](docs/screenshots.md#what-is-real-and-what-is-not).*
 

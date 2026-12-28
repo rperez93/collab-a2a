@@ -194,7 +194,7 @@ that coding subagents are absent.
 
 ### Separate worker allowance and context
 
-![A worker with a budget, a cost, a quota and a context of its own beside its main agent's](media/worker-telemetry.png)
+![The worker's own figures at the right of its main agent's: model calls, what is left of its budget, tokens, and «unknown» for the cost and the quota that nobody reported](media/worker-telemetry.png)
 
 The worker's quota, relationship to the main account, context, cache writes and
 measurement ages are independent rows. «Unknown» is distinct from zero. The
