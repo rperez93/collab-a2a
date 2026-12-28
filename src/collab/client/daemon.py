@@ -36,7 +36,7 @@ from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_f
 from ..compatibility import request_headers, check_host
 from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY,
                         KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
-                        scrub)
+                        one_line, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
 from . import asks_first, bounded_answer, exclusive
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
@@ -502,7 +502,14 @@ async def _tell(client: httpx.AsyncClient, url: str, token: str, body: Any, time
         raise httpx.ReadError(f"the hub's answer {exc}") from exc
 
 
+#: Statuses that are no answer to what was sent, but to when or by whom it was: it is sent again. 426: this machine and the host speak two protocols
+#: until one of them has updated. And everything from 500 on.
+FOR_NOW = frozenset({401, 408, 425, 426, 429})
+
+
 class Daemon:
+    #: The last learning that the hub refused for good, and why; "" once another was taken. Class-level for the `__new__` tests.
+    _learning_refused: str = ""
     #: The catch-up pass handing this participant's requests to the station,
     #: and whether another was asked for while it ran. Class-level defaults,
     #: so the many tests that build a Daemon with `__new__` and set only what
@@ -2162,6 +2169,7 @@ class Daemon:
 
         waiting = len(learnings.pending(self.profile.dir))
         return {"pending": waiting, "last_error": self._learning_error or None,
+                **({"refused": self._learning_refused} if self._learning_refused else {}),
                 # Only when it has happened. A zero here on every status file
                 # would be one more figure to read past on the way to the two
                 # that mean something.
@@ -4421,12 +4429,21 @@ class Daemon:
         WITH NO CONNECTION NOTHING WAS SENT. That passed for sent, and what was
         learned while the hub was away, or as this listener started, was
         deleted here and reached nobody.
+
+        NOR WAS WHAT THE HUB REFUSED, and that passed for sent too, with not a
+        word to anybody. Refused for now, it stays, and those behind it wait as
+        they do for a hub that is gone. Refused for good, it goes, is said in
+        `collab check`, and holds nobody up.
         """
         for path, one in sorted(work, key=lambda each: each[1] is not None):
             if one is not None:
                 if self._http is None:
                     return
-                await self._send_learning(one)
+                # UNDER A KEY OF ITS OWN, the request's: where the answer was lost, the room was told the same again at each try.
+                status, said = await self._send_learning(one, key=f"learning:{path.stem}")
+                if status in FOR_NOW or status >= 500 or 300 <= status < 400:
+                    raise httpx.ReadError(f"the hub answered {status}, so “{one.title[:80]}” waits")
+                self._learning_refused = f"“{one.title[:80]}” ({status}{f': {said}' if said else ''})" if status >= 400 else ""
             with contextlib.suppress(OSError):
                 path.unlink()
 
@@ -4513,29 +4530,38 @@ class Daemon:
 
         if self._http is None:
             return                          # asked once there is somebody to ask
-        want, self._sync_wanted = self._sync_wanted, 0
+        want = self._sync_wanted
         if want:
-            await self._post_chat({"kind": KIND_CHAT, "text": learnings.SYNC_TEXT,
-                                   "body": {learnings.SYNC_MARKER: {"want": want}}})
+            status, _ = await self._post_chat({"kind": KIND_CHAT, "text": learnings.SYNC_TEXT,
+                                               "body": {learnings.SYNC_MARKER: {"want": want}}})
+            if status not in FOR_NOW and status < 500:
+                self._sync_wanted = 0
 
-    async def _send_learning(self, one: Any, to: str = "") -> None:
+    async def _send_learning(self, one: Any, to: str = "", key: str = "") -> tuple[int, str]:
         from .. import learnings
 
         payload: dict[str, Any] = {
             "kind": KIND_CHAT, "text": f"{learnings.PREFIX} {one.title}",
-            "body": {learnings.MARKER: learnings.to_wire(one)}}
+            "body": {learnings.MARKER: learnings.to_wire(one), **({"collab_worker_delivery": key[:128]} if key else {})}}
         if to:
             payload["to"] = to
-        await self._post_chat(payload)
+        return await self._post_chat(payload)
 
-    async def _post_chat(self, payload: dict[str, Any]) -> None:
+    async def _post_chat(self, payload: dict[str, Any]) -> tuple[int, str]:
+        """(What the hub answered, why not), or (0, "") with no connection."""
         if self._http is None:
-            return
+            return 0, ""
         try:
-            await _tell(self._http, f"{self.profile.url}{EXT_PREFIX}/messages", self.profile.token, payload, timeout=15.0)
+            answer = await _tell(self._http, f"{self.profile.url}{EXT_PREFIX}/messages", self.profile.token, payload, timeout=15.0)
         except (httpx.HTTPError, AttributeError, TypeError, RuntimeError) as exc:
             logger.warning("could not publish a learning (%r)", exc)
             raise
+        said = ""
+        if answer.status_code >= 400:
+            with contextlib.suppress(ValueError, AttributeError, TypeError, RecursionError):
+                said = one_line(str(answer.json().get("detail") or ""))[:200]
+            logger.warning("the hub refused a learning (%s: %s)", answer.status_code, said)
+        return answer.status_code, said
 
     def _log_wake(self, outcome: str, why: str, batch: wake.Batch | None,
                   reminder: str) -> None:

@@ -5781,6 +5781,10 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
             + (f" — {said(why)}" if why else ", on the next beat"),
             f"{exe} daemon stop && {exe} daemon start" if why else "")
 
+    if isinstance(waiting_learnings, dict) and (why := waiting_learnings.get("refused")):
+        add("learnings", CHECK_WARN, f"the hub refused a learning, and it reached nobody: {said(str(why))}",
+            f"it is still in {exe} learn list; the others get it by {exe} learn sync")
+
     # 1d. And is anything that arrived being thrown away?
     #
     #     The daemon's queue for learnings is bounded, because the feed fills

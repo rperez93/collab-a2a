@@ -18,10 +18,12 @@ loses a few seconds rather than the learning.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from listener_stand_ins import Told
 
@@ -34,9 +36,21 @@ from collab.protocol import KIND_CHAT, Envelope
 class _Http(Told):
     """An http client that records what would have been posted."""
 
-    def __init__(self, fails: bool = False):
+    def __init__(self, fails: bool = False, answers=()):
         self.posts: list[dict] = []
-        self.fails = fails
+        self.fails, self.answers = fails, list(answers)
+
+    def stream(self, method, url, *, headers=None, json=None, timeout=None, **_):
+        """Each of `answers` in turn, with a reason; then 200."""
+        if not self.answers:
+            return super().stream(method, url, headers=headers, json=json, timeout=timeout)
+        self.posts.append(json)
+        status = self.answers.pop(0)
+
+        @contextlib.asynccontextmanager
+        async def answered():
+            yield httpx.Response(status, stream=httpx.ByteStream(b'{"detail": "not\\nlike this"}'), request=httpx.Request(method, url))
+        return answered()
 
     async def post(self, url, headers=None, json=None, timeout=None):
         if self.fails:
@@ -200,6 +214,70 @@ def test_one_that_its_author_deleted_is_not_written_again_and_goes_to_nobody(age
     agent._http = http
     _work(agent)
     assert http.posts == [] and L.slugs(bundle) == set()
+
+
+@pytest.mark.parametrize("status", [401, 408, 425, 426, 429, 500, 503, 302])
+def test_one_that_the_hub_refuses_for_now_is_sent_once_it_takes_it(agent, status):
+    """It counted as sent, and nobody was told."""
+    agent._http = _Http(answers=[status, status])
+    for title in ("one", "two"):
+        L.spool(agent.profile.dir, "add", learning={"title": title, "by": "alice"})
+        time.sleep(0.002)
+    _work(agent)
+    assert len(L.pending(agent.profile.dir)) == 2 and str(status) in agent._learning_error and "one" in agent._learning_error
+    _work(agent)
+    _work(agent)
+    assert [p["text"] for p in agent._http.posts] == [f"{L.PREFIX} {t}" for t in ("one", "one", "one", "two")], "in order, and one at a time"
+    assert L.pending(agent.profile.dir) == [] and agent._learning_error == "" and "refused" not in agent._learning_figures()
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 409, 413])
+def test_one_that_is_refused_for_good_holds_nobody_up_and_is_said(agent, status):
+    agent._http = _Http(answers=[status])
+    for title in ("one", "two"):
+        L.spool(agent.profile.dir, "add", learning={"title": title, "by": "alice"})
+        time.sleep(0.002)
+    agent._http.answers.append(200)
+    _work(agent)
+    assert len(agent._http.posts) == 2 and L.pending(agent.profile.dir) == []
+    L.spool(agent.profile.dir, "add", learning={"title": "three", "by": "alice"})
+    agent._http.answers.append(status)
+    _work(agent)
+    _work(agent)
+    assert agent._learning_figures()["refused"] == f"“three” ({status}: not like this)", "and it is still said at the next beat"
+    assert L.slugs(_bundle_of(agent)[1]) == {"one", "two", "three"}, "its author has it"
+
+
+def test_each_try_of_one_learning_has_one_key_and_each_learning_its_own(agent):
+    """Where the answer was lost the room was told the same again at each try: 5 beats, 5 copies. By the key the hub knows that it has it."""
+    agent._http = _Http(answers=[503])
+    for title in ("one", "two"):
+        L.spool(agent.profile.dir, "add", learning={"title": title, "by": "alice"})
+        time.sleep(0.002)
+    _work(agent)
+    _work(agent)
+    first, again, other = (p["body"]["collab_worker_delivery"] for p in agent._http.posts)
+    assert first == again != other
+
+
+def test_the_hub_tells_the_room_of_it_once(client, session):
+    """The other side of the key."""
+    from test_hub import _join
+
+    from collab.compatibility import request_headers
+    bob = request_headers(_join(client, session)["token"])
+    body = {"text": "learning: one", "body": {L.MARKER: L.to_wire(_one()), "collab_worker_delivery": "learning:1-2-add"}}
+    first, again = (client.post("/ext/collab/v1/messages", json=body, headers=bob).json()["seq"] for _ in range(2))
+    assert first == again and len([e for e in session["store"].history(limit=50) if e.text == "learning: one"]) == 1
+
+
+def test_a_question_to_the_others_waits_too_where_the_hub_refuses_it_for_now(agent):
+    agent._http = _Http(answers=[503])
+    L.spool(agent.profile.dir, "sync", want=5)
+    _work(agent)
+    _work(agent)
+    _work(agent)
+    assert [p["text"] for p in agent._http.posts] == [L.SYNC_TEXT] * 2
 
 
 def test_what_is_sent_is_what_the_file_says_then(agent):

@@ -421,6 +421,15 @@ def test_nothing_dropped_says_nothing(session):
     assert code == 0 and out == ""
 
 
+def test_a_learning_that_the_hub_refused_is_said_though_nothing_waits(session):
+    """Refused for good it leaves the queue, and with nothing waiting nothing was said."""
+    _status(session, learnings={"pending": 0, "last_error": None, "refused": "“the port” (413: too long)"})
+    with _healthy(session):
+        _code, out = _run()
+    assert "the hub refused a learning, and it reached nobody: “the port” (413: too long)" in " ".join(out.split())
+    assert "learn sync" in out
+
+
 def test_dropped_and_waiting_are_two_separate_answers(session):
     """One is our own writing not going out, the other is somebody else's not
     coming in. A session can have either without the other, so they are not
