@@ -71,6 +71,8 @@ def _fill(old, alice, bob, at):
     alice.ok(old, "config", "remind_every", "45")
     alice.ok(old, "theme", "--new", "mine")
     alice.ok(old, "learn", "add", "the build needs the cache", "--body", "or it takes an hour", "--tags", "build")
+    # KEPT BY THE LISTENER, a moment after the command has ended: on a busy machine 2.5.0's own list was still empty when it was read below.
+    until(lambda: json.loads(alice.ok(old, "learn", "list", "--json"))["learnings"])
     alice.ok(old, "batch", "start", "the release")
     alice.ok(old, "task", "propose", "a task", "--detail", "with words")
     alice.ok(old, "rooms", "--create", "secret", "--private", "--member", "bob")
