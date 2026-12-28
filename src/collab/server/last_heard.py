@@ -26,7 +26,8 @@ from .. import held
 #: through a program on its machine, as through a tunnel): the longest that a healthy listener was silent was 3.0 s in four minutes, and
 #: 3.9 s in five on a link with 400 ms of delay that lost one packet in twenty. With its link gone for 5, 20 and 45 s it was heard
 #: again a second after, at the latest 46 s after the last time: not said. Gone for 240 s: said after 59 s by the clock of the cut, and
-#: no more 9 s after the link was back. NOT MEASURED YET: a machine at rest, and two computers.
+#: no more 9 s after the link was back. THE SAME ON A QUIET MACHINE, a load of 2 to 6, for ten minutes: 3.8 s at the longest, for each of
+#: three listeners. So a minute is fifteen times what a healthy one takes. NOT MEASURED: two computers.
 LEAST = 60.0
 #: And so many of the member's own rounds: with the longest there may be, five minutes, twenty minutes.
 ROUNDS = 4
