@@ -120,7 +120,7 @@ async def test_a_handshake_that_ends_as_its_time_is_up_is_served_and_so_are_the_
 
 
 @pytest.mark.parametrize("ends", [RuntimeError, asyncio.CancelledError])
-async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_asyncio(entrance, monkeypatch, ends):
+async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_asyncio(entrance, monkeypatch, caplog, ends):
     """The client does not answer the farewell: a polite one would wait for it, for 30 s."""
     forward, given_up = tls.LocalTLS._forward, []
 
@@ -130,11 +130,13 @@ async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_as
             raise ends()
         await forward(self, reader, writer)
     monkeypatch.setattr(tls.LocalTLS, "_forward", once)
-    first = Slow(entrance.port, entrance.certificate)
+    before, first = len(caplog.records), Slow(entrance.port, entrance.certificate)
     first.raw.sendall(await asyncio.to_thread(first.handshake_but_for_its_last_word))
     while not given_up:
         await asyncio.sleep(0.01)
     assert await entrance.the_next_twenty() == 20 and entrance.errors == []
+    # A refusal of asyncio's is said; that somebody gave up is not.
+    assert len(caplog.records) - before == (ends is RuntimeError)
     # And that client is not left waiting either.
     first.raw.settimeout(2)
     with contextlib.suppress(ConnectionResetError):
@@ -143,20 +145,29 @@ async def test_one_that_is_given_up_behind_its_handshake_leaves_its_socket_to_as
     first.raw.close()
 
 
-async def test_a_connection_that_asyncio_refuses_is_closed_and_not_left_hanging(entrance, monkeypatch):
+async def test_a_connection_that_asyncio_refuses_is_closed_and_said_once(entrance, monkeypatch, caplog):
+    """Left hanging, it was the fault itself; closed without a word, nobody would know of the next one."""
     loop = asyncio.get_running_loop()
     taken, refused = loop.connect_accepted_socket, []
 
     async def once(factory, connection, **how):
-        if not refused:
+        if len(refused) < 3:
             refused.append(connection)
             raise RuntimeError("File descriptor 9 is used by transport")
         return await taken(factory, connection, **how)
     monkeypatch.setattr(loop, "connect_accepted_socket", once)
-    with socket.create_connection(("127.0.0.1", entrance.port), timeout=2) as client:
-        assert await asyncio.to_thread(client.recv, 1) == b""
-    assert refused[0].fileno() == -1
+    for _ in range(3):
+        with socket.create_connection(("127.0.0.1", entrance.port), timeout=2) as client:
+            assert await asyncio.to_thread(client.recv, 1) == b""
+    assert [one.fileno() for one in refused] == [-1] * 3
+    assert [record.getMessage() for record in caplog.records] == ["the TLS entrance refused a connection and closed it: File descriptor 9 is used by transport"]
     assert await entrance.the_next_twenty() == 20 and entrance.errors == []
+
+
+def test_the_times_as_they_are_shipped():
+    """The tests here set shorter ones."""
+    assert tls.HANDSHAKE_SECONDS == 3.0
+    assert 64 / 8 < tls.FAREWELL_SECONDS < 30
 
 
 async def test_a_handshake_that_does_not_end_is_ended_in_its_time(entrance):
@@ -166,6 +177,62 @@ async def test_a_handshake_that_does_not_end_is_ended_in_its_time(entrance):
         assert await asyncio.to_thread(client.recv, 1) == b""
     assert 0.4 < time.monotonic() - began < 3 and entrance.errors == []
     assert await entrance.the_next_twenty() == 20
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="this system does not list a process's descriptors")
+async def test_whoever_does_not_answer_the_farewell_keeps_no_descriptor_beside_the_cap(entrance, monkeypatch):
+    """asyncio waited for the answer for 30 s, and on Python 3.10 without an end, while the place in the cap was free for the next one."""
+    monkeypatch.setattr(tls, "FAREWELL_SECONDS", 0.5)
+    before = len(os.listdir("/proc/self/fd"))
+
+    def asks_and_says_no_more():
+        client = Slow(entrance.port, entrance.certificate)
+        client.raw.sendall(client.handshake_but_for_its_last_word())
+        client.end.write(b"hello\n")
+        client.raw.sendall(client.said.read())
+        return client
+    clients = [await asyncio.to_thread(asks_and_says_no_more) for _ in range(20)]
+    until = time.monotonic() + 10
+    while entrance.tasks and time.monotonic() < until:
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)
+    # Their own ends are in this process too: twenty, and none of ours.
+    assert not entrance.tasks and len(os.listdir("/proc/self/fd")) - before <= len(clients)
+    for client in clients:
+        client.raw.close()
+
+
+@pytest.mark.parametrize("whole, rate, farewell", [(64 * 1024, 20 * 1024, None), (512 * 1024, 128 * 1024, 2.5)], ids=["its last stretch", "one that is all open at once"])
+async def test_a_client_that_reads_slowly_has_the_whole_of_an_answer_that_has_ended(entrance, monkeypatch, whole, rate, farewell):
+    """With 2 s for it, 38 of 64 KiB came at 8 KiB/s. Here at 20, to be through in 3 s, and with the system's own buffers small. Of the larger one asyncio would take
+    all from the hub at once, and the time for the end would be for the whole."""
+    monkeypatch.setattr(tls, "FAREWELL_SECONDS", farewell or tls.FAREWELL_SECONDS)
+
+    async def answer(reader, writer):
+        await reader.readline()
+        writer.write(b"z" * whole)
+        writer.close()
+    hub = await asyncio.start_server(answer, "127.0.0.1", 0)
+    monkeypatch.setattr(entrance, "target_port", hub.sockets[0].getsockname()[1])
+    entrance._socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+    def reads():
+        with socket.socket() as raw:
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            raw.settimeout(10)
+            raw.connect(("127.0.0.1", entrance.port))
+            context = ssl.create_default_context(cafile=entrance.certificate)
+            context.check_hostname = False
+            with context.wrap_socket(raw) as end:
+                end.sendall(b"hello\n")
+                came, began = 0, time.monotonic()
+                while more := end.recv(4096):
+                    came += len(more)
+                    time.sleep(max(0, came / rate - (time.monotonic() - began)))
+                return came, time.monotonic() - began
+    came, took = await asyncio.to_thread(reads)
+    hub.close()
+    assert came == whole and took > 0.9 * whole / rate
 
 
 def _without_descriptors(monkeypatch, refusals):
@@ -242,3 +309,15 @@ def test_a_process_that_really_has_none_left_takes_the_next_one_once_they_are_fr
         asyncio.run(main())
         """), str(tmp_path)], capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "b'ok\\n'", done.stderr[-2000:]
+
+
+async def test_the_entrance_ends_with_its_hub_and_not_with_the_last_to_answer(entrance):
+    """15 s for a farewell are for a hub that goes on: one that ends had 2, and has them still."""
+    client = Slow(entrance.port, entrance.certificate)
+    client.raw.sendall(await asyncio.to_thread(client.handshake_but_for_its_last_word))
+    await asyncio.sleep(0.2)
+    assert len(entrance.tasks) == 1
+    began = time.monotonic()
+    await entrance.close()
+    assert time.monotonic() - began < 4 and not entrance.tasks
+    client.raw.close()
