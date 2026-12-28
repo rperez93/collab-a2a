@@ -17,9 +17,10 @@ quietly wrong.
   is in.** The store holds every repository this agent has touched, and the
   people in this room have nothing to do with most of them. A request cannot
   name a repository, and the responder does not read one if it does.
-* **Nothing makes the agent wait.** A turn is the scarcest thing here, so every
-  write is a spool file and a daemon, and the commands are held to opening no
-  socket and writing no bundle file of their own.
+* **Nothing makes the agent wait for anybody.** A turn is the scarcest thing
+  here, so what is sent or counted is a spool file and a daemon, and the
+  commands are held to opening no socket. `add` alone writes to the bundle:
+  «recorded» has to be so when it is said.
 * **Everything that arrives is somebody else's text.** The slug becomes a file
   name in a folder written unattended; the body is read back into a context
   window; the counts are a stranger's opinion of their own work.
@@ -403,9 +404,9 @@ def _run(**flags):
     return code, out.getvalue()
 
 
-def test_recording_one_writes_a_spool_file_and_nothing_else(profile):
-    """A turn is the scarcest thing here. The command writes one short file and
-    returns; the daemon does the bundle write, the index and the publish."""
+def test_recording_one_keeps_it_and_leaves_the_sending(profile):
+    """The command said «recorded» while `list` had «nothing yet», for up to
+    three seconds and for as long as no listener ran."""
     code, out = _run(action="add", rest=["The", "eu-west", "key"],
                      body="Because of this.", tags="infra,staging")
     assert code == 0 and "recorded" in out
@@ -416,8 +417,31 @@ def test_recording_one_writes_a_spool_file_and_nothing_else(profile):
     assert asked["learning"]["title"] == "The eu-west key"
     assert asked["learning"]["tags"] == ["infra", "staging"]
     key = L.repo_key(Path(profile.home).parent)
-    assert not list(L.bundle_dir(key).glob("*.md")) if L.bundle_dir(key).exists() \
-        else True, "the command wrote a bundle file itself"
+    assert asked["slug"] == "the-eu-west-key" and L.load(L.bundle_dir(key), asked["slug"]).body == "Because of this."
+    for ask in ({"action": "list"}, {"action": "search", "rest": ["eu-west"]}, {"action": "read", "rest": ["the-eu-west-key"]}):
+        assert "The eu-west key" in _run(**ask)[1], ask
+
+
+def test_two_at_once_under_one_title_are_two(profile):
+    """The command writes and so does the listener. Two that looked for a free
+    name in one moment had the same one, and the second took the first's place."""
+    from concurrent.futures import ThreadPoolExecutor
+    bundle = L.bundle_dir("r")
+    with ThreadPoolExecutor(12) as pool:
+        made = list(pool.map(lambda n: L.record(bundle, {"title": "a thing", "body": f"body {n}"}, "r", "ann"), range(12)))
+    assert len({one.slug for one in made}) == 12 and {one.body for one in L.every(bundle)} == {f"body {n}" for n in range(12)}
+
+
+def test_one_that_cannot_be_kept_is_not_called_recorded(profile, monkeypatch):
+    """And its name is free again."""
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(L, "save", full)
+        code, out = _run(action="add", rest=["A", "thing"])
+    assert code == 1 and "No space left on device" in out and "recorded:" not in out and L.pending(profile.dir) == []
+    assert _run(action="add", rest=["A", "thing"])[0] == 0
+    assert L.read_spooled(L.pending(profile.dir)[0])["slug"] == "a-thing"
 
 
 def test_recording_one_opens_no_connection(profile, monkeypatch):

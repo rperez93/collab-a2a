@@ -555,17 +555,19 @@ same ordering and says which engine answered.
 
 ### Nothing here costs a turn
 
-Every command that writes leaves one small file in the session's state
-directory and returns.
-The daemon does the bundle write, the index update and the publish on its next
-heartbeat, off its event loop, so a slow disk never holds the feed.
-`read` is the exception and prints from the file at once, because printing it is
-the whole of what `read` is for; only its counter is deferred.
+What is sent or counted is left as one small file in the session's state
+directory, and the command returns.
+The daemon does it on its next heartbeat, off its event loop, so a slow disk
+never holds the feed.
+Two commands touch the store themselves. `read` prints from the file at once,
+because printing it is the whole of what `read` is for; only its counter is
+deferred. `add` keeps the learning before it says «recorded», so `list` and
+`search` have it from then on, with or without a listener.
 
 A spool file is deleted after the work has succeeded and not before, so a hub
 that is down means a learning arrives late rather than never.
-Once the bundle write has happened the chosen slug is written back into the
-spool file, so a retry republishes that learning rather than recording a second
+The spool file has the name that the learning was kept under, so a retry
+republishes that learning rather than recording a second
 copy of it.
 `collab check` reports what is still waiting and why.
 

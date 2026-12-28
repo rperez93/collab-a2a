@@ -35,7 +35,7 @@ from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_f
 from ..compatibility import request_headers, check_host
 from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY,
                         KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
-                        now_iso, scrub)
+                        scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
 from . import asks_first, bounded_answer, exclusive
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
@@ -4379,16 +4379,10 @@ class Daemon:
             if done and (already := learnings.load(bundle, done)) is not None:
                 return already              # written last time; only the send failed
             payload = asked.get("learning") or {}
-            one = learnings.from_wire({**payload, "slug": learnings.slugify(
-                str(payload.get("title") or ""), learnings.slugs(bundle))}, key)
+            # Left by a collab before 3.0, whose command kept nothing itself.
+            one = learnings.record(bundle, payload, key, str(payload.get("by") or self.profile.name))
             if one is None:
                 return None                 # nothing usable; do not retry for ever
-            one.by = str(payload.get("by") or self.profile.name)
-            one.at = now_iso()
-            one.peer_uses = one.peer_reads = 0
-            learnings.save(bundle, one)
-            learnings.index_one(bundle, one)
-            learnings.append_log(bundle, f"**Recorded** {one.title} ({one.slug}).")
             with contextlib.suppress(OSError, TypeError, ValueError):
                 path.write_text(json.dumps({**asked, "slug": one.slug}),
                                 encoding="utf-8")

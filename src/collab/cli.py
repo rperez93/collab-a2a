@@ -2209,11 +2209,10 @@ def cmd_learn(args: argparse.Namespace) -> int:
     instead, in a store belonging to the AGENT rather than to the checkout, and
     grouped by a repository key that two machines agree on.
 
-    NOTHING HERE MAKES THE AGENT WAIT. Every write goes to a spool file the
-    daemon drains on its heartbeat, so recording a learning costs the same as
-    writing one short file, whatever the disk and the network are doing. Only
-    `read` touches the bundle synchronously, because printing it is the whole
-    of what `read` is for.
+    NOTHING HERE MAKES THE AGENT WAIT FOR ANYBODY. What is sent or counted
+    goes to a spool file the daemon drains on its heartbeat. `read` touches the
+    bundle, because printing it is the whole of what `read` is for, and `add`,
+    because «recorded» has to be so: see `learnings.spool`.
     """
     from . import learnings
 
@@ -2237,7 +2236,7 @@ def cmd_learn(args: argparse.Namespace) -> int:
     if action == "used":
         return _learn_used(args, bundle)
     if action == "add":
-        return _learn_add(args, key)
+        return _learn_add(args, key, bundle)
     return _learn_sync(args)
 
 
@@ -2351,7 +2350,7 @@ def _learn_used(args: argparse.Namespace, bundle: Path) -> int:
     return 0
 
 
-def _learn_add(args: argparse.Namespace, key: str) -> int:
+def _learn_add(args: argparse.Namespace, key: str, bundle: Path) -> int:
     from . import learnings
 
     profile = _require_own_profile(args)
@@ -2379,10 +2378,19 @@ def _learn_add(args: argparse.Namespace, key: str) -> int:
         "by": profile.name,
         "repo": key,
     }
-    if learnings.spool(profile.dir, "add", learning=payload) is None:
-        fail("could not record it")
+    # KEPT HERE, and sent by the listener: «recorded» was said of a learning that `list` did not have yet.
+    try:
+        one = learnings.record(bundle, payload, key, profile.name)
+    except OSError as exc:
+        fail(f"could not record it: {exc.strerror or type(exc).__name__}")
         return 1
-    ok(f"recorded: {said(payload['title'])}")
+    if one is None:
+        fail("could not record it: nothing is left of that title")
+        return 1
+    if learnings.spool(profile.dir, "add", learning=payload, slug=one.slug) is None:
+        fail(f"recorded as {one.slug}, but it could not be left for the listener: the others will get it only by `collab learn sync`")
+        return 1
+    ok(f"recorded: {said(one.title)}")
     _say_who_does_the_work(profile)
     return 0
 

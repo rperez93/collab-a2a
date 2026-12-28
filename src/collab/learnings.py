@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from .protocol import KIND_CHAT, scrub, scrub_block
+from .protocol import KIND_CHAT, now_iso, scrub, scrub_block
 from .private_dirs import folder_a_person_named
 
 #: The marker on a chat that carries a whole learning, and the one that asks
@@ -470,6 +470,37 @@ def save(bundle: Path, learning: Learning) -> Path | None:
     with contextlib.suppress(OSError):
         path.chmod(0o600)
     return path
+
+
+def record(bundle: Path, payload: Any, key: str, by: str) -> Learning | None:
+    """Keep a learning of this agent's own under a name nobody has, and answer it; None where there is nothing to keep. Raises OSError.
+
+    THE NAME IS TAKEN BY MAKING THE FILE. The command and the listener both write here, and two that looked for a free name in the same
+    moment had the same one: the second learning stood in the place of the first."""
+    payload = payload if isinstance(payload, dict) else {}
+    folder_a_person_named(Path(bundle))
+    taken = slugs(bundle)
+    while True:
+        one = from_wire({**payload, "slug": slugify(str(payload.get("title") or ""), taken)}, key)
+        path = learning_path(bundle, one.slug) if one is not None else None
+        if path is None:
+            return None
+        try:
+            path.touch(mode=0o600, exist_ok=False)
+            break
+        except FileExistsError:
+            taken.add(one.slug)
+    one.by, one.at = by, now_iso()
+    one.peer_uses = one.peer_reads = 0
+    try:
+        save(bundle, one)
+    except OSError:
+        with contextlib.suppress(OSError):
+            path.unlink()                                       # empty, and the name would be gone for good
+        raise
+    index_one(bundle, one)
+    append_log(bundle, f"**Recorded** {one.title} ({one.slug}).")
+    return one
 
 
 def rewrite_index(bundle: Path) -> None:
@@ -993,15 +1024,20 @@ def _matching_line(body: str, words: Sequence[str]) -> str:
 
 # --- the spool: the agent never waits for any of this -------------------------
 #
-# No `collab learn` command may make an agent wait on a file write, an index
-# update or a publish. A turn is the scarcest thing in this system, and the one
+# No `collab learn` command may make an agent wait on a publish, a count or
+# another process. A turn is the scarcest thing in this system, and the one
 # thing a knowledge feature must not do is cost one every time it is used.
 #
 # So the command writes one small file and returns, and the daemon — which is
 # already running, already outlives the turn, and already has somewhere to put
-# a slow operation — does the work. The exception is `read`, which prints from
-# the file synchronously because printing it IS the command; only its counter
-# is spooled.
+# a slow operation — does the work. TWO EXCEPTIONS. `read` prints from the file
+# because printing it IS the command; only its counter is spooled. And `add`
+# keeps the learning itself. IT DID NOT, and wrote the small file alone, so that
+# no turn waited for a disk: but then «recorded» was said while `list` had
+# «nothing yet» for up to three seconds, and for as long as no listener ran.
+# The wait is 18 ms with ten learnings held and 85 with five hundred. What is
+# left to the daemon is the sending, by the name the learning was kept under.
+# So there are two who write to one store, and `record` is made for that.
 
 def spool_dir(session_dir: Path | str) -> Path:
     return Path(session_dir) / SPOOL
