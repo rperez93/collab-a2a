@@ -676,11 +676,11 @@ JOIN_SECONDS = 60.0
 #: trampoline, before the wake recipe records what it runs.
 SETTLE_SECONDS = 3.0
 
-#: How long a program must have lived in its window before its launch is called `joined`. A CLI that refuses its settings
-#: is gone within its first moments, and one look right after the window opened found it alive: programs that ended after
-#: 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had gone. Counted
-#: from when the pane runs something of ours (`_pane_command`). A good launch may take this much longer, and no more. An
-#: agent that ends later is the slot's `exited`, as at any other time.
+#: How long a program must have stood in its window, under one name, before its launch is called `joined`. A CLI that refuses
+#: its settings is gone within its first moments, and one look right after the window opened found it alive: programs that
+#: ended after 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had
+#: gone. A good launch takes this much longer: a median of 1.2 s and not 0.2, the join left out. WHAT IT CANNOT TELL: an
+#: agent that ends later is «joined» first and then its slot's `exited`, and so is one that died in a wrapper that lives.
 LIVED_SECONDS = 1.0
 
 #: What a child agent may inherit from the station's (already scrubbed)
@@ -715,7 +715,8 @@ def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
 #: `collab join` (`JOIN_SECONDS`, which covers its own wait until the new
 #: daemon is live — `onboard.DAEMON_READY_TIMEOUT`, 20 s), the window's tmux
 #: commands (a few, `tmux_backend.COMMAND_SECONDS` each, at most two opens),
-#: and the pane settling before the wake recipe records it (`SETTLE_SECONDS`).
+#: and the pane settling before the wake recipe records it (`SETTLE_SECONDS`
+#: and the `LIVED_SECONDS` of what came last).
 #: Each step is bounded on its own; this is their sum, rounded up, and what a
 #: caller polling `status` should wait before calling a `reserved` launch stuck.
 LAUNCH_DEADLINE = 90.0
@@ -1283,22 +1284,33 @@ def _still_there(plan: dict[str, Any], identity: Any) -> None:
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
 
 
-def _pane_command(identity: Any, socket_path: str) -> tuple[str, float]:
-    """What the pane runs now, read from its own tmux server, once it is not the trampoline; and since when it runs
-    anything of ours, on this process's monotonic clock.
+def _hosts_a_script(name: str) -> bool:
+    """A name that says what runs a program and not which: a wrapper written in it may start the agent in its own place."""
+    from .thread_binding import _SCRIPT_HOSTS
+    return name in _SCRIPT_HOSTS or name.startswith("python")
 
-    UNTIL THEN IT IS TMUX ITSELF. One that is built with systemd, as Ubuntu's is, asks it for a scope for each pane before
-    the program starts, and names the pane «tmux» until it has the answer: 0.6 to 1 s where systemd is slow (3.6a,
-    2026-12-28). A second of life counted from the window's opening was over by then."""
+
+def _pane_command(identity: Any, socket_path: str, *, launched: bool = False) -> tuple[str, float]:
+    """What the pane runs, read from its own tmux server, once it is not the trampoline; and since when, on this process's
+    monotonic clock.
+
+    `launched`: just now. Then it is what has stood there under ONE NAME for `LIVED_SECONDS`, and a script host (`node`,
+    `python3`) is waited out as a shell is, for as long: a wrapper that ran for 1.3 s and then started a program that ended
+    at once was «joined», and one that took half a second had the wake armed on `python3`, which refused every later line.
+    A CLI that stays a `node` is taken for what it is at the end of that time, like a wrapper that stays a shell.
+
+    BEFORE ALL THAT IT IS TMUX ITSELF. One that is built with systemd, as Ubuntu's is, asks it for a scope for each pane
+    before the program starts, and calls the pane «tmux» until it has the answer: 0.6 to 1 s where systemd is slow (3.6a)."""
     import shlex
     import subprocess
     from .. import wake
     from ..source_command import run as run_command
     since = time.monotonic()
     deadline = since + SETTLE_SECONDS
-    what = ""
+    what, seen = "", ""
     # ONLY WHILE IT LIVES: of a program that has gone no answer comes, and whoever asked waited the three seconds for it.
-    while time.monotonic() < deadline and _lives(identity):
+    # What came last has its second too, and no more than that: a program may rename itself for ever.
+    while _lives(identity) and (time.monotonic() < deadline or launched and time.monotonic() < min(since, deadline) + LIVED_SECONDS):
         # Through the same bounded runner the tmux backend uses: a deadline,
         # and a cap on what is read back.
         try:
@@ -1309,35 +1321,41 @@ def _pane_command(identity: Any, socket_path: str) -> tuple[str, float]:
             what = (done.stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
             what = ""
-        if what.startswith("tmux"):
-            what, since = "", time.monotonic()
-        if what and what not in wake.SHELLS and what != "env":
-            return what, since
+        if what and what != seen:
+            seen, since = what, time.monotonic()
+        if what and what not in wake.SHELLS and what != "env" and not (launched and _hosts_a_script(what)):
+            if not launched or time.monotonic() >= since + LIVED_SECONDS:
+                break
         time.sleep(0.1)
     return what, since
 
 
-def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
-    """The EXISTING tmux recipe, aimed at exactly this pane and process, once that has lived for `LIVED_SECONDS`.
+def _arm_wake(station: Station, profile: Any, identity: Any, launched: bool = False) -> int | None:
+    """The EXISTING tmux recipe, aimed at exactly this pane and process.
 
     Returns how long it WAITED for the new CLI to replace the launch
     trampoline in its pane (ms, on this process's monotonic clock) — only
     that wait, not the writing of the wake configuration — or None when
     nothing was waited for.
+
+    `launched`: by this launch, whose program has to show first that it stays (`_pane_command`). NOT FOR ONE FOUND RUNNING
+    after a restart: a second for each was spent inside the one request that settles them, and with five it timed out.
     """
     from .. import wake
     from .daemon_files import DaemonPaths
     if identity.backend != "tmux":
         return None
     settling = time.monotonic()
-    what, since = _pane_command(identity, identity.socket)
-    waited = int((time.monotonic() - settling) * 1000)
+    what, since = _pane_command(identity, identity.socket, launched=launched)
+    if what.startswith("tmux"):
+        if launched and _lives(identity):
+            # NOBODY KNOWS YET whether it will come: its listener is kept, and the slot is settled by the next look at it.
+            raise _Outcome("uncertain", "timeout", "its window is open, and tmux has not begun its program yet")
+        what = ""                                             # never armed on tmux's own name
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
     wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
-    while time.monotonic() < since + LIVED_SECONDS and _lives(identity):
-        time.sleep(0.05)
-    return waited
+    return int((since - settling) * 1000)
 
 
 def _there_before(station: Station, backend: Any, slot: str) -> bool:
@@ -1533,7 +1551,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     _still_there(plan, identity)
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
                              "stamp": identity.stamp, "window": identity.to_dict()})
-    waited = _arm_wake(station, profile, identity)
+    waited = _arm_wake(station, profile, identity, True)
     from . import op_trace
     # The wait for the new CLI to replace the launch trampoline in its pane,
     # before the wake recipe records what it runs: the provider starting.
@@ -1552,6 +1570,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
                 spawn_daemon(profile, follow=False)
                 progress["enrolled"] = str(home)              # begun by this launch: ended with it, if nobody came
             except Exception as exc:                          # noqa: BLE001
+                _still_there(plan, identity)                  # or «the agent runs» is said of one that has gone
                 # The CLI runs; its listener did not start. Said, not hidden,
                 # and not «uncertain»: what happened is known.
                 station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started",

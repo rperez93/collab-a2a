@@ -176,6 +176,10 @@ def test_the_listener_of_a_launch_that_found_no_window_is_ended_and_the_member_k
     monkeypatch.setattr(station_mod, "_enrol", and_then_it_ends)
     _, result = _ask(given.station)
     assert (result["state"], result["sentence"]) == ("needs_local_action", "no_window")
+    # WAITED FOR: the ending is on record a moment before the listener is ended, and 2 of 100 runs looked in between.
+    until = time.monotonic() + 5
+    while not stopped and time.monotonic() < until:
+        time.sleep(0.01)
     assert stopped == [str(given.station.enrolled[0]["home"])]
     member = given.station.slots.get("builder")["participant_id"]
 

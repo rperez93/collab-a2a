@@ -605,6 +605,8 @@ def test_5b_the_brought_teammates_brief_is_delivered_once(team):
     # ordinary wake is what delivers, and it takes its settle.
     home, session = _home_of(team, "helper")
     wake = home / "sessions" / session / "wake"
+    # WAITED FOR: the wake is armed once the agent has stood in its pane for a second, and a script host is waited out first.
+    team.wait((wake / "config.json").exists, "the helper's wake", 15)
     pace = json.loads((wake / "config.json").read_text())
     try:
         last = json.loads((wake / "state.json").read_text()).get("delivered_at") or 0.0

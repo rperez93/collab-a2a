@@ -293,7 +293,7 @@ def test_an_agent_found_running_after_a_crash_has_its_wake_armed_then(station, m
     running», and it had no thread a goal could be typed into, for as long as it ran."""
     armed, dying = [], [True]
 
-    def arm(st, profile, identity):
+    def arm(st, profile, identity, *launched):
         if dying:
             raise RuntimeError("it died here")
         armed.append((profile.participant_id, identity.pane, identity.pid))
