@@ -485,6 +485,22 @@ After the sixth hour the listeners of both versions slow down, to the same pace.
 **A step is Python's own memory for small objects.** It takes that in pieces of 1,024 KiB; one that was there and a quarter full fills up at once, and stays. Each of the four of 3.0 that had not stepped still held such a piece, so their step is still to come, once, about 0.7 MiB each, and it would take
 all of them over the bound. In 2.5.1 the pieces filled little by little. What sets a step off is not known. One run each, beside different loads. This was measured on `ee113858`.
 
+**A listener that only hears messages rises as one of 2.5.1 does, and stands 1.1 MiB higher.** Small sessions, in real time, without agents at work; a listener's own memory, its rise in MiB an hour, the mean of two:
+
+| | | Hours 1 to 3 | Hours 3 to 5 | Hours 1 to 5 |
+|---|---|---|---|---|
+| A message every 30 seconds | 3.0 | 0.26 | 0.26 | 0.25 |
+| | 2.5.1 | 0.19 | 0.25 | 0.22 |
+| The same, with a small SQLite cache | 3.0 | 0.25 | 0.24 | 0.25 |
+| | 2.5.1 | 0.14 | 0.22 | 0.19 |
+| No message | 3.0 | 0.18 | 0.10 | 0.13 |
+| | 2.5.1 | 0.23 | 0.05 | 0.12 |
+
+By a rule written before the trial, a difference under 0.10 over hours 1 to 5 is not called one; it was 0.03, and 0.06 with the small cache. At one hour they stood at 36.2 MiB against 35.1: that is there from the start and does not grow. The trial began before a guest's listener was made to load less, so part of this 1.1 MiB may be gone; that was not measured here. Without messages the rise is half. None of the eight took a step in five hours. The trial's second
+half is still to come.
+
+In the session of eight at work, one of 3.0 rose faster for its first six hours. Which of the things that were there and not in the trial does it, a handoff, tasks, an agent that is woken, private messages or the steps, is not known.
+
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
