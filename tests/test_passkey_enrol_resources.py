@@ -40,7 +40,7 @@ async def run(root):
         value={'api_version':1,'available':True,'methods':['passkey'],'algorithms':{'passkey':[-7,-257]}} if path=='capabilities' else {'api_version':1,'credentials':[]}
         stream=Stream(value,fault[0] or 'json');streams.append(stream)
         return httpx.Response(200,headers={'content-type':'application/json'},stream=stream)
-    profile=SessionProfile(session_id='s_resource',name='Synthetic only',host_name='synthetic-host',participant_id='p_resource',token='synthetic-resource-token',url='http://synthetic-hub.invalid',home=str(root/'profile'))
+    profile=SessionProfile(session_id='s_resource',name='Synthetic only',host_name='synthetic-host',participant_id='p_resource',token='synthetic-resource-token',url='https://synthetic-hub.invalid',home=str(root/'profile'))
     transport=a.ApprovalTransport(profile,transport=hub_transport(hub,'s_resource'))
     page=p.PasskeyPage(opener=lambda _:True);service=EnrolService(page,transport)
     await service.human_start();flow=service.flow
