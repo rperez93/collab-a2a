@@ -42,6 +42,20 @@
    "pause": 0.8
   },
   {
+   "ask": "sed -i '/status-right/d' ~/.tmux.conf",
+   "for": ""
+  },
+  {
+   "tmux": [
+    "set",
+    "-gu",
+    "status-right"
+   ]
+  },
+  {
+   "pause": 1
+  },
+  {
    "type": "collab statusline install --agent tmux"
   },
   {
