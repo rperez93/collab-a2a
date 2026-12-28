@@ -18,7 +18,13 @@
    "key": "Enter"
   },
   {
-   "see": "online: 3 of 3"
+   "see": "you are ann"
+  },
+  {
+   "see": "I take the CSV export"
+  },
+  {
+   "pause": 2
   },
   {
    "key": "q"
@@ -36,45 +42,31 @@
    "pause": 0.8
   },
   {
-   "ask": "cat ~/codex-is",
-   "for": "state +(?P<H>/\\S+)"
+   "type": "collab statusline install --agent tmux"
   },
   {
-   "tmux": [
-    "set",
-    "-g",
-    "status-right-length",
-    "120"
-   ]
+   "key": "Enter"
   },
   {
-   "tmux": [
-    "set",
-    "-g",
-    "status-interval",
-    "1"
-   ]
+   "see": "tmux source-file"
   },
   {
-   "tmux": [
-    "set",
-    "-g",
-    "status-right",
-    "#(COLLAB_HOME={H} timeout 8 collab-statusline --plain) "
-   ]
+   "pause": 1
   },
   {
-   "at": 46
+   "type": "tmux source-file ~/.tmux.conf"
   },
   {
-   "see": "\\$ $"
+   "key": "Enter"
   },
   {
-   "pause": 6
+   "see": "(?s)source-file ~/.tmux.conf\\n.*\\$\\s*$"
   },
   {
-   "picture": "statusline",
-   "rows": 5
+   "pause": 17
+  },
+  {
+   "picture": "statusline"
   }
  ],
  "claude-1": {
@@ -124,5 +116,6 @@
    }
   ],
   "on": []
- }
+ },
+ "rows": 14
 }
