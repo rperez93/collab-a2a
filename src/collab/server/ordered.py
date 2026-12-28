@@ -118,9 +118,16 @@ def shape(db: sqlite3.Connection) -> dict[str, tuple[list[str], list[str]]]:
     return out
 
 
+def _real(value: float) -> str:
+    """A number as Python writes it, ONE SPELLING ON EVERY MACHINE. SQLite's own `quote()` has as many as it has versions: 3.45 says «Inf» where 3.54 says
+    `9.0e+999`, which this file could not read, and of one number in thirty thousand 3.45 loses the last bit, times by the clock among them:
+    two machines had another number than the third, and nobody was told."""
+    return repr(value)
+
+
 def _carried(value: str) -> str:
     """SQL for one value as text: its type's letter, and what brings it back exactly."""
-    return (f"CASE typeof({value}) WHEN 'null' THEN 'n' WHEN 'integer' THEN 'i' || {value} WHEN 'real' THEN 'r' || quote({value})"
+    return (f"CASE typeof({value}) WHEN 'null' THEN 'n' WHEN 'integer' THEN 'i' || {value} WHEN 'real' THEN 'r' || carried_real({value})"
             f" WHEN 'text' THEN 't' || hex(CAST({value} AS BLOB)) ELSE 'b' || hex({value}) END")
 
 
@@ -133,7 +140,7 @@ def _value(carried: Any) -> Any:
         return None
     if kind == "i" and re.fullmatch(r"-?[0-9]{1,19}", rest):
         return int(rest)
-    if kind == "r" and re.fullmatch(r"-?[0-9]+(\.[0-9]+)?(e[+-]?[0-9]+)?", rest):
+    if kind == "r" and re.fullmatch(r"-?([0-9]+(\.[0-9]+)?(e[+-]?[0-9]+)?|[Ii]nf)", rest):     # «not a number» is none: SQLite keeps it as NULL
         return float(rest)
     if kind in "tb" and re.fullmatch(r"([0-9A-F]{2})*", rest):
         data = bytes.fromhex(rest)
@@ -145,6 +152,7 @@ def watch(db: sqlite3.Connection) -> dict[str, tuple[list[str], list[str]]]:
     """Have this connection write down each row it changes, in a table of its own. After the file's tables are as they are
     to stay: SQLite refuses to drop a column that a trigger names."""
     tables = shape(db)
+    db.create_function("carried_real", 1, _real, deterministic=True)
     db.execute("PRAGMA recursive_triggers=ON")          # or a REPLACE takes a row away and no trigger says so
     db.execute("CREATE TEMP TABLE taken (i INTEGER PRIMARY KEY, verb TEXT, tab TEXT, old TEXT, new TEXT, row TEXT)")
     for name, (columns, key) in tables.items():

@@ -151,8 +151,8 @@ def test_what_one_store_writes_is_in_all_three_files(three):
 
 def test_every_kind_of_value_comes_back_as_it_was(tmp_path):
     """A text with a NUL was cut there by SQLite's own `quote()`: one machine had the whole of it and two its beginning.
-    Not -0.0, which comes back as 0.0."""
-    values = [None, 0, -1, 2**63 - 1, -2**63, 0.1, 1e-320, 1.7976931348623157e308, float("inf"), 1735083485.8261743, "", "x", "ab\0cd", "\0",
+    Not -0.0, which SQLite keeps as 0.0."""
+    values = [None, 0, -1, 2**63 - 1, -2**63, 0.1, 1e-320, 1.7976931348623157e308, float("inf"), float("-inf"), 1735083485.8261743, "", "x", "ab\0cd", "\0",
               "it's «so» \U0001f600\n", b"", b"\x00\xff'", "1", "9.0", "NULL"]
     here, there = sqlite3.connect(":memory:"), sqlite3.connect(":memory:")
     for db in (here, there):
@@ -171,6 +171,53 @@ def test_every_kind_of_value_comes_back_as_it_was(tmp_path):
         ask = f"SELECT typeof(a), hex(CAST(a AS BLOB)), a, b{', typeof(c), c' if tab == 'k' else ', rowid'} FROM {tab} ORDER BY b"
         assert repr(here.execute(ask).fetchall()) == repr(there.execute(ask).fetchall())
     assert ordered.take(here) == [], "taken once"
+
+
+def _numbers():
+    """Three that SQLite 3.45's `quote()` gave back as their neighbour, and many more of each size."""
+    import random
+    import struct
+    dice = random.Random(7)
+    yield from (6.9235657924735905e-16, 7.2563322401847905e-162, -5.6806669472400404e-208)
+    for _ in range(3000):
+        yield dice.uniform(1.6e9, 1.9e9)
+        yield round(dice.uniform(-1e6, 1e6), dice.randint(0, 8))
+        if (any_bits := struct.unpack("d", struct.pack("Q", dice.getrandbits(64)))[0]) == any_bits:
+            yield any_bits
+
+
+def test_a_number_is_written_alike_by_every_sqlite_and_comes_back_to_its_last_bit():
+    """An entry that a machine with SQLite 3.45 wrote of an infinite number was «not a value» to all, itself included. And 10 of 300,000 finite ones came
+    back as their neighbour."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (a)")
+    ordered.watch(db)
+    numbers = [*_numbers(), float("inf"), float("-inf")]
+    db.executemany("INSERT INTO t VALUES (?)", [(n,) for n in numbers])
+    carried = [row[4][0] for row in ordered.take(db)]
+    assert carried == [f"r{n!r}" for n in numbers]
+    assert [ordered._value(one) for one in carried] == numbers
+
+
+@pytest.mark.parametrize("spelt, means", [("inf", "inf"), ("Inf", "inf"), ("9.0e+999", "inf"), ("-inf", "-inf"), ("-Inf", "-inf"), ("-9.0e+999", "-inf"),
+                                          ("1.73508348582617425e+09", "1735083485.8261743"), ("1735083485.8261743", "1735083485.8261743")])
+def test_each_spelling_of_a_number_is_read_whatever_sqlite_is_here(spelt, means):
+    """Ours, that of SQLite 3.45, and that of 3.54."""
+    assert repr(ordered._value("r" + spelt)) == means
+
+
+@pytest.mark.parametrize("spelt", ["nan", "NaN", "-nan", "infinity", "INF", "+inf", "inf ", "1e", "0x10", "1_0", ""])
+def test_what_is_no_number_is_refused(spelt):
+    with pytest.raises(ValueError, match="not a value"):
+        ordered._value("r" + spelt)
+
+
+def test_not_a_number_is_nothing_to_sqlite_and_travels_so():
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (a)")
+    ordered.watch(db)
+    db.execute("INSERT INTO t VALUES (?)", (float("nan"),))
+    assert [row[4] for row in ordered.take(db)] == [["n"]]
 
 
 @pytest.mark.parametrize("rows, code", [
