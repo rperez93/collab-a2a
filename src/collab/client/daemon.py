@@ -532,6 +532,11 @@ async def _tell(client: httpx.AsyncClient, url: str, token: str, body: Any, time
 FOR_NOW = frozenset({401, 408, 425, 426, 429})
 
 
+#: Seconds between two readings of all capabilities from the start for a count that is lower than ours: two programs in turn at one address, one of them
+#: behind the other, would have one at every look, each three seconds. MEASURED: 500 members, 0.09 s and 329 KiB, hub and reader together.
+ANEW_EVERY = 60.0
+
+
 class Daemon:
     #: The last learning that the hub refused for good, and why; "" once another was taken. Class-level for the `__new__` tests.
     _learning_refused: str = ""
@@ -5532,20 +5537,36 @@ class Daemon:
             self._takes_no_capabilities = getattr(exc, "status", None) == 404
             logger.warning("publishing the binding failed (%s)", type(exc).__name__)
 
+    #: By the clock that nobody sets: when this listener had last read what everybody published, and when from the start for another count.
+    _capabilities_at: float = float("-inf")
+    _anew_at: float = float("-inf")
+
     def _maybe_read_capabilities(self) -> None:
-        """Page what moved when the roster revision passed the cached one."""
+        """Page what moved when the roster revision passed the cached one; from the start where another store counts now."""
         from . import capabilities
-        rev = self.snapshot.get("roster_rev")
-        if (not isinstance(rev, int) or not hasattr(self, "_schedule_refresh")
-                or rev <= capabilities.cached(self.profile.dir)["roster_rev"]):
+        from .host_term import known
+        roster = self.snapshot
+        rev = roster.get("roster_rev")
+        if not isinstance(rev, int) or not hasattr(self, "_schedule_refresh"):
+            return
+        held = capabilities.cached(self.profile.dir)
+        anew = capabilities.of_another_count(held, int(known(self.profile.dir) or 0))        # a term only rises: no bound needed
+        counted = (not anew and self._roster_as_of > self._capabilities_at and time.monotonic() - self._anew_at >= ANEW_EVERY
+                   and capabilities.of_another_count(held, 0, roster))
+        if rev <= held["roster_rev"] and not anew and not counted:
             return
 
         async def read() -> None:
             from .hub_client import HubError
             try:
-                await asyncio.to_thread(capabilities.read_all, self.profile)
+                await asyncio.to_thread(capabilities.read_all, self.profile, **({"anew": True} if anew or counted else {}))
             except (HubError, OSError, ValueError) as exc:
                 logger.warning("reading capabilities failed (%s)", type(exc).__name__)
+                return
+            # ONLY NOW: noted as it was asked for, one that failed was not tried again before the count had passed us.
+            self._capabilities_at = time.monotonic()
+            if counted:
+                self._anew_at = self._capabilities_at
 
         self._schedule_refresh("capabilities-read", read)
 

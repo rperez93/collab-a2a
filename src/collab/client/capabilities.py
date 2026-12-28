@@ -223,21 +223,43 @@ def cached(profile_dir: Path | str) -> dict[str, Any]:
     people = data.get("participants")
     return {"roster_rev": int(data.get("roster_rev") or 0),
             "participants": people if isinstance(people, dict) else {},
-            "fetched_at": data.get("fetched_at")}
+            "fetched_at": data.get("fetched_at"), "term": data.get("term")}
 
 
-def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
+def of_another_count(held: dict[str, Any], term: int, roster: dict[str, Any] | None = None) -> bool:
+    """Were these revisions counted by another store than the one that counts now? A NUMBER IS A PLACE ONLY IN ITS OWN COUNT. A host that was put back
+    from a backup counts on from an older one, and gives numbers again that its members have: what was published under those was never read by them,
+    neither while its count was below theirs nor after. So is a host after such a one.
+
+    Told by the host's term. And by a `roster` that was asked for after this was read: its count is lower, or a member stands in it AT OR BELOW OUR PLACE
+    under another number than the one we hold. In one store neither can be: a count only rises, and whoever moved since stands above our place. The second is
+    there for as long as what we hold is wrong, also once the count has passed us, so that nothing has to be remembered where a reading failed.
+
+    NOT TOLD: a member that published other words under the very number that we hold of it."""
+    if held["term"] and term and held["term"] != term:          # 0: not known yet, as at the first reading behind a join
+        return True
+    if roster is None:
+        return False
+    place, people = held["roster_rev"], roster.get("participants")
+    return roster["roster_rev"] < place or any(
+        type(rev := row.get("cap_rev")) is int and 0 < rev <= place and rev != (held["participants"].get(row.get("id")) or {}).get("rev")
+        for row in (people if isinstance(people, list) else ()) if isinstance(row, dict))
+
+
+def read_all(profile: Any, *, hub: Any = None, anew: bool = False) -> dict[str, Any]:
     """Page everyone's capabilities after the cached revision into the cache.
 
     From 0 the first time (a late arrival reads the whole room), then only
-    what moved. Returns the updated cache. Raises `HubError` on no answer —
+    what moved; `anew` from 0 again, and where another host counts (`of_another_count`). Returns the updated cache. Raises `HubError` on no answer —
     the cache on disk is then left as it was, never half-merged.
     """
     from ..routes import options
     from .hub_client import HubClient
-    current = cached(profile.dir)
-    since = current["roster_rev"]
-    people = dict(current["participants"])
+    from .host_term import known
+    current, term = cached(profile.dir), int(known(profile.dir) or 0)
+    anew = anew or of_another_count(current, term)
+    since = 0 if anew else current["roster_rev"]
+    people = {} if anew else dict(current["participants"])
     top = since
 
     def pages(client: Any) -> None:
@@ -275,6 +297,6 @@ def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
     else:
         pages(hub)
     result = {"roster_rev": top, "participants": people, "fetched_at": time.time(),
-              "untrusted": True}
+              "term": term, "untrusted": True}
     _write(Path(profile.dir) / CACHE, result)
     return result
