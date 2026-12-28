@@ -5662,7 +5662,8 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
 
     # 1. Is there anything to collaborate with?
     if pid is None:
-        add("listener", CHECK_FAIL, "the listener is not running",
+        ended = scrub(status.get("ended")) if isinstance(status.get("ended"), str) else ""      # why, where it ended by itself
+        add("listener", CHECK_FAIL, ended or "the listener is not running",
             f"{exe} daemon start")
         # AND WHAT IS STILL POINTED AT IT. The wake is a command stored on
         # disk; the daemon is the only thing that runs it, so one armed against
@@ -5674,6 +5675,8 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
             add("wake", CHECK_WARN,
                 "a wake is still armed for a session with no listener",
                 f"{exe} wake off, or {exe} daemon start if you meant to carry on")
+    elif isinstance(status.get("waits"), str) and state != "live":
+        add("listener", CHECK_FAIL, scrub(status["waits"]), "mend or reinstall collab; it goes on by itself then")
     elif state == "offline":
         # Its pid is alive and its heartbeat is not: a wedged process, which
         # will not retry itself out of it. A warning here exits 0, so a hook

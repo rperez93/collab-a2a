@@ -84,16 +84,19 @@ def main() -> int:
     # goes through a capped handler that rotates before the file could pass
     # its budget. The watcher stays as the net for raw writes to stderr.
     capture_logging_into(paths.log)
+    after = None
     if first_start.cost:
         logging.getLogger("collab.daemon").warning("%s", first_start.cost)
     try:
-        asyncio.run(run_daemon(profile))
+        after = asyncio.run(run_daemon(profile))
     except KeyboardInterrupt:
         pass
     finally:
         # The worker's last lines may still be queued for the writer thread.
         # Bounded (`logcap.FLUSH_WAIT`); `atexit` asks again on any other exit.
         logcap.flush()
+    if after is not None:
+        after()                                              # does not come back
     return 0
 
 

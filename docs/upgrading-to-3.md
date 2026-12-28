@@ -171,9 +171,14 @@ has asked you something already: «collab was updated from 3.0.0 to 3.0.1: nothi
 the same command again». So does every command that went from 2.x to 3.x. It exits with status 75, which is no failure of the
 command: a script may run the same line once more. An update that changed nothing holds nothing up.
 
-**Start your listeners again after every update.** One that runs while its files are replaced ends by itself at its next lost
-connection. A hub goes on as the version it was started with, and the status line names that. `collab update` of 2.5.1 and
-later says which sessions run on the machine and what to type for each.
+**From 3.0 on a listener goes on as the new version by itself.** When another version is there, by `collab update`, by pip or by
+`git pull`, it takes that one's place within some ten seconds, and nothing said meanwhile is lost; a wake of its agent that is
+under way is waited for. Into a version that speaks another protocol it cannot: it ends, and `collab check` says so; and
+`collab update` takes no new major version while a listener of the installation runs, and says what to type for each. Files that
+do not load leave it as it is, until it needs one of them: then it waits for files that do, and `collab check` says that. In
+a checkout, files that change under the same version are taken at its next start. A hub goes on as the version it was
+started with, and the status line names that: `collab kill`, then `collab resume ID`. A listener of 2.x does none of this,
+and ends.
 
 To stay on 2.x, be on 2.5.1. It gets no further releases: what is mended from now on is mended in 3.x.
 

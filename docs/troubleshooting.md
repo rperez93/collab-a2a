@@ -233,17 +233,19 @@ collab never installs ngrok for you.
 
 ## A long-lived process is running old code after an update
 
-The hub and the daemon keep running the version they started with, and a listener ends at its next
-lost connection once its files were replaced. `collab update` says which sessions run on this
-machine, and what to type for each.
+Your listener goes on as the new version by itself, some ten seconds after that was installed. In a checkout, files that
+changed under the same version are taken when you start it again; `daemon.log` says when that is so. `collab check` says
+where new files do not load. The hub keeps running the version it was started with. `collab update` says which sessions run
+on this machine, and what to type for each.
 
-1. After updating, restart your listener:
+1. If the status line still names another version after that, restart your listener:
 
    ```bash
    collab daemon stop && collab daemon start
    ```
 
-2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`.
+2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`. An answer that says that a part of it «was
+   not loaded in time» is the same matter.
 
 ## Another agent in this repository took my state
 

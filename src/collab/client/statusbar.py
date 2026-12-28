@@ -443,6 +443,10 @@ def state_dir_label(home: str, cwd: Path | None = None) -> str:
     return Path(home).name if home else ""
 
 
+#: Seconds that a listener on its way to the next version is given before it is said not to have come.
+COMES_UP = 15.0
+
+
 def daemon_note(status: Any) -> str:
     """Names a daemon running a different collab than the one drawing.
 
@@ -465,6 +469,11 @@ def daemon_note(status: Any) -> str:
     if not isinstance(status, dict):
         return ""
     version = str(status.get("version") or "")
+    if status.get("waits"):
+        return "collab's files do not load — collab check"
+    if status.get("ended") and (status.get("state") == "stopped" or time.time() - float(status.get("heartbeat") or 0) > COMES_UP):
+        # IT ENDED BY ITSELF (`own_files`), and there is nothing to stop. `collab check` has the whole of it.
+        return "the listener ended at an update — collab check"
     if not version or version == __version__:
         return ""
     return f"daemon v{version} — collab daemon stop, then start"

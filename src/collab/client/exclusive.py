@@ -83,6 +83,8 @@ except ImportError:                         # pragma: no cover - POSIX only here
     fcntl = None                            # type: ignore[assignment]
 
 LOCK_FILE = "daemon.lock"
+#: The number of the descriptor that holds the lock, for the program that comes in this one's place (`DaemonLock.hand_on`).
+HANDED_ON = "COLLAB_LOCK_HANDED_ON"
 HUB_LOCK_FILE = "hub.lock"
 
 #: flock's way of saying somebody else has it. Anything else it raises is a
@@ -214,6 +216,8 @@ class DaemonLock:
         # still runs.
         if fcntl is None:
             raise UnsupportedPlatform(UNSUPPORTED_PLATFORM)
+        if self._take_over(os.environ.pop(HANDED_ON, "")):
+            return True
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
@@ -228,6 +232,30 @@ class DaemonLock:
             # on a number the kernel has since given to a different file.
             return False
         self._fd, self.enforced = fd, got is True
+        self._write_pid()
+        return True
+
+    def hand_on(self) -> dict[str, str]:
+        """For `exec`: the lock goes with the descriptor, which the next program is told of by its environment.
+
+        A FLOCK BELONGS TO THE OPEN FILE and outlives the program that took it. Given back and taken again, it was nobody's for
+        0.13 to 0.17 s: a stop typed then was answered «was not running», and the same process was back a moment later."""
+        if self._fd is None or not self.enforced:
+            return {}
+        os.set_inheritable(self._fd, True)
+        return {HANDED_ON: str(self._fd)}
+
+    def _take_over(self, said: str) -> bool:
+        """The descriptor that the program before this one held it by; False for whatever is not that."""
+        try:
+            fd = int(said)
+            there, ours = os.fstat(fd), os.stat(self.path)
+        except (ValueError, OSError):
+            return False
+        if (there.st_dev, there.st_ino) != (ours.st_dev, ours.st_ino) or self._try_once(fd) is not True:
+            return False
+        os.set_inheritable(fd, False)               # nothing that this one starts holds it on
+        self._fd, self.enforced = fd, True
         self._write_pid()
         return True
 

@@ -680,6 +680,37 @@ def held_back(info: UpdateInfo) -> str:
             f"work with {major(info.current)}.x. `collab update` says what the step means")
 
 
+def _listening() -> list[str]:
+    """What has to be typed before the files are replaced by another major's: a line for each listener that runs from this
+    installation, or from one that it does not name (2.x says nothing of it).
+
+    A LISTENER FOLLOWS ITS FILES (`client/own_files`) as long as the protocol stays the same. Into another one it cannot, and
+    ends: so nobody is taken across with somebody listening, who would only find out by hearing nothing.
+    """
+    from . import peers
+    from .client import own_files
+    from .client.daemon_files import DaemonPaths
+    from .client.exclusive import taken
+    from .protocol import scrub
+    found = {}
+    for p in peers.live_records():
+        folder = Path(p.home) / "sessions" / p.session_id
+        try:
+            if taken(folder) is False:                      # None is a folder that cannot be locked: the record lives, so it counts
+                continue
+            said = json.loads(DaemonPaths(folder).status.read_text(encoding="utf-8"))
+            package = said.get("package") if isinstance(said, dict) else None
+        except (OSError, ValueError):
+            package = None
+        if package is None or os.path.realpath(str(package)) == os.path.realpath(own_files.HERE):
+            # WITH ITS STATE FOLDER, since each agent has one of its own: typed by the person in a terminal of theirs, «collab daemon
+            # stop» in the same folder found no session, and this refused again for as long as that listener ran.
+            session, name, home = scrub(str(p.session_id)), scrub(str(p.name)), shlex.quote(str(p.home))
+            found[folder] = (f"{session}, hosted by {name}: `COLLAB_HOME={home} collab kill`" if p.role == "host" else
+                             f"{session}, as {name}: `COLLAB_HOME={home} collab daemon stop`")
+    return list(found.values())
+
+
 def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
     """The step to another major: told first, taken only when somebody says so.
 
@@ -690,6 +721,12 @@ def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
     """
     for line in what_a_major_means(info):
         print(f"  {line}")
+    if running := _listening():
+        print(f"  Nothing was installed. {len(running)} listener{'s run' if len(running) > 1 else ' runs'} from this installation, and "
+              "none can go on into another major version: its agent would hear nothing. Stop them first, and then run this again:")
+        for line in running:
+            print(f"    {line}")
+        return False
     here = sys.stdin.isatty() and sys.stdout.isatty()
     if here and not (asked_for and assume_yes):
         try:

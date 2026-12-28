@@ -458,7 +458,8 @@ def test_the_line_that_leads_back_to_2x_is_safe_in_a_repository():
 def test_every_start_of_our_python_goes_through_one_place():
     """The next one that is written with `sys.executable, "-m"` stands in somebody's folder again."""
     import ast
-    allowed = {("update.py", "pip"), ("update.py", "-c")}    # in an empty folder, both
+    allowed = {("update.py", "pip"), ("update.py", "-c"),    # in an empty folder, both
+               ("own_files.py", "-c")}                       # and this in Python's own
     others = []
     for path in sorted((Path(SRC) / "collab").rglob("*.py")):
         if path.name == "own_python.py":

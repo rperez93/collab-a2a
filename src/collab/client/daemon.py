@@ -33,12 +33,12 @@ from .. import unheard
 from ..batch import DELTA_SHOWN_FOR
 from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_for_home,
                       share_stats_enabled, stats_source)
-from ..compatibility import request_headers, check_host
+from ..compatibility import PROTOCOL_MAJOR, request_headers, check_host
 from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY,
                         KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         one_line, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
-from . import asks_first, bounded_answer, exclusive
+from . import asks_first, bounded_answer, exclusive, own_files
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
 # that is not the daemon — `collab status`, the viewer, the join, the status
 # line — reads the pid file, `status.json` and the watchers directory, and
@@ -78,6 +78,8 @@ STATUS_HEARTBEAT = 3.0
 #: 56 s and 19. A message that comes alone is shown at once, since nothing was written for one just before it; in a burst the heartbeat
 #: writes the last word.
 STATUS_AFTER_EVENTS = 0.5
+#: How long a listener that is ending waits for a wake that is under way.
+WAKE_ENDS_WITHIN = 15.0
 #: A participant's `hello` is published while they join, which is *before*
 #: their own feed subscribes — so a roster read triggered by that event still
 #: shows them offline. Re-read it on a timer as well as on events.
@@ -340,7 +342,24 @@ def stop(profile: SessionProfile) -> bool:
         raise NotTheListener(
             f"nothing was stopped: a listener of this session runs, and {DaemonPaths(profile.dir).pid} names process {pid}, which is "
             f"not it. `ps -eo pid,args | grep '{DAEMON_MODULE} {profile.session_id}'` shows the listener; end that one, and try again")
-    return _terminate(pid)
+    ended = _terminate(pid)
+    _forget_why(profile)
+    return ended
+
+
+def _forget_why(profile: SessionProfile) -> None:
+    """A listener that was stopped on its way to the next version has left the sentence that this one did not come up."""
+    from ..atomic import discard, scratch
+    status = DaemonPaths(profile.dir).status
+    with contextlib.suppress(OSError, ValueError):
+        said = json.loads(status.read_text())
+        if isinstance(said, dict) and said.pop("ended", None) and is_running(profile) is None:
+            tmp = scratch(status)
+            try:
+                tmp.write_text(json.dumps({**said, "state": "stopped"}))
+                tmp.replace(status)
+            finally:
+                discard(tmp)
 
 
 def _is_somebody_else(profile: SessionProfile) -> bool | None:
@@ -1987,6 +2006,9 @@ class Daemon:
         unread, unread_messages = self.inbox.unread_figures(
             exclude_sender=self.profile.name, exclude_sender_id=me)
         payload = {
+            "package": own_files.HERE,          # whose files it runs: `collab update` asks before it replaces them by another major's
+            **({"ended": self.ended} if self.ended else {}),
+            **({"waits": self.waits} if self.waits else {}),
             "session_id": self.profile.session_id,
             "name": self.profile.name,
             "host": self.profile.host_name,
@@ -2821,7 +2843,7 @@ class Daemon:
             self._drain_wake_result(turn)
             return
         try:
-            await asyncio.wait_for(asyncio.shield(turn), timeout=15)
+            await asyncio.wait_for(asyncio.shield(turn), timeout=WAKE_ENDS_WITHIN)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             logger.warning("shutting down with a woken turn still running;"
                            " its batch is kept for the next start")
@@ -4741,6 +4763,127 @@ class Daemon:
         # slow disk.
         await self._do_the_learning_work()
 
+    _files: Any = None
+    #: "again" where the next version is to come in this one's place once it has let go of everything.
+    follow = ""
+    #: Why it ended by itself, or what became of the one that was to come after it: one sentence, for `status.json`.
+    ended = ""
+    #: What it waits for while it hears nothing, though it runs.
+    waits = ""
+    #: A person or their agent has said so, by SIGTERM: then nothing follows.
+    _told_to_stop = False
+    #: Its feed is over by a fault, and it waits for the files (`_met_new_files`).
+    _netted = False
+    _held_back_since: float | None = None
+    #: How long a turn that is paid for holds a new version back. A wake is waited for as long as it takes: it has a limit of its own.
+    TURN_HOLDS = 600.0
+
+    def _stop_as_told(self) -> None:
+        if self.follow:
+            self.follow = self.ended = ""       # nobody is to come, so nobody has not come
+        self._told_to_stop = True
+        self._stop.set()
+
+    def _at_work(self) -> str:
+        """What a change-over would end in the middle, and have done again: "" for nothing.
+
+        A WAKE'S BATCH IS KEPT until it has ended, and given to the next start: one message was worked on by two runs of the agent,
+        2 min 18 s apart. A turn of the model is thrown away and paid for once more."""
+        if self._waking is not None and not self._waking.done():
+            return "a wake"
+        service = getattr(self, "_conversation", None)
+        turns = (("a review", self._review_turns is not None and not self._review_turns.at_rest.is_set()),
+                 ("a request's first pass", self._refine_at_rest is not None and not self._refine_at_rest.is_set()),
+                 ("the worker's turn", service is not None and service.task is not None and not service.task.done()))
+        now = time.monotonic()
+        self._held_back_since = now if self._held_back_since is None else self._held_back_since
+        return next((what for what, runs in turns if runs), "") if now - self._held_back_since < self.TURN_HOLDS else ""
+
+    async def _follow_the_files(self) -> None:
+        """Another version is there and stands still. ASKED OF A NEW PROCESS whether it loads, before this one goes."""
+        if self._at_work():
+            return                              # asked again at the next beat
+        try:
+            there = await asyncio.to_thread(own_files.there_now)
+        except own_files.NoAnswer:
+            logger.warning("collab's files were replaced, and a process that was to load them did not answer in time; asked again")
+            return
+        if self._told_to_stop or self._stop.is_set() or self._at_work():
+            return
+        if there is None:
+            logger.warning("collab's files were replaced and do not load; this listener goes on as %s", __version__)
+            self._files.leave()
+            return
+        self._go_on_as(*there)
+
+    def _go_on_as(self, version: str, protocol: int) -> None:
+        changed = f"changed from {__version__} to {version}" if version != __version__ else f"changed ({version})"
+        if protocol == PROTOCOL_MAJOR:
+            logger.warning("collab was %s under this listener: it starts again as that", changed)
+            self.follow = "again"
+            # WRITTEN BEFORE IT GOES, and taken back by the first word of the one that comes. A version that loads and ends at its
+            # start, or files that were saved once more in that second, left nobody listening and nothing said.
+            self.ended = (f"collab was {changed} under this listener, and the new one did not come up: `collab daemon start` starts it, "
+                          f"and {self.paths.log} says why it does not")
+        else:
+            self.ended = (f"collab was {changed} under this listener, and the two do not work together: "
+                          "it has ended. Once the session's host runs the same, `collab daemon start` starts it as that")
+            logger.warning("%s", self.ended)
+        self._stop.set()
+
+    async def _met_new_files(self, fault: BaseException) -> None:
+        """THE NET. The feed has ended by a fault. If the files are not those of the start, it was one of them that did it, or may have
+        been, and what is there now takes this one's place – or is waited for, where it does not load.
+
+        BEFORE ANYTHING IS GIVEN UP: the lock, the pid file and the ear for a stop stay. Done after them, a `collab daemon stop` found
+        nobody, and the listener was back four seconds later."""
+        if self._files is None or not await asyncio.to_thread(self._files.others):
+            return                              # a fault of ours, as ever
+        self._netted, self._http, self.state = True, None, "reconnecting"
+        logger.warning("the feed ended (%s: %s) with collab's files changed since this listener began", type(fault).__name__, fault)
+        if self._waking is not None and not self._waking.done():
+            logger.warning("a wake is under way, and is not waited for: what it was given may be given again")
+        tried = b""
+        while not self._stop.is_set():
+            found = await asyncio.to_thread(self._files.stand_still)
+            if found and found != tried:
+                tried = found
+                try:
+                    there = await asyncio.to_thread(own_files.there_now)
+                except own_files.NoAnswer:
+                    tried = b""
+                else:
+                    if there is not None and not self._stop.is_set():
+                        self._go_on_as(*there)
+                        return
+                    self.waits = ("collab's files were changed under this listener and do not load: it hears nothing until they do. "
+                                  f"{self.paths.log} has the fault")
+                    self.write_status()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=self.STILL)
+
+    #: Seconds between two looks that have to be alike, in the net.
+    STILL = 1.0
+
+    def _look_at_the_files(self) -> bool:
+        """Is this beat to be left out? WHATEVER IT NEEDS that is not loaded yet would come from the new ones. What others know this
+        listener by is done all the same: its record goes stale after a minute and a half, and a wake may take longer."""
+        word = "" if self._files is None else self._files.look()
+        if word == "same":
+            logger.warning("collab's files are others under the same version (%s); `collab daemon stop`, then `collab daemon start` takes them", __version__)
+        elif word == "unsettled":
+            logger.warning("collab's files have not stood still for %d s; this listener goes on as %s", own_files.MOVES_FOR, __version__)
+        if word == "new" and not self._netted:
+            self._schedule_refresh("own-files", self._follow_the_files)
+        elif not word:
+            self._held_back_since = None
+        if word not in ("new", "moving") and not self._netted:
+            return False
+        self._announce_locally()
+        self._refresh_lock()
+        self.write_status()
+        return True
+
     async def _heartbeat_loop(self) -> None:
         """The housekeeping: announce, hold the lock, wake, refresh, write status.
 
@@ -4762,6 +4905,9 @@ class Daemon:
         try:
             while not self._stop.is_set():
                 try:
+                    own_files.stand_somewhere()
+                    if self._look_at_the_files():
+                        raise _FilesMove
                     self._follow_role()
                     self._leave_the_plain_address()
                     self._announce_locally()
@@ -4827,6 +4973,8 @@ class Daemon:
                     diagnostics.sweep()
                 except asyncio.CancelledError:
                     raise                       # shutdown, not a fault
+                except _FilesMove:
+                    pass
                 except Exception as exc:        # noqa: BLE001
                     logger.exception("heartbeat iteration failed; carrying on")
                     _log_crash("heartbeat", exc)
@@ -5642,9 +5790,14 @@ class Daemon:
         try:
             await self._serve()
         finally:
-            self._lock.release()
+            if not self.follow:                 # else it goes on to the one that comes (`own_files.again`)
+                self._lock.release()
 
     async def _serve(self) -> None:
+        try:
+            self._files = await asyncio.to_thread(own_files.Files)
+        except OSError as exc:                  # in the middle of an install: then it is a listener as it was before
+            logger.warning("collab's own files could not be read (%s): this listener will not notice another version", type(exc).__name__)
         # Written before the first await, so the pid is on disk by the time
         # whoever spawned us goes looking. The number keeps the first line —
         # that is what the rest of the tree reads out of this file — and the
@@ -5692,7 +5845,7 @@ class Daemon:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(NotImplementedError):
-                loop.add_signal_handler(sig, self._stop.set)
+                loop.add_signal_handler(sig, self._stop_as_told)
 
         heartbeat = asyncio.create_task(self._heartbeat_loop())
         # RACED AGAINST THE STOP rather than simply awaited. `_stop` is set by
@@ -5710,6 +5863,8 @@ class Daemon:
         try:
             await asyncio.wait({feed, stopping},
                                return_when=asyncio.FIRST_COMPLETED)
+            if feed.done() and not self._stop.is_set() and isinstance(fault := feed.exception(), Exception):
+                await self._met_new_files(fault)
         finally:
             routes.CHOOSING.discard(str(self.profile.dir))
             self._stop.set()
@@ -5733,7 +5888,8 @@ class Daemon:
             except asyncio.CancelledError:
                 pass
             except BaseException as exc:            # noqa: BLE001
-                failure = exc
+                # Not where it was the files, and what comes of that is decided or a person has said stop.
+                failure = None if self._netted and isinstance(exc, Exception) else exc
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
@@ -5754,10 +5910,12 @@ class Daemon:
             await self._finish_any_wake()
             await self._finish_goal_notes()
             await self.bridge.stop()
-            self.state = "stopped"
+            self.waits = ""
+            self.state = "starting" if self.follow else "stopped"
             self.write_status()
             diagnostics.log("stop", failures=self.failures)
-            peers.withdraw(self.profile.session_id)
+            if not self.follow:                 # else it is the same process that goes on
+                peers.withdraw(self.profile.session_id)
             # A listener stopping is a guest leaving; for a host the hub is
             # still there, so only give up the lock when it is ours to give —
             # and only while it still names this process. It records a listener
@@ -5765,13 +5923,13 @@ class Daemon:
             # a claim that another one was standing behind.
             held = lockfile.read(self.profile.home)
             if lockfile.is_ours(held, self.profile.session_id) \
-                    and held.listener_pid == os.getpid() \
+                    and held.listener_pid == os.getpid() and not self.follow \
                     and not self.profile.is_host:
                 lockfile.release(self.profile.home)
             # ONLY IF IT IS STILL OURS. Unconditional, this is what turned a
             # lost race into a permanent fault: the losing daemon removed the
             # winner's pid file, and nothing could find the winner again.
-            if self._owns_pid_file():
+            if self._owns_pid_file() and not self.follow:
                 with contextlib.suppress(OSError):
                     self.paths.pid.unlink()
         if failure is not None:
@@ -6069,9 +6227,16 @@ class Daemon:
                             self._events_shown_at = time.monotonic()
 
 
-async def run_daemon(profile: SessionProfile, *, bridge_port: int = 0) -> None:
+class _FilesMove(Exception):
+    """This beat is left out."""
+
+
+async def run_daemon(profile: SessionProfile, *, bridge_port: int = 0) -> Any:
+    """What is to be called after it, where another version comes in its place (`own_files.again`); else None."""
+    one = Daemon(profile, bridge_port=bridge_port)
     try:
-        await Daemon(profile, bridge_port=bridge_port).run()
+        await one.run()
+        return functools.partial(own_files.again, profile.session_id, lock=one._lock) if one.follow else None
     except asyncio.CancelledError:
         raise                               # shutdown, not a fault
     except BaseException as exc:            # noqa: BLE001

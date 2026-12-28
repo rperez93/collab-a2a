@@ -87,7 +87,7 @@ def _retire_status(profile: SessionProfile) -> None:
     with contextlib.suppress(OSError):          # a listener that cannot write either says so itself, in its log
         tmp = scratch(status)
         try:
-            private_text(tmp, json.dumps({**said, "state": "starting"}))
+            private_text(tmp, json.dumps({**{k: v for k, v in said.items() if k not in ("ended", "waits")}, "state": "starting"}))
             tmp.replace(status)
         finally:
             discard(tmp)
