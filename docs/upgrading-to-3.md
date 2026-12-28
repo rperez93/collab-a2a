@@ -98,7 +98,7 @@ sessions, for two seconds, names each that still runs 2.x, and says how many it 
 | the same where both run 3.x, and the host's firewall is [not open for the entrance](#moving-a-session) | «the host's machine is there, and its protected entrance cannot be reached from here; nothing is sent to its plain port once that entrance is known». Status 1; the member comes back by itself once the port is open |
 | `collab check` where the listener was started before the update | «the listener still runs as 2.5.0, and this collab is 3.0.0: what you send is refused» |
 
-Run with 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0 to 2.5.0, each from its tag, as host and as guest, on
+Run with 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0 to 2.5.1, each from its tag, as host and as guest, on
 one machine (`tests/test_two_majors_refuse_each_other.py`).
 
 What a 2.x host itself tells a 3.x guest is wrong in every release up to 2.5.0: that the guest should upgrade, or that

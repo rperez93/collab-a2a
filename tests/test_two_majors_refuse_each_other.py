@@ -19,11 +19,17 @@ TOKEN = "a-token-that-stays-here-0123456789"
 
 #: The sentence every release since 2.0.0 has for a newer host. It is theirs, and cannot be changed.
 THEIRS = "this host requires a newer Collab protocol (3); upgrade your Collab installation before joining"
+#: 2.5.1 is the first that names both sides and its own command. What it ends with is the way to the page.
+THEIRS_FROM_251 = "this host runs Collab 3.x and this machine 2.x, which do not work together; ask for a session hosted with 2.x, or upgrade this machine"
 OURS = "says that this session is hosted with Collab 2.x; this machine runs Collab 3.x, and the two do not work together"
 
 
 def _names_a_way_back(said):
     return "collab-a2a<3" in said or "git checkout v" in said or "go back to" in said or "goes back to" in said
+
+
+def _theirs(tag):
+    return THEIRS_FROM_251 if tag == "v2.5.1" else THEIRS
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +80,7 @@ def test_a_released_2x_guest_is_told_by_its_own_words_to_upgrade_and_sends_nothi
     try:
         bob, tree = Person(tmp_path / "bob"), trees.of(tag)
         done = bob.run(tree, "join", link.replace(link.split("#")[0].rstrip("/"), recorder.url), "--name", "bob", "--no-daemon")
-        assert done.returncode == 1 and THEIRS in done.stderr, done.stdout + done.stderr
+        assert done.returncode == 1 and _theirs(tag) in done.stderr, done.stdout + done.stderr
         _sent_nothing(recorder, invite)
     finally:
         recorder.close()
@@ -86,7 +92,7 @@ def test_a_2x_member_with_a_saved_token_keeps_it_from_a_host_that_has_moved_on(t
     try:
         session = three_hosts[0].status(three_hosts[1])["session_id"]
         said = dict(_kept(tmp_path / "bob", trees.of(tag) / "src", recorder.url, session, send=("send", "for the old host")))
-        assert said["send"].returncode != 0 and THEIRS in said["send"].stdout + said["send"].stderr
+        assert said["send"].returncode != 0 and _theirs(tag) in said["send"].stdout + said["send"].stderr
         assert "live" not in said["listener"][1], said["listener"]
         _sent_nothing(recorder, TOKEN, "for the old host")
     finally:
