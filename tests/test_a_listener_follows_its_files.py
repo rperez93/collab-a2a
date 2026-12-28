@@ -249,6 +249,20 @@ def _listeners(home: Path) -> list[int]:
     return found
 
 
+def _nobody_listens(two) -> bool:
+    """BY THE LOCK, which goes from the one program to the next without a gap, and by the processes only besides. While a program takes the place of another, the
+    same process has no words and no environment that could be read: looked at in that moment it was nobody, `collab check` was asked, and said «reconnecting» of a listener
+    that was there and had not failed yet (GitHub, Python 3.11, 2026-12-28; without a pause between the looks, 12 of 36)."""
+    return exclusive.taken(two.listener.folder) is False and _listeners(two.bob.home) == []
+
+
+def _ends(two) -> None:
+    try:
+        until(lambda: _nobody_listens(two), 40)
+    except AssertionError:
+        raise AssertionError(f"it never ended: {two.listener.says().get('state')}, there: {_listeners(two.bob.home)}; its log ends\n{two.listener.log()[-3000:]}") from None
+
+
 def test_a_command_that_starts_a_listener_in_between_leaves_exactly_one(two):
     """The lock goes through with the process, and is nobody else's to take."""
     now, tried = two.site.replaced(), 0
@@ -337,7 +351,7 @@ def test_told_to_stop_while_it_changes_over_it_stops(two, seconds):
     time.sleep(seconds)
     assert "stopped" in two.bob.ok(two.tree, "daemon", "stop")
     time.sleep(1)
-    assert _listeners(two.bob.home) == [] and _mixed(two.listener.log()) == []
+    assert _nobody_listens(two) and _mixed(two.listener.log()) == []
     assert "ended" not in two.listener.says(), "it was told to: that is no version that did not come up"
 
 
@@ -510,13 +524,13 @@ def test_a_stop_is_heard_while_the_net_waits(two):
     assert two.listener.says()["state"] == "stopped" and not two.listener.says().get("waits"), "by itself, and not killed for being deaf"
     two.site.replaced(("client/daemon.py", "this is no python\n", ""))
     time.sleep(2)
-    assert _listeners(two.bob.home) == [] and not two.listener.says().get("ended")
+    assert _nobody_listens(two) and not two.listener.says().get("ended")
 
 
 def test_the_net_too_ends_with_its_sentence_where_the_protocol_is_another(two):
     now = two.site.replaced(("compatibility.py", "PROTOCOL_MAJOR = 3", "PROTOCOL_MAJOR = 4"))
     _cut(two)
-    until(lambda: _listeners(two.bob.home) == [], 40)
+    _ends(two)
     assert f"to {now} under this listener, and the two do not work together" in two.listener.says()["ended"]
     assert "the feed ended (" in two.listener.log(), "by the net, and not by the look"
 
@@ -535,7 +549,7 @@ def test_a_new_one_that_does_not_come_up_leaves_a_sentence_and_not_nothing(two):
     """It loads when it is asked, and ends at its start: nobody was left, `status.json` said «starting», and `collab check` had no reason."""
     was = two.listener.says()["version"]
     now = two.site.replaced(("daemon_main.py", "def main() -> int:\n", "def main() -> int:\n    raise RuntimeError('not today')\n"))
-    until(lambda: _listeners(two.bob.home) == [], 40)
+    _ends(two)
     done = two.bob.run(two.tree, "check")
     assert done.returncode == 1 and f"collab was changed from {was} to {now} under this listener, and the new one did not come up" in done.stdout
     assert "not today" in two.listener.log() and exclusive.taken(two.listener.folder) is False
@@ -704,7 +718,7 @@ def test_what_the_updater_prints_is_typed_in_a_terminal_of_the_persons_own_and_w
     plain = {k: v for k, v in two.bob.env.items() if k != "COLLAB_HOME"}
     out = two.bob.home / "typed"
     subprocess.run(["sh", "-c", f"( setsid sh -c '{typed}' > {out} 2>&1 < /dev/null & )"], cwd=two.bob.home / "work", env={**plain, "PATH": f"{bin_}:/usr/bin:/bin"}, timeout=30)
-    until(lambda: _listeners(two.bob.home) == [], 30)
+    _ends(two)
     until(lambda: "stopped" in out.read_text(), 20)            # the command says so once the listener is gone
     assert lines() == []
 
