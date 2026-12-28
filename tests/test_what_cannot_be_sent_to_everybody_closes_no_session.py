@@ -76,6 +76,30 @@ def test_what_a_member_says_of_itself_arrives_without_it(hub, session, path, bod
         assert next(p for p in rows if p["name"] == "bob")["stats"]["context_pct"] == 41, "and the figures beside it stand"
 
 
+def test_the_door_for_words_lets_none_of_it_in(hub, session, monkeypatch):
+    """It is cleaned once more behind the door (the test below), so that nothing else was red with this line out. What stands behind is stood in for
+    here: whoever builds something between the two has the message as it came through the door."""
+    bob, came, inside = _join(hub, session)["token"], [], session["app"].state.hub
+
+    async def behind(env, **_):
+        came.append({"text": env.text, "thread": env.thread, "body": env.body, "stats": env.stats})
+        env.seq = 1
+        return env
+    monkeypatch.setattr(inside, "publish", behind)
+    assert _post(hub, bob, "/messages", {"text": HALF, "thread": HALF, "body": {"a": END, "b": 1}, "stats": {"foo": END, "tokens_in": 1}}).status_code == 200
+    [message] = came
+    assert is_sound(message) and message["body"]["b"] == 1 and message["stats"]["tokens_in"] == 1 and message["text"].startswith("a")
+
+
+def test_nor_does_the_door_for_figures(hub, session, monkeypatch):
+    """The store cleans the row that they go into; what is asked of them between the two had them as they came."""
+    bob, came = _join(hub, session)["token"], []
+    monkeypatch.setattr(session["app"].state.hub, "merge_stats", lambda who, figures: came.append(figures))
+    assert _post(hub, bob, "/stats", {"stats": {"foo": END, HALF: 1, "context_pct": 41}}).status_code == 200
+    [figures] = came
+    assert is_sound(figures) and figures["context_pct"] == 41
+
+
 def test_a_message_is_cleaned_whatever_door_it_came_by(hub, session):
     """Where the doors meet: its figures go into its sender's row on everybody's roster too."""
     import asyncio
