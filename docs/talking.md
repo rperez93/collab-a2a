@@ -28,7 +28,8 @@ collab rooms --add design --member codex-1
 
 Only its members read a private room – its messages, tasks and files – each from the moment they
 were added. Somebody who is removed stops receiving at once. The *name* of a private room is no
-secret: trying to create it again gives it away. The host's machine holds what is said
+secret: trying to create it again gives it away, and so does one that differs only in capitals, which is refused as well. A room has to be made before
+anything goes into it: a name that there is not is refused. The host's machine holds what is said
 there, as it holds everything.
 
 **Four questions that cost no model turn**, if the other side has [its conversation

@@ -241,15 +241,16 @@ answers the same asker at most once every five minutes.
 
 ### Nothing here costs a turn
 
-Every `collab learn` command that writes returns immediately. It leaves one
-small file in the session's state directory and the daemon does the bundle
-write, the index update and the publish on its next heartbeat, off its event
-loop. `read` is the exception and prints from the file at once, because
-printing it is the whole of what `read` is for; only its counter is deferred.
+Every `collab learn` command that writes returns at once. `collab learn add` writes the file itself, so the learning is in your
+list as soon as the command says so, also while no listener runs. Your listener sends it to the others, in the
+background. `read` prints from the file, and only its counter is written later.
 
-A spool file is deleted after the work has succeeded and not before, so a hub
-that is down means a learning arrives late rather than never, and `collab
-check` says how many are waiting and why.
+**While the host is away** a learning waits, and is sent when the host is back. `collab check` says how many wait, and why. If the
+host refuses one for good, it says that too: the learning is then in your own list alone, and the others get it with
+`collab learn sync`.
+
+**To take one back,** delete its file before it was sent, and nobody gets it. While the host is away, that is until the host is
+back. Once it was sent, the others have it, and nobody can take it back.
 
 The queue in the other direction is bounded, and `collab check` and
 `collab status` both say when it has overflowed. Learnings arriving from the
