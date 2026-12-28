@@ -3034,7 +3034,7 @@ def _hand_over(args: argparse.Namespace, profile: SessionProfile, inbox: Inbox, 
         finally:
             if out and not args.peek:
                 mine = {} if args.mine_too else {"own": profile.name, "own_id": profile.participant_id or ""}
-                why = inbox.mark_shown([env.seq for env in events[:out]], **(mine if not args.notice else {}))
+                why = inbox.mark_shown([env.seq for env in events[:out]], **({} if getattr(args, "notice", False) else mine))
                 _worker_saw_the_agent_read(profile, events[:out])
         if why:
             _more_unread(args, f"these {out} could not be marked as read ({why}) and may be shown again: act on each of them only once")
