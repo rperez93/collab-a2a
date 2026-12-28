@@ -678,8 +678,9 @@ SETTLE_SECONDS = 3.0
 
 #: How long a program must have lived in its window before its launch is called `joined`. A CLI that refuses its settings
 #: is gone within its first moments, and one look right after the window opened found it alive: programs that ended after
-#: 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had gone. A good
-#: launch may take this much longer, and no more. An agent that ends later is the slot's `exited`, as at any other time.
+#: 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had gone. Counted
+#: from when the pane runs something of ours (`_pane_command`). A good launch may take this much longer, and no more. An
+#: agent that ends later is the slot's `exited`, as at any other time.
 LIVED_SECONDS = 1.0
 
 #: What a child agent may inherit from the station's (already scrubbed)
@@ -1282,13 +1283,19 @@ def _still_there(plan: dict[str, Any], identity: Any) -> None:
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
 
 
-def _pane_command(identity: Any, socket_path: str) -> str:
-    """What the pane runs now, read from its own tmux server, once it is not the trampoline."""
+def _pane_command(identity: Any, socket_path: str) -> tuple[str, float]:
+    """What the pane runs now, read from its own tmux server, once it is not the trampoline; and since when it runs
+    anything of ours, on this process's monotonic clock.
+
+    UNTIL THEN IT IS TMUX ITSELF. One that is built with systemd, as Ubuntu's is, asks it for a scope for each pane before
+    the program starts, and names the pane «tmux» until it has the answer: 0.6 to 1 s where systemd is slow (3.6a,
+    2026-12-28). A second of life counted from the window's opening was over by then."""
     import shlex
     import subprocess
     from .. import wake
     from ..source_command import run as run_command
-    deadline = time.monotonic() + SETTLE_SECONDS
+    since = time.monotonic()
+    deadline = since + SETTLE_SECONDS
     what = ""
     # ONLY WHILE IT LIVES: of a program that has gone no answer comes, and whoever asked waited the three seconds for it.
     while time.monotonic() < deadline and _lives(identity):
@@ -1302,10 +1309,12 @@ def _pane_command(identity: Any, socket_path: str) -> str:
             what = (done.stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
             what = ""
+        if what.startswith("tmux"):
+            what, since = "", time.monotonic()
         if what and what not in wake.SHELLS and what != "env":
-            return what
+            return what, since
         time.sleep(0.1)
-    return what
+    return what, since
 
 
 def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
@@ -1321,12 +1330,12 @@ def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
     if identity.backend != "tmux":
         return None
     settling = time.monotonic()
-    what = _pane_command(identity, identity.socket)
+    what, since = _pane_command(identity, identity.socket)
     waited = int((time.monotonic() - settling) * 1000)
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
     wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
-    while time.monotonic() < settling + LIVED_SECONDS and _lives(identity):
+    while time.monotonic() < since + LIVED_SECONDS and _lives(identity):
         time.sleep(0.05)
     return waited
 

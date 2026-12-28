@@ -1,20 +1,23 @@
 """An agent whose program refuses to start is not «joined».
 
 The station looked once whether the program lives, as its window opened, then waited up to three seconds for it to take the
-launch shell's place, and said `joined` without another look. Measured, 2026-12-28,
-fifteen launches each of a program that ends after 0.1, 0.3 and 1 s: «joined» every time under tmux 3.4, two seconds after it
-had gone; under 3.6a three of twenty-five even where it ends at once. A CLI does that over a setting that it does not know.
+launch shell's place, and said `joined` without another look. Measured, 2026-12-28, fifteen launches each of a program that
+ends after 0.1, 0.3 and 1 s: «joined» every time under tmux 3.4, two seconds after it had gone. Where systemd takes 50 ms to
+answer tmux for the new pane, one that ends at once was too: so it was on GitHub's machines. A CLI ends like that over a
+setting that it does not know.
 Whoever had asked was told that an agent is there, and its listener went on, so the roster showed it present.
 
 Real tmux servers, each on a socket of its own, and the station's own wait; the enrolment and the listener are stand-ins.
 """
 from __future__ import annotations
 
+import shutil
+import threading
 import time
 
 import pytest
 
-from collab.client import station as station_mod
+from collab.client import station as station_mod, tmux_backend
 from test_a_launch_finds_a_window_or_says_there_is_none import ARM_WAKE, _ask, given, pytestmark, station, tmux  # noqa: F401
 
 
@@ -89,3 +92,43 @@ def test_a_program_that_stays_is_joined_and_its_listener_is_left_alone(real, pro
     real.program(program)
     assert _ask(real.station)[1]["state"] == "joined"
     assert real.stopped == [] and real.station.describe_slots()[0]["state"] == "joined"
+
+
+# -- a tmux that is late, or silent ----------------------------------------------------------
+
+@pytest.fixture
+def late(real, monkeypatch, tmp_path):
+    """A tmux that is built with systemd, as Ubuntu's is, before systemd has answered: while the file stands the program
+    has not begun, and its pane is called «tmux». Measured with one that answers after 50 ms and more, tmux 3.6a."""
+    mark, front = tmp_path / "late", tmp_path / "bin" / "tmux"
+    front.write_text(f"""#!/bin/bash
+if [ -e {mark} ]; then case "$*" in *pane_current_command*) echo tmux; exit 0;; esac; fi
+exec {shutil.which("tmux")} "$@"
+""")
+    front.chmod(0o755)
+    monkeypatch.setattr(tmux_backend, "TRAMPOLINE", f"while [ -e {mark} ]; do sleep 0.02; done; " + tmux_backend.TRAMPOLINE)
+    mark.touch()
+    ends = threading.Timer(1.3, mark.unlink)
+    ends.start()
+    yield real
+    ends.join()
+
+
+def test_the_second_that_it_must_live_does_not_begin_before_the_program_does(late):
+    """Counted from the window's opening it was over while tmux still waited for systemd, and the program ended after it."""
+    late.program("exec sleep 0.4\n")
+    assert _ask(late.station)[1]["state"] == "failed"
+
+
+def test_a_tmux_that_does_not_answer_is_no_evidence_that_the_program_has_gone(real, tmp_path):
+    """Whether it lives is asked of its process, by number, start and boot, and not of tmux: an agent at work whose tmux
+    is silent for a moment keeps its listener and is there; one that has ended is known to have, whatever tmux says."""
+    front = tmp_path / "bin" / "tmux"
+    front.write_text(f"""#!/bin/bash
+case "$*" in *pane_current_command*) sleep 30; exit 1;; esac
+exec {shutil.which("tmux")} "$@"
+""")
+    front.chmod(0o755)
+    real.program("exec sleep 600\n")
+    assert _ask(real.station)[1]["state"] == "joined"
+    assert real.stopped == []

@@ -44,7 +44,12 @@ class Tmux:
                               timeout=10, check=check).stdout.strip()
 
     def session(self, name):
-        return self("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-x", "120", "-y", "40", "sleep 600")
+        """ONCE MORE for a moment: a server that was just ended may still hold the socket, and then none is begun."""
+        until = time.monotonic() + 5
+        while not (pane := self("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-x", "120", "-y", "40", "sleep 600",
+                                check=time.monotonic() > until)):
+            time.sleep(0.1)
+        return pane
 
 
 @pytest.fixture
@@ -202,8 +207,8 @@ def test_no_word_of_the_stations_own_reaches_the_other_members(given, why, monke
     elif why == "program":
         (tmp_path / "bin" / "fake-codex").unlink()
     else:
-        # WITH THE REAL WAIT: without it one look, made as the window opened, decided alone, and under tmux 3.6a on GitHub it
-        # found the program before it had ended.
+        # WITH THE REAL WAIT: without it one look, made as the window opened, decided alone. On GitHub it came before the
+        # program had begun: Ubuntu's tmux waits for systemd first (tmux 3.6a, one that answers after 50 ms: red 10 of 10).
         (tmp_path / "bin" / "fake-codex").write_text("#!/bin/sh\nexit 3\n")
         monkeypatch.setattr(station_mod, "_arm_wake", ARM_WAKE)
     monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: True)
@@ -348,6 +353,7 @@ def test_a_program_that_ends_at_once_is_known_to_have_ended(given, monkeypatch, 
     monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: stopped.append(home) or True)
     look = TmuxBackend._stamp
     monkeypatch.setattr(TmuxBackend, "_stamp", lambda self, pane, slot: time.sleep(0.5) or look(self, pane, slot))
+    monkeypatch.setattr(station_mod, "_arm_wake", ARM_WAKE)
     _, result = _ask(given.station)
     assert result["state"] == "failed" and len(stopped) == 1 and began.read_text() == "x\n"
 
