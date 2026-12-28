@@ -727,12 +727,12 @@ def test_an_acknowledgement_that_came_too_late_is_told_to_no_agent(team, monkeyp
     """Between hal's two goals its agent was typed «Collab request: your goal.ack request op_… was refused by the hub», seen on a slow machine: the listener's
     own word, of which the first try had no answer, met a goal that was verified by then. It is nobody's request, and each line is a turn that is paid for."""
     from collab.client.operations import Outbox
-    model, tried = Scripted(ready()), {}
+    model, verified = Scripted(ready()), []
     send = HubClient.submit_op
 
     def slow(self, op, *a, **kw):
-        if op["kind"] == "goal.ack" and tried.setdefault(op["op_id"], 0) < 1:
-            tried[op["op_id"]] += 1
+        # UNTIL THE GOAL IS VERIFIED, and not the first try alone: a second that went out before that was taken, and nothing was refused.
+        if op["kind"] == "goal.ack" and not verified:
             raise HubError("no answer in time")
         return send(self, op, *a, **kw)
     monkeypatch.setattr(HubClient, "submit_op", slow)
@@ -750,6 +750,7 @@ def test_an_acknowledgement_that_came_too_late_is_told_to_no_agent(team, monkeyp
         first = team.op("hal", "goal.complete", {"goal_id": team.rows("SELECT goal_id FROM goals")[0][0], "revision": 1, "evidence": [
             {"id": "e1", "kind": "commit", "sha": "abc1234"}]})["goal_id"]
         team.op("bob", "goal.verify", {"goal_id": first, "revision": 1, "result": "verified"})
+        verified.append(first)
         box = Outbox(team.profiles["hal"].dir)
 
         def late():
