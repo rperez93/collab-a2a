@@ -159,6 +159,9 @@ def page_args(request: Request, top: int) -> tuple[int, int] | None:
 def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]:
     """One page of roster changes after `since`, each rendered by
     `entry(person, row, viewer_id, viewer_meta, now)`."""
+    # THE COUNTER BEFORE THE ROWS. Read after them, it had what was published in between, and the rows had not: the reader took it for its place, and never
+    # asked for that change again. One listener went on for good believing that another reviews which had stopped, and the next was drawn by that.
+    top = store.roster_rev()
     rows = store.capabilities_since(since, limit + 1)
     more = len(rows) > limit
     rows = rows[:limit]
@@ -171,7 +174,7 @@ def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]
         if person is None:
             continue
         out.append(entry(person, row, viewer_id, viewer_meta, now))
-    return {"roster_rev": store.roster_rev(),
+    return {"roster_rev": top,
             "participants": out,
             # The cursor for the next page: the last revision on this one.
             "next": rows[-1]["rev"] if more else None,
