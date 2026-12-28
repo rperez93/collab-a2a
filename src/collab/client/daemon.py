@@ -3805,6 +3805,8 @@ class Daemon:
             return                       # a turn is already in flight
         self._drain_wake_result(self._waking)
         self._waking = None
+        with contextlib.suppress(Exception):
+            self.waker.aimed_anew()             # before anything is asked of the failures: each road below waits them out
         if await Daemon._alone_with_a_stranger(self):
             return
         try:

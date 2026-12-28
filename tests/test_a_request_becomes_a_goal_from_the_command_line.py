@@ -511,3 +511,21 @@ def test_6c_a_goal_issued_after_the_newcomer_bound_itself_is_typed_into_it_once(
     world.wait(lambda: told(world, f"Collab goal {goal}"), "the goal, read by the newcomer", 150)
     assert len(told(world, f"Collab goal {goal}")) == 1
     assert f"Collab goal {goal}" in world.stub_logs().get(new_pid, "")
+
+
+def test_6d_a_newcomer_does_not_wait_out_the_failure_of_the_one_before(world):
+    """A message came while the pane had a process that nobody had armed the wake on: refused, and the listener rested two minutes. The newcomer armed it on
+    itself in the meantime, and its first request lay for the rest of them all the same: 121 s, and up to half an hour after more failures."""
+    new_pid = respawn_builder(world, start=False)
+    home, session = _home_of(world, "builder")
+    state = home / "sessions" / session / "wake" / "state.json"
+    assert run(world, "send", "--to", "builder", "are you there?", who="ann").returncode == 0
+    world.wait(lambda: state.exists() and json.loads(state.read_text()).get("failed_at"), "the wake refused by the process before", 150)
+    before = binding(world).get("generation", 0)
+    assert builder_runs(world, "collab start").startswith("0")
+    world.wait(lambda: binding(world).get("generation", 0) > before and binding(world).get("target", {}).get("pid") == new_pid,
+               "the newcomer bound as the next generation", 60)
+    began = time.monotonic()
+    ready_request(world, "a sixth request", "sixth")
+    # Fifteen seconds lie between any two attempts, and the message goes along with one.
+    assert time.monotonic() - began < 60, "it waited for a pause that was not its own"

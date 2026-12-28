@@ -2264,6 +2264,7 @@ class Waker:
         """
         self.ensure()
         self._began = self.now()            # every delivery begins here, and what comes from now on is not in it
+        self._aimed = self._aim()           # and here, not at its end: whoever arms it anew meanwhile has another
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
                 else self.home / (_notice_name(reminder) if notice_kind(reminder)
                                   else "reminder.txt"))
@@ -2401,7 +2402,7 @@ class Waker:
         """
         now = self.now()
         began = self._state["deferred_since"] or now
-        self._set(attempted_at=now, failed_at=now, deferred_since=began,
+        self._set(failed_aim=self._aimed or self._aim(), attempted_at=now, failed_at=now, deferred_since=began,
                   **self._gap_spent_by(batch, now))
 
     @property
@@ -2409,6 +2410,21 @@ class Waker:
         """How long deliveries have been answering «not now», unbroken."""
         began = self._state["deferred_since"]
         return (self.now() - began) if began else 0.0
+
+    def _aim(self) -> str:
+        """The command that is armed now, as a mark to compare: its words stay in the config."""
+        import hashlib
+        return hashlib.sha256(json.dumps(list(self.config().command)).encode()).hexdigest()[:32]
+
+    def aimed_anew(self) -> bool:
+        """Forget the failures of a command that is armed no more. WHOEVER ARMS THE WAKE ANEW IS NOT THE ONE THAT COULD NOT BE REACHED. An agent that was
+        started again in its pane, and had armed the wake on itself, was told of nothing for two minutes (120.9 s measured), and for up to half an hour after
+        more failures: they were of the process that had been there before. The same command armed again is no news, and waits on."""
+        of = str(self._state.get("failed_aim") or "")
+        if not of or not self.config().enabled or of == self._aim():
+            return False
+        self._set(failed_at=0.0, failures=0.0, deferred_since=0.0, alarmed=0.0, failed_aim="")
+        return True
 
     def failed(self, batch: Batch | None) -> None:
         """Keep the batch, back off, and start counting.
@@ -2433,7 +2449,7 @@ class Waker:
         so a failing reminder can slow the wake down and cannot switch it off.
         """
         now = self.now()
-        self._set(attempted_at=now, failed_at=now,
+        self._set(attempted_at=now, failed_at=now, failed_aim=self._aimed or self._aim(),
                   failures=float(self.failures + 1),
                   **self._gap_spent_by(batch, now))
 
@@ -2474,6 +2490,7 @@ class Waker:
     #: the shape of bug this whole loader exists to refuse.
     _STATE_TEXT = {
         "reminded_via": "",     # which route carried the last reminder
+        "failed_aim": "",       # which command it was that failed, or said «not now»
     }
 
     def _load_state(self) -> dict[str, float]:
@@ -2611,6 +2628,7 @@ class Waker:
 
     #: When the delivery now under way began.
     _began = 0.0
+    _aimed = ""
 
     def came_through(self, at: float) -> bool:
         """Has the agent been woken by a delivery that BEGAN after `at`? Then what came at `at` goes along (`wake_on`)."""

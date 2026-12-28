@@ -767,6 +767,39 @@ def test_the_room_is_told_when_nothing_is_reaching_the_agent(profile):
     assert "unread" in said[0]
 
 
+def test_whoever_arms_the_wake_anew_does_not_wait_out_the_failures_of_the_one_before(profile, tmp_path):
+    """An agent started again in its pane armed the wake on itself, and its first request waited two minutes: the failures were of the process before it."""
+    daemon, seen = a_daemon(profile), tmp_path / "seen"
+
+    def arm(code):
+        # `full`: a notice that nobody reads would hold the next one, and that is another thing.
+        wake.write_config(daemon.paths.root, wake.WakeConfig(command=[sys.executable, "-c", code], delivery="full", settle=0, min_gap=0, timeout=10))
+
+    async def beat():
+        daemon.waker.note(chat())
+        await _wake_once(daemon)
+    arm("import sys; sys.exit(1)")
+    for _ in range(2):
+        asyncio.run(beat())
+        daemon.waker._set(failed_at=daemon.waker.failed_at and time.time() - 1)
+    failures, tried = daemon.waker.failures, daemon.waker.last_attempt
+    assert failures and daemon.waker.failed_at
+    arm("import sys; sys.exit(1)")              # the same again: that is no other agent, and it waits
+    asyncio.run(beat())
+    assert daemon.waker.last_attempt == tried and daemon.waker.failures == failures and daemon.waker.failed_at
+    arm(f"open({str(seen)!r}, 'w').write('here')")
+    asyncio.run(beat())
+    assert seen.exists() and daemon.waker.failures == 0 and not daemon.waker.failed_at
+    # And one armed anew WHILE the old one was failing: the failure is still the old one's.
+    seen.unlink()
+    arm("import sys; sys.exit(1)")
+    daemon.waker.write_prompt(None, "a word")
+    arm(f"open({str(seen)!r}, 'w').write('here')")
+    daemon.waker.failed(None)
+    asyncio.run(beat())
+    assert seen.exists()
+
+
 @pytest.mark.parametrize("says, told", [
     (wake.QUESTION_OPEN + " in %3, or", "a question is open there that only its person can answer"),
     (wake.DRAFT_THERE + ", or", "something is written in its prompt"),
