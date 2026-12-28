@@ -41,7 +41,7 @@ from .. import own_python
 from . import station_ipc
 from .exclusive import DaemonLock, stamp_for
 from .station_ipc import StationRefused
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -166,8 +166,7 @@ class Station:
                 return
             tmp = scratch(path)
             try:
-                tmp.write_text(json.dumps(terminal))
-                tmp.chmod(0o600)
+                private_text(tmp, json.dumps(terminal))
                 tmp.replace(path)
             finally:
                 discard(tmp)
@@ -246,12 +245,11 @@ class Station:
         path = station_ipc.record_path(self.session_id)
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps({
+            private_text(tmp, json.dumps({
                 "session": self.session_id, "pid": os.getpid(), "stamp": self.stamp.encode(),
                 "socket": str(self.server.path if self.server else ""),
                 "started_at": self.started_at, "build": __version__,
                 "lock_enforced": self.lock.enforced}) + "\n")
-            tmp.chmod(0o600)
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -586,8 +584,7 @@ class SlotBook:
         from ..atomic import discard, scratch
         tmp = scratch(self.path)
         try:
-            tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data, sort_keys=True) + "\n")
             tmp.replace(self.path)
         finally:
             discard(tmp)
@@ -1173,7 +1170,7 @@ def _launcher(station: Station) -> Path:
     except OSError:
         current = ""
     if current != text:
-        path.write_text(text)
+        private_text(path, text)
         path.chmod(0o700)
     return path
 
@@ -1191,7 +1188,7 @@ def _enrol(station: Station, slot: str, home: Path, link: str, env: dict[str, st
     code, said = run_bounded(
         own_python.argv("-m", "collab.cli", "join", link, "--name", slot, "--keep", "--no-update-check"),
         env=own_python.environment(env, cwd), cwd=cwd, timeout=JOIN_SECONDS)
-    with contextlib.suppress(OSError), open(station.dir / "station.log", "ab") as log:
+    with contextlib.suppress(OSError), private_open(station.dir / "station.log", "ab") as log:
         log.write(said)
     profile = SessionProfile.load_from(home / "sessions" / station.session_id)
     if code is None:

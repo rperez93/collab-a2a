@@ -32,6 +32,7 @@ import sqlite3
 import stat
 from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
+from ..private_dirs import private_open, private_text
 
 #: State homes looked through for one participant, and operations of its outbox.
 HOMES, OPS = 2000, 5000
@@ -157,7 +158,7 @@ def _first(me: Any, op_id: str, shown: str) -> bool:
     """Is this the first thing that operation speaks for, or that same thing again (a line made anew)?"""
     from ..atomic import discard, scratch
     path = Path(me.dir) / SPOKEN
-    with path.with_name(SPOKEN + ".lock").open("a") as lock:
+    with private_open(path.with_name(SPOKEN + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -167,8 +168,7 @@ def _first(me: Any, op_id: str, shown: str) -> bool:
         data = dict([*list(data.items())[-SPOKEN_KEPT + 1:], (op_id, shown)])
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)

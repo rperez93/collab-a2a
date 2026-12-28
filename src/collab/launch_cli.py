@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import team_settings
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 #: What a slot's `launch` setting becomes in the preview, in the user's words.
 _ACTIONS = {"auto": "launch", "attach": "attach if running", "on_demand": "on demand",
@@ -655,7 +655,7 @@ def _mark_launcher(profile: Any) -> None:
     import json
 
     try:
-        (Path(profile.home) / LAUNCHER_MARK).write_text(json.dumps({"session": profile.session_id}))
+        private_text(Path(profile.home) / LAUNCHER_MARK, json.dumps({"session": profile.session_id}))
     except OSError:
         # Without the mark a second terminal joins as a new participant instead
         # of taking this identity back: an extra roster row, not a second session.

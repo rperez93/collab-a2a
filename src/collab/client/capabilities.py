@@ -27,6 +27,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from ..private_dirs import private_text
 
 #: The most pages one catch-up reads: 100 pages of 50 is far past any session
 #: (eight local slots and sixteen expected remote teammates), and a hub that
@@ -181,8 +182,7 @@ def _write(path: Path, data: dict[str, Any]) -> None:
     from ..atomic import discard, scratch
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data))
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data))
         tmp.replace(path)
     finally:
         discard(tmp)

@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..private_dirs import private_open, private_text
 from ..succession import Term, entrance_named, key_bytes
 
 FILE = "host-term.json"
@@ -111,14 +112,14 @@ def keep_entrance(directory: Path | str | None, port: int, pin: str, *, at: str 
 def _written(path: Path, made: Any) -> None:
     """`made()` at `path`, under the lock that every writer of it takes; None writes nothing."""
     tmp = path.with_name(f"{FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    with contextlib.suppress(OSError), (path.with_name(FILE + ".lock")).open("a") as lock:
+    with contextlib.suppress(OSError), private_open(path.with_name(FILE + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):   # a share that cannot lock still remembers
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         if (doc := made()) is None:
             return
         try:
-            tmp.write_text(json.dumps(doc))
+            private_text(tmp, json.dumps(doc))
             os.replace(tmp, path)
         finally:
             with contextlib.suppress(OSError):

@@ -44,6 +44,7 @@ from typing import Any
 
 from .. import own_python
 from ..team_settings import why_not_by_itself as why_not
+from ..private_dirs import private_text
 
 FILE = "auto-start.json"
 
@@ -83,8 +84,7 @@ def _write_file(path: Path, data: dict[str, Any]) -> bool:
     from ..atomic import discard, scratch
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data), encoding="utf-8")
         tmp.replace(path)
         return True
     except OSError:

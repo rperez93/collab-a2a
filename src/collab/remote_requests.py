@@ -20,7 +20,7 @@ import time
 import uuid
 
 from . import instant
-from .private_dirs import private_folder
+from .private_dirs import private_db, private_folder
 
 logger = logging.getLogger(__name__)
 
@@ -245,10 +245,7 @@ class Inbox:
     def _db(self):
         private_folder(self.root)
         os.chmod(self.root, 0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
-        os.chmod(self.path, 0o600)
-        db = sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(private_db(self.path), timeout=5)
         db.row_factory = sqlite3.Row
         try:
             db.execute('CREATE TABLE IF NOT EXISTS offers '

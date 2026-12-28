@@ -30,12 +30,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from pathlib import Path
 
 from . import lockfile
 from .atomic import discard, scratch
 from .client.exclusive import decode, from_another_boot, parse_stamp
+from .private_dirs import private_text
 
 
 def swept(home: Path | str | None = None) -> list[str]:
@@ -117,8 +117,7 @@ def _sweep_hub(session: Path) -> list[str]:
     # `collab.atomic`.
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(tmp, 0o600)        # it holds the invite and the host token
+        private_text(tmp, json.dumps(data, indent=2) + "\n")
         tmp.replace(path)
     except OSError:
         discard(tmp)

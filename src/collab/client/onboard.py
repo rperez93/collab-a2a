@@ -31,7 +31,7 @@ from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
 from .hub_client import HubClient, HubError, StaleHost, WrongSession
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -87,7 +87,7 @@ def _retire_status(profile: SessionProfile) -> None:
     with contextlib.suppress(OSError):          # a listener that cannot write either says so itself, in its log
         tmp = scratch(status)
         try:
-            tmp.write_text(json.dumps({**said, "state": "starting"}))
+            private_text(tmp, json.dumps({**said, "state": "starting"}))
             tmp.replace(status)
         finally:
             discard(tmp)
@@ -530,8 +530,7 @@ def _hold(kept: Path, result: dict[str, Any]) -> None:
     data = {**json.loads(path.read_text()), "token": result["token"], "name": result["name"], "participant_id": result.get("id", "")}
     temporary = scratch(path)
     try:
-        temporary.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(temporary, 0o600)
+        private_text(temporary, json.dumps(data, indent=2) + "\n")
         temporary.replace(path)
     finally:
         discard(temporary)
@@ -757,8 +756,7 @@ def _note_invite(profile: SessionProfile, invite: str) -> None:
     with contextlib.suppress(OSError):                  # without it a join is held by the address alone, as one of before is
         temporary = scratch(path)
         try:
-            temporary.write_text(json.dumps({"invite": _mark(invite)}) + "\n")
-            os.chmod(temporary, 0o600)
+            private_text(temporary, json.dumps({"invite": _mark(invite)}) + "\n")
             temporary.replace(path)
         finally:
             discard(temporary)

@@ -45,6 +45,7 @@ from typing import Any, Callable, Iterable
 
 from . import authority
 from .quorum import LEADS, Refused, Voter
+from ..private_dirs import private_db
 
 logger = logging.getLogger("collab.hub")
 
@@ -861,7 +862,7 @@ class Record:
         except Refused as exc:
             self._shut(exc.detail)
             raise
-        return sqlite3.connect(path, check_same_thread=False, factory=Recording)
+        return sqlite3.connect(private_db(path), check_same_thread=False, factory=Recording)
 
     def ready(self, seconds: float) -> bool:
         """Whether writes are taken, waited for: a new leader settles an entry of its own term first."""

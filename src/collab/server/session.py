@@ -21,7 +21,7 @@ from ..client.exclusive import (Stamp, boot_id, decode, parse_stamp,
                                 stamp_for)
 from .store import Store
 from .tokens import new_secret
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 
 #: How long an invite stays good for, and how many times it may be spent.
@@ -237,8 +237,7 @@ class HubConfig:
         p = self.dir / "hub.json"
         tmp = scratch(p)
         try:
-            tmp.write_text(json.dumps(asdict(self), indent=2) + "\n")
-            os.chmod(tmp, 0o600)  # holds the invite and the host token
+            private_text(tmp, json.dumps(asdict(self), indent=2) + "\n")
             tmp.replace(p)
         except OSError:
             discard(tmp)
@@ -1100,8 +1099,7 @@ def _update(session_dir: Path, fields: dict[str, Any]) -> bool:
     data.update(fields)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(tmp, 0o600)        # it holds the invite and the host token
+        private_text(tmp, json.dumps(data, indent=2) + "\n")
         tmp.replace(path)
     except OSError:
         discard(tmp)

@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder
 
 #: Bytes of one block. Sixteen of SQLite's pages: small enough that a message
 #: moves a few of them, large enough that a big session's list stays short.
@@ -327,7 +327,7 @@ class Host:
     def _copy(self, making: Path) -> None:
         os.close(os.open(making, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         source = sqlite3.connect(uri(self.database, mode="ro"), uri=True, timeout=10)
-        copy = sqlite3.connect(making, isolation_level=None)
+        copy = sqlite3.connect(private_db(making), isolation_level=None)
         try:
             # NOTHING WAITS FOR THE DISK HERE. This copy is read back at once and
             # made again after a crash; it is the standby's that must be on its

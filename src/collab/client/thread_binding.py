@@ -56,6 +56,7 @@ from typing import Any, Iterator
 
 from . import adapters
 from .adapters import SUPPORTED, Unsupported
+from ..private_dirs import private_open, private_text
 
 _lock = threading.Lock()
 
@@ -286,8 +287,7 @@ def _save(profile: Any, data: dict[str, Any]) -> None:
     path = _path(profile)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data), encoding="utf-8")
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -298,7 +298,7 @@ def _alone(profile: Any) -> Iterator[None]:
     """Nobody else binds this participant meanwhile, in this process or another: the listener binds at each look, and
     `collab start` when it arms the wake again. At a FIRST binding each made a handle of its own, and the hub was told
     one that was not the one kept: every goal sent to it would have been refused as another thread's."""
-    with _lock, _path(profile).with_name("binding.lock").open("a") as lock:
+    with _lock, private_open(_path(profile).with_name("binding.lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)                # let go of when the file is closed, or its holder dies

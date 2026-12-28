@@ -52,6 +52,7 @@ half_updated.look()                     # the first that a bare `collab` loads t
 
 from . import authority, held_here
 from .session import HubConfig, InviteBusy, ResumeBusy, update_fields
+from ..private_dirs import private_text
 
 logger = logging.getLogger("collab.hub")
 
@@ -275,8 +276,7 @@ def retire(cfg: HubConfig, role: Role) -> None:
     try:
         doc = json.loads(path.read_text())
         doc.update(is_host=False, url=role.successor)
-        temporary.write_text(json.dumps(doc, indent=2) + "\n")
-        temporary.chmod(0o600)
+        private_text(temporary, json.dumps(doc, indent=2) + "\n")
         temporary.replace(path)
         # THE TERM IT PROVED, with its key: what this machine's own daemon believes
         # that address by. Where no daemon had ever been served by its own hub it

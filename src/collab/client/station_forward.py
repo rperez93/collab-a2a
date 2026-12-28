@@ -37,6 +37,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from ..private_dirs import private_open, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -164,8 +165,7 @@ def _save(profile, data: dict[str, Any]) -> None:
     path = _state_path(profile)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data))
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data))
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -400,7 +400,7 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
     from .station_ipc import StationError
     if not (result := station.execute(op, **fields)).get("needs_invite"):
         return result
-    with (Path(profile.dir) / "launch-invite.lock").open("a") as lock:
+    with private_open(Path(profile.dir) / "launch-invite.lock", "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -578,8 +578,7 @@ def session_policy(profile) -> dict[str, Any]:
         from ..atomic import discard, scratch
         tmp = scratch(kept)
         try:
-            tmp.write_text(json.dumps(current))
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(current))
             tmp.replace(kept)
         finally:
             discard(tmp)

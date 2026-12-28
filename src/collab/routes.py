@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .atomic import discard, scratch
 from .protocol import EXT_PREFIX
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
@@ -329,8 +329,7 @@ def remember(profile, metadata, *, original_url=None, expected=None, entrance=No
     destination = profile.dir / "routes.json"
     temporary = scratch(destination)
     try:
-        temporary.write_text(json.dumps(saved))
-        temporary.chmod(0o600)
+        private_text(temporary, json.dumps(saved))
         temporary.replace(destination)
     finally:
         discard(temporary)

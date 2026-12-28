@@ -39,6 +39,7 @@ from ..server import authority
 from ..server.replica import ReplicaError
 from . import standby
 from .standby import _sync
+from ..private_dirs import private_db
 
 #: The grant, from its arrival until the hub it is for has been started.
 PENDING = "grant.json"
@@ -255,7 +256,7 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
     from ..server.session import INVITE_MAX_USES, INVITE_TTL
     from ..server.store import token_hash
     grant, now = doc["link"]["grant"], time.time()
-    db = sqlite3.connect(copy, isolation_level=None)
+    db = sqlite3.connect(private_db(copy), isolation_level=None)
     try:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")

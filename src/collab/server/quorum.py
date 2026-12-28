@@ -74,6 +74,7 @@ import secrets
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+from ..private_dirs import private_db
 
 FOLLOWS, STANDS, LEADS = "follows", "stands", "leads"
 
@@ -136,7 +137,7 @@ class Voter:
     @classmethod
     def enrol(cls, path: Path | str, me: str, members: Iterable[str]) -> "Voter":
         """The file of a machine that has never voted. One that has is refused: it is opened, or it is lost."""
-        db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
+        db = sqlite3.connect(private_db(str(path)), isolation_level=None, timeout=0)
         try:
             # ALL OR NOTHING: a machine that died here has no file that could be taken for one.
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
@@ -167,7 +168,7 @@ class Voter:
         lost = Refused("no_record", f"{path} holds no votes: this machine may have voted, and must not vote as if it had not")
         if not Path(path).exists():             # opening it would make it
             raise lost
-        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
+        self.db = sqlite3.connect(private_db(str(path)), isolation_level=None, timeout=0)
         try:
             # HELD UNTIL THIS PROCESS ENDS, however it ends: the lock is the system's, and in this mode never let go.
             self.db.executescript("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"

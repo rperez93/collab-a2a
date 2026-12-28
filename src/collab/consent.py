@@ -19,6 +19,7 @@ import time
 
 from . import lockfile, owner
 from .client import exclusive
+from .private_dirs import private_db
 
 
 class ConsentRefused(ValueError):
@@ -82,10 +83,7 @@ def _database(root):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
     path = directory / 'audit.sqlite'
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
-    os.chmod(path, 0o600)
-    db = sqlite3.connect(path, timeout=5)
+    db = sqlite3.connect(private_db(path), timeout=5)
     db.row_factory = sqlite3.Row
     try:
         db.execute('CREATE TABLE IF NOT EXISTS events '

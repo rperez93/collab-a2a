@@ -34,6 +34,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Iterator
+from ..private_dirs import private_open, private_text
 
 SETTING, QUEUE = "remote-launch.json", "remote-launches.json"
 MODES = ("off", "ask", "allow")
@@ -55,7 +56,7 @@ def _file(path: Path) -> Iterator[dict[str, Any]]:
     """The document, written back whole if it changed, under a lock: the command and the daemon
     both write it. A file that cannot be read is an empty one, which permits nothing."""
     from ..atomic import discard, scratch
-    with path.with_name(path.name + ".lock").open("a") as lock:
+    with private_open(path.with_name(path.name + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -66,8 +67,7 @@ def _file(path: Path) -> Iterator[dict[str, Any]]:
             return
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)

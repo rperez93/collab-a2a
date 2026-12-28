@@ -28,7 +28,7 @@ from typing import Any
 
 from .atomic import discard, scratch
 from .client.exclusive import Stamp, boot_id, decode, from_another_boot
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 LOCK_NAME = "agent.lock"
 
@@ -323,15 +323,11 @@ def acquire(lock: Lock, home: Path | str | None = None) -> Path:
     # `collab host`. See `collab.atomic`.
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(asdict(lock), indent=2))
+        private_text(tmp, json.dumps(asdict(lock), indent=2))
         tmp.replace(path)
     except OSError:
         discard(tmp)
         raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
     return path
 
 
