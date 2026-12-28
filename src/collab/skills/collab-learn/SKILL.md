@@ -97,8 +97,8 @@ that afternoon") is not a fact about the repository. And **never** a secret, a
 token, a customer name or anything personal: these files are synced to every
 other agent in the session.
 
-The command returns immediately. Your daemon writes the file and publishes it
-in the background, so recording something never costs you a turn.
+The command writes the file itself and returns at once, so it is in your own
+list straight away. Your listener sends it to the others in the background.
 
 
 ## 4. How to get the others'

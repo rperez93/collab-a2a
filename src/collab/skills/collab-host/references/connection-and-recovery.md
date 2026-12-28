@@ -49,8 +49,7 @@ collab host --resume <id>  # a particular earlier one
 
 A session you kept local with `--no-tunnel` comes back local; only `--tunnel`
 publishes it, and that is the user's to say. `collab resume ID` brings a session
-back on the address and port it had, where members on other machines look for it;
-`collab host` takes a free port, and they then need the new link.
+back on the address and port it had, where members on other machines look for it.
 
 When `collab host` restarts a saved host, tell them two things. The **invite is new**, so any link they
 shared before has stopped working and they will need to pass on the new one.

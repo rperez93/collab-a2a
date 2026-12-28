@@ -47,8 +47,17 @@ collab sessions              # the session's ID, if you did not note it
 collab resume ID             # the same session, on 3.x, on the address and port it had, with a new invite
 ```
 
-Not `collab host --resume`: that one takes a free port, and the guests' saved address then leads nowhere. Where the
-old address is not this machine's any more, `collab resume` starts nothing and says how to go on.
+Where the old address is not this machine's any more, `collab resume` starts nothing and says how to go on.
+
+**If guests come in over your local network, open a second port in the firewall now, before they start on 3.x.** From 3.0 on they no
+longer use the plain port: they come in by the session's [protected entrance](local-routes.md), which has a port of its own. This prints a link with that port in it:
+
+```bash
+collab url --pinned
+```
+
+The port stays the same over later starts. While it is shut, such a guest is not connected and `collab send` is refused there,
+and nothing on your machine says why. This does not concern guests who come through a tunnel, or who are on this machine.
 
 **4. Then each guest**, where the session came back at the address it had:
 

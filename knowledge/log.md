@@ -362,3 +362,7 @@ polling is cancellable and bounded. The pin remains unchanged.
   credential is sent; a standby or a handoff across the two is refused before the host
   lets go. Recorded in docs/upgrading-to-3.md. The bundle revision and historical
   verification stamps are unchanged.
+
+- **Update (later than the pin, v3.0.0)**: `collab host`, bare or with `--resume`,
+  brings a session back on the port and the bind address it had; only `collab resume` did.
+  Corrected in operating/cli-surface.md. The bundle revision and historical verification stamps are unchanged.
