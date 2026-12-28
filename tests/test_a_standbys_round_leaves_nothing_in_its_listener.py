@@ -274,38 +274,85 @@ def test_the_round_itself_is_tied_to_its_listener(world, bob):  # noqa: F811
 
 # --- the whole of it --------------------------------------------------------------------------------------------
 
+@pytest.fixture
+def asked_often(monkeypatch):
+    """Named before the host is made: it hands out twelve copies a minute, and sixty rounds would take five."""
+    from collab.server import replica_routes
+    monkeypatch.setattr(replica_routes, "SNAPSHOTS_PER_MINUTE", 1000)
+
+
+@linux
+def test_round_after_round_leaves_nothing_behind(asked_often, world, bob):  # noqa: F811
+    """In a process that makes its rounds as the listener does, one after the other, and nothing else; 15 s of it. TWO THINGS, since the first alone does not see the fault that was here:
+
+    WHAT EACH ROUND LEAVES, after ten to be warm. Over 90 more it was 1.1 MiB on Python 3.13, 0.8 on 3.10 and 0.1 on 3.12, and 0.1 to 1.0 from the 200th to the 400th. 40 KiB for each is
+    allowed, 2 MiB for the fifty here: a listener that kept one block of a round would pass that.
+    WHAT THE FIRST ONES LEAVE, which stays. Of rounds that are made in the caller that is all there is to see: 13.8, 14.0 and 13.4 MiB by the fortieth, and then no more with
+    each than here, where it is 2.9, 3.8 and 3.2."""
+    compileall.compile_dir(Path(collab.__file__).parent, quiet=2)
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent("""
+        import asyncio, functools, sys
+        from collab import standby_round
+        from collab.client import standby
+        from collab.client.daemon import _on_its_own_thread
+        from collab.config import SessionProfile
+        p = SessionProfile.load("s_test")
+
+        async def rounds(many):
+            for _ in range(many):
+                await _on_its_own_thread(functools.partial(standby.keep_up, p, now=lambda: 4e9, made=ROUND))
+            return next(int(line.split()[1]) / 1024 for line in open("/proc/self/status") if line.startswith("VmRSS:"))
+
+        async def all_of_them():
+            print(await rounds(0), await rounds(10), await rounds(50))
+        ROUND = standby_round.apart
+        asyncio.run(all_of_them())""")],
+                          env={**os.environ, "COLLAB_HOME": bob.home}, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stderr[-3000:]
+    before, warm, after = map(float, done.stdout.split())
+    print(f"\n{before:.1f} MiB before the first round, {warm:.1f} after ten, {after:.1f} after fifty more")
+    assert after - warm < 50 * 40 / 1024 and after - before < 8
+
 @linux
 def test_the_listener_of_a_standby_holds_the_60_mb_and_keeps_its_copy_up(world, tmp_path):  # noqa: F811
     """A real listener that becomes the standby while it runs. Its copy is brought up to date by it, and it has neither the library nor more than it may hold.
-    Measured: 46.4 MiB before and 48.7 after two rounds. With the rounds made in it, in another run: 49.4 before and 58.6 a minute later."""
-    compileall.compile_dir(Path(collab.__file__).parent, quiet=2)
-    bob, own = world.bob, tmp_path / "own"
-    own.mkdir()
-    (own / "config.json").write_text(json.dumps({"worker_auto_start": False, "proxy": "off"}))
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(own), "LANG": "C.UTF-8", "PYTHONPATH": SRC, "COLLAB_HOME": bob.home, "COLLAB_CONFIG": str(own / "config.json"),
-           "COLLAB_STATE_DIR": str(own / "state"), "COLLAB_PEERS_DIR": str(own / "peers"), "COLLAB_NO_WORKER": "1", "COLLAB_NO_TUNNEL": "1"}
-    with (own / "log").open("w") as log:
-        listener = subprocess.Popen([sys.executable, "-m", "collab.daemon_main", "s_test"], env=env, cwd=own, stdout=log, stderr=log,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
 
-    def whole() -> float:
-        return next(int(line.split()[1]) / 1024 for line in Path(f"/proc/{listener.pid}/status").read_text().splitlines() if line.startswith("VmRSS:"))
+    BESIDE ANOTHER MEMBER'S, which is no standby and hears the same: a listener is not warm for some minutes and gains 2 MiB by itself, most of it 100 to 150 s after its start, just
+    when this looks for the second time. By one difference this was red on GitHub, 3.4 MiB of 3 on Python 3.12 and 3.13, and passed here with 1.8 to 2.3 (2026-12-28).
+    So what is held is how much MORE it gains than that one. The fault that it guards against, a round that is made in the listener, took it from 49.4 MiB to 58.6 within a minute."""
+    compileall.compile_dir(Path(collab.__file__).parent, quiet=2)
+
+    def listens(who):
+        own = tmp_path / f"own-{who.name}"
+        own.mkdir()
+        (own / "config.json").write_text(json.dumps({"worker_auto_start": False, "proxy": "off"}))
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(own), "LANG": "C.UTF-8", "PYTHONPATH": SRC, "COLLAB_HOME": who.home, "COLLAB_CONFIG": str(own / "config.json"),
+               "COLLAB_STATE_DIR": str(own / "state"), "COLLAB_PEERS_DIR": str(own / "peers"), "COLLAB_NO_WORKER": "1", "COLLAB_NO_TUNNEL": "1"}
+        with (own / "log").open("w") as log:
+            return subprocess.Popen([sys.executable, "-m", "collab.daemon_main", "s_test"], env=env, cwd=own, stdout=log, stderr=log,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+    listener, other = listens(world.bob), listens(world.cal)
+
+    def whole(of) -> float:
+        return next(int(line.split()[1]) / 1024 for line in Path(f"/proc/{of.pid}/status").read_text().splitlines() if line.startswith("VmRSS:"))
 
     def copied() -> int:
         return standby.Replica(world.here, "s_test").state().seq
     try:
-        _until(lambda: world.ids["bob"] in world.app.state.hub.connected(), 60)
+        _until(lambda: {world.ids["bob"], world.ids["cal"]} <= set(world.app.state.hub.connected()), 60)
         time.sleep(5)
-        before = whole()
+        before, others = whole(listener), whole(other)
         world.standby(serve=False)                           # its first round is the command's
         for n in range(2):
             said = world.say("cal", f"line {n}")
             _until(lambda: copied() >= said, 150)            # and these are the listener's, a minute apart
         time.sleep(1)
-        after, maps = whole(), Path(f"/proc/{listener.pid}/maps").read_text()
-        print(f"\n{before:.1f} MiB before it was the standby, {after:.1f} after two rounds of its own")
-        assert listener.poll() is None and "cryptography" not in maps
-        assert after <= 60_000_000 / 1024 / 1024 and after - before < 3
+        after, others_after, maps = whole(listener), whole(other), Path(f"/proc/{listener.pid}/maps").read_text()
+        print(f"\n{before:.1f} MiB before it was the standby, {after:.1f} after two rounds of its own; one that is none meanwhile: {others:.1f} and {others_after:.1f}")
+        assert listener.poll() is None and other.poll() is None and "cryptography" not in maps
+        assert after <= 60_000_000 / 1024 / 1024 and (after - before) - (others_after - others) < 5
     finally:
-        listener.terminate()
-        listener.wait(20)
+        for one in (listener, other):
+            one.terminate()
+        for one in (listener, other):
+            one.wait(20)
