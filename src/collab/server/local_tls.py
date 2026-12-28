@@ -212,6 +212,17 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
                 path.unlink()
 
 
+def _without_its_frames(failed: BaseException | None) -> None:
+    """AN ERROR THAT A CONNECTION KEEPS CLOSES A RING: the connection has it for whoever asks how it ended, it has its traceback, that the frames it went through, and those the connection.
+    No count of references ends that, only a full collection, which a hub makes once in an hour or two, and asyncio's 256 KiB for each connection lie in it: 200 that said one more
+    thing as they were told farewell left 55 MiB, and 200 that only looked whether the port is open as much (2026-12-28). The error stays; nobody reads its frames."""
+    for _ in range(8):                                          # AND WHAT IT CAME FROM: Python 3.10 makes a TimeoutError out of a CancelledError, with frames of its own
+        if failed is None:
+            return
+        failed.__traceback__ = None
+        failed = failed.__cause__ or failed.__context__
+
+
 class _Accepted(asyncio.StreamReaderProtocol):
     """The end of a connection whose handshake is through, so that it can be let go also where whoever waited for it has given up. asyncio has it by then
     and hands it to nobody: it closes it politely, and holds its socket until the other side has answered, or for 30 s, or on Python 3.10 without an end."""
@@ -302,7 +313,8 @@ class LocalTLS:
             # WHOEVER HAS NOT ANSWERED THE FAREWELL IS CUT OFF, while it has its place in the cap still. Left to asyncio it kept its descriptor beside the cap, for 30 s
             # and on Python 3.10 for as long as it liked: 2,400 such clients within 28 s had 2,409 descriptors. Nothing, where the connection has ended.
             transport.abort()
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            _without_its_frames(exc)
             self._let_go(connection, protocol)
         except RuntimeError as exc:
             # asyncio refuses one so whose number it holds for another. NOT WITHOUT A WORD: that is a fault of ours, and this line would be all that is seen of it.
@@ -355,12 +367,17 @@ class LocalTLS:
                      asyncio.create_task(copy(remote, writer)),
                      asyncio.create_task(idle_deadline())]
             await asyncio.wait(pipes, return_when=asyncio.FIRST_COMPLETED)
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
-            pass
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            _without_its_frames(exc)
         finally:
             for task in pipes:
                 task.cancel()
             await asyncio.gather(*pipes, return_exceptions=True)
+            for task in pipes:
+                try:
+                    task.result()                               # ASKED FOR: since Python 3.11 a task keeps the traceback beside its error until then
+                except (asyncio.CancelledError, Exception) as failed:  # noqa: BLE001
+                    _without_its_frames(failed)
             connections = [connection for connection in (upstream, writer) if connection is not None]
             # Publish closure to both peers before waiting for either transport
             # to reap. Waiting on the upstream first left TLS apparently open
@@ -371,8 +388,10 @@ class LocalTLS:
             loop = asyncio.get_running_loop()
             until = loop.time() + (2 if self._closing else FAREWELL_SECONDS)
             for connection in connections:
-                with contextlib.suppress(OSError, asyncio.TimeoutError, ssl.SSLError):
+                try:
                     await asyncio.wait_for(connection.wait_closed(), timeout=max(0, until - loop.time()))
+                except (OSError, asyncio.TimeoutError, ssl.SSLError) as failed:
+                    _without_its_frames(failed)
             if upstream is not None:
                 upstream.transport.abort()                      # a hub that no longer reads kept this end, with what it had not taken, for good
 

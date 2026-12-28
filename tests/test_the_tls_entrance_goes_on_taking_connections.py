@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import gc
 import logging
 import os
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import textwrap
@@ -44,8 +46,12 @@ print(served, flush=True)
 class Slow:
     """A client whose handshake is done by hand, so that its last word can be kept for a moment."""
 
-    def __init__(self, port: int, certificate: str) -> None:
-        self.raw = socket.create_connection(("127.0.0.1", port), timeout=5)
+    def __init__(self, port: int, certificate: str, buffer: int = 0) -> None:
+        self.raw = socket.socket()
+        self.raw.settimeout(5)
+        if buffer:
+            self.raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+        self.raw.connect(("127.0.0.1", port))
         context = ssl.create_default_context(cafile=certificate)
         context.check_hostname = False
         self.heard, self.said = ssl.MemoryBIO(), ssl.MemoryBIO()
@@ -357,3 +363,169 @@ async def test_the_entrance_ends_with_its_hub_and_not_with_the_last_to_answer(en
     await entrance.close()
     assert time.monotonic() - began < 4 and not entrance.tasks
     client.raw.close()
+
+
+def _reset(raw):
+    raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    raw.close()
+
+
+def _knock(entrance):
+    return socket.create_connection(("127.0.0.1", entrance.port), timeout=5)
+
+
+def _through(entrance, buffer=0):
+    client = Slow(entrance.port, entrance.certificate, buffer)
+    client.raw.sendall(client.handshake_but_for_its_last_word())
+    time.sleep(0.05)
+    return client
+
+
+def _asked(entrance, word=b"hello\n", buffer=0):
+    client = _through(entrance, buffer)
+    client.end.write(word)
+    client.raw.sendall(client.said.read())
+    return client
+
+
+def _looks_whether_the_port_is_open(entrance):
+    _knock(entrance).close()
+
+
+def _resets_before_a_word(entrance):
+    raw = _knock(entrance)
+    time.sleep(0.05)
+    _reset(raw)
+
+
+def _speaks_plain_http(entrance):
+    raw = _knock(entrance)
+    raw.sendall(b"GET / HTTP/1.1\r\nHost: here\r\n\r\n")
+    return raw
+
+
+def _refuses_the_certificate(entrance):
+    with contextlib.suppress(OSError), _knock(entrance) as raw, ssl.create_default_context().wrap_socket(raw, server_hostname="another"):
+        pass
+
+
+def _resets_half_way_in_the_handshake(entrance):
+    client = Slow(entrance.port, entrance.certificate)
+    client.handshake_but_for_its_last_word()
+    _reset(client.raw)
+
+
+def _says_nothing_until_its_time_is_up(entrance):
+    return _knock(entrance)
+
+
+def _is_answered_and_goes(entrance):
+    client = _asked(entrance)
+    time.sleep(0.05)
+    client.raw.close()
+
+
+def _says_one_more_thing(entrance):
+    client = _asked(entrance)
+    time.sleep(0.1)                                              # the entrance has said its farewell by now
+    client.end.write(b"and one more\n")
+    client.raw.sendall(client.said.read())
+    return client.raw
+
+
+def _breaks_the_rules_of_tls(entrance):
+    client = _through(entrance)
+    client.raw.sendall(b"no record of TLS at all, and long enough to be read as one")
+    return client.raw
+
+
+def _resets_an_idle_connection(entrance):
+    _reset(_through(entrance).raw)
+
+
+def _leaves_in_the_middle_of_an_answer(entrance):
+    client = _asked(entrance, b"much\n", 8192)
+    client.raw.recv(20000)
+    client.raw.close()
+
+
+def _resets_in_the_middle_of_an_answer(entrance):
+    client = _asked(entrance, b"much\n", 8192)
+    client.raw.recv(20000)
+    _reset(client.raw)
+
+
+def _is_reset_by_the_hub_as_it_sends_much(entrance):
+    client = _asked(entrance, b"reset\n")
+    with contextlib.suppress(OSError):
+        for _ in range(60):
+            client.end.write(b"y" * 60_000)
+            client.raw.sendall(client.said.read())
+    client.raw.close()
+
+
+def _reads_no_more_of_an_answer(entrance):
+    client = _asked(entrance, b"much\n", 4096)
+    client.raw.recv(2000)
+    return client.raw
+
+
+def _finds_no_hub_behind_it(entrance):
+    with socket.socket() as nobody:
+        nobody.bind(("127.0.0.1", 0))
+        entrance.target_port = nobody.getsockname()[1]
+        client = _through(entrance)
+        time.sleep(0.05)
+    return client.raw
+
+
+@pytest.mark.parametrize("ends", [_looks_whether_the_port_is_open, _resets_before_a_word, _speaks_plain_http, _refuses_the_certificate, _resets_half_way_in_the_handshake,
+                                  _says_nothing_until_its_time_is_up, _is_answered_and_goes, _says_one_more_thing, _breaks_the_rules_of_tls, _resets_an_idle_connection,
+                                  _leaves_in_the_middle_of_an_answer, _resets_in_the_middle_of_an_answer, _is_reset_by_the_hub_as_it_sends_much, _reads_no_more_of_an_answer, _finds_no_hub_behind_it], ids=lambda way: way.__name__.strip("_").replace("_", " "))
+async def test_however_a_connection_ends_nothing_of_it_is_left_for_a_full_collection(entrance, monkeypatch, ends):
+    """A hub that members reach by this entrance climbed by some 50 MiB and fell again, every 77 minutes of a soak, and a full collection was all that ended it. EACH WAY TO END is played,
+    since each closes the ring at another place; anybody on the network can go the first ones, and whatever looks for open ports does."""
+    from asyncio.sslproto import SSLProtocol
+    monkeypatch.setattr(tls, "FAREWELL_SECONDS", 0.3)
+    monkeypatch.setattr(tls, "IDLE_SECONDS", 0.5)
+    with socket.create_server(("127.0.0.1", 0)) as hub:
+
+        def answers(conn):
+            with conn, contextlib.suppress(OSError):
+                word = conn.recv(100)
+                if word.startswith(b"reset"):
+                    conn.recv(1000)
+                    time.sleep(0.1)
+                    return _reset(conn)
+                conn.sendall(b"z" * 3_000_000 if word == b"much\n" else b"ok\n" if word else b"")
+
+        def serves():
+            with contextlib.suppress(OSError):
+                while True:
+                    threading.Thread(target=answers, args=(hub.accept()[0],), daemon=True).start()
+        threading.Thread(target=serves, daemon=True).start()
+        monkeypatch.setattr(entrance, "target_port", hub.getsockname()[1])
+
+        def of_ours():
+            # A TASK THAT HAS ENDED too, asyncio's own among them: on Python 3.10 that of a `drain` stayed, with a piece of the answer.
+            return [one for one in gc.get_objects() if type(one) in (SSLProtocol, tls._Accepted) or type(one) is asyncio.Task and one.done()]
+        gc.collect()
+        before = {id(one) for one in of_ours()}
+        gc.disable()
+        try:
+            kept = [await asyncio.to_thread(ends, entrance) for _ in range(4)]
+            await asyncio.sleep(0.05)
+            until = time.monotonic() + 10
+            while entrance.tasks and time.monotonic() < until:
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.1)
+            # The loop that accepts has the last connection's task by its name until the next one comes: one, and no ring.
+            last = entrance._accept_task.get_coro().cr_frame.f_locals.get("task")
+            left = [type(one).__name__ for one in of_ours() if id(one) not in before and one is not last]
+            assert not entrance.tasks and left == []
+        finally:
+            gc.enable()
+        for raw in kept:
+            if raw is not None:
+                raw.close()
+        hub.shutdown(socket.SHUT_RDWR)
