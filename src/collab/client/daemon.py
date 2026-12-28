@@ -2022,6 +2022,7 @@ class Daemon:
         # leaves us out: by name, a rename turned our own history into
         # unread mail and a same-named colleague's words into read mail.
         # The name is still passed, for rows an older hub never stamped.
+        from .. import attention
         unread, unread_messages = self.inbox.unread_figures(
             exclude_sender=self.profile.name, exclude_sender_id=me)
         payload = {
@@ -2115,6 +2116,8 @@ class Daemon:
                 "failures": self.waker.failures,
                 "broken": self.waker.broken,
                 "note": self._wake_note,
+                # Rung, and not read since: a person was told of it nowhere.
+                **({"unanswered": rung} if (rung := attention.unanswered(self.paths.root)) else {}),
                 **({"started": self._auto_said} if self._auto_said else {}),
             },
             # By what the host's signature is checked (`ed25519_check.how`), once it was: {} in a session that never moved. On some
@@ -3849,6 +3852,8 @@ class Daemon:
                 direct = self.waker.direct_pending()
         released = worker_notices.enabled(self.profile.dir) and worker_notices.released(
             self.profile.dir, direct_pending=direct)
+        with contextlib.suppress(Exception):
+            self.waker.ring_again(for_main_only=worker_notices.enabled(self.profile.dir) and not released)
         if released:
             await self._maybe_worker_notice()
             if self._waking is not None:

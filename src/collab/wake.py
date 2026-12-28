@@ -1526,6 +1526,18 @@ class Waker:
         self._cap_pending()
         return True
 
+    def ring_again(self, *, for_main_only: bool = False) -> bool:
+        """Put back what this agent was rung for and has not read, once that is long enough ago (`attention.AGAIN`): the next beat rings for it like for
+        anything that came. ITS LINES WERE FILED AWAY WITH THE DELIVERY, so that with nothing new nobody ever rang a second time. Not while something
+        waits here already, which rings by itself, nor while somebody is reading."""
+        config = self.config()
+        if not config.enabled or config.delivery != "notice" or not (seqs := attention.overdue(self.root)):
+            return False
+        if (self.for_main_pending() if for_main_only else self.waiting() or self.outstanding()) or self.attended():
+            return False
+        return any([self.note(env) for env in attention.unread(self.root, seqs)
+                    if not for_main_only or attention.for_main(env.kind, env.body)])
+
     def _note_offer(self, env: Envelope, own_name: str) -> bool:
         """A remote request waits for this person, and the main agent is to
         say so (S2.7, A4). It used to be dropped here, and the worker skips it,

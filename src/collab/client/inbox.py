@@ -412,7 +412,7 @@ class Inbox:
 
     def notice_events(self, *, limit: int = 100, room: str | None = None,
                       exclude_sender: str = "", exclude_sender_id: str = "",
-                      kinds: tuple[str, ...] = ()) -> list[Envelope]:
+                      kinds: tuple[str, ...] = (), after: int = 0) -> list[Envelope]:
         """Peek at relevant unread events; filter before applying the page limit.
 
         A hundred presence rows or own echoes must not conceal a request just
@@ -425,6 +425,9 @@ class Inbox:
                  "(kind='system' AND json_extract(payload, '$.body.event') IN "
                  "('approval-security','remote-outcome')))")
         params: list[Any] = []
+        if after:
+            query += " AND seq > ?"
+            params.append(after)
         if kinds:
             query += " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
             params.extend(kinds)

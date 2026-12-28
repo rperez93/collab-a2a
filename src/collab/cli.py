@@ -2506,6 +2506,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     inbox = Inbox(profile.dir)
     compact = getattr(args, "delivery", "notice") == "notice"
     digest = attention.Digest()
+    rung_to = 0                         # the newest message here as this monitor last rang
     kinds = tuple(getattr(args, "kind", None) or ())
     def selected(env):
         return (not kinds or env.kind in kinds) and not (getattr(args, "no_activity", False) and env.kind == "activity")
@@ -2642,7 +2643,11 @@ def cmd_listen(args: argparse.Namespace) -> int:
             if compact and not digest.count and now - backlog_checked >= 1.0:
                 backlog_checked = now
                 if not attention.pending(root):
+                    # NOT WHAT IT HAS RUNG FOR ALREADY: with thousands unread each page that the agent read rang for the next one, 40 times in an hour.
+                    # `recv` says what is left. Rung and not read is another thing, and due again after a time.
+                    again = attention.overdue(root)
                     for env in inbox.notice_events(
+                            after=min(again) - 1 if again else rung_to,
                             room=args.room,
                             exclude_sender="" if args.mine_too else profile.name,
                             exclude_sender_id="" if args.mine_too else profile.participant_id,
@@ -2667,6 +2672,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
                         attention.release(root, digest.seq)
                         raise
                     attention.delivered(root, digest.seq, digest.seqs)
+                    rung_to = inbox.last_seq()
                     digest.sent(now)
             # Throttled, because a busy stream would otherwise stat and read
             # this file once per line for something that changes every ten
@@ -2896,8 +2902,23 @@ def _roster_names(profile) -> dict[str, str]:
 
 def cmd_recv(args: argparse.Namespace) -> int:
     """Drain unread messages; optionally wait for one to arrive."""
-    from .attention import answered, for_main, told
+    import sqlite3
     profile = _require_profile(args)
+    for attempt in range(4):
+        try:
+            return _recv(args, profile)
+        except sqlite3.OperationalError as exc:
+            # NOTHING HAS BEEN SHOWN: only the opening and the reading come out here (`_mark_shown` keeps its own to itself). It was a traceback, which an
+            # agent took for an empty inbox. The notice stays unanswered, so that this agent is rung for once more.
+            why = exc
+        time.sleep(0.25)
+    fail(f"not read: the inbox could not be opened ({why}). Its listener or another `collab recv` may be writing. "
+         "Nothing is lost: run the same command again in a moment")
+    return 1
+
+
+def _recv(args: argparse.Namespace, profile: SessionProfile) -> int:
+    from .attention import answered, for_main, told
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
         try:
@@ -2936,34 +2957,48 @@ def cmd_recv(args: argparse.Namespace) -> int:
             if events or time.time() >= deadline:
                 break
             time.sleep(0.3)
+        # WHAT THERE IS AFTER THESE, before the first line: a list that cannot be made is «not read», and never half of it.
+        more = ([e for e in inbox.notice_batch(seqs, limit=args.limit + 1_000, mark=False, **own) if e.seq > events[-1].seq]
+                if len(events) >= args.limit else [])
         for env in events:
             print(_format(env, args.json))
+        if more:
+            _more_unread(args, f"{len(more)}{'+' if len(more) >= 1_000 else ''} more came after these; `collab recv --notice` again reads on")
         if not args.peek:
             _worker_saw_the_agent_read(profile, events)
             answered(root, rung)
         return 0
-    # ON STDERR, so `recv --json` stays one event per line; own rows not counted.
     backlog = inbox.unread_count(exclude_sender=profile.name,
                                  exclude_sender_id=profile.participant_id or None)
-    if backlog > args.limit:
-        print(dim(f"{backlog - args.limit} more unread than this page; `collab recv --notice`"
-                  " reads the latest batch"), file=sys.stderr)
     deadline = time.time() + args.wait
+    skipped = 0
     while True:
-        events = inbox.take_unread(limit=args.limit, mark=not args.peek)
-        events = [e for e in events if args.mine_too or e.sender != profile.name
+        page = inbox.take_unread(limit=args.limit, mark=not args.peek)
+        events = [e for e in page if args.mine_too or e.sender != profile.name
                   or for_main(e.kind, e.body)]
         if events:
             for env in events:
                 print(_format(env, args.json))
+            if backlog > len(events):
+                _more_unread(args, f"{backlog - len(events)} more unread than this page; `collab recv` again reads the next, "
+                                   "`collab recv --notice` the batch that you were told of")
             if not args.peek:
                 _worker_saw_the_agent_read(profile, events)
                 answered(root, rung)
             return 0
+        if page and not args.peek and page[-1].seq > skipped:
+            skipped = page[-1].seq
+            continue                    # a page of its own words and nothing else: «nothing» was said, with others' messages behind it
         if time.time() >= deadline:
             answered(root, rung)
             return 0
         time.sleep(0.3)
+
+
+def _more_unread(args: argparse.Namespace, said: str) -> None:
+    """How much a page has left, WHERE THE AGENT READS IT: it stood on the error output alone, which many a host shows to nobody. With `--json` it stays
+    there, so that each line of the output is one event."""
+    print(dim(said), file=sys.stderr if args.json else sys.stdout)
 
 
 def _worker_saw_the_agent_read(profile, events) -> None:
@@ -5884,6 +5919,10 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         add("wake", CHECK_FAIL, f"{why} — nothing is reaching you",
             f"{exe} wake show   (then re-arm from inside the session you want"
             " woken; its id changes when you restart it)")
+    elif (rung := woken.get("unanswered") or {}).get("times", 0) > 1:
+        # «LAST DELIVERED 7h AGO» WAS AN OK HERE, with 41 messages waiting for an agent that did not read.
+        add("wake", CHECK_WARN, f"your agent was rung {rung['times']}×, first {_ago_seconds(time.time() - rung['since'])}, and has not read: "
+            f"{status.get('unread_messages') or 0} waiting", f"{exe} recv --notice   (in the agent's own session)")
     elif woken.get("armed") and not armed:
         # SAYS WHAT IT KNOWS, which is not «delivering». That word was derived
         # from «armed, and not yet declared broken» — so a wake that had fired

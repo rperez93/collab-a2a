@@ -392,6 +392,18 @@ def launches(ctx: Context) -> list[str]:
     return out
 
 
+def unread(ctx: Context) -> list[str]:
+    """This machine's agent was rung more than once and has not read: its window is where a person sees why."""
+    import time
+    status = ctx.status or {}
+    rung = (status.get("wake") or {}).get("unanswered") if isinstance(status.get("wake"), dict) else None
+    if not isinstance(rung, dict) or not (times := whole(rung.get("times"))) or times < 2 or type(rung.get("since")) not in (int, float):
+        return []
+    waiting = whole(status.get("unread_messages")) or 0
+    return [f"your agent was rung {times}× since {time.strftime('%H:%M', time.localtime(rung['since']))} and has not read: "
+            f"{_plural(waiting, 'message')} waiting · look at its window"]
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -404,6 +416,7 @@ def items(ctx: Context) -> list[str]:
         found.append(Asks(f"{_plural(pending, 'worker decision')} pending", "collab worker pending"))
     found += intakes(ctx)
     found += held(ctx)
+    found += unread(ctx)
     found += orchestrator_name.shadowed(ctx.own_names, ctx.snapshot.get("participants") or [])[:2]
     if (ctx.own_agents or {}).get("left"):
         found.append(str(ctx.own_agents.get("line") or ""))

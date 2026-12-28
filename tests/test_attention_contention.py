@@ -66,7 +66,7 @@ def test_a_crash_before_output_does_not_silence_the_inbox_forever(tmp_path, monk
     assert not attention.pending(tmp_path)
     assert attention.claim(tmp_path, 1)
     attention.delivered(tmp_path, 1)
-    clock[0] += 3600
+    clock[0] += 1700                    # a lease long gone; at half an hour an agent that has not read is due once more
     assert attention.pending(tmp_path)
     attention.release(tmp_path, 1, provisional_only=True)
     assert attention.pending(tmp_path)
