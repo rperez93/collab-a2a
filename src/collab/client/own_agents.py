@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .. import own_python
+from ..private_dirs import private_open, private_text
 
 FILE = "own-agents.json"
 
@@ -87,7 +88,7 @@ def note_bounds(home: Any, env: Mapping[str, str]) -> None:
     with contextlib.suppress(OSError):
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(held), encoding="utf-8")
+            private_text(tmp, json.dumps(held), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -148,8 +149,7 @@ def hooked(agent: str, argv: list[str], home: Any) -> list[str]:
     try:
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps({"hooks": {kind: one for kind in KINDS}}), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps({"hooks": {kind: one for kind in KINDS}}), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -177,7 +177,7 @@ def take(home: Any, raw: bytes, now: float | None = None) -> None:
             return                                          # nothing is counted: most turns end here
         from ..atomic import discard, scratch
         path = Path(home) / FILE
-        with path.with_name(FILE + ".lock").open("a") as lock:
+        with private_open(path.with_name(FILE + ".lock"), "a") as lock:
             with contextlib.suppress(ImportError, OSError):
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -194,8 +194,7 @@ def take(home: Any, raw: bytes, now: float | None = None) -> None:
                 return
             tmp = scratch(path)
             try:
-                tmp.write_text(json.dumps(data), encoding="utf-8")
-                tmp.chmod(0o600)
+                private_text(tmp, json.dumps(data), encoding="utf-8")
                 tmp.replace(path)
             finally:
                 discard(tmp)
@@ -222,7 +221,7 @@ def _seen_enough(home: Any, now: float) -> bool:
         if (since := float(path.read_text(encoding="utf-8")[:32])) <= now:
             return now - since >= SHOWN_FOR
     with contextlib.suppress(OSError):
-        path.write_text(f"{now:.0f}", encoding="utf-8")
+        private_text(path, f"{now:.0f}", encoding="utf-8")
     return False
 
 

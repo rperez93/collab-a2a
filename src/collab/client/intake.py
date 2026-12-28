@@ -31,6 +31,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from ..private_dirs import private_open, private_text
 
 #: Intakes remembered locally per participant. The hub caps a requester's open
 #: intakes far below this; 64 keeps the file small and every live one in it.
@@ -139,7 +140,7 @@ def _alone(profile: Any) -> Iterator[None]:
         if getattr(_inside, "held", False):
             yield
             return
-        with _path(profile).with_name("intakes.lock").open("a") as lock:
+        with private_open(_path(profile).with_name("intakes.lock"), "a") as lock:
             with contextlib.suppress(ImportError, OSError):
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX)            # the system's own: let go of when the file is closed, or its holder dies
@@ -166,8 +167,7 @@ def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
         path = _path(profile)
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)

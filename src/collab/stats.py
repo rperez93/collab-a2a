@@ -79,7 +79,7 @@ from typing import Any, Iterable, Sequence
 
 from . import instant
 from .protocol import MONTHS, local_day_clock  # noqa: F401
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text, private_touch
 #: `MONTHS` is a RE-EXPORT and is not read in this module — the comment here
 #: used to say it was. It is kept because `stats.MONTHS` is how the figures'
 #: own test spells the month table, and one table is the point: a second copy
@@ -988,7 +988,7 @@ def write_stats(profile: Any, figures: dict[str, Any]) -> bool:
         path = Path(profile.dir) / STATS_FILE
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(stamped, allow_nan=False))
+            private_text(tmp, json.dumps(stamped, allow_nan=False))
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -1018,8 +1018,7 @@ def leave_unattributed(cwd: Any, figures: dict[str, Any], homes: list[str]) -> b
     try:
         path = base_home(cwd) / UNATTRIBUTED_FILE
         private_folder(path.parent)
-        path.write_text(json.dumps({"at": time.time(), "figures": figures,
-                                    "homes": homes}))
+        private_text(path, json.dumps({"at": time.time(), "figures": figures, "homes": homes}))
     except (OSError, TypeError, ValueError):
         return False
     return True
@@ -1052,7 +1051,7 @@ def note_hand_report(profile: Any) -> None:
     nothing: told at 0 s, reported, told again at 0 s.
     """
     try:
-        (Path(profile.dir) / HAND_REPORT_FILE).touch()
+        private_touch(Path(profile.dir) / HAND_REPORT_FILE)
     except OSError:
         pass                    # the report counts; only its mark is missing
 

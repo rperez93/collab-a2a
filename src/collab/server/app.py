@@ -88,7 +88,7 @@ from .last_heard import rhythm
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -2438,7 +2438,7 @@ def create_app(
         final = _blob(file_id)
         target = final.with_name(f"{file_id}.{uuid.uuid4().hex}.part")
         try:
-            with target.open("wb") as out:
+            with private_open(target, "wb") as out:
                 while chunk := await file.read(1024 * 256):
                     size += len(chunk)
                     if size > MAX_FILE_BYTES:

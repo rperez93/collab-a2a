@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
-from .private_dirs import private_folder
+from .private_dirs import private_db, private_folder, private_open
 
 MAX_TEXT = 16000
 MAX_PENDING = 1000
@@ -349,9 +349,8 @@ class Store:
     @contextmanager
     def _db(self):
         private_folder(self.path.parent)
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=10, isolation_level=None)
         try:
-            self.path.chmod(0o600)
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
@@ -855,8 +854,8 @@ class Store:
         stash_dir = self.path.parent / "outbox-files"
         private_folder(stash_dir)
         stash = stash_dir / f"{uuid.uuid4().hex}-{source.name[:100]}"
-        shutil.copyfile(source, stash)
-        stash.chmod(0o600)
+        with private_open(stash, "wb") as out, source.open("rb") as given:
+            shutil.copyfileobj(given, out)
         digest = hashlib.sha256(stash.read_bytes()).hexdigest()
         try:
             with self._db() as db:

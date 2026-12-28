@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..protocol import KIND_CHAT, Envelope
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder, private_open
 
 #: How many unread rows an agent keeps before old room chatter is aged out.
 #: A notice-mode monitor and a worker-driven agent never mark rows read, so
@@ -144,7 +144,7 @@ class Inbox:
         In one place because there are two reasons to open it: starting up,
         and replacing a connection whose transaction could not be rolled back.
         """
-        db = sqlite3.connect(self.dir / "inbox.db", check_same_thread=False)
+        db = sqlite3.connect(private_db(self.dir / "inbox.db"), check_same_thread=False)
         db.row_factory = sqlite3.Row
         # WAL, because the readers are the point: `collab recv`, the viewer and
         # the status line all read this file while the daemon writes it, and
@@ -222,7 +222,7 @@ class Inbox:
                 # ask for again, so nothing may become unfetchable while the log
                 # a Monitor tails does not have it yet. Inside the lock because
                 # two writers appending at once interleave their lines.
-                with self.jsonl.open("a", encoding="utf-8") as fh:
+                with private_open(self.jsonl, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(env.to_dict(), ensure_ascii=False) + "\n")
                     fh.flush()
                 self._db.commit()

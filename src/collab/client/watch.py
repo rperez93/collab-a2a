@@ -38,6 +38,7 @@ from ..protocol import (
 )
 from .inbox import Inbox
 from ..terminal_text import display_label, display_text, hub_lines
+from ..private_dirs import private_touch
 
 RESET = "\033[0m"
 DIM = "\033[2m"
@@ -190,7 +191,7 @@ def watch(profile: SessionProfile, *, follow: bool = True, limit: int = 200) -> 
     print(_paint("  watching for new messages — Ctrl-C to stop", DIM))
 
     path = inbox.jsonl
-    path.touch(exist_ok=True)
+    private_touch(path)
     with path.open("r", encoding="utf-8") as fh:
         fh.seek(0, os.SEEK_END)
         while True:

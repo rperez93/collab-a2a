@@ -57,8 +57,8 @@ _WRITES = itertools.count()
 
 from . import attention
 from .config import reminder_settings
-from .private_dirs import private_folder
 from .protocol import KIND_EXCERPT, Envelope, excerpt_line, scrub, scrub_block
+from .private_dirs import private_folder, private_open, private_text
 
 #: Kinds worth a turn. Presence, hello and the roster churn behind them are
 #: bookkeeping — waking an agent to be told that somebody's name is now shown in
@@ -556,8 +556,7 @@ def note_in_the_way(directory: Path | str, what: str, *, now: float | None = Non
         from .atomic import discard, scratch
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps({"what": what, "since": since[0], "at": now}), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps({"what": what, "since": since[0], "at": now}), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -1110,11 +1109,8 @@ def write_config(root: Path, config: WakeConfig) -> Path:
     path = config_path(root)
     private_folder(path.parent)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(config.to_dict(), indent=2) + "\n")
+    private_text(tmp, json.dumps(config.to_dict(), indent=2) + "\n")
     os.replace(tmp, path)
-    with contextlib.suppress(OSError):
-        # It holds a command line the user typed; nobody else's business.
-        path.chmod(0o600)
     return path
 
 
@@ -1523,7 +1519,7 @@ class Waker:
             **({"held_s": env.held_s, "held_least": env.held_least} if env.mark() else {}),
         }, ensure_ascii=False)
         try:
-            with self.pending.open("a", encoding="utf-8") as fh:
+            with private_open(self.pending, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         except OSError:
             return False
@@ -1557,7 +1553,7 @@ class Waker:
                            "body": {"event": "remote-offer", "offer_id": offer}, "from": "collab",
                            "text": attention.offer_line([offer])}, ensure_ascii=False)
         try:
-            with self.pending.open("a", encoding="utf-8") as fh:
+            with private_open(self.pending, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         except OSError:
             return False
@@ -1614,8 +1610,7 @@ class Waker:
                              ensure_ascii=False)
         tmp = path.with_suffix(".capping")
         with contextlib.suppress(OSError):
-            tmp.write_text(earlier + "\n" + "".join(lines[-keep:]),
-                           encoding="utf-8")
+            private_text(tmp, earlier + "\n" + "".join(lines[-keep:]), encoding="utf-8")
             os.replace(tmp, path)
 
     def waiting(self) -> int:
@@ -1783,7 +1778,7 @@ class Waker:
         from . import atomic
         temporary = atomic.scratch(path)
         try:
-            temporary.write_text("".join(kept), encoding="utf-8")
+            private_text(temporary, "".join(kept), encoding="utf-8")
             os.replace(temporary, path)
         finally:
             atomic.discard(temporary)
@@ -1907,7 +1902,7 @@ class Waker:
             return
         try:
             with moving.open(encoding="utf-8") as source, \
-                    batch.path.open("a", encoding="utf-8") as fh:
+                    private_open(batch.path, "a", encoding="utf-8") as fh:
                 fh.writelines(line for line in source if line.strip())
         except OSError:
             return                          # kept as .folding; nothing is lost
@@ -1943,7 +1938,7 @@ class Waker:
         """Leave the marker. The daemon fires on its next heartbeat."""
         try:
             self.ensure()
-            self.remind_now_marker.write_text(str(self.now()))
+            private_text(self.remind_now_marker, str(self.now()))
         except OSError:
             return False
         return True
@@ -2073,7 +2068,7 @@ class Waker:
             "text": text,
         }
         try:
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            private_text(tmp, json.dumps(payload), encoding="utf-8")
             os.replace(tmp, path)
         except OSError:
             with contextlib.suppress(OSError):
@@ -2262,17 +2257,12 @@ class Waker:
         # codebase guards that case everywhere else.
         tmp = path.with_suffix(f".writing.{os.getpid()}.{next(_WRITES)}")
         try:
-            tmp.write_text(self.turn_prompt(batch, reminder), encoding="utf-8")
+            private_text(tmp, self.turn_prompt(batch, reminder), encoding="utf-8")
             os.replace(tmp, path)
         except OSError:
             with contextlib.suppress(OSError):
                 tmp.unlink()
             raise
-        with contextlib.suppress(OSError):
-            # The batch is what other people said, which is at least as much
-            # nobody else's business as the command line beside it — and that
-            # one was the only file being protected.
-            path.chmod(0o600)
         if batch is None and notice_kind(reminder):
             _prune_notices(self.home, notice_kind(reminder))
         return path
@@ -2327,7 +2317,7 @@ class Waker:
                 if remaining:
                     temporary = batch.path.with_suffix(f".writing.{os.getpid()}.{next(_WRITES)}")
                     try:
-                        temporary.write_text(remaining, encoding="utf-8")
+                        private_text(temporary, remaining, encoding="utf-8")
                         os.replace(temporary, batch.path)
                     finally:
                         with contextlib.suppress(OSError):
@@ -2375,7 +2365,7 @@ class Waker:
                 os.replace(batch.path, self.done / batch.name)
                 return None
             temporary = batch.path.with_name(batch.path.name + ".tmp")
-            temporary.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+            private_text(temporary, "".join(line + "\n" for line in kept), encoding="utf-8")
             os.replace(temporary, batch.path)
         return batch
 
@@ -2539,7 +2529,7 @@ class Waker:
             self.ensure()
             path = self.home / "state.json"
             tmp = path.with_suffix(".writing")
-            tmp.write_text(json.dumps(self._state))
+            private_text(tmp, json.dumps(self._state))
             os.replace(tmp, path)
 
     def _set(self, **values: Any) -> None:

@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..goal_evidence import given as words
+from ..private_dirs import private_text
 
 SESSION, GIVEN = "claude-session.json", "native-goals.json"
 
@@ -68,8 +69,7 @@ def _write(path: Path, data: Any) -> None:
     from ..atomic import discard, scratch
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data), encoding="utf-8")
         tmp.replace(path)
     finally:
         discard(tmp)

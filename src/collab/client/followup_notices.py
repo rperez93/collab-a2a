@@ -52,6 +52,7 @@ from typing import Any, Iterator
 
 from ..protocol import KIND_CHAT, KIND_OP
 from . import debate, followup
+from ..private_dirs import private_open, private_text
 
 FILE = "questions.json"
 
@@ -119,7 +120,7 @@ def _rows(profile: Any) -> Iterator[dict[str, Any]]:
     `collab listen` both show lines."""
     from ..atomic import discard, scratch
     path = _path(profile)
-    with path.with_name(FILE + ".lock").open("a") as lock:
+    with private_open(path.with_name(FILE + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -138,8 +139,7 @@ def _rows(profile: Any) -> Iterator[dict[str, Any]]:
             return
         tmp = scratch(path)
         try:
-            tmp.write_text(after, encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, after, encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)

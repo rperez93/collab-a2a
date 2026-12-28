@@ -35,6 +35,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from ..private_dirs import private_db
 
 #: Unanswered operations one participant may have waiting: the plan's own figure for the durable queue (Z8.1). It was 256.
 #:
@@ -187,10 +188,8 @@ class Outbox:
 
     @contextlib.contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=10, isolation_level=None)
         try:
-            with contextlib.suppress(OSError):
-                self.path.chmod(0o600)
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS ops (op_id TEXT PRIMARY KEY, op TEXT NOT NULL, "
                        "size INTEGER NOT NULL, state TEXT NOT NULL, queued_at REAL NOT NULL, "

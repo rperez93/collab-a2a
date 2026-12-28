@@ -52,7 +52,7 @@ from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -2086,7 +2086,7 @@ class Daemon:
             **self._dashboard_figures(),
         }
         tmp = self.paths.status.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload))
+        private_text(tmp, json.dumps(payload))
         tmp.replace(self.paths.status)  # atomic: a reader never sees a half file
 
     #: (when computed, rows) for `pending_for_you`. A class-level default, so
@@ -4395,8 +4395,7 @@ class Daemon:
             if one is None:
                 return None                 # nothing usable; do not retry for ever
             with contextlib.suppress(OSError, TypeError, ValueError):
-                path.write_text(json.dumps({**asked, "slug": one.slug}),
-                                encoding="utf-8")
+                private_text(path, json.dumps({**asked, "slug": one.slug}), encoding="utf-8")
             return one
         if op in ("read", "used"):
             learnings.bump(bundle, str(asked.get("slug") or ""),
@@ -4938,7 +4937,7 @@ class Daemon:
                 Daemon._maybe_read_capabilities(self)
                 try:
                     tmp = self.paths.root / "snapshot.tmp"
-                    tmp.write_text(json.dumps(self.snapshot))
+                    private_text(tmp, json.dumps(self.snapshot))
                     tmp.replace(self.paths.root / "snapshot.json")
                 except OSError:
                     pass
@@ -5436,7 +5435,7 @@ class Daemon:
             if data is not None:
                 data["fetched_at"] = time.time()
                 tmp = self.paths.root / "skills.tmp"
-                tmp.write_text(json.dumps(data))
+                private_text(tmp, json.dumps(data))
                 tmp.replace(self.paths.skills)
                 if "participants" in data:
                     self._skills_etag = new_etag  # only once the cache it validates exists
@@ -5622,7 +5621,7 @@ class Daemon:
         # whoever spawned us goes looking. The number keeps the first line —
         # that is what the rest of the tree reads out of this file — and the
         # start time goes underneath it.
-        self.paths.pid.write_text(exclusive.stamp())
+        private_text(self.paths.pid, exclusive.stamp())
         # ATTACHED HERE, after the lock is won and before anything can go
         # wrong. A daemon that lost the race must leave nothing behind, this
         # file included, and everything worth recording happens below.

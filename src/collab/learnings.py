@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from .protocol import KIND_CHAT, now_iso, scrub, scrub_block
-from .private_dirs import folder_a_person_named
+from .private_dirs import folder_a_person_named, levels, private_db, private_text, text_a_person_named
 
 #: The marker on a chat that carries a whole learning, and the one that asks
 #: for other people's. Both ride the body: chat is the only kind a client may
@@ -452,7 +452,7 @@ def _write_atomically(path: Path, text: str) -> None:
     folder_a_person_named(path.parent)
     tmp = path.with_suffix(f".writing.{os.getpid()}.{int(time.time() * 1000)}")
     try:
-        tmp.write_text(text, encoding="utf-8")
+        text_a_person_named(tmp, text, encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):
@@ -771,7 +771,7 @@ def _connect(bundle: Path):
 
     path = index_path(bundle)
     folder_a_person_named(path.parent)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(private_db(path) if levels(path.parent) else path)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -1057,8 +1057,7 @@ def spool(session_dir: Path | str, op: str, **fields: Any) -> Path | None:
         folder_a_person_named(where)
         path = where / f"{stamp}.json"
         tmp = where / f".{stamp}.writing"
-        tmp.write_text(json.dumps({"op": op, "at": time.time(), **fields}),
-                       encoding="utf-8")
+        private_text(tmp, json.dumps({"op": op, "at": time.time(), **fields}), encoding="utf-8")
         os.replace(tmp, path)
     except (OSError, TypeError, ValueError):
         return None

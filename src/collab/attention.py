@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from .protocol import Envelope, KIND_SYSTEM
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_open, private_text
 
 try:
     import fcntl
@@ -180,7 +180,7 @@ def delivered(root: Path, seq: int, seqs: list[int] | None = None,
     selected = list(dict.fromkeys([*(seqs or [])[:40], seq]))
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"seq": seq, "seqs": selected, "expires_at": expires_at}))
+        private_text(tmp, json.dumps({"seq": seq, "seqs": selected, "expires_at": expires_at}))
         os.replace(tmp, path)
     finally:
         discard(tmp)
@@ -196,7 +196,7 @@ def claim(root: Path, seq: int, seqs: list[int] | None = None,
     if fcntl is None:
         return False
     private_folder(root)
-    with (root / "attention.lock").open("a") as guard:
+    with private_open(root / "attention.lock", "a") as guard:
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -214,7 +214,7 @@ def release(root: Path, seq: int, *, provisional_only: bool = False) -> None:
     """Undo a monitor claim if its output pipe failed before delivery."""
     if fcntl is None:
         return
-    with (root / "attention.lock").open("a") as guard:
+    with private_open(root / "attention.lock", "a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         try:
             path = root / "attention.json"

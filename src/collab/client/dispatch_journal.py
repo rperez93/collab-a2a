@@ -44,17 +44,16 @@ one forgotten too early lets a redelivery launch twice.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 from ..orchestration_schema import DISPATCH_STATES, OP_ID, TTL_MAX
 from .exclusive import decode, stamp_for
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder
 
 JOURNAL_FILE = "dispatch.db"
 
@@ -166,10 +165,8 @@ class DispatchJournal:
     @contextmanager
     def _txn(self) -> Iterator[sqlite3.Connection]:
         private_folder(self.path.parent)
-        db = sqlite3.connect(self.path, timeout=BUSY_SECONDS, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=BUSY_SECONDS, isolation_level=None)
         try:
-            with suppress(OSError):
-                os.chmod(self.path, 0o600)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")

@@ -30,6 +30,7 @@ from pathlib import Path
 import time
 
 from . import Context, Line, flow, private_to_others
+from ...private_dirs import private_text
 
 CURSOR = "dashboard-seen.json"
 #: Events read for one recap. A week of a busy session is a few thousand; the
@@ -85,7 +86,7 @@ def _reset_mark(profile, seq: int) -> None:
     path = Path(profile.dir) / memory_cli.VISIT_FILE
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"seq": int(seq), "at": clock.time()}))
+        private_text(tmp, json.dumps({"seq": int(seq), "at": clock.time()}))
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -176,7 +177,7 @@ def write_cursor(directory: Path, seq: int, now: float | None = None) -> None:
     """Atomically: a crash mid-write must not leave a cursor that reads as «never»."""
     path = Path(directory) / CURSOR
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"seq": int(seq), "at": time.time() if now is None else now}))
+    private_text(tmp, json.dumps({"seq": int(seq), "at": time.time() if now is None else now}))
     os.replace(tmp, path)
 
 

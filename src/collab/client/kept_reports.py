@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..held import HELD_MAX, SAID_FROM, length, stamp, waited
+from ..private_dirs import private_open
 
 KINDS = ("goal.complete", "goal.progress")
 
@@ -68,7 +69,7 @@ def alone(profile: Any, wait: float) -> Iterator[bool]:
     except ImportError:                     # shortcut: nothing holds the two apart on Windows; the look before each try still does its part
         yield True
         return
-    with (Path(profile.dir) / "kept-reports.lock").open("a") as lock:
+    with private_open(Path(profile.dir) / "kept-reports.lock", "a") as lock:
         until = time.monotonic() + wait
         while True:
             try:

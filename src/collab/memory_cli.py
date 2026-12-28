@@ -36,6 +36,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from .private_dirs import private_text
 
 #: The answer's excerpt budget: about 8,000 tokens at 4 bytes a token.
 EXCERPT_BYTES = 32 * 1024
@@ -103,7 +104,7 @@ def mark_visit(profile: Any, seq: int) -> None:
     path = Path(profile.dir) / VISIT_FILE
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"seq": int(seq), "at": time.time()}))
+        private_text(tmp, json.dumps({"seq": int(seq), "at": time.time()}))
         tmp.replace(path)
     finally:
         discard(tmp)

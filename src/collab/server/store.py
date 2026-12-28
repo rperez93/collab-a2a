@@ -35,7 +35,7 @@ from ..protocol import DEFAULT_ROOM, KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MO
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder
 
 
 #: Where a page of the log ends, whatever its number of events, in bytes as they are stored. A reader takes 8 MiB of `/replay` and 32 of `/history`;
@@ -542,7 +542,7 @@ class Store:
         # (`PRAGMA data_version`, which SQLite moves for exactly that).
         self._task_rev = 0
         self._task_rows: dict[tuple, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
-        self._db = sqlite3.connect(self.path, check_same_thread=False) if record is None else record.connect(self.path)
+        self._db = sqlite3.connect(private_db(self.path), check_same_thread=False) if record is None else record.connect(self.path)
         self._db.row_factory = sqlite3.Row
         # A FILE THAT IS BEING MADE IS MADE IN NINE COMMITS. Each table, column and trigger had one of its own, 286 of them with 552
         # calls to fsync, and `collab host` stood still for them, once for each session: 1.4 s on an ordinary disk, 14 s on

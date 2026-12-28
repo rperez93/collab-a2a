@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -39,6 +38,7 @@ from urllib.parse import quote
 
 from ..atomic import discard, scratch
 from ..protocol import KIND_ACTIVITY, KIND_HELLO, KIND_PRESENCE
+from ..private_dirs import private_open, private_text
 
 logger = logging.getLogger("collab.hub")
 
@@ -98,7 +98,7 @@ class Answered:
                 self.more += 1
                 return
             self.rows.append(row)
-            with contextlib.suppress(OSError), open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+            with contextlib.suppress(OSError), private_open(self.path, "a", encoding="utf-8") as kept:
                 kept.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def __len__(self) -> int:
@@ -112,12 +112,8 @@ class Answered:
             with contextlib.suppress(OSError):
                 self.path.unlink(missing_ok=True)
                 if self.rows:
-                    with open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+                    with private_open(self.path, "a", encoding="utf-8") as kept:
                         kept.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in self.rows)
-
-
-def _private(path: str, flags: int) -> int:
-    return os.open(path, flags, 0o600)
 
 
 def _others(directory: Path, answered: Answered | None) -> tuple[list[dict[str, Any]], int]:
@@ -149,8 +145,7 @@ def _read(path: Path) -> dict[str, Any]:
 def _write(path: Path, doc: dict[str, Any]) -> None:
     temporary = scratch(path)
     try:
-        temporary.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.chmod(0o600)
+        private_text(temporary, json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         temporary.replace(path)
     except BaseException:
         discard(temporary)

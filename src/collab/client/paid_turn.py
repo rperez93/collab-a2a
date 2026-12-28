@@ -42,7 +42,7 @@ from . import operations
 from .machine_budget import FILE as HOUR, INPUT_TOKENS, OUTPUT_TOKENS, Hour
 from .reasoner import UNAVAILABLE, Outcome, Reasoner, Turn
 from .turn import Case, over_cap
-from ..private_dirs import private_folder
+from ..private_dirs import open_a_person_named, private_folder, private_text
 
 STOPPED = "turns-stopped.json"
 LOCK = "reasoning-turn.lock"
@@ -63,7 +63,7 @@ START_WITHIN = 600.0
 def _write(path: Path, found: Mapping[str, Any]) -> bool:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     try:
-        tmp.write_text(json.dumps(found))
+        private_text(tmp, json.dumps(found))
         os.replace(tmp, path)
         return True
     except OSError:
@@ -175,7 +175,7 @@ class Paid:
         path = self._lock_at or lock_path()
         try:
             private_folder(path.parent)
-            held = path.open("a")
+            held = open_a_person_named(path, "a")
         except OSError:
             return False
         try:

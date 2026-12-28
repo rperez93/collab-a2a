@@ -36,6 +36,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from ..private_dirs import private_db
 
 #: The most of the objective and of each check put in the line that is typed.
 #: The schema bounds them at 2,000 and 300 characters; the line must also fit
@@ -209,11 +210,9 @@ class Deliveries:
 
     @contextlib.contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
-            with contextlib.suppress(OSError):
-                self.path.chmod(0o600)
             db.execute("BEGIN IMMEDIATE")
             db.execute(f"CREATE TABLE IF NOT EXISTS goals {_GOALS}")
             # THE OP THAT BROUGHT EACH REVISION (G7.7), so its trace records

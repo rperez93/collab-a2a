@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import wake
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 #: What the room was told that this agent would do itself, until it has (`agreed`), and how long that is remembered.
 AGREED = "fresh-agreed.json"
@@ -170,7 +170,7 @@ def note_agreed(root: Path, proposal: str, how: str) -> None:
     with contextlib.suppress(OSError):
         path = root / AGREED
         private_folder(path.parent)
-        path.write_text(json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
+        private_text(path, json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
 
 
 def agreed(root: Path) -> dict[str, Any] | None:
