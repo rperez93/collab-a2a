@@ -39,7 +39,9 @@ $ collab agent create midnight --color "#008080"
 |---|---|
 | `collab agent list` | shows those in this repository, and which are in use |
 | `collab agent update midnight --rename noon` | another name; `--color` for another colour |
-| `collab agent delete midnight` | removes its state, after asking. Your files stay as they are |
+| `collab agent delete midnight` | removes its state, after asking. Your files stay as they are. While it is in a session it is refused: `collab kill` there first |
+
+These commands go by the folder's name. It stays `.collab-midnight` after `--rename noon`, so it is still `midnight` for them.
 
 With more than one here, joining asks which one it is. `--agent NAME` answers that beforehand; a script, which cannot be asked, is
 refused without it.

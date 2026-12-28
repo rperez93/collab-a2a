@@ -366,3 +366,8 @@ polling is cancellable and bounded. The pin remains unchanged.
 - **Update (later than the pin, v3.0.0)**: `collab host`, bare or with `--resume`,
   brings a session back on the port and the bind address it had; only `collab resume` did.
   Corrected in operating/cli-surface.md. The bundle revision and historical verification stamps are unchanged.
+
+- **Update (later than the pin, v3.0.0)**: The documentation was made anew. The README is a page to
+  read in five minutes; what it held is in one page per feature under docs/ (docs/README.md lists them), in
+  docs/settings.md and in docs/releases/. Where a page of this bundle names a section of the README, it is the README of
+  the pinned revision. The bundle revision and historical verification stamps are unchanged.
