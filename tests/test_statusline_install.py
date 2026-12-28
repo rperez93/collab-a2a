@@ -511,7 +511,7 @@ def test_tmux_runs_it_even_when_the_path_is_awkward(tmp_path, monkeypatch, odd):
         f"tmux accepted the file but never ran the command for a path with {odd!r}"
 
 
-def _drawn_by(socket: str, columns: int = 120, until: bytes = b"<of") -> str:
+def _drawn_by(socket: str, columns: int = 120, until: bytes = b"<of", seconds: float = 10) -> str:
     """What a client of `columns` is drawn, up to `until`: only an attached one has the commands of the bar run."""
     import fcntl
     import pty
@@ -524,7 +524,7 @@ def _drawn_by(socket: str, columns: int = 120, until: bytes = b"<of") -> str:
         os.environ["TERM"] = "xterm-256color"
         os.execvp("tmux", ["tmux", "-L", socket, "attach"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
-    seen, end = b"", time.monotonic() + 10
+    seen, end = b"", time.monotonic() + seconds
     try:
         while time.monotonic() < end and until not in seen:
             if select.select([fd], [], [], 0.2)[0]:
@@ -590,6 +590,7 @@ def test_tmux_draws_the_line_of_its_session_and_never_takes_the_list_of_windows(
         tmux("-f", str(conf), "new-session", "-d", "-s", "work", "-n", FOUR[0], "sleep 60")
         for name in FOUR[1:]:
             tmux("new-window", "-d", "-n", name, "sleep 60")
+        tmux("select-pane", "-t", "work:0", "-T", "laptop")     # else it is this machine's name, and that decides how much room there is
         bar = _drawn_by(socket, columns, until="●".encode())
         assert tmux("show", "-gv", "status-right-length").stdout.strip() == (theirs.split()[-1] if theirs else "40"), "nothing of theirs is set"
     finally:
@@ -598,6 +599,47 @@ def test_tmux_draws_the_line_of_its_session_and_never_takes_the_list_of_windows(
     assert ("working: the pages of the board" in bar) is whole, bar
     assert whole or "● ann ✉ 2" in bar, bar
     assert all(f"{at}:{name}" in bar for at, name in enumerate(FOUR)), bar
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed here")
+@pytest.mark.parametrize("title, length, name, says, more", [
+    ("elevenchars", 40, "ann", "● ann ✉ 2", ""), ("ip-10-0-141-0", 40, "ann", "● ✉ 2", "without your name"), ("ip-10-0-141-0", 40, "a", "● a ✉ 2", ""),
+    ("elevenchars", 40, "jarvis", "● ja… ✉ 2", "your name cut short"), ("Janes-MacBook-Pro.local", 40, "ann", "", "NOTHING of it"),
+    ("Janes-MacBook-Pro.local", 60, "ann", "● ann ✉ 2", ""), ("ip-10-0-141-0", 40, "2", "● 2 ✉ 2", ""), ("DESKTOP-8QK2M1A", 40, "2", "● ✉ 2", "without your name")])
+def test_what_the_installer_says_of_the_bar_is_what_tmux_draws(tmp_path, monkeypatch, title, length, name, says, more):
+    """GitHub's machine is called `ip-10-0-141-0`, 2026-12-28: the bar there had no name in it, and the installer had promised one. Then it
+    worked that out for «ann», whoever installed. INSIDE THE TMUX it is said as it is; outside of one, as what tmux's own defaults give."""
+    home, _ = _a_session(tmp_path, name)
+    conf = tmp_path / ".tmux.conf"
+    # As tmux has it by itself, but for where the title comes from: that of the pane is the next test's.
+    conf.write_text(f"set -g status-interval 1\nset -g status-right-length {length}\nset -g @title {title}\n"
+                    "set -g status-right '\"#{=21:@title}\" %H:%M %d-%b-%y'\n")
+    monkeypatch.setattr(sli, "TMUX_CONF", conf)
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setattr(sli.socket, "gethostname", lambda: title)
+    socket = _sock(f"t{len(title)}{length}{name[:2]}")
+    tmux = lambda *words: subprocess.run(["tmux", "-L", socket, *words], capture_output=True, text=True, timeout=20)      # noqa: E731
+
+    def said(**env):
+        with monkeypatch.context() as there:
+            for key, value in {"COLLAB_HOME": str(home), **env}.items():
+                there.setenv(key, value)
+            [line] = [note for note in sli.install_tmux(executable=str(tmp_path / "collab")).notes if "tmux's bar shows" in note]
+            return line
+    try:
+        outside = said()
+        tmux("-f", str(conf), "new-session", "-d", "-s", "work", "sleep 60")
+        monkeypatch.setattr(sli.socket, "gethostname", lambda: "x")      # the tmux one stands in knows it
+        inside = said(TMUX=tmux("display-message", "-p", "#{socket_path},#{pid},0").stdout.strip())
+        bar = _drawn_by(socket, until="●".encode() if says else b"\0", seconds=10 if says else 4)
+    finally:
+        tmux("kill-server")
+    assert title[:21] in bar and bar.rstrip().endswith(says or time.strftime("%y")), bar
+    assert (f"«{says}»" if says else "NOTHING of it") in inside and more in inside, inside
+    assert f"{length} columns, and {18 + min(len(title), 21)} of them are taken already" in inside, inside
+    assert ("your name" in inside.split(". ")[0]) is ("name" in more) and ("status-right-length 60` in ~/.tmux.conf makes room" in inside) is bool(more)
+    assert ("the list of windows" in inside) is bool(more)
+    assert "is not known here" in outside and "as tmux has it by itself, 40 columns" in outside and (length != 40 or not says or f"«{says}»" in outside), outside
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed here")
@@ -620,6 +662,7 @@ def test_an_install_from_another_session_leaves_the_first_ones_bar_as_it_is_draw
     try:
         install("ann")
         tmux("-f", str(conf), "new-session", "-d", "sleep 60")
+        tmux("select-pane", "-T", "laptop")
         assert "● ann ✉ 2" in _drawn_by(socket, until="●".encode())
         second = install("bob")
         assert sli._whose_line(conf.read_text()) == str(tmp_path / "bob" / ".collab") and conf.read_text().count("set -ag status-right ") == 1
@@ -629,6 +672,7 @@ def test_an_install_from_another_session_leaves_the_first_ones_bar_as_it_is_draw
         tmux("kill-server")
         socket = _sock("w4")
         tmux("-f", str(conf), "new-session", "-d", "sleep 60")
+        tmux("select-pane", "-T", "laptop")
         now = _drawn_by(socket, until="●".encode())
         assert "● bob ✉ 2" in now and "ann" not in now
     finally:
@@ -642,6 +686,7 @@ def conf(tmp_path, monkeypatch):
     for key in ("COLLAB_HOME", "TMUX"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("collab.config.by_an_agent", lambda: False)
+    monkeypatch.setattr(sli.socket, "gethostname", lambda: "laptop")
     return path
 
 
@@ -718,13 +763,135 @@ def test_the_terminal_of_a_session_is_known_without_being_told(conf, monkeypatch
     assert sli._own_state() == ""
 
 
-@pytest.mark.parametrize("columns, right, says", [(200, 120, "shows the whole line"), (200, 40, "short form"), (120, 120, "short form"), (80, 40, "short form")])
-def test_the_installer_says_which_form_this_terminal_gets(conf, monkeypatch, columns, right, says):
-    conf.write_text(f"set -g status-right-length {right}\n")
-    monkeypatch.setattr(sli.shutil, "get_terminal_size", lambda *a: os.terminal_size((columns, 40)))
-    [said] = [note for note in _install("/of/ann", monkeypatch).notes if "tmux's bar shows" in note]
-    assert f"at this terminal's {columns} columns" in said and says in said
-    assert says != "short form" or (f"({right} columns" in said and "`set -g status-right-length 120`" in said)
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed here")
+@pytest.mark.parametrize("right", ["", "set -g status-right '#[fg=red]#{=21:pane_title}#[default] %H:%M %d-%b-%y  '\n", "set -g status-right '#T %H:%M  '\n"])
+def test_a_title_that_a_shell_sets_while_the_install_runs_is_not_taken_for_the_one_the_bar_will_have(tmp_path, monkeypatch, right):
+    """Many shells put the command that runs into the title: the installer measured its own command line, and said «NOTHING of it»."""
+    home, _ = _a_session(tmp_path)
+    conf = tmp_path / ".tmux.conf"
+    conf.write_text("set -g status-interval 1\nset -g status-right-length 60\n" + right)
+    monkeypatch.setattr(sli, "TMUX_CONF", conf)
+    socket = _sock(f"u{len(right)}")
+    tmux = lambda *words: subprocess.run(["tmux", "-L", socket, *words], capture_output=True, text=True, timeout=20)      # noqa: E731
+    try:
+        tmux("-f", str(conf), "new-session", "-d", "-s", "work", "sleep 60")
+        name = tmux("display-message", "-p", "#{host}").stdout.strip()
+        tmux("select-pane", "-t", "work:0", "-T", name)
+        monkeypatch.setenv("TMUX", tmux("display-message", "-p", "#{socket_path},#{pid},0").stdout.strip())
+        usual = sli._room()
+        assert usual[2] == int(tmux("display-message", "-p", "#{w:#{T:status-right}}").stdout) and usual[3], usual
+        tmux("select-pane", "-t", "work:0", "-T", "collab statusline install --agent tmux" if len(name) < 21 else "zsh")
+        assert int(tmux("display-message", "-p", "#{w:#{T:status-right}}").stdout) != usual[2] and sli._room() == usual
+        monkeypatch.setenv("COLLAB_HOME", str(home))
+        said = " ".join(sli.install_tmux(executable=str(tmp_path / "collab")).notes)
+        assert "with this machine's name as the pane's title" in said and "«● ann ✉ 2»" in said and "NOTHING" not in said
+        assert tmux("source-file", str(conf)).stderr == ""
+        tmux("select-pane", "-t", "work:0", "-T", name)
+        assert "● ann ✉ 2" in _drawn_by(socket, until="●".encode()), "and that is drawn once the title is back"
+    finally:
+        tmux("kill-server")
+
+
+def _tmux_that(tmp_path, monkeypatch, does: str) -> Path:
+    """A `tmux` in front of the real one, and that one stands in it. What it was asked is written down."""
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    fake = tmp_path / "bin" / "tmux"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path / 'asked'}\n{does}\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("TMUX", "/nowhere,1,0")
+    return tmp_path / "asked"
+
+
+def _said(conf, monkeypatch, home="/of/ann") -> str:
+    conf.write_text("")
+    [said] = [note for note in _install(home, monkeypatch).notes if "tmux's" in note and "bar" in note and "form" in note or "NOTHING of it" in note]
+    return said
+
+
+@pytest.mark.parametrize("answer, says, never", [
+    ("200:120:24:x", ["window of 200", "room for 95 columns", "the whole line where that is no longer"], "NOTHING"),
+    ("200:100:39:x", ["room for 60 columns", "where that is no longer, and else its short form"], "tmux's bar shows the whole line"),
+    ("200:40:24:x", ["window of 200", "its short form", "`set -g status-right-length 120`"], "NOTHING"),
+    ("120:120:24:x", ["window of 120", "its short form"], "shows the whole line"),
+    ("120:60:59:x", ["NOTHING of it", "`set -g status-right-length 80`"], "short form"),
+    (":40:24:x", ["tmux's bar shows its short form"], "window of"), ("0:120:24:x", ["room for 95 columns", "In a window of 160 columns or more it shows the whole line where that is no longer, and else its short form"], "this window"),
+    ("120:40:6:#{E:@theme}", ["an option of yours writes there", "is not known"], "NOTHING"), ("120:40:6:#{=10;T:@theme}", ["is not known"], "NOTHING"),
+    ("120:40:6:#(load) %H", ["a command or an option of yours writes there", "is not known"], "NOTHING"),
+    ("120:40:24", ["is not known here"], "bar shows NOTHING"), ("no server running", ["is not known here"], "bar shows NOTHING"),
+    ("a:b:c:d", ["is not known here"], "bar shows NOTHING"), ("120:-5:24:x", ["is not known here"], "-5")])
+def test_the_installer_says_of_the_bar_what_the_tmux_it_is_in_answers(conf, monkeypatch, tmp_path, answer, says, never):
+    _tmux_that(tmp_path, monkeypatch, f"echo '{answer}'")
+    said = _said(conf, monkeypatch)
+    assert all(words in said for words in says) and never not in said, said
+
+
+def test_where_no_member_is_known_yet_the_form_is_said_as_a_range(conf, monkeypatch, tmp_path):
+    for taken, says in ((24, "who you are, in 8 columns at most, fewer as that number grows"), (34, "no name, for want of room")):
+        _tmux_that(tmp_path, monkeypatch, f"echo '120:40:{taken}:x'")
+        assert says in _said(conf, monkeypatch) and "«" not in _said(conf, monkeypatch)
+
+
+def test_whoever_shows_no_name_in_the_line_is_not_told_that_it_is_missing(conf, monkeypatch, tmp_path):
+    home, _ = _a_session(tmp_path)
+    monkeypatch.setattr("collab.config.statusline_settings", lambda: {"segments": ["state", "unread"]})
+    _tmux_that(tmp_path, monkeypatch, "echo '120:40:31:x'")
+    said = _said(conf, monkeypatch, str(home))
+    assert "«● ✉ 2»" in said and "your name" not in said and "makes room" not in said
+
+
+@pytest.mark.parametrize("theirs", ["source-file ~/theme.conf", "set -g \"status-right\" '%H:%M'", "set -g mouse on ; set -g status-right '%H:%M'",
+                                    "if -F 1 { set -g status-right '%H:%M' }", 'set -g status-right-length "60"', "set -gq status-right-length 60"])
+def test_outside_a_tmux_nothing_is_asserted_of_its_right_side(conf, monkeypatch, tmp_path, theirs):
+    """«NOTHING of it» was said to people whose bar had all of it, by a pattern that did not see these; the last two were told to set the 60
+    that they had set."""
+    asked = _tmux_that(tmp_path, monkeypatch, "echo 120:40:39:x")
+    monkeypatch.delenv("TMUX")
+    monkeypatch.setattr(sli.socket, "gethostname", lambda: "Janes-MacBook-Pro.local")
+    conf.write_text(theirs + "\n")
+    [said] = [note for note in _install("/of/ann", monkeypatch).notes if "NOTHING of it" in note]
+    before = said.split("NOTHING of it")[0]
+    assert "is not known here" in before and "If its right side is as tmux has it by itself" in before and "A setting of yours can change that" in said
+    assert not asked.exists(), "none is asked: that could start one"
+
+
+def test_a_machine_that_cannot_say_its_name_still_gets_its_line(conf, monkeypatch):
+    def none():
+        raise OSError("no name")
+    monkeypatch.setattr(sli.socket, "gethostname", none)
+    assert "its short form" in _said(conf, monkeypatch) and "COLLAB-STATUS-LINE" in conf.read_text()
+
+
+@pytest.mark.parametrize("shape, does, most", [("floods", "exec yes 120:40:24:x", 2.0), ("floods without a line", "exec cat /dev/zero", 2.0), ("hangs", "exec sleep 20", 3.0),
+                                               ("hangs with a child", "sleep 20 & sleep 20", 3.0), ("fails", "exit 1", 2.0), ("fails with figures", "echo 120:40:24:x; exit 1", 2.0),
+                                               ("hangs at the second question", "case $* in *client_width*) echo '120:40:24:#{pane_title}';; *) exec sleep 20;; esac", 3.0),
+                                               ("floods at the second", "case $* in *client_width*) echo '120:40:24:#{pane_title}';; *) exec yes;; esac", 2.0)])
+def test_a_tmux_that_floods_or_hangs_costs_an_install_a_moment_and_never_a_traceback(conf, monkeypatch, tmp_path, shape, does, most):
+    """MEASURED, 2026-12-28, before there was a bound: a flood was 10.7 GB in memory, 12.7 s, 14.8 s of a processor; a tmux that hangs 6.2 s."""
+    import resource
+
+    def used() -> tuple[float, float]:
+        now = resource.getrusage(resource.RUSAGE_SELF)
+        return now.ru_utime + now.ru_stime, now.ru_maxrss / 1024
+    asked = _tmux_that(tmp_path, monkeypatch, does)
+    cpu, held = used()
+    began = time.monotonic()
+    said = _said(conf, monkeypatch)
+    took, (spent, holds) = time.monotonic() - began, used()
+    print(f"\n{shape}: {took:.2f} s, {spent - cpu:.3f} s of a processor, {holds - held:.0f} MiB more")
+    assert "is not known here" in said and "COLLAB-STATUS-LINE" in conf.read_text(), "it is installed all the same"
+    assert took < most and spent - cpu < 0.5 and holds - held < 20 and len(asked.read_text().splitlines()) == 1 + ("second" in shape)
+
+
+def test_whoever_installs_it_again_is_told_why_the_bar_is_empty_and_an_update_asks_no_tmux(conf, monkeypatch, tmp_path):
+    """«already installed, and current» was all that somebody read whose bar had nothing in it."""
+    asked = _tmux_that(tmp_path, monkeypatch, "echo 120:40:39:x")
+    _install("/of/ann", monkeypatch)
+    before = conf.read_text()
+    again = _install("/of/ann", monkeypatch)
+    assert "NOTHING of it" in " ".join(again.notes) and again.backups == [] and conf.read_text() == before
+    asked.unlink()
+    assert _install("/of/ann", monkeypatch, refresh=True).notes == ["already installed, and current"] and not asked.exists()
 
 
 def test_the_option_of_the_command_reaches_the_installer(conf, monkeypatch, capsys):
