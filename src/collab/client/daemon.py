@@ -68,8 +68,9 @@ QUICK_FOR = 300.0
 #: the connection is dead rather than quiet.
 READ_TIMEOUT = 45.0
 #: How long a review waits for a feed to tell what was said before it was opened (`Daemon._heard_enough`). SET AGAINST A MEASURED REPLAY (2026-12-27) into
-#: an empty inbox, hub and listener in one process on a busy machine: 5,000 messages of 0.7 KB in 24 s, 15,000 in 204 s. Whoever comes back needs only
-#: what it missed. And half of the ten minutes after which a message counts as waiting. In a longer session a newcomer goes on with what it has by then.
+#: an empty inbox: 20,000 messages of 0.6 KB in 56 s, so some 100,000 in this time, which is reckoned and was not run. That is with the status file written
+#: at most twice a second; written after every event, it took 224 s for as many. Whoever comes back needs only what it missed. And half of the ten minutes
+#: after which a message counts as waiting. In a longer session a newcomer goes on with what it has by then.
 ALL_HEARD_WITHIN = 300.0
 STATUS_HEARTBEAT = 3.0
 #: After an event the status is written at most this often. IT COUNTS ALL THAT IS UNREAD, and in a new member's first replay that is all there
