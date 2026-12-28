@@ -2394,7 +2394,8 @@ def _learn_add(args: argparse.Namespace, key: str, bundle: Path) -> int:
         "by": profile.name,
         "repo": key,
     }
-    # KEPT HERE, and sent by the listener: «recorded» was said of a learning that `list` did not have yet.
+    # KEPT HERE, and sent by the listener: «recorded» was said of a learning that `list` did not have yet. What is left for the listener is the
+    # name alone. A copy of the words in there outlived the file that somebody had deleted, and brought it back.
     try:
         one = learnings.record(bundle, payload, key, profile.name)
     except OSError as exc:
@@ -2403,7 +2404,7 @@ def _learn_add(args: argparse.Namespace, key: str, bundle: Path) -> int:
     if one is None:
         fail("could not record it: nothing is left of that title")
         return 1
-    if learnings.spool(profile.dir, "add", learning=payload, slug=one.slug) is None:
+    if learnings.spool(profile.dir, "add", slug=one.slug) is None:
         fail(f"recorded as {one.slug}, but it could not be left for the listener: the others will get it only by `collab learn sync`")
         return 1
     ok(f"recorded: {said(one.title)}")

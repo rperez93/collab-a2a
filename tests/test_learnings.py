@@ -414,10 +414,10 @@ def test_recording_one_keeps_it_and_leaves_the_sending(profile):
     assert len(waiting) == 1
     asked = L.read_spooled(waiting[0])
     assert asked["op"] == "add"
-    assert asked["learning"]["title"] == "The eu-west key"
-    assert asked["learning"]["tags"] == ["infra", "staging"]
+    assert set(asked) == {"op", "at", "slug"}, "the name alone: a copy of the words outlived the file"
     key = L.repo_key(Path(profile.home).parent)
-    assert asked["slug"] == "the-eu-west-key" and L.load(L.bundle_dir(key), asked["slug"]).body == "Because of this."
+    kept = L.load(L.bundle_dir(key), asked["slug"])
+    assert (asked["slug"], kept.title, kept.body, kept.tags) == ("the-eu-west-key", "The eu-west key", "Because of this.", ["infra", "staging"])
     for ask in ({"action": "list"}, {"action": "search", "rest": ["eu-west"]}, {"action": "read", "rest": ["the-eu-west-key"]}):
         assert "The eu-west key" in _run(**ask)[1], ask
 

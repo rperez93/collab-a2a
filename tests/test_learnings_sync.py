@@ -178,6 +178,42 @@ def test_one_use_is_counted_once_however_long_a_learning_waits_before_it(agent, 
     assert L.load(bundle, "a-thing").uses == 1 and len(L.pending(agent.profile.dir)) == 1
 
 
+@pytest.mark.parametrize("left_by", ["the command", "a command of 2.x", "a listener of 2.x"])
+def test_one_that_its_author_deleted_is_not_written_again_and_goes_to_nobody(agent, left_by):
+    """Deleting the file is the only way to take a learning back, and the likeliest reason is a secret in it. While the hub was away it was
+    back within seconds, from a copy in the queue, and went to everybody once the hub was there."""
+    http, agent._http = agent._http, None
+    key, bundle = _bundle_of(agent)
+    words = {"title": "taken back", "body": "the password is hunter2"}
+    if left_by == "the command":
+        L.spool(agent.profile.dir, "add", slug=L.record(bundle, words, key, "alice").slug)
+    else:
+        # That listener wrote the name beside the words, and they were still in there after an update.
+        L.spool(agent.profile.dir, "add", learning=words, **({"slug": L.record(bundle, words, key, "alice").slug} if left_by == "a listener of 2.x" else {}))
+    _work(agent)
+    [waiting] = L.pending(agent.profile.dir)
+    assert L.slugs(bundle) == {"taken-back"}
+    assert ("hunter2" in waiting.read_text()) is (left_by == "a listener of 2.x"), "nor is there a copy of it anywhere else"
+    (bundle / "taken-back.md").unlink()
+    _work(agent)
+    assert L.slugs(bundle) == set() and L.pending(agent.profile.dir) == []
+    agent._http = http
+    _work(agent)
+    assert http.posts == [] and L.slugs(bundle) == set()
+
+
+def test_what_is_sent_is_what_the_file_says_then(agent):
+    """Whoever mends it before it was sent sends the mended one."""
+    key, bundle = _bundle_of(agent)
+    one = L.record(bundle, {"title": "the port", "body": "it is 80"}, key, "alice")
+    L.spool(agent.profile.dir, "add", slug=one.slug)
+    one.body = "it is 8080"
+    L.save(bundle, one)
+    _work(agent)
+    [sent] = agent._http.posts
+    assert sent["body"][L.MARKER]["body"] == "it is 8080"
+
+
 def test_the_counters_are_kept_by_the_daemon_and_not_the_command(agent):
     key, bundle = _bundle_of(agent)
     L.save(bundle, _one(repo=key))

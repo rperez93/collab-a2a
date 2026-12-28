@@ -610,8 +610,9 @@ deferred. `add` keeps the learning before it says «recorded», so `list` and
 
 A spool file is deleted after the work has succeeded and not before, so a hub
 that is down means a learning arrives late rather than never.
-The spool file has the name that the learning was kept under, so a retry
-republishes that learning rather than recording a second
+The spool file has the name that the learning was kept under and none of its
+words, so whoever deletes the learning's file before it was sent has taken it
+back, and a retry republishes that learning rather than recording a second
 copy of it.
 `collab check` reports what is still waiting and why.
 

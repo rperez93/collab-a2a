@@ -4386,16 +4386,18 @@ class Daemon:
 
         op = str(asked.get("op") or "")
         if op == "add":
-            done = str(asked.get("slug") or "")
-            if done and (already := learnings.load(bundle, done)) is not None:
-                return already              # written last time; only the send failed
+            if done := str(asked.get("slug") or ""):
+                # WRITTEN ALREADY, by the command or the last time round; only the sending is left. AND WHERE ITS FILE IS GONE, NOTHING IS: whoever
+                # deletes it takes the learning back, and has no other way. It was written again from a copy in here, and sent to everybody.
+                return learnings.load(bundle, done)
             payload = asked.get("learning") or {}
             # Left by a collab before 3.0, whose command kept nothing itself.
             one = learnings.record(bundle, payload, key, str(payload.get("by") or self.profile.name))
             if one is None:
                 return None                 # nothing usable; do not retry for ever
             with contextlib.suppress(OSError, TypeError, ValueError):
-                private_text(path, json.dumps({**asked, "slug": one.slug}), encoding="utf-8")
+                # WITHOUT THE WORDS: they stand in the one file that a person can delete.
+                private_text(path, json.dumps({"op": op, "at": asked.get("at"), "slug": one.slug}), encoding="utf-8")
             return one
         if op in ("read", "used"):
             learnings.bump(bundle, str(asked.get("slug") or ""),
