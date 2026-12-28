@@ -509,7 +509,15 @@ stays under the bound.** Only the next long run, on a head with these mends, can
 By a rule written before the trial, a difference under 0.10 over hours 1 to 5 is not called one; it was 0.03, and 0.06 with the small cache. At one hour they stood at 36.2 MiB against 35.1: that is there from the start and does not grow. The trial began before a guest's listener was made to load less, so part of this 1.1 MiB may be gone; that was not measured here. Without messages the rise is half. None of the eight took a step in five hours. The trial's second
 half is still to come.
 
-In the session of eight at work, one of 3.0 rose faster for its first six hours. Which of the things that were there and not in the trial does it, a handoff, tasks, an agent that is woken, private messages or the steps, is not known.
+**In short: a listener of 3.0 stands about 1 MiB higher than one of 2.5.1, and from the sixth hour on both rise alike, by about 0.2 MiB an hour.** In the session of eight at work, with the steps counted out; own memory, the rise in MiB an hour, the median of seven listeners, one run each:
+
+| | Hours 1 to 3 | Hours 3 to 6 | Hours 6 to 8.4 |
+|---|---|---|---|
+| 3.0 | 0.60 | 0.45 | 0.20 |
+| 2.5.1 | 0.51 | 0.34 | 0.20 |
+
+The steps are half of the difference in hours 3 to 6. The distance between the versions grows from 0.4 to 1.1 MiB in these hours and then stays: the same 1.1 that the small sessions have from their first hour. In a second run, its time pressed, with a handoff, tasks, wakes and private messages, both rose alike up to hour 3.2, by 0.57 MiB an hour in 2.5.1 and 0.58 in 3.0.
+This takes nothing from what was seen: two of seven were over the bound. Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
 
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
