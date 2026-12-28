@@ -411,6 +411,8 @@ def test_where_it_does_not_start_again_it_says_so_and_ends(typed_host, monkeypat
         half_updated.go_on(was, NEXT, known=not why.startswith("nobody"))
     out = capsys.readouterr()
     assert ended.value.code == 75 and ENDS.format(was) in out.err and out.out == "" and typed_host == []
+    fault = {"it cannot be started": "OSError", "the old one has not what is asked of it": "AttributeError"}.get(why)
+    assert (f"(it could not start again by itself: {fault})" in out.err) if fault else "by itself" not in out.err
 
 
 def test_the_same_files_and_another_command_go_on(typed_host, monkeypatch):

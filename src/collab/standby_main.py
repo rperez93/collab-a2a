@@ -619,6 +619,13 @@ def main() -> int:
 
     follower: Follower | None = None
 
+    def passed_over(exc: Exception) -> None:
+        """A fault on the way out, WHERE SOMEBODY IS TO COME: the next version, as after a listener (`client.daemon.run_daemon`), or the hub of the
+        session that was taken over. The host has let go by then, and with no hub here the session had none at all. Else it is a fault as ever."""
+        if not publisher.took and (follower is None or not follower.follow):
+            raise exc
+        logger.warning("a fault on the way out holds nobody back (%s: %s)", type(exc).__name__, exc)
+
     def asked_to_stop(signum: int, frame: Any) -> None:
         if follower is not None:
             follower.stop()                             # the last word, whatever it was about to do
@@ -637,7 +644,10 @@ def main() -> int:
         follower = Follower(publisher, door.close)
         follower.start()
         if not door.closed:
-            door.run(listener)
+            try:
+                door.run(listener)
+            except Exception as exc:                    # noqa: BLE001
+                passed_over(exc)
     finally:
         if follower is None or not follower.follow:     # else one that comes now is a stop still, and nothing follows
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -648,10 +658,7 @@ def main() -> int:
             if supervisor is not None:
                 supervisor.stop()
         except Exception as exc:                        # noqa: BLE001
-            # AS A LISTENER'S (`client.daemon.run_daemon`): what is loaded on the way out comes from the new files, and holds the next one not back.
-            if follower is None or not follower.follow:
-                raise
-            logger.warning("a fault on the way out holds nobody back (%s: %s)", type(exc).__name__, exc)
+            passed_over(exc)
         listener.close()
         if follower is None or not follower.follow:     # else it is this process still, for whoever wants to stop it
             (directory / RUNNING).unlink(missing_ok=True)

@@ -96,10 +96,11 @@ def sentence(was: str, now: str, *, begun: bool = False) -> str:
             + ", and nothing was sent – run the same command again")
 
 
-def end(was: str, now: str, *, begun: bool = False) -> NoReturn:
+def end(was: str, now: str, *, begun: bool = False, why: str = "") -> NoReturn:
     """On stderr, since what a command prints on the other may be read by a program. `begun`: the old code has written a new session's record
-    already, and the next start finishes it (`server.session.finish_making`)."""
-    _say(sentence(was, now, begun=begun))
+    already, and the next start finishes it (`server.session.finish_making`). `why` it could not start again by itself, by the fault's name: whoever
+    reads this a second time has something broken, and not something that is not there yet."""
+    _say(sentence(was, now, begun=begun) + (f" (it could not start again by itself: {why})" if why else ""))
     raise SystemExit(RUN_IT_AGAIN)
 
 
@@ -137,10 +138,10 @@ def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoR
         try:
             from . import own_python
             os.execve(sys.executable, _the_same_words(own_python), {**own_python.environment(), MARK: was})
-        except Exception:                                       # noqa: BLE001
+        except Exception as exc:                                # noqa: BLE001
             # NOT OSError ALONE: `own_python` is the old version's, loaded long ago, and may not have what this file asks of it by then.
             # Then it is typed again, as where it cannot be started, and is no traceback.
-            pass
+            end(was, now, begun=begun, why=type(exc).__name__)
     end(was, now, begun=begun)
 
 

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab import own_python, standby_main, succession
-from collab.client import own_files
+from collab.client import own_files, takeover
 from collab.client.exclusive import decode
 from collab.compatibility import PROTOCOL_MAJOR
 from majors import trees  # noqa: F401 – a fixture
@@ -150,10 +150,12 @@ def test_a_stop_after_it_has_decided_is_the_last_word(monkeypatch):
     assert decided == ["again"] and follower.follow == "" and publisher.stopping, "and it takes nothing over any more"
 
 
-@pytest.mark.parametrize("decided", [True, False])
-def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, caplog, decided):  # noqa: F811
+@pytest.mark.parametrize("breaks", ["the tunnel", "the door"])
+@pytest.mark.parametrize("comes", ["the next version", "the hub of the session it took over", "nobody"])
+def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, caplog, comes, breaks):  # noqa: F811
     """THE TUNNEL IS ENDED ON THE WAY, and what that loads late comes from the new files. The standby was gone then, and the host counted on it.
-    Where nobody is to follow it, a fault is one as ever."""
+    AND WHERE IT HAD TAKEN THE SESSION OVER no hub was started: the host has let go, and nobody held the session. Where nobody is to
+    come, a fault is one as ever."""
     from collab.server import tunnel
     world.standby(serve=False)
 
@@ -169,19 +171,30 @@ def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, 
             return self.start(), False
 
         def stop(self):
-            raise ImportError("cannot import name 'x'")
+            if breaks == "the tunnel":
+                raise ImportError("cannot import name 'x'")
 
     class Decided(threading.Thread):
         def __init__(self, publisher, close):
             super().__init__(daemon=True)
-            self.close, self.follow, self.why = close, "", ""
+            self.publisher, self.close, self.follow, self.why = publisher, close, "", ""
 
         def run(self):
-            self.follow = "again" if decided else ""
+            open_.wait(20)
+            self.follow = "again" if comes == "the next version" else ""
+            self.publisher.took = comes.startswith("the hub")
             self.close()
 
         def stop(self): ...
-    came = []
+    came, run, open_ = [], standby_main.Door.run, threading.Event()
+
+    def door(self, listener):
+        open_.set()                                             # it is closed only once it is run
+        run(self, listener)
+        if breaks == "the door":
+            raise ImportError("cannot import name 'x'")
+    monkeypatch.setattr(standby_main.Door, "run", door)
+    monkeypatch.setattr(takeover, "start", lambda profile: came.append("a hub"))
     monkeypatch.setattr(tunnel, "TunnelSupervisor", Tunnel)
     monkeypatch.setattr(standby_main, "Follower", Decided)
     monkeypatch.setattr(standby_main.Publisher, "run", lambda self: None)
@@ -194,7 +207,7 @@ def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, 
     succession.write_private(world.here / standby_main.CHOSEN, {"domain": "team.example.app", "url": "", "bind": "127.0.0.1", "port": _port()})
     kept = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
-        if decided:
+        if comes != "nobody":
             assert standby_main.main() == 0
         else:
             with pytest.raises(ImportError):
@@ -203,9 +216,9 @@ def test_a_fault_on_its_way_out_holds_the_next_one_not_back(world, monkeypatch, 
         for sig, handler in kept.items():
             signal.signal(sig, handler)
         (world.here / standby_main.RUNNING).unlink(missing_ok=True)     # it names this process, which the fixture would end
-    assert came == (["collab.standby_main"] if decided else [])
+    assert came == {"the next version": ["collab.standby_main"], "nobody": []}.get(comes, ["a hub"])
     assert [r.message for r in caplog.records if "holds nobody back" in r.message] == (
-        ["a fault on the way out holds nobody back (ImportError: cannot import name 'x')"] if decided else [])
+        ["a fault on the way out holds nobody back (ImportError: cannot import name 'x')"] if comes != "nobody" else [])
 
 
 def test_into_another_protocol_it_does_not_go_and_says_so(waiting):
