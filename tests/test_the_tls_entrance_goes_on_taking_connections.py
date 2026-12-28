@@ -1,7 +1,10 @@
 """One connection that ends badly at the TLS entrance costs nobody else theirs, and a moment without descriptors does not shut it.
 
 Seen in a soak on 2026-12-27, at a load of 34 to 39: a handshake came through in the very turn of the loop in which our own wait around it was over. The raw socket was
-closed under the transport that asyncio had for it, its number went to the next connection, asyncio refused that one, and so on: 37 of them in 29 s."""
+closed under the transport that asyncio had for it, its number went to the next connection, asyncio refused that one, and so on: 37 of them in 29 s.
+
+NO SLOW CLIENT IS NEEDED, and no crowded machine: it came again the same evening at a load of 16, 81 of them in 30 s. With a client that is prompt and a loop that stands still for 2.8 s
+just then the next twenty were served, and for 3.3 s none of them."""
 from __future__ import annotations
 
 import asyncio
