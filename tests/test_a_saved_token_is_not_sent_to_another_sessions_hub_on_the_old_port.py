@@ -248,6 +248,9 @@ def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards
                 elif first == "503":
                     self.send_response(503)
                     self.send_header("content-length", "0")
+                    # SAID, and not only done: whoever asks keeps a connection for the next question, and one that was put on this before the
+                    # close had come reached nobody. A refusal was left over then («assert (1 == 0)», once, at a load of 17).
+                    self.send_header("connection", "close")
                     self.end_headers()
                 else:
                     self.wfile.write(b"no\\r\\n\\r\\n")
