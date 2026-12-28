@@ -63,7 +63,7 @@ def test_any_page_that_it_has_read_answers_the_notice(rung, flags, shown):
 
 
 def test_a_look_that_marks_nothing_answers_nothing(rung):
-    assert len(rung.recv("--peek")[0]) == 100 and attention.pending(rung.root)
+    assert len(rung.recv("--peek")[0]) == 100 and attention.pending(rung.root) and rung.inbox.unread_count() == 480
     rung.inbox.mark_read(list(range(1, 481)))               # and with nothing left to look at
     attention.delivered(rung.root, 7_000, [7_000])
     assert rung.recv("--peek")[0] == [] and attention.pending(rung.root)
@@ -88,6 +88,19 @@ def test_what_rings_while_it_reads_is_not_answered_by_that(rung, monkeypatch):
     assert not attention.pending(rung.root), "and shuts nothing behind the reader"
     attention.delivered(rung.root, 1_001, [1_001])
     assert attention.pending(rung.root), "but the next one waits for its own"
+
+
+def test_a_read_in_a_delivery_that_never_ended_answers_no_later_one(rung, monkeypatch):
+    """Its listener was stopped in the middle. The next claim is of a notice that nobody has seen."""
+    assert attention.claim(rung.root, 481, [481]) is False
+    rung.inbox.mark_read(list(range(1, 481)))
+    assert attention.claim(rung.root, 481, [481])
+    attention.answered(rung.root, 481)
+    real = time.time
+    monkeypatch.setattr(attention.time, "time", lambda: real() + 60)
+    assert attention.claim(rung.root, 482, [482])
+    attention.delivered(rung.root, 482, [482])
+    assert attention.pending(rung.root)
 
 
 @pytest.mark.parametrize("what", ["{", '{"seq": 7000, "seqs": [7000]}', '{"seq": 480, "seqs": 480}', '{"seq": 480, "seqs": {"a": 1}}',
@@ -349,6 +362,7 @@ def test_it_is_rung_once_more_by_time_and_then_only_by_what_is_new(rung, monkeyp
             assert attention.pending(rung.root), "half an hour for a new message too"
     assert rings == [30] and not attention.pending(rung.root), "and what is new rings"
     assert attention.unanswered(rung.root) == {"times": 2, "since": began}
+    assert attention.rung_to(rung.root) == 480 and attention.told_to(rung.root) == 0, "nor does a monitor that is started again ring for the old"
     assert attention.claim(rung.root, 481, [481])
     attention.delivered(rung.root, 481, [481])
     assert attention.pending(rung.root) and attention.unanswered(rung.root) == {"times": 3, "since": began}
@@ -405,8 +419,8 @@ def test_with_a_worker_only_what_is_the_agents_own_is_rung_for_again(rung, monke
     assert not waker.ring_again(for_main_only=True), "it waits already"
 
 
-@pytest.mark.parametrize("unread", [150, 5_000])
-def test_a_monitor_does_not_ring_page_after_page_for_what_it_has_rung_for(profile, monkeypatch, unread):
+@pytest.mark.parametrize("unread, flags", [(450, ("--json",)), (5_000, ())])
+def test_a_monitor_does_not_ring_page_after_page_for_what_it_has_rung_for(profile, monkeypatch, unread, flags):
     """`collab listen --follow`: each page that its agent read rang for the next, until there was none."""
     import argparse
     import threading
@@ -427,7 +441,7 @@ def test_a_monitor_does_not_ring_page_after_page_for_what_it_has_rung_for(profil
     try:
         until(lambda: len(printed) == 1, "rung for what waits", 10)
         for _ in range(3):
-            _command()
+            _command(*flags)                    # with `--json` nobody was told on the page how much is left: that is no reason to ring for it again
             time.sleep(1.5)
         assert len(printed) == 1, "a page was read, and what is left rang for nobody"
         inbox.record(_event(unread + 1))
