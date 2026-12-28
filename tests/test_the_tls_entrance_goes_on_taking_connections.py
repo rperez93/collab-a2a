@@ -202,6 +202,39 @@ async def test_whoever_does_not_answer_the_farewell_keeps_no_descriptor_beside_t
         client.raw.close()
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="this system does not list a process's descriptors")
+async def test_a_hub_that_no_longer_reads_keeps_no_end_of_ours(entrance, monkeypatch):
+    monkeypatch.setattr(tls, "FAREWELL_SECONDS", 0.3)
+    monkeypatch.setattr(tls, "IDLE_SECONDS", 0.5)
+    over = asyncio.Event()
+
+    async def reads_nothing(reader, writer):
+        await over.wait()
+        writer.close()
+    hub = await asyncio.start_server(reads_nothing, "127.0.0.1", 0, limit=1024)
+    monkeypatch.setattr(entrance, "target_port", hub.sockets[0].getsockname()[1])
+    before = len(os.listdir("/proc/self/fd"))
+
+    def sends_too_much():
+        with socket.create_connection(("127.0.0.1", entrance.port), timeout=0.5) as raw:
+            context = ssl.create_default_context(cafile=entrance.certificate)
+            context.check_hostname = False
+            with contextlib.suppress(OSError), context.wrap_socket(raw) as end:
+                while True:
+                    end.sendall(b"z" * 2 ** 20)
+    for _ in range(5):
+        await asyncio.to_thread(sends_too_much)
+    until = time.monotonic() + 10
+    while entrance.tasks and time.monotonic() < until:
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)
+    # Five are the hub's own ends, which are in this process too.
+    left = len(os.listdir("/proc/self/fd")) - before
+    over.set()
+    hub.close()
+    assert not entrance.tasks and left <= 5
+
+
 @pytest.mark.parametrize("whole, rate, farewell", [(64 * 1024, 20 * 1024, None), (512 * 1024, 128 * 1024, 2.5)], ids=["its last stretch", "one that is all open at once"])
 async def test_a_client_that_reads_slowly_has_the_whole_of_an_answer_that_has_ended(entrance, monkeypatch, whole, rate, farewell):
     """With 2 s for it, 38 of 64 KiB came at 8 KiB/s. Here at 20, to be through in 3 s, and with the system's own buffers small. Of the larger one asyncio would take

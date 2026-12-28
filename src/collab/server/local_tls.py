@@ -41,7 +41,8 @@ ACCEPT_AGAIN, SAID_AGAIN = 0.2, 60.0
 #: For how long a client may take over its handshake.
 HANDSHAKE_SECONDS = 3.0
 #: For how long the end of an answer may be on its way to a client that reads slowly, and the client may take to answer the farewell, before it is cut off.
-#: Set against the last 64 KiB at 8 KiB/s, which take 8.0 s: with 2 s here 38 KiB of them came. No longer, for whoever never answers has a place in the cap meanwhile.
+#: Set against the last 64 KiB at 8 KiB/s, which take 8.0 s: with 2 s here 38 KiB of them came. NO LONGER, for whoever never answers has a place in the cap meanwhile, where
+#: it had one for 2 s and a descriptor beside the cap for 30: with 256 of them at once others are turned away for these 15.
 FAREWELL_SECONDS = 15.0
 MAX_CERT_BYTES = 8192
 
@@ -371,7 +372,7 @@ class LocalTLS:
                 with contextlib.suppress(OSError, asyncio.TimeoutError, ssl.SSLError):
                     await asyncio.wait_for(connection.wait_closed(), timeout=max(0, until - loop.time()))
             if upstream is not None:
-                upstream.transport.abort()
+                upstream.transport.abort()                      # a hub that no longer reads kept this end, with what it had not taken, for good
 
     async def close(self) -> None:
         self._closing = True
