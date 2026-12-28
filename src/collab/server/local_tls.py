@@ -36,6 +36,8 @@ CHUNK_BYTES = 64 * 1024
 # The hub emits SSE keepalives every 15s. A 60s idle deadline tolerates delayed
 # keepalives without putting a lifetime limit on a healthy, long-lived feed.
 IDLE_SECONDS = 60.0
+#: How soon another try is made where no connection could be taken, and how soon after it was said it may be said of another time.
+ACCEPT_AGAIN, SAID_AGAIN = 0.2, 60.0
 #: For how long a client may take over its handshake.
 HANDSHAKE_SECONDS = 3.0
 MAX_CERT_BYTES = 8192
@@ -243,8 +245,21 @@ class LocalTLS:
 
     async def _accept_loop(self) -> None:
         loop = asyncio.get_running_loop()
+        said, silent_until = False, float("-inf")
         while not self._closing:
-            connection, _ = await loop.sock_accept(self._socket)
+            try:
+                connection, _ = await loop.sock_accept(self._socket)
+            except OSError as exc:
+                # NO DESCRIPTOR LEFT FOR IT, say: that ended this loop, and nobody came in until the hub was started again. Whoever knocks waits
+                # in the system's own queue meanwhile. ONE LINE, not one for each try, and none for a hub that stands at its limit and goes over it by turns.
+                if not said and loop.time() >= silent_until:
+                    said, silent_until = True, loop.time() + SAID_AGAIN
+                    logger.warning("the TLS entrance cannot take a connection just now (%s); it goes on trying", exc.strerror or exc)
+                await asyncio.sleep(ACCEPT_AGAIN)
+                continue
+            if said:
+                said = False
+                logger.warning("the TLS entrance takes connections again")
             # Admission happens BEFORE TLS. start_server(ssl=...) calls the
             # application only after handshaking, leaving a silent raw-socket
             # flood outside the apparent connection cap.

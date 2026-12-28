@@ -1,4 +1,4 @@
-"""One connection that ends badly at the TLS entrance costs nobody else theirs.
+"""One connection that ends badly at the TLS entrance costs nobody else theirs, and a moment without descriptors does not shut it.
 
 Seen in a soak on 2026-12-27, at a load of 34 to 39: a handshake came through in the very turn of the loop in which our own wait around it was over. The raw socket was
 closed under the transport that asyncio had for it, its number went to the next connection, asyncio refused that one, and so on: 37 of them in 29 s."""
@@ -6,11 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import logging
+import os
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 
@@ -162,3 +166,79 @@ async def test_a_handshake_that_does_not_end_is_ended_in_its_time(entrance):
         assert await asyncio.to_thread(client.recv, 1) == b""
     assert 0.4 < time.monotonic() - began < 3 and entrance.errors == []
     assert await entrance.the_next_twenty() == 20
+
+
+def _without_descriptors(monkeypatch, refusals):
+    """The system's answer to `accept` where the process has none left, so many times as `refusals` says True."""
+    loop, tried = asyncio.get_running_loop(), []
+    take = loop.sock_accept
+
+    async def accept(listening):
+        tried.append(time.monotonic())
+        if len(tried) <= len(refusals) and refusals[len(tried) - 1]:
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return await take(listening)
+    monkeypatch.setattr(loop, "sock_accept", accept)
+    return tried
+
+
+@pytest.mark.parametrize("refusals, again", [([True] * 20, 0.05), ([True, False] * 8, 60.0)], ids=["for a long while", "by turns"])
+async def test_the_entrance_takes_connections_again_and_says_it_once(entrance, monkeypatch, caplog, refusals, again):
+    monkeypatch.setattr(tls, "ACCEPT_AGAIN", 0.02)
+    monkeypatch.setattr(tls, "SAID_AGAIN", again)
+    tried = _without_descriptors(monkeypatch, refusals)
+    with caplog.at_level(logging.WARNING, logger=tls.__name__):
+        # The try that is under way is still the system's own: this connection ends it.
+        socket.create_connection(("127.0.0.1", entrance.port), timeout=2).close()
+        assert await entrance.the_next_twenty() == 20 and entrance.errors == []
+    said = [record.getMessage() for record in caplog.records]
+    assert len(tried) > len(refusals) and len(said) == 2, said
+    assert "cannot take a connection just now (Too many open files)" in said[0] and "takes connections again" in said[1]
+
+
+async def test_a_try_is_not_made_without_a_pause(entrance, monkeypatch):
+    tried = _without_descriptors(monkeypatch, [True] * 1000)
+    socket.create_connection(("127.0.0.1", entrance.port), timeout=2).close()
+    await asyncio.sleep(1)
+    assert 3 <= len(tried) <= 8
+
+
+def test_a_process_that_really_has_none_left_takes_the_next_one_once_they_are_free(tmp_path):
+    """A process of its own: the limit is the whole process's."""
+    if not shutil.which("openssl"):
+        pytest.skip("openssl is not installed")
+    resource = pytest.importorskip("resource")
+    assert resource
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent("""
+        import asyncio, os, resource, socket, ssl, sys
+        from pathlib import Path
+        from collab.server.local_tls import LocalTLS, server_context
+
+        async def main():
+            async def answer(reader, writer):
+                await reader.readline(); writer.write(b"ok\\n"); await writer.drain(); writer.close()
+            hub = await asyncio.start_server(answer, "127.0.0.1", 0)
+            entrance = LocalTLS(f"http://127.0.0.1:{hub.sockets[0].getsockname()[1]}", "127.0.0.1", server_context(Path(sys.argv[1]), "127.0.0.1"))
+            await entrance.start()
+            await asyncio.sleep(0)
+            knocks = socket.socket()
+            resource.setrlimit(resource.RLIMIT_NOFILE, (128, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+            held = []
+            try:
+                while True:
+                    held.append(os.open(os.devnull, os.O_RDONLY))
+            except OSError:
+                pass
+            knocks.connect(("127.0.0.1", entrance.port))
+            await asyncio.sleep(0.5)
+            assert not entrance.tasks and not entrance._accept_task.done()
+            for one in held:
+                os.close(one)
+            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", entrance.port, ssl=ssl._create_unverified_context()), 5)
+            writer.write(b"hello\\n")
+            print(await asyncio.wait_for(reader.readline(), 5))
+            writer.close(); knocks.close()
+            await entrance.close()
+        asyncio.run(main())
+        """), str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "b'ok\\n'", done.stderr[-2000:]
