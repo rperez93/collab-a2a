@@ -493,12 +493,16 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     if armed["adapter"] != "tmux-pane":
         return ""
     gone = not _alive(_pins(armed))
+    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
+    if not gone and here and here == armed["pane"]:
+        # SOMEBODY STARTS HERE, and that is news though the wake stays as it is: an agent typed at this shell's prompt a second time is reached by the same
+        # command, and it rested on for the failures of the one that had quit (`wake.armed_now`).
+        wake.armed_now(root)
     # A live wake armed on an agent's name is left alone – and so is one armed
     # on a runtime (`node`): `collab wake set` arms a node-hosted agent that
     # way on purpose, and it is not this function's to second-guess.
     if not gone and (armed["command"] in AGENT_CLIS or armed["command"] in _SCRIPT_HOSTS):
         return ""
-    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
     if not here or here != armed["pane"]:
         return ""
     pid, _mode, what = wake.pane_identity(here, runner)

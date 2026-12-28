@@ -1111,7 +1111,25 @@ def write_config(root: Path, config: WakeConfig) -> Path:
     tmp = path.with_suffix(".tmp")
     private_text(tmp, json.dumps(config.to_dict(), indent=2) + "\n")
     os.replace(tmp, path)
+    armed_now(root)
     return path
+
+
+def armed_path(root: Path) -> Path:
+    return _wake_home(root) / "armed"
+
+
+def armed_now(root: Path) -> None:
+    """That the wake was armed just now, or that the agent it reaches has announced itself, WHATEVER THE COMMAND SAYS. For an agent that was typed at a
+    shell's prompt the command names the shell's process, which stays: quit, and started again, it is the same to the letter. A word and not a time: a
+    clock that was put back must not make the last arming older than the one before."""
+    import secrets
+    path = armed_path(root)
+    with contextlib.suppress(OSError):
+        private_folder(path.parent)
+        tmp = path.with_suffix(f".writing.{os.getpid()}.{next(_WRITES)}")
+        private_text(tmp, secrets.token_hex(8))
+        os.replace(tmp, path)
 
 
 #: What the woken agent is told before it sees a single message.
@@ -2319,8 +2337,9 @@ class Waker:
         self.ensure()
         now = self.now()
         self._set(attempted_at=now, delivered_at=now, woke_from=self._began or now, failed_at=0.0,
-                  failures=0.0, deferred_since=0.0, alarmed=0.0,
+                  failures=0.0, since_armed=0.0, deferred_since=0.0, alarmed=0.0,
                   **self._gap_spent_by(batch, now))
+        self._aimed = ""
         if batch is None:
             return                          # nothing to file away
         if self.config().delivery == "notice":
@@ -2404,6 +2423,7 @@ class Waker:
         began = self._state["deferred_since"] or now
         self._set(failed_aim=self._aimed or self._aim(), attempted_at=now, failed_at=now, deferred_since=began,
                   **self._gap_spent_by(batch, now))
+        self._aimed = ""
 
     @property
     def deferred_for(self) -> float:
@@ -2412,18 +2432,22 @@ class Waker:
         return (self.now() - began) if began else 0.0
 
     def _aim(self) -> str:
-        """The command that is armed now, as a mark to compare: its words stay in the config."""
+        """What is armed now, as a mark to compare: the command, and which arming of it (`armed_now`). Its words stay in the config."""
         import hashlib
+        with contextlib.suppress(OSError):
+            return hashlib.sha256((json.dumps(list(self.config().command)) + armed_path(self.root).read_text()).encode()).hexdigest()[:32]
         return hashlib.sha256(json.dumps(list(self.config().command)).encode()).hexdigest()[:32]
 
     def aimed_anew(self) -> bool:
-        """Forget the failures of a command that is armed no more. WHOEVER ARMS THE WAKE ANEW IS NOT THE ONE THAT COULD NOT BE REACHED. An agent that was
-        started again in its pane, and had armed the wake on itself, was told of nothing for two minutes (120.9 s measured), and for up to half an hour after
-        more failures: they were of the process that had been there before. The same command armed again is no news, and waits on."""
+        """Do not rest any longer for a failure from before the wake was armed the last time. WHOEVER ARMS IT ANEW IS NOT THE ONE THAT COULD NOT BE REACHED:
+        an agent that was started again in its pane was told of nothing for two minutes (121 s measured), and for half an hour after more failures.
+
+        THE REST, AND NO MORE. The count toward «cannot be reached», the hour of «not now» and that the room was told stay until something has arrived: a slot
+        whose agent is started again and again, and never reached, was forgotten at each start, and the room never heard of it (60 tries, no alarm)."""
         of = str(self._state.get("failed_aim") or "")
         if not of or not self.config().enabled or of == self._aim():
             return False
-        self._set(failed_at=0.0, failures=0.0, deferred_since=0.0, alarmed=0.0, failed_aim="")
+        self._set(failed_at=0.0, since_armed=0.0, failed_aim="")
         return True
 
     def failed(self, batch: Batch | None) -> None:
@@ -2450,13 +2474,14 @@ class Waker:
         """
         now = self.now()
         self._set(attempted_at=now, failed_at=now, failed_aim=self._aimed or self._aim(),
-                  failures=float(self.failures + 1),
+                  failures=float(self.failures + 1), since_armed=self._state["since_armed"] + 1,
                   **self._gap_spent_by(batch, now))
+        self._aimed = ""                    # one that is put off before it has a prompt is not of this delivery
 
     @property
     def retry_pause(self) -> float:
         """Slower each time, so a dead target costs a probe an hour, not a minute."""
-        return RETRY_PAUSE * min(max(self.failures, 1), BACKOFF_STEPS)
+        return RETRY_PAUSE * min(max(int(self._state["since_armed"]), 1), BACKOFF_STEPS)
 
     @property
     def broken(self) -> bool:
@@ -2472,7 +2497,8 @@ class Waker:
 
     #: Everything that must outlive the process, and what it means.
     _STATE_FIELDS = {
-        "failures": 0.0,        # consecutive failed deliveries
+        "failures": 0.0,        # consecutive failed deliveries, toward the alarm
+        "since_armed": 0.0,     # those of them since it was armed the last time: how long it rests
         "attempted_at": 0.0,    # when delivery was last ATTEMPTED, good or bad
         "messaged_at": 0.0,     # when one carrying MESSAGES was: `min_gap`'s
         "failed_at": 0.0,       # when it last failed, driving the backoff
@@ -2545,6 +2571,8 @@ class Waker:
                 # is not enough either — the default is «no backoff at all».
                 value, damaged = default, True
             out[name] = value
+        if "since_armed" not in stored:
+            out["since_armed"] = out["failures"]            # of a collab that kept one count for both
         if out["failures"] < 0:
             out["failures"], damaged = 0.0, True
         if "messaged_at" not in stored:

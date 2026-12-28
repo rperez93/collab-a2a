@@ -529,3 +529,47 @@ def test_6d_a_newcomer_does_not_wait_out_the_failure_of_the_one_before(world):
     ready_request(world, "a sixth request", "sixth")
     # Fifteen seconds lie between any two attempts, and the message goes along with one.
     assert time.monotonic() - began < 60, "it waited for a pause that was not its own"
+
+
+def test_6e_nor_does_one_that_is_typed_again_at_the_prompt_of_its_shell(world):
+    """THE COMMON WAY: a shell in the pane, and the agent typed at its prompt. The wake is armed on the shell, which outlives the agent, so that the next one
+    is reached by the same command to the letter: nothing told the two apart, and its first request lay for the rest of the two minutes."""
+    respawn_builder(world, start=False)
+    pane = world.marked()["builder"]["pane"]
+    home, session = _home_of(world, "builder")
+    folder = home / "sessions" / session / "wake"
+    shell_pid = int(world.tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+    inherited = dict(item.split("=", 1) for item in
+                     open(f"/proc/{shell_pid}/environ", "rb").read().decode(errors="replace").split("\0") if "=" in item)
+    keep = [f"{k}={v}" for k, v in inherited.items() if k.startswith(("COLLAB_", "CODEX_")) or k in ("PATH", "HOME", "PYTHONPATH", "STUB_LOG_DIR")]
+    world.tmux("respawn-pane", "-k", "-t", pane, *[a for kv in keep for a in ("-e", kv)], "/bin/sh")
+
+    def typed():
+        """The agent typed at the prompt: the log of its process, which is not the pane's."""
+        there = set(world.stub_logs())
+        world.type(pane, str(world.stubs / "codex"))
+        return world.wait(lambda: next(iter(set(world.stub_logs()) - there), None), "the agent typed at the prompt", 30)
+
+    def runs(pid, command):
+        before = world.stub_logs()[pid].count("RAN rc=")
+        world.type(pane, "!run " + command)
+        log = world.wait(lambda: (text := world.stub_logs()[pid]).count("RAN rc=") > before and text, f"the builder to run {command!r}", 60)
+        assert log.split("RAN rc=")[-1].startswith("0"), log[-600:]
+    first = typed()
+    runs(first, "collab wake set --agent tmux")
+    armed = (folder / "config.json").read_text()
+    world.type(pane, "!quit")
+    world.wait(lambda: first not in world.processes(), "the first to have quit", 15)
+    failed = json.loads((folder / "state.json").read_text()).get("failed_at") if (folder / "state.json").exists() else 0
+    assert run(world, "send", "--to", "builder", "are you there?", who="ann").returncode == 0
+    world.wait(lambda: (folder / "state.json").exists() and json.loads((folder / "state.json").read_text()).get("failed_at") not in (0, 0.0, None, failed),
+               "the wake put off, with nobody but a shell there", 150)
+    second = typed()
+    runs(second, "collab start")
+    assert (folder / "config.json").read_text() == armed, "the command was to be the same"
+    began = time.monotonic()
+    made = re.search(r"request (\S+) recorded", run(world, "intake", "new", "a seventh request", "--to", "builder").stdout)[1]
+    world.wait(lambda: f"Collab intake {made}:" in world.stub_logs()[second], "'a seventh request', read by the builder", 150)
+    took = time.monotonic() - began
+    print(f"\nread after {took:.1f} s")
+    assert took < 60, f"it waited for a pause that was not its own: {took:.0f} s"

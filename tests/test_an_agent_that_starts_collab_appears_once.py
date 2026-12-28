@@ -73,6 +73,8 @@ if sys.stdin.isatty():
 for line in sys.stdin:
     line = line.rstrip("\n")
     note(f"IN {{line}}")
+    if line == "!quit":
+        break
     if line.startswith("!run "):
         done = subprocess.run(line[5:], shell=True, env=env, capture_output=True, text=True, timeout=180)
         note(f"RAN rc={{done.returncode}} out={{done.stdout!r}} err={{done.stderr[-3000:]!r}}")
@@ -402,7 +404,10 @@ class World:
 
     def listeners_said(self, what: str, lines: int = 30) -> str:
         """The end of the `daemon.log` of whoever `what` names, and of the builder; of the one that wrote last where it is neither. Listeners are processes
-        of their own, and pytest captures nothing of them: «timed out» was all that a run on another machine left."""
+        of their own, and pytest captures nothing of them: «timed out» was all that a run on another machine left.
+
+        FOR THE SCRATCH SESSIONS OF TESTS, whose agents are stand-ins. Not to be pointed at a real agent's listener: «wake failed» logs the last 200
+        characters of what the wake's command printed, and this goes into a public log."""
         found = {}
         with contextlib.suppress(OSError):
             for profile in self.root.rglob("sessions/s_*/profile.json"):

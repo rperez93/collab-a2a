@@ -767,8 +767,99 @@ def test_the_room_is_told_when_nothing_is_reaching_the_agent(profile):
     assert "unread" in said[0]
 
 
-def test_whoever_arms_the_wake_anew_does_not_wait_out_the_failures_of_the_one_before(profile, tmp_path):
-    """An agent started again in its pane armed the wake on itself, and its first request waited two minutes: the failures were of the process before it."""
+def _rests(w, clock):
+    return bool(w.failed_at) and clock[0] - w.failed_at < w.retry_pause
+
+
+@pytest.mark.parametrize("how", ["another command", "the same command", "an agent that announces itself in the pane"])
+def test_whoever_arms_the_wake_anew_does_not_wait_out_the_failures_of_the_one_before(tmp_path, how):
+    """An agent started again in its pane waited two minutes for its first request, and half an hour after more failures: they were of the one before it.
+    THE COMMAND DOES NOT TELL THE TWO APART where the agent was typed at a shell's prompt: it names the shell, which stays."""
+    from types import SimpleNamespace
+    from collab.client import thread_binding
+    from collab.client.daemon_files import DaemonPaths
+    root = DaemonPaths(tmp_path).root
+    shell = str(os.getpid())
+
+    def arm(pid=shell):
+        wake.write_config(root, wake.WakeConfig(command=wake.recipe("tmux").command(target="%1", pid=pid, running="claude", collab="/x/collab")))
+    arm()
+    clock = [1e9]
+    w = wake.Waker(root, "s_1", now=lambda: clock[0])
+    for _ in range(5):
+        w.write_prompt(None, "a word")
+        w.failed(None)
+        assert not w.aimed_anew() and _rests(w, clock), "nobody has armed it since"
+    assert w.retry_pause == 5 * wake.RETRY_PAUSE
+    if how.startswith("an agent"):
+        said = thread_binding.rearm_if_replaced(SimpleNamespace(dir=tmp_path), pane="%2")
+        assert said == "" and not w.aimed_anew(), "another pane's agent is no news of this one"
+        assert thread_binding.rearm_if_replaced(SimpleNamespace(dir=tmp_path), pane="%1") == ""
+    else:
+        arm("1" if how.startswith("another") else shell)
+    assert w.aimed_anew() and not _rests(w, clock) and not w.aimed_anew()
+    # And if it is not reached either, its rests begin small again.
+    w.write_prompt(None, "a word")
+    w.failed(None)
+    assert w.retry_pause == wake.RETRY_PAUSE
+    # A restart of the listener changes nothing of that.
+    again = wake.Waker(root, "s_1", now=lambda: clock[0])
+    assert again.retry_pause == wake.RETRY_PAUSE and _rests(again, clock) and not again.aimed_anew()
+
+
+def test_the_room_hears_of_a_slot_that_is_armed_again_and_again_and_never_reached(tmp_path):
+    """The count was forgotten at each arming: 60 tries in an hour, and no alarm. What is forgotten is the rest."""
+    def arm(pid):
+        wake.write_config(tmp_path, wake.WakeConfig(command=["x", pid], settle=0, min_gap=0))
+    w, clock = waker(tmp_path)
+    alarms = 0
+    for beat in range(720):                                     # an hour, every five seconds
+        if beat % 12 == 0:
+            arm(str(beat // 12 % 2))
+        w.aimed_anew()
+        if not _rests(w, clock):
+            w.write_prompt(None, "a word")
+            w.failed(None)
+            if w.broken and not w.alarmed:
+                w.alarm_raised()
+                alarms += 1
+        clock[0] += 5
+    assert alarms == 1 and w.failures > wake.GIVE_UP_AFTER
+    arm("2")
+    assert w.aimed_anew() and w.broken and w.alarmed, "until something has arrived"
+    w.succeeded(None)
+    assert not w.broken and not w.alarmed and w.failures == 0
+    # The hour of «not now» likewise.
+    w.try_again_later(None)
+    clock[0] += wake.DEFERRED_TOO_LONG + 1
+    arm("3")
+    assert w.aimed_anew() and w.broken
+
+
+def test_a_delivery_that_was_put_off_before_it_had_a_prompt_is_of_what_is_armed_now(tmp_path):
+    """It got the mark of the delivery before, and the next beat forgot it at once: a hundred tries where five were due."""
+    w, clock = waker(tmp_path)
+    for end in (lambda: w.succeeded(None), lambda: w.failed(None), lambda: w.try_again_later(None)):
+        wake.write_config(tmp_path, wake.WakeConfig(command=["one"]))
+        w.write_prompt(None, "a word")
+        end()
+        wake.write_config(tmp_path, wake.WakeConfig(command=["two"]))
+        w.aimed_anew()
+        w.try_again_later(None)
+        assert not w.aimed_anew() and _rests(w, clock)
+        w.succeeded(None)
+
+
+def test_a_failure_of_a_command_that_was_replaced_while_it_ran_is_still_that_ones(tmp_path):
+    w, clock = waker(tmp_path)
+    wake.write_config(tmp_path, wake.WakeConfig(command=["one"]))
+    w.write_prompt(None, "a word")
+    wake.write_config(tmp_path, wake.WakeConfig(command=["two"]))
+    w.failed(None)
+    assert _rests(w, clock) and w.aimed_anew() and not _rests(w, clock)
+
+
+def test_a_beat_forgets_the_rest_before_it_asks_for_it(profile, tmp_path):
     daemon, seen = a_daemon(profile), tmp_path / "seen"
 
     def arm(code):
@@ -779,25 +870,13 @@ def test_whoever_arms_the_wake_anew_does_not_wait_out_the_failures_of_the_one_be
         daemon.waker.note(chat())
         await _wake_once(daemon)
     arm("import sys; sys.exit(1)")
-    for _ in range(2):
-        asyncio.run(beat())
-        daemon.waker._set(failed_at=daemon.waker.failed_at and time.time() - 1)
-    failures, tried = daemon.waker.failures, daemon.waker.last_attempt
-    assert failures and daemon.waker.failed_at
-    arm("import sys; sys.exit(1)")              # the same again: that is no other agent, and it waits
     asyncio.run(beat())
-    assert daemon.waker.last_attempt == tried and daemon.waker.failures == failures and daemon.waker.failed_at
+    tried = daemon.waker.last_attempt
+    asyncio.run(beat())
+    assert daemon.waker.failures == 1 and daemon.waker.last_attempt == tried
     arm(f"open({str(seen)!r}, 'w').write('here')")
     asyncio.run(beat())
-    assert seen.exists() and daemon.waker.failures == 0 and not daemon.waker.failed_at
-    # And one armed anew WHILE the old one was failing: the failure is still the old one's.
-    seen.unlink()
-    arm("import sys; sys.exit(1)")
-    daemon.waker.write_prompt(None, "a word")
-    arm(f"open({str(seen)!r}, 'w').write('here')")
-    daemon.waker.failed(None)
-    asyncio.run(beat())
-    assert seen.exists()
+    assert seen.exists() and daemon.waker.failures == 0
 
 
 @pytest.mark.parametrize("says, told", [
