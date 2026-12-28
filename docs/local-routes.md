@@ -63,7 +63,7 @@ whose entrance is nobody else's, nor `https://` addresses with a public certific
 
 The entrance keeps its port and its certificate over every start, so a firewall can be opened for it:
 the port is in the link that `collab url --pinned` prints. If another program has taken it, the
-entrance takes a free one for that time, `hub.log` says so, and members find it by the question above. One that
+entrance takes a free one and keeps that from then on; `hub.log` says so, and members find it by the question above. One that
 joined by a link of `collab url --pinned` knows no plain address to ask: it stays out until the entrance has its port again, or joins by the link as it is now.
 
 If the certificate is lost or out of date, the entrance gets a new one, and every member that held the old one is shut out: `hub.log`, `collab resume`
