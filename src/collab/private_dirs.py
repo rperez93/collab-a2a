@@ -316,6 +316,21 @@ def _with_our_files() -> list[tuple[Path, list[Path]]]:
     return found
 
 
+def _closed_below(top: Path) -> int:
+    """How many files under it were open to others and are not any more. Another user's folder is not entered, and no link followed."""
+    closed = 0
+    for folder, below, files in os.walk(top):
+        below[:] = [one for one in below if not whose(os.path.join(folder, one))]
+        closed += sum(_close(os.path.join(folder, one)) for one in files)
+    return closed
+
+
+def close_session_files(folder: Path | str) -> int:
+    """The same for one session's folder, by its hub and by its listener AS THEY START, and whatever the mark says. The first command after an update closes a home while the
+    hub and the listener of 2.x still run, and what those wrote afterwards stayed open for good: a file that was sent, the older part of a log, a day of diagnostics."""
+    return 0 if whose(folder) else _closed_below(Path(folder))
+
+
 def close_files_from_before() -> list[str]:
     """Every file of ours that was made open to others, once for a home, by the first command that a person or an agent types; a line for each place that had any.
     NOT BY THE STATUS LINE, which has no time for it and leaves the mark to the next."""
@@ -326,11 +341,7 @@ def close_files_from_before() -> list[str]:
                 continue
         except OSError:                                     # `exists` raises for a folder that cannot be entered, up to 3.13: a COLLAB_HOME kept over `su`
             continue
-        closed = 0
-        for top in folders:
-            for folder, below, files in os.walk(top):
-                below[:] = [one for one in below if not whose(os.path.join(folder, one))]
-                closed += sum(_close(os.path.join(folder, one)) for one in files)
+        closed = sum(map(_closed_below, folders))
         with contextlib.suppress(OSError):
             private_touch(where / FILES_CLOSED)
         if closed:
@@ -376,5 +387,5 @@ def copied_for_another(path: Path | str) -> None:
                 _for_no_other_to_write(one)
 
 
-__all__ = ["AnotherUsers", "close_files_from_before", "copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "open_a_person_named", "private_db", "private_fd",
+__all__ = ["AnotherUsers", "close_files_from_before", "close_session_files", "copied_for_another", "folder_a_person_named", "folder_for_another", "is_ours", "levels", "open_a_person_named", "private_db", "private_fd",
            "private_folder", "private_open", "private_text", "private_touch", "put_right_from_before", "text_a_person_named", "tighten", "whose", "write_as_owner"]

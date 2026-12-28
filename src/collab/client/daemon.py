@@ -52,7 +52,7 @@ from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
-from ..private_dirs import private_folder, private_text
+from ..private_dirs import close_session_files, private_folder, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -5630,6 +5630,8 @@ class Daemon:
         diagnostics.log("start", version=__version__, host=bool(self.profile.is_host))
         from .. import routes
         routes.CHOOSING.add(str(self.profile.dir))      # until `_connect_forever` has an address
+        if closed := await asyncio.to_thread(close_session_files, self.paths.root):
+            logger.info("%d files of this session were open to others of this machine by their own mode, and are closed", closed)
         await self.bridge.start()
         self.profile.bridge_port = self.bridge.port
         # This one DOES claim the pointer: a daemon starting up for a session is

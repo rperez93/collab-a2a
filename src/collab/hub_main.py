@@ -392,6 +392,10 @@ def main() -> int:
         host_role.retire(cfg, role)
         return 0
 
+    from .private_dirs import close_session_files
+    if closed := close_session_files(cfg.dir):
+        logger.info("%d files of this session were open to others of this machine by their own mode, and are closed", closed)
+
     # THE FIRST THING THIS HUB WRITES, as soon as the session is its own. Brought back by the listener of an older collab,
     # which writes nothing of it, it was taken for an older hub until it had claimed a port, and `collab resume` went to
     # the one on record, whoever had that by then (review R27c-1).

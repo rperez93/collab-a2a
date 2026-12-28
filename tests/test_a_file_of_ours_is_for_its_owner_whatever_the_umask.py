@@ -453,6 +453,49 @@ def test_a_home_that_cannot_be_entered_ends_no_command(person):  # noqa: F811
     assert done.returncode == 0 and "participant_refresh_interval" in done.stdout and "Traceback" not in done.stderr, done.stdout[-500:] + done.stderr
 
 
+def test_what_a_hub_and_a_listener_of_before_wrote_after_the_closing_is_closed_as_ours_start(person, trees):  # noqa: F811
+    """They go on running over an update. A file sent through the old hub stayed 0644 after it was ended, resumed under this one and ended again: no command looks twice."""
+    old, ours = str(trees.of("v2.5.1") / "src"), person.env["PYTHONPATH"]
+    person.env["PYTHONPATH"] = old
+    assert person(0o002, "host", "--name", "ann", "--keep").returncode == 0
+    person.env["PYTHONPATH"] = ours
+    person(0o002, "who")
+    state = person.home / ".local" / "state" / "collab"
+    session = next(state.rglob("profile.json")).parent
+    assert next(state.rglob(private_dirs.FILES_CLOSED))
+    person.env["PYTHONPATH"] = old
+    (person.folder / "a.txt").write_text("words")
+    assert person(0o002, "file", "send", "a.txt").returncode == 0
+    time.sleep(4)
+    person(0o002, "kill")
+    late = session / "diagnostics" / "of-an-old-day.jsonl"
+    late.parent.mkdir(exist_ok=True)
+    late.write_text("x")
+    late.chmod(0o664)
+    left = _open(session)
+    assert any(name.startswith("files/") for name in left), left
+    person.env["PYTHONPATH"] = ours
+    done = person(0o002, "resume", session.name, "--no-daemon")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _open(session) == {}, "by the hub"
+    late.chmod(0o664)
+    assert person(0o002, "daemon", "start").returncode == 0
+    assert _open(session) == {}, "by the listener"
+
+
+def test_what_the_walk_of_a_session_costs_a_start(tmp_path):
+    """MEASURED (2026-12-27, load 8): 5,000 files 0.03 s of processor with all of them open and 0.01 s with none; 50,000 took 0.35 and 0.12 s. A session holds one
+    for each file that was sent, and some dozens."""
+    for n in range(5):
+        _left_open(tmp_path / "files" / str(n), 1000)
+    began = time.process_time()
+    assert private_dirs.close_session_files(tmp_path) == 5000
+    first, began = time.process_time() - began, time.process_time()
+    assert private_dirs.close_session_files(tmp_path) == 0
+    print(f"5,000 files: {first:.3f} s of processor with all of them open, {time.process_time() - began:.3f} s with none")
+    assert first < 0.6 and time.process_time() - began < 0.4
+
+
 @pytest.fixture
 def windows_drive(monkeypatch):
     """`chmod` answers that all went well, and every mode stays 0777: a drive of Windows under WSL without `metadata`. Its calls."""

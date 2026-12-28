@@ -421,7 +421,8 @@ always been closed.
 
 Each file in those folders is 0600 by its own mode as well; [what is closed, and what is not](security.md#local-file-permissions).
 Files from before are closed once for a home, which leaves the mark `.files-closed` there; in a folder that you
-named, only what lies in a session of collab's. **In a folder that you named with `COLLAB_CONFIG` or `COLLAB_STATE_DIR`
+named, only what lies in a session of collab's. A hub and a listener that start look through their session's folder
+once more, since those of 2.x may have gone on writing after an update. **In a folder that you named with `COLLAB_CONFIG` or `COLLAB_STATE_DIR`
 five files keep your umask's mode**, so that a second user who names the same folder can use them too:
 `config.json.lock`, `first-run.json`, `update-check.json`, `statusline-hang.log` and `reasoning-turn.lock`. They hold no message,
 no token and no key.
