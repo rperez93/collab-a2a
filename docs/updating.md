@@ -15,8 +15,8 @@ Coming from 2.x? That is a step of its own: [upgrading to 3.0](upgrading-to-3.md
 
 <!-- OPEN(r2): a listener that follows its files starts again by itself; written anew if after-250-listener-follows-its-files is on the line -->
 
-An update changes files and not running programs. A hub and a listener go on as they
-were until they are started again.
+An update changes files and not running programs. A hub goes on as the version it was started with. A listener does so only
+until it next loses its connection: then it ends, for every agent on that computer that uses the same installation. So start both again.
 
 **If you host**, for each session:
 
