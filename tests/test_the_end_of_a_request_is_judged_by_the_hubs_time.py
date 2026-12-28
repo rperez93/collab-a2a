@@ -379,8 +379,11 @@ def test_a_panel_has_them_soonest_first_and_the_same_at_each_look(bob):
     bob.wrong = 1200
     bob.reads_the_roster()
     late, soon = _offer(ttl=900), _offer(ttl=300)
+    # THE STORE GIVES THEM IN THE OTHER ORDER: heard at one moment they come by their ids, and by chance alone the soonest was first in half of the runs.
+    late["id"], soon["id"] = sorted((late["id"], soon["id"]))
     for offer in (late, soon):
         _heard(bob, offer)
+    assert [row["id"] for row in bob.inbox.list()] == [late["id"], soon["id"]]
     first = bob.inbox.waiting()
     bob.passed, bob.wrong = 0.4, 1200.01                       # the two clocks are not read at one moment
     assert [row["id"] for row in first] == [soon["id"], late["id"]] and bob.inbox.waiting() == first
