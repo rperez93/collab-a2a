@@ -5679,9 +5679,10 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         # keyed on failure never fired for the one state that needs a human.
         add("listener", CHECK_FAIL, "the listener is running but not beating",
             f"{exe} daemon stop && {exe} daemon start")
-    elif (seen := away.seen(status, state=state)) and seen["how"] in away.OTHER_MAJOR:
+    elif (seen := away.seen(status, state=state)) and seen["how"]:
         # NOT «it retries on its own»: it does, for ever. An agent that reads that on its loop waits.
-        add("listener", CHECK_FAIL, away.which_runs_what(seen["how"]), away.way_on(seen["how"], own=own_hub(profile.dir)))
+        acts, detail, fix = away.for_a_loop(seen["how"], own=own_hub(profile.dir) if seen["how"] in away.OTHER_MAJOR else "")
+        add("listener", CHECK_FAIL if acts else CHECK_WARN, detail, fix)
     elif state != "live":
         add("listener", CHECK_WARN, f"the daemon is {state}",
             "it retries on its own; if this persists the hub may be gone")

@@ -236,3 +236,42 @@ def test_a_standbys_address_says_it_in_the_same_words_and_still_looks_like_no_hu
     assert "s_secret" not in json.dumps(said) and "1948" not in json.dumps(said)
     assert all("connection" not in ask(*how)[1] for how in (("/health", lambda: ""), ("/health", None), ("/identity", lambda: words)))
     assert ask("/identity", lambda: words)[0] == 503
+
+
+def _checked(tmp_path, monkeypatch, capsys, **said):
+    """(exit status, what is said of the listener) of `collab check`, as an agent reads it on its loop."""
+    from collab import cli
+    from collab.config import SessionProfile
+    profile = SessionProfile(session_id="s_1", url="http://10.0.0.7:1", name="bob", host_name="ann", token="t", home=str(tmp_path / "home"), participant_id="p_bob",
+                             working_path=str(tmp_path))
+    profile.dir.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    (profile.dir / "status.json").write_text(json.dumps({**_status(now, **said), "version": "3.0.0"}))
+    monkeypatch.setattr(SessionProfile, "current", classmethod(lambda cls: profile))
+    monkeypatch.setattr(cli, "is_running", lambda p: 4242)
+    monkeypatch.setattr(cli, "watchers", lambda p: [1])                 # somebody reads the feed: nothing else is wrong here
+    code = cli.main(["check", "--json"])
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [one for one in checks if one["verdict"] == "fail" and one["check"] != "listener"] == []
+    return code, next(one for one in checks if one["check"] == "listener")
+
+
+@pytest.mark.parametrize("how", sorted({*away.ANSWERS, *away.AT_ONCE}))
+def test_an_agent_on_its_loop_is_told_what_no_waiting_mends(tmp_path, monkeypatch, capsys, how):
+    """«It retries on its own; if this persists the hub may be gone», with exit status 0, was said of each of them but the other major: of a host that is not updated yet, and of a firewall
+    that shuts the entrance. EVERY reason is walked here, so that the next one cannot fall through."""
+    code, said = _checked(tmp_path, monkeypatch, capsys, how=how)
+    assert "retries on its own" not in said["fix"] and "is reconnecting" not in said["detail"] and said["fix"]
+    if how in ("too_often", "not_shown"):
+        assert code == 0 and said["verdict"] == "warn", "these do come back by themselves"
+    else:
+        assert code == 1 and said["verdict"] == "fail"
+    if how not in away.OTHER_MAJOR:
+        what, remedy = away.ANSWERS[how]
+        assert said["detail"].startswith(what) and said["fix"] == remedy
+    assert ("waiting mends nothing" in said["detail"]) is (how not in ("too_often", "not_shown", "entrance"))
+
+
+def test_and_of_an_ordinary_drop_that_it_retries(tmp_path, monkeypatch, capsys):
+    code, said = _checked(tmp_path, monkeypatch, capsys)
+    assert code == 0 and said["detail"] == "the daemon is reconnecting" and "retries on its own" in said["fix"]

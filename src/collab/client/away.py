@@ -96,6 +96,9 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 #: What no waiting mends, and the person has to: said at the first try, and not after `AFTER`, which is for a link that comes back.
 AT_ONCE = ("entrance", "not_whole", "by_a_proxy", "key_unread", "ends_each", "cannot_ask", *OTHER_MAJOR)
 
+#: And what does mend by waiting. OF ALL ELSE that answers in the host's place an agent on its loop is told that it does not.
+MENDS_ITSELF = ("too_often", "not_shown")
+
 #: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
 NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
 
@@ -205,6 +208,16 @@ def way_on(how: str, *, own: str = "") -> str:
     return "tell your person; `collab update` says what the step to the host's version means"
 
 
+def for_a_loop(how: str, *, own: str = "") -> tuple[bool, str, str]:
+    """(has a person to act?, what is so, what to do of it) for `collab check`, which an agent runs on a loop: «it retries on its own; if this persists the hub may be gone»
+    was said of every one of these but the other major, and an agent that reads that waits."""
+    if how in OTHER_MAJOR:
+        return True, which_runs_what(how), way_on(how, own=own)
+    what, remedy = ANSWERS[how]
+    # Not beside a remedy that begins with waiting: an entrance may be opened there, and then all is well by itself.
+    return how not in MENDS_ITSELF, what + ("" if remedy.startswith("nothing") else ": waiting mends nothing"), remedy
+
+
 def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
@@ -223,4 +236,4 @@ def lines(said: dict[str, Any], now: float) -> list[str]:
 TO_ANYBODY = "no connection to the session from here now"
 
 
-__all__ = ["AFTER", "ANSWERS", "OTHER_MAJOR", "TO_ANYBODY", "answered", "lines", "noted", "seen", "short", "way_on", "which_runs_what"]
+__all__ = ["AFTER", "ANSWERS", "OTHER_MAJOR", "TO_ANYBODY", "answered", "for_a_loop", "lines", "noted", "seen", "short", "way_on", "which_runs_what"]
