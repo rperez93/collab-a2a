@@ -4409,10 +4409,17 @@ class Daemon:
         The publish is the half that can fail — a hub that has gone, a token
         that was revoked — and it is the whole reason the spool file is still
         here. An operation with nothing to publish is finished the moment its
-        files are written.
+        files are written, AND THOSE GO FIRST: behind a send that failed they
+        were left, and counted once more on each beat.
+
+        WITH NO CONNECTION NOTHING WAS SENT. That passed for sent, and what was
+        learned while the hub was away, or as this listener started, was
+        deleted here and reached nobody.
         """
-        for path, one in work:
+        for path, one in sorted(work, key=lambda each: each[1] is not None):
             if one is not None:
+                if self._http is None:
+                    return
                 await self._send_learning(one)
             with contextlib.suppress(OSError):
                 path.unlink()
@@ -4498,8 +4505,10 @@ class Daemon:
         """Ask the room for theirs, and publish anything we just recorded."""
         from .. import learnings
 
+        if self._http is None:
+            return                          # asked once there is somebody to ask
         want, self._sync_wanted = self._sync_wanted, 0
-        if want and self._http is not None:
+        if want:
             await self._post_chat({"kind": KIND_CHAT, "text": learnings.SYNC_TEXT,
                                    "body": {learnings.SYNC_MARKER: {"want": want}}})
 

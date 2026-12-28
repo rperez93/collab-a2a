@@ -148,6 +148,36 @@ def test_the_spool_file_survives_a_failure_and_is_retried(agent):
     assert agent._http.posts
 
 
+def test_what_was_learned_while_the_hub_was_away_is_sent_once_it_is_back(agent):
+    """With no connection nothing was posted, and that passed for sent: the
+    request was deleted. Played with a hub that was stopped for 14 s, the
+    learning reached nobody, ever. A question to the others went the same way."""
+    http, agent._http = agent._http, None
+    L.spool(agent.profile.dir, "add", learning={"title": "while away", "by": "alice"})
+    L.spool(agent.profile.dir, "sync", want=5)
+    _work(agent)
+    _work(agent)
+    assert len(L.pending(agent.profile.dir)) == 1 and agent._learning_error == ""
+    agent._http = http
+    _work(agent)
+    _work(agent)
+    assert [p["text"] for p in http.posts] == [f"{L.PREFIX} while away", L.SYNC_TEXT] and L.pending(agent.profile.dir) == []
+    assert L.slugs(_bundle_of(agent)[1]) == {"while-away"}
+
+
+@pytest.mark.parametrize("http", [None, _Http(fails=True)], ids=["no connection", "a hub that refuses"])
+def test_one_use_is_counted_once_however_long_a_learning_waits_before_it(agent, http):
+    """It lay behind the send that failed, and was counted on each beat."""
+    _, bundle = _bundle_of(agent)
+    L.save(bundle, _one())
+    agent._http = http
+    L.spool(agent.profile.dir, "add", learning={"title": "waits", "by": "alice"})
+    L.spool(agent.profile.dir, "used", slug="a-thing")
+    for _ in range(3):
+        _work(agent)
+    assert L.load(bundle, "a-thing").uses == 1 and len(L.pending(agent.profile.dir)) == 1
+
+
 def test_the_counters_are_kept_by_the_daemon_and_not_the_command(agent):
     key, bundle = _bundle_of(agent)
     L.save(bundle, _one(repo=key))
