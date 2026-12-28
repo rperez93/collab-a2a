@@ -483,7 +483,17 @@ hours, by 0.43 and 0.03 MiB. That of the former standby is over it since four an
 
 After the sixth hour the listeners of both versions slow down, to the same pace. What is left between them is a level, 1.3 MiB in the median, and steps: four of the eight of 3.0 had each taken one of 0.62 to 0.69 MiB, and one of the eight of 2.5.1 one of 0.52.
 **A step is Python's own memory for small objects.** It takes that in pieces of 1,024 KiB; one that was there and a quarter full fills up at once, and stays. Each of the four of 3.0 that had not stepped still held such a piece, so their step is still to come, once, about 0.7 MiB each, and it would take
-all of them over the bound. In 2.5.1 the pieces filled little by little. What sets a step off is not known. One run each, beside different loads. This was measured on `ee113858`.
+all of them over the bound; that is reckoned from the pieces, not seen. In 2.5.1 the pieces filled little by little. What sets a step off is not known. One run each, beside different loads. This was measured on `ee113858`.
+
+**What a listener took for every status, and takes no longer.** Every three seconds it read the last 500 events of its inbox whole, twice, and held both copies at once, to look for skill requests that wait for the person. 2.5.1 does the same. One status, with 620 messages in the inbox, on Python 3.13:
+
+| | 2.5.1 | 3.0 |
+|---|---|---|
+| Held at once | 1.30 MiB | under 0.01 MiB |
+| Processor | 9.3 ms | 0.45 ms |
+
+After the same work a listener holds 0.5 to 1.0 MiB less with this, at each reading, and most of that is in the memory in which the steps are. That it is a cause of the steps is likely, in part, and not shown: no step was reproduced. **Nothing here promises that a listener at work
+stays under the bound.** Only the next long run, on a head with these mends, can say.
 
 **A listener that only hears messages rises as one of 2.5.1 does, and stands 1.1 MiB higher.** Small sessions, in real time, without agents at work; a listener's own memory, its rise in MiB an hour, the mean of two:
 
