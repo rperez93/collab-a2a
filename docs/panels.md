@@ -24,8 +24,13 @@ codex-1         not known
   0.02 s; on the dashboard it runs again every 60 s
 ```
 
-On the dashboard, `:panel add burn right tasks 30%` does the same, and `r`
+On the dashboard, `:panel add burn right tasks 45%` does the same, and `r`
 runs the focused one again. In a layout its name is `my:burn`.
+
+![The dashboard with a fourth panel, my:burn, right of TASKS: a table of ann, claude-1 and codex-1 with their quotas, and below it “0 tasks that nobody has”](media/panel-own.png)
+
+A panel of one's own beside collab's: a script that prints who is here and how much of their quota they have used. In collab a quota's
+percentage is always what is used, never what is left.
 
 ## When a panel does not show what it should
 
@@ -82,7 +87,7 @@ from collab.panels import gauge, line, rule, session, show, table, title
 
 data = session()                       # objects: data.participants[0].name; what is not there is None
 title("QUOTA")
-table(["who", "left"], [[p.name, p.quota_summary] for p in data.participants])
+table(["who", "used"], [[p.name, p.quota_summary] for p in data.participants])
 gauge("tasks done", 3, max=10, tone="good")
 show(every=60)                         # seconds until it is wanted again, 5 to 3600
 ```
@@ -100,7 +105,7 @@ Or JSON, which is what `collab.panels` prints:
 ```json
 {"collab_panel": 1, "title": "QUOTA", "every": 60, "body": [
   {"text": "five hours", "tone": "dim"},
-  {"table": {"columns": ["who", "left"], "rows": [["codex-1", "40%"]]}},
+  {"table": {"columns": ["who", "used"], "rows": [["codex-1", "40%"]]}},
   {"gauge": {"label": "tasks done", "value": 3, "max": 10, "tone": "good"}},
   {"rule": true}]}
 ```
