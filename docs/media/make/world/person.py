@@ -6,6 +6,7 @@ does, and types what it finds there or what a command answers.
   {"see": "regex"}            wait until the window shows it; named groups are kept, and are `{name}` from then on
   {"ask": "cmd", "for": "…"}  wait until a command's output matches, off screen; its groups are kept the same way
   {"type": "…"}  {"key": "Enter"}  {"pause": 1.5}
+  {"key": "Down", "till": "…"}  that key again, once a second, till this is seen: who joined first stands first in a list, and that changes
   {"at": 28}                  not before this many seconds: the start that the clip leaves out
   {"tmux": ["…"]}             a command of tmux's own, off screen: a second pane, say
   {"in": "work:0.1"}          the pane that this step and those after it are typed into and read from
@@ -73,6 +74,13 @@ def main() -> None:
             time.sleep(0.04)
         if "key" in step:
             tmux("send-keys", "-t", pane, step["key"])
+        if "till" in step:
+            def pressed() -> str:
+                time.sleep(1)
+                if not re.search(step["till"], seen := tmux("capture-pane", "-p", "-J", "-t", pane)):
+                    tmux("send-keys", "-t", pane, step["key"])
+                return seen
+            until(pressed, step["till"], 15)
     (Path.home() / "marks.json").write_text(json.dumps({"pictures": pictures, "rows": rows, "ended": time.monotonic()}))
 
 

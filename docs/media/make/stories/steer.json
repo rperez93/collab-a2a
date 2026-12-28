@@ -32,16 +32,8 @@
    "pause": 1.5
   },
   {
-   "key": "Down"
-  },
-  {
-   "pause": 1
-  },
-  {
-   "key": "Down"
-  },
-  {
-   "pause": 1
+   "key": "Down",
+   "till": "to: codex-1"
   },
   {
    "key": "Tab"
