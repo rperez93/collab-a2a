@@ -14,7 +14,7 @@ WHERE IT DOES NOT, IT ENDS with a sentence and `RUN_IT_AGAIN`:
 * ACROSS A MAJOR. 2.5.0 and older take 3.0 without having asked anybody, and it works with no session of theirs. Whoever typed that
   reads it before they host or join as 3.x, and typed again it does so.
 * a bare `collab`, whose person has answered what was on the screen and is asked again only when they come back;
-* a start that fails, and a version that nobody can read.
+* a start that fails, an installer that did, and a version that nobody can read.
 
 FROM 3.0 ON the updater leads here itself (`cli._preflight_update`). A RELEASE BEFORE THAT CANNOT, and nothing in it will change; only
 our files can do it, where they are loaded first: `collab.identity`, for `host` and `join` in every release from 2.0.0 to 2.5.1, and for
@@ -110,7 +110,8 @@ def _say(words: str) -> None:
 
 
 def go_on(was: str, now: str, *, known: bool = True, begun: bool = False) -> NoReturn:
-    """The rest of a command whose collab is another one by now: by a new process, or typed again. `known`: the new one was asked, and answered."""
+    """The rest of a command whose collab is another one by now: by a new process, or typed again. `known`: the new one was asked, and answered, and
+    its installer did not fail: what it says of that is to be read, and not to scroll away under a session."""
     if typed() in STARTS_AGAIN and known and not second_start_of and was.partition(".")[0] == now.partition(".")[0] and sys.platform != "win32":
         _say(f"collab was updated from {was} to {now}: the command starts again as {now}")
         try:

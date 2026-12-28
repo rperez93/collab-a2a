@@ -194,7 +194,7 @@ def _preflight_update(args: argparse.Namespace) -> None:
     if info.available:
         update.prompt_and_maybe_update(info, assume_yes=getattr(args, "update", False))
         if (now := update.replaced_by()) is not None:
-            half_updated.go_on(__version__, now or "a version that could not be read", known=bool(now))
+            half_updated.go_on(__version__, now or "a version that could not be read", known=bool(now) and update.installed_whole)
 
 
 def stop_daemon(profile: SessionProfile) -> bool:

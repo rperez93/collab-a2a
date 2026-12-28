@@ -725,6 +725,9 @@ def _version_now() -> str:
 #: What a new process found after this one had an installer run; None while it ran none.
 _found_after: str | None = None
 
+#: Did that installer end as it should? A checkout is pulled first, and what the new version needs is put there by the installer.
+installed_whole = True
+
 
 def replaced_by() -> str | None:
     """The version on the disk, where an update that THIS process ran put another one there; "" for one that nobody can read; None for no other.
@@ -742,7 +745,7 @@ def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
     """Take it, and say what is there afterwards – not what was meant to be. The list of
     releases names a version before PyPI has it: «updated to 3.0.0» was said over an
     unchanged 2.5.1, to people who would then have moved their session."""
-    global _found_after
+    global _found_after, installed_whole
     # BEFORE THE FILES ARE REPLACED: `refresh_installed` asks these two what is there, and would load the new ones.
     from . import skills  # noqa: F401
     from .statusline import install as _bars  # noqa: F401
@@ -750,7 +753,8 @@ def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
         print("  updating…")
     again = _start_again()
     ok, output = apply_update(across=True, target=info.latest) if across else apply_update(target=info.latest)
-    now = _found_after = _version_now()
+    now, installed_whole = _version_now(), ok
+    _found_after = now
     if not ok and said:
         print(f"  update failed, carrying on: {output.splitlines()[-1][:200]}" if output else "  update failed, carrying on")
         return False

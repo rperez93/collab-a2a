@@ -72,7 +72,9 @@ def _wheel(folder: Path, version: str, package: Path | None = None) -> Path:
     files = {f"{info}/METADATA": f"Metadata-Version: 2.1\nName: collab-a2a\nVersion: {version}\n",
              f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
     if package is None:
-        files["collab/__init__.py"] = f'__version__ = "{version}"\n'
+        # NOTHING OF COLLAB'S IN IT, but that it says how it was started: one module of the old one's, loaded after the update, and there is a traceback.
+        files |= {"collab/__init__.py": f'__version__ = "{version}"\n', "collab/update.py": "", "collab/cli.py":
+                  f"import os, sys\ndef main(argv): print('STARTED', '{version}', os.environ.pop('COLLAB_WAS_UPDATED_FROM', ''), *argv)\n"}
     else:
         files |= {f"collab/{p.relative_to(package)}": p.read_bytes() for p in package.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts}
@@ -346,9 +348,9 @@ def _nothing_done(machine, out):
 
 
 @pytest.mark.parametrize("command", ["host", "join"])
-def test_a_command_that_updated_collab_ends_there_and_says_to_type_it_again(package, releases, command):
-    """It said «re-run your command» and went on, half old and half new. THE NEW ONE HERE IS A PACKAGE WITH NOTHING IN IT: one
-    module more, loaded after the update, and this is a traceback."""
+def test_a_command_that_updated_collab_starts_again_as_the_new_one(package, releases, command):
+    """It said «re-run your command» and went on, half old and half new. Now all of it is the new one, with the same words, and the old
+    one had done nothing."""
     releases.latest = WITHIN
     with socket.create_server(("127.0.0.1", 0)) as host:
         host.settimeout(0.5)
@@ -356,8 +358,9 @@ def test_a_command_that_updated_collab_ends_there_and_says_to_type_it_again(pack
         code, out = package.run(*argv[command])
         with pytest.raises(TimeoutError):
             host.accept()                                           # and nobody was asked
-    assert (code, package.installed()) == (75, WITHIN), out
-    assert f"collab was updated from {__version__} to {WITHIN}: {AGAIN}" in out
+    assert (code, package.installed()) == (0, WITHIN), out
+    assert f"collab was updated from {__version__} to {WITHIN}: the command starts again as {WITHIN}" in out
+    assert out.count("STARTED") == 1 and f"STARTED {WITHIN} {__version__} {' '.join(argv[command])}" in out, out
     _nothing_done(package, out)
 
 
@@ -365,7 +368,7 @@ def test_it_goes_by_what_is_on_the_disk_and_not_by_what_was_announced(package, r
     """The index had an older one than GitHub named. «Not installed», said the update, and the join went on over other files."""
     releases.latest = f"{NEXT - 1}.99.5"
     code, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
-    assert code == 75 and f"collab was updated from {__version__} to {WITHIN}: {AGAIN}" in out, out
+    assert code == 0 and f"STARTED {WITHIN} {__version__} join" in out, out
 
 
 def test_an_update_that_changed_nothing_holds_no_command_up(package, releases, tmp_path):
@@ -387,12 +390,6 @@ def test_what_the_update_asks_afterwards_is_loaded_before_the_files_are_replaced
             "update._install(update.UpdateInfo(current='1', latest='2', available=True), across=False, said=True)")
     done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(SRC.parent)}, capture_output=True, text=True, timeout=60)
     assert done.stdout.splitlines()[:2] == ["at first", "collab.skills collab.statusline.install"], done.stdout + done.stderr
-
-
-def test_a_version_that_nobody_can_read_afterwards_is_another_one(monkeypatch):
-    for found, said in ((None, None), (__version__, None), ("", ""), (WITHIN, WITHIN)):
-        monkeypatch.setattr(update, "_found_after", found)
-        assert update.replaced_by() == said
 
 
 # --- a checkout ----------------------------------------------------------------
@@ -451,19 +448,25 @@ def test_a_checkout_goes_across_when_told_to_and_inside_its_major_as_ever(checko
 
 
 @pytest.mark.parametrize("installer", ["runs", "fails"])
-def test_a_host_that_pulled_its_checkout_ends_there_also_where_the_installer_failed(checkout, releases, installer):
-    """The files are pulled before the installer runs: «update failed» was said, and the session was hosted half by each."""
+def test_a_host_that_pulled_its_checkout_is_of_one_version_also_where_the_installer_failed(checkout, releases, installer):
+    """The files are pulled before the installer runs: «update failed» was said, and the session was hosted half by each. Where it failed
+    the command ends, so that this is read and not lost above a session."""
     if installer == "fails":
         (checkout.origin / "install.sh").write_text("#!/bin/sh\nexit 1\n")
     checkout.branch_goes_to(WITHIN)
     releases.latest = WITHIN
-    argv = ("host", "--no-tunnel", "--name", "ann", "--update")
-    try:                                    # from the first command on: where that one hosts after all, its hub outlived the test
+    argv = ("host", "--no-tunnel", "--name", "ann", "--update", "--no-daemon")
+    try:                                    # from the first command on: its hub outlived the test
         code, out = checkout.run(*argv)
-        assert (code, checkout.head()) == (75, checkout.there()) and f"to {WITHIN}: {AGAIN}" in out, out
-        _nothing_done(checkout, out)
-        code, out = checkout.run(*argv, "--no-daemon")
-        assert code == 0 and "starting as" in out and AGAIN not in out, out
+        assert checkout.head() == checkout.there(), out
+        if installer == "fails":
+            assert code == 75 and f"to {WITHIN}: {AGAIN}" in out, out
+            _nothing_done(checkout, out)
+            code, out = checkout.run(*argv)
+            assert AGAIN not in out, out
+        else:
+            assert f"the command starts again as {WITHIN}" in out, out
+        assert code == 0 and "starting as" in out and "Traceback" not in out, out
     finally:
         checkout.run("kill")
 
