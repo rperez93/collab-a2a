@@ -58,7 +58,7 @@ def main() -> int:
         args.hosts = there
     stories, pages = made(), shown()
     if args.hosts:
-        stories["handoff"] = ["handoff.png", "handoff-back.png", "handoff.gif", "handoff.cast"]
+        stories["handoff"] = ["handoff-back.png", "handoff.gif", "handoff.cast"]
     by_file = {name: story for story, names in stories.items() for name in names}
 
     tree = args.src.resolve().parent

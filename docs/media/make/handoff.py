@@ -128,7 +128,6 @@ def main() -> int:
             time.sleep(4)
             desk.type("ann", "collab handoff bob")
             desk.shows("ann", "this machine is a member of it", 300)
-            marks["handoff"] = time.monotonic() - desk.began + 1
             time.sleep(8)
             for name in ("ann", "bob"):
                 desk.type(name, "clear; collab who")

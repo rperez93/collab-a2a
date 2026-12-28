@@ -58,36 +58,6 @@
   },
   {
    "picture": "paused"
-  },
-  {
-   "key": "q"
-  },
-  {
-   "pause": 0.5
-  },
-  {
-   "type": "clear"
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "pause": 0.8
-  },
-  {
-   "type": "collab handoff bob"
-  },
-  {
-   "key": "Enter"
-  },
-  {
-   "see": "standby status"
-  },
-  {
-   "pause": 0.5
-  },
-  {
-   "picture": "refused"
   }
  ],
  "claude-1": {
