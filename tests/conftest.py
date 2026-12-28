@@ -3,6 +3,7 @@ from __future__ import annotations
 from this_version import OUR_HEADERS
 
 import curses
+import logging
 import os
 import socket
 import threading
@@ -288,6 +289,8 @@ def pytest_runtest_setup(item):
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
     result = yield
+    if died := _tasks_that_died_unheard():
+        pytest.fail("left a task whose error nobody took: " + "; ".join(died), pytrace=False)
     before = item.stash.get(_THREADS_BEFORE, None)
     marker = item.get_closest_marker("leaves_collab_thread")
     if marker is not None:
@@ -317,6 +320,37 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 _THREADS_BEFORE = pytest.StashKey[set]()
+
+
+# NOR A TASK THAT DIED AND NOBODY WAS TOLD. Python says so only as it clears the task away, which may be a thousand tests
+# later: a daemon made with `__new__` and without an inbox had its catch-up die in one test, and a test of the A2A calls, which
+# asks that nothing with a traceback is in the log, was red for it, on one Python, in one order of the files. Asked at the end of each
+# test, so that it names itself. No collection of rubbish is needed: asyncio knows every task that is there still, those that have
+# ended too, and what was cleared away in the meantime was said.
+_UNHEARD: list[str] = []
+
+
+class _Unheard(logging.Handler):
+    def emit(self, record):
+        # A TASK'S ALONE. On Python 3.10 asyncio leaves such a future of its own behind every program that ends without having read what it was given.
+        if (said := record.getMessage()).startswith("Task exception was never retrieved"):
+            _UNHEARD.append(f"{said.splitlines()[-1][:300]}")
+
+
+logging.getLogger("asyncio").addHandler(_Unheard())
+
+
+def _tasks_that_died_unheard():
+    """Each once: asked for here, its error counts as taken."""
+    import asyncio
+    known = getattr(asyncio.tasks, "_scheduled_tasks", None)             # 3.12 and later; before, one set for all
+    for task in list(getattr(asyncio.tasks, "_all_tasks", ()) if known is None else known):
+        if task.done() and not task.cancelled() and getattr(task, "_log_traceback", False):
+            _UNHEARD.append(repr(task)[:300])
+            task.exception()
+    found = _UNHEARD[:]
+    _UNHEARD.clear()
+    return found
 
 
 # AND THE TEST FILES' OWN THREADS – stand-in servers, mostly – gone when their
