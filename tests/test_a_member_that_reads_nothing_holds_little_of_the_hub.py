@@ -1,7 +1,9 @@
 """Answers nobody reads, asked for by an ordinary member (`server/paced.py`).
 
-A real hub process measured from outside, raw sockets for the member, and 500
-messages of the longest allowed text in the log: one `GET /history` is 11.8 MB.
+A real hub process measured from outside, raw sockets for the member, and a board
+of 500 tasks with the longest description: one `GET /tasks` is 12 MB. It was a page
+of the log until 3.0, which ends by its size now, at 2 MB for these words, and is no
+load any more. The table is of 11.8 MB of `/history`.
 
 | unread answers | 0 | 20 | 40 | 60 |
 |---|---|---|---|---|
@@ -39,7 +41,7 @@ from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED
 MEMBER = SimpleNamespace(id="p_1")
 
 
-def _ask_and_read_nothing(hub, count, path="/history?limit=500", said="Bearer bob-token", extra=""):  # noqa: F811
+def _ask_and_read_nothing(hub, count, path="/tasks", said="Bearer bob-token", extra=""):  # noqa: F811
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": said, "Host": "x"}.items())
     for _ in range(count):
         s = socket.socket()
@@ -70,9 +72,12 @@ def _what_the_hub_holds_and_not_what_the_c_library_keeps(monkeypatch):
 
 @pytest.fixture()
 def full(hub):  # noqa: F811
-    """With a log whose page is as large as one can be."""
+    """With a board whose list is the largest answer that there is, and with some long messages."""
     with httpx.Client(timeout=30, headers={**HEADERS, "Authorization": "Bearer bob-token"}) as client:
-        for _ in range(500):
+        for n in range(500):
+            r = client.post(f"{hub.cfg.local_url}{V1}/tasks", json={"action": "propose", "title": f"task {n}", "detail": "語" * 8000})
+            assert r.status_code == 200, r.text
+        for _ in range(100):
             r = client.post(f"{hub.cfg.local_url}{V1}/messages", json={"text": "語" * 8000, "room": "general"})
             assert r.status_code == 200, r.text
     return hub
@@ -89,12 +94,12 @@ def test_answers_a_member_never_reads_do_not_pile_up(full):
     _ask_and_read_nothing(full, 6)
     time.sleep(3)
     # Somebody else is served meanwhile, and so is this one for small things.
-    assert full.ask("GET", "/history", token=full.cfg.host_token, limit=500).status_code == 200
+    assert full.ask("GET", "/tasks", token=full.cfg.host_token).status_code == 200
     assert full.ask("GET", "/rooms").status_code == 200
-    r = full.ask("GET", "/history", limit=500)
+    r = full.ask("GET", "/tasks")
     assert r.status_code == 429 and r.headers["Retry-After"] == "2" and "still under way" in r.json()["detail"]
     began = time.monotonic()
-    while full.ask("GET", "/history", limit=500).status_code != 200:
+    while full.ask("GET", "/tasks").status_code != 200:
         assert time.monotonic() - began < paced.STALLED + 20, "those nobody takes are cut off"
         time.sleep(0.5)
 
@@ -110,7 +115,7 @@ def test_one_token_is_one_caller_however_its_header_is_written(full):
             held.append(full.mib)
     print(f"\n0, 20, 40, 60 spellings: {before}, {', '.join(map(str, held))} MiB")
     assert max(held) - before < 400 and held[-1] - held[0] < 60
-    r = httpx.get(f"{full.cfg.local_url}{V1}/history?limit=500", timeout=60,
+    r = httpx.get(f"{full.cfg.local_url}{V1}/tasks", timeout=60,
                   headers={**HEADERS, "Authorization": "BEARER bob-token"})
     assert r.status_code == 429, "and the sixty-first spelling is the same caller too"
 
@@ -128,7 +133,7 @@ def test_our_own_client_gets_every_page_it_reads_side_by_side(full):
     def read():
         with HubClient(full.cfg.local_url, "bob-token") as client:
             client._client.event_hooks["response"].append(seen)
-            got.append(len(client.history(limit=500)))
+            got.append(len(client.tasks()))
     _ask_and_read_nothing(full, 2)
     time.sleep(2)
     threads = [threading.Thread(target=read) for _ in range(2)]
@@ -254,9 +259,9 @@ def test_a_slow_reader_is_kept_and_one_that_takes_next_to_nothing_is_not(tmp_pat
 
 
 def test_a_large_answer_arrives_whole_and_the_same(full):
-    pages = [full.ask("GET", "/history", limit=500) for _ in range(2)]
+    pages = [full.ask("GET", "/tasks") for _ in range(2)]
     assert all(p.status_code == 200 and len(p.content) == int(p.headers["Content-Length"]) > 11 * 10 ** 6 for p in pages)
-    assert pages[0].json()["messages" if "messages" in pages[0].json() else "events"][0]
+    assert len(pages[0].json()["tasks"]) == 500 and pages[0].content == pages[1].content
     # Four at the same time, read at once: a member's own daemon and commands.
     got = []
     threads = [threading.Thread(target=lambda: got.append(full.ask("GET", "/history", limit=100).status_code))
