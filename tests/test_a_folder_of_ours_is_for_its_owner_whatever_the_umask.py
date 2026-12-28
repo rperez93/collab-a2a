@@ -33,7 +33,14 @@ def person(tmp_path):
     (home / ".codex").mkdir(parents=True)
     (home / ".claude").mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COLLAB_", "CLAUDE", "CODEX", "XDG_", "TMUX"))}
-    env |= {"HOME": str(home), "PYTHONPATH": str(SRC), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_UPDATE_CHECK": "1", "COLLAB_NO_WORKER": "1"}
+    # A NAME OF THEIR OWN FOR WHOEVER TYPES HERE. Each command below is a process of its own, and collab finds the session of a
+    # command by the agent among its ancestors. Run by a coding agent, as this suite was while the file was written, that was the
+    # same agent every time and the commands found one another's session. On GitHub's runners, and in any shell that no agent
+    # started, there is none: `collab url` after `collab host` answered «no active collab session» out of another namespace, and
+    # the walk of every command failed on all four Pythons in the file's first run there (2026-12-27). Named, they are one
+    # person wherever the suite runs – as `conftest.py` names the agent of the tests that run in this process.
+    env |= {"HOME": str(home), "PYTHONPATH": str(SRC), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_UPDATE_CHECK": "1", "COLLAB_NO_WORKER": "1",
+            "COLLAB_AGENT_ID": "the-person-of-these-tests"}
 
     def types(umask, *words, program="import sys; from collab.cli import main; sys.exit(main())"):
         return subprocess.run([sys.executable, "-c", program, *words], cwd=folder, env=env, umask=umask, capture_output=True, text=True,
