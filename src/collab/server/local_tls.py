@@ -342,6 +342,8 @@ class LocalTLS:
         try:
             remote, upstream = await asyncio.wait_for(asyncio.open_connection(
                 self.target_host, self.target_port, limit=CHUNK_BYTES), timeout=1)
+            if self._closing:
+                return                      # `close` has cancelled this one, and the wait above may not have heard it (`ended`)
             # Each direction gets a fixed read buffer and honors write-side
             # backpressure. FIRST_COMPLETED also closes an abandoned opposite
             # direction instead of leaving an idle task after disconnect.

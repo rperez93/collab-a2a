@@ -60,35 +60,54 @@ async def test_one_that_does_not_hear_it_is_told_again_and_what_it_ended_with_is
     assert await _ends(cancelled(one, two)) and await _ends(cancelled())
 
 
+class End:
+    """The writing end of a connection."""
+    transport = SimpleNamespace(abort=lambda: None)
+
+    def __init__(self, name, closed, drained=lambda: None):
+        self.name, self.closed, self.drained = name, closed, drained
+
+    def write(self, piece):
+        assert piece == b"the last piece"
+
+    async def drain(self):
+        self.drained()
+
+    def close(self):
+        self.closed.append(self.name)
+
+    async def wait_closed(self):
+        pass
+
+
 async def test_the_entrance_lets_go_of_a_connection_that_the_hub_has_closed(deaf, monkeypatch):
     """Closed as the last piece from the client went through; the client says nothing after it."""
     client, hub, closed = asyncio.StreamReader(), asyncio.StreamReader(), []
 
-    class End:
-        transport = SimpleNamespace(abort=lambda: None)
-
-        def __init__(self, name):
-            self.name = name
-
-        def write(self, piece):
-            assert piece == b"the last piece"
-
-        async def drain(self):
-            hub.feed_eof()
-
-        def close(self):
-            closed.append(self.name)
-
-        async def wait_closed(self):
-            pass
-
     async def connected(*args, **how):
-        return hub, End("hub")
+        return hub, End("hub", closed, hub.feed_eof)
     monkeypatch.setattr(asyncio, "open_connection", connected)
     client.feed_data(b"the last piece")
     entrance = SimpleNamespace(target_host="", target_port=0, _closing=False)
-    assert await _ends(local_tls.LocalTLS._forward(entrance, client, End("client"))), "it waits for the client's next piece"
+    assert await _ends(local_tls.LocalTLS._forward(entrance, client, End("client", closed))), "it waits for the client's next piece"
     assert deaf and sorted(closed) == ["client", "hub"]
+
+
+async def test_an_entrance_closes_as_a_connection_to_its_hub_comes_through(deaf, monkeypatch):
+    """The one that came through was forwarded all the same, and the entrance waited for its end."""
+    closed, came = [], asyncio.Event()
+
+    async def connected(*args, **how):
+        came.set()
+        return asyncio.StreamReader(), End("hub", closed)
+    monkeypatch.setattr(asyncio, "open_connection", connected)
+    entrance = local_tls.LocalTLS("http://127.0.0.1:1", "127.0.0.1", None)
+    forwards = asyncio.create_task(entrance._forward(asyncio.StreamReader(), End("client", closed)))
+    entrance.tasks.add(forwards)
+    await came.wait()
+    await asyncio.sleep(LASTS / 5)
+    assert await _ends(entrance.close()), "it waits for a connection that it has just let in"
+    assert deaf and forwards.done() and sorted(closed) == ["client", "hub"] and not entrance.tasks
 
 
 async def test_a_hub_stops_as_an_alarm_is_told(deaf, monkeypatch):
