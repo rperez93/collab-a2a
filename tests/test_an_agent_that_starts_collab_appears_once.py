@@ -416,7 +416,20 @@ class World:
         teardown, named in the result."""
         real = [f"{pid}: REAL AGENT PROGRAM {cmd}" for pid, cmd in self.real_programs().items()]
         for session in self.sessions():
-            code = f"from collab.client.station_ipc import StationClient as S; S.connect({session!r}).stop()"
+            # AGAIN WHILE IT IS BUSY, as its refusal asks: it does not stop in the middle of a launch, which is over a second
+            # after its window opened. A test that ended in that second left its station running.
+            code = f"""import time
+from collab.client.station_ipc import StationClient as S, StationRefused
+end = time.monotonic() + 15
+while True:
+    try:
+        S.connect({session!r}).stop()
+        break
+    except StationRefused as refused:
+        if refused.kind != "busy" or time.monotonic() > end:
+            raise
+        time.sleep(0.2)
+"""
             subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, timeout=30)
         for home in self.homes():
             env = dict(self.env, COLLAB_HOME=str(home))

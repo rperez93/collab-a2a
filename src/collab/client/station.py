@@ -676,6 +676,12 @@ JOIN_SECONDS = 60.0
 #: trampoline, before the wake recipe records what it runs.
 SETTLE_SECONDS = 3.0
 
+#: How long a program must have lived in its window before its launch is called `joined`. A CLI that refuses its settings
+#: is gone within its first moments, and one look right after the window opened found it alive: programs that ended after
+#: 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had gone. A good
+#: launch may take this much longer, and no more. An agent that ends later is the slot's `exited`, as at any other time.
+LIVED_SECONDS = 1.0
+
 #: What a child agent may inherit from the station's (already scrubbed)
 #: environment. An allowlist: the pane runs under `env -i`, and anything not
 #: named here does not reach it — in particular no token and no other slot's
@@ -1264,6 +1270,18 @@ def run_bounded(argv: list[str], *, env: dict[str, str], cwd: str,
     return code, bytes(kept)
 
 
+def _lives(identity: Any) -> bool:
+    """Is the program of this window still the one that was started, and running?"""
+    return SlotBook.alive({"stamp": identity.stamp})
+
+
+def _still_there(plan: dict[str, Any], identity: Any) -> None:
+    """Or the launch has failed. ASKED AGAIN AT EACH STEP before `joined`: only the moment the window opened was looked at,
+    and whoever had asked for an agent whose program refused to start was told that it had joined, with nobody there."""
+    if not _lives(identity):
+        raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
+
+
 def _pane_command(identity: Any, socket_path: str) -> str:
     """What the pane runs now, read from its own tmux server, once it is not the trampoline."""
     import shlex
@@ -1272,7 +1290,8 @@ def _pane_command(identity: Any, socket_path: str) -> str:
     from ..source_command import run as run_command
     deadline = time.monotonic() + SETTLE_SECONDS
     what = ""
-    while time.monotonic() < deadline:
+    # ONLY WHILE IT LIVES: of a program that has gone no answer comes, and whoever asked waited the three seconds for it.
+    while time.monotonic() < deadline and _lives(identity):
         # Through the same bounded runner the tmux backend uses: a deadline,
         # and a cap on what is read back.
         try:
@@ -1290,7 +1309,7 @@ def _pane_command(identity: Any, socket_path: str) -> str:
 
 
 def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
-    """The EXISTING tmux recipe, aimed at exactly this pane and process.
+    """The EXISTING tmux recipe, aimed at exactly this pane and process, once that has lived for `LIVED_SECONDS`.
 
     Returns how long it WAITED for the new CLI to replace the launch
     trampoline in its pane (ms, on this process's monotonic clock) — only
@@ -1307,6 +1326,8 @@ def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
     wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
+    while time.monotonic() < settling + LIVED_SECONDS and _lives(identity):
+        time.sleep(0.05)
     return waited
 
 
@@ -1500,8 +1521,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # HERE, where its home is there: at a first launch the enrolment makes it, and noted before that it was noted nowhere.
     own_agents.note_bounds(home, env if slot["agent"] == "claude-code" else {})
     identity, _made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
-    if not station.slots.alive({"stamp": identity.stamp}):
-        raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
+    _still_there(plan, identity)
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
                              "stamp": identity.stamp, "window": identity.to_dict()})
     waited = _arm_wake(station, profile, identity)
@@ -1511,6 +1531,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # Only that wait (review f), and only when there was one.
     if isinstance(waited, int):
         op_trace.waited(op_id, "provider", waited)
+    _still_there(plan, identity)
     workspace.record(profile, source="station")
     # OF A MEMBER THAT WAS ONE BEFORE, a launch too: its join began no listener now, and the last one may have been ended
     # with a launch that came to nothing (`_nobody_came`).
@@ -1520,6 +1541,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
             try:
                 from .onboard import spawn_daemon
                 spawn_daemon(profile, follow=False)
+                progress["enrolled"] = str(home)              # begun by this launch: ended with it, if nobody came
             except Exception as exc:                          # noqa: BLE001
                 # The CLI runs; its listener did not start. Said, not hidden,
                 # and not «uncertain»: what happened is known.
@@ -1529,6 +1551,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
                 return {"state": "started", "participant_id": profile.participant_id,
                         "name": profile.name, "slot": name, "class": "other",
                         "detail": "the agent runs; its listener did not start"}
+    _still_there(plan, identity)
     station.slots.put(name, {**{k: v for k, v in (station.slots.get(name) or {}).items() if k != "cut_off"}, "state": "joined",
                              "class": "", "detail": ""})
     return {"state": "joined", "participant_id": profile.participant_id, "name": profile.name,

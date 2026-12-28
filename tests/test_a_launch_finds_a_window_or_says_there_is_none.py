@@ -28,6 +28,9 @@ from collab.client.terminal_backend import BackendError, NoWindow, Unplaced
 from collab.client.tmux_backend import TmuxBackend
 from test_the_station_launches_once import station  # noqa: F401  (fixture)
 
+#: As the station has it, before the fixture puts nothing in its place: it is where a launch waits for its program.
+ARM_WAKE = station_mod._arm_wake
+
 SESSION = launches.SESSION
 pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 
@@ -199,7 +202,10 @@ def test_no_word_of_the_stations_own_reaches_the_other_members(given, why, monke
     elif why == "program":
         (tmp_path / "bin" / "fake-codex").unlink()
     else:
+        # WITH THE REAL WAIT: without it one look, made as the window opened, decided alone, and under tmux 3.6a on GitHub it
+        # found the program before it had ended.
         (tmp_path / "bin" / "fake-codex").write_text("#!/bin/sh\nexit 3\n")
+        monkeypatch.setattr(station_mod, "_arm_wake", ARM_WAKE)
     monkeypatch.setattr(station_mod, "_stop_listener", lambda home, session: True)
     op, result = _ask(given.station)
     assert result["state"] in ("needs_local_action", "unavailable", "failed") and result["detail"], result
