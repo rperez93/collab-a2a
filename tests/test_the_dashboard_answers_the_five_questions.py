@@ -539,7 +539,8 @@ def test_an_idle_dashboard_with_eight_participants_stays_inside_the_plans_budget
     34.6-39.1 MiB, four of the five within 34.6-34.8. It was 27.8 MiB on
     2026-12-17, before the viewer read anything from a hub by itself. Before
     frame caching the same harness took 0.9% of a core. The bounds below are
-    the plan's.
+    the plan's. WITHOUT WHAT A COMMAND HAS LOADED before it draws: that one is
+    weighed at a session of its own (`test_the_plans_budgets_hold_together`).
     """
     harness = tmp_path / "dash.py"
     harness.write_text(

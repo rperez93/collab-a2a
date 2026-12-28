@@ -42,13 +42,15 @@ STEPS = sys.version_info >= (3, 13)
 STEP = 1.4 * MIB
 MOST = 60_000_000
 
-#: Not in a listener that has no station, no report kept for its hub and no words given back: `station` alone is 0.2 MiB, asked for a file that is not
-#: there. And httpx's command line, 4.9 MiB: WITHOUT `httpx_alone` BEFORE ANYTHING ELSE this script's own listener had it, as no listener of a person's has,
-#: and on Python 3.12.3 that one stood at 57.8 MiB of the 57.2 it may have, where a real one stands at 53.
-NOT_LOADED = {"collab.client.station", "collab.client.kept_reports", "collab.client.given_back", "click", "rich", "pygments"}
+#: Not in a listener that has no station, no report kept for its hub, no words given back and no hub of its own: `station` alone is 0.2 MiB, asked for
+#: a file that is not there. And httpx's command line, 4.9 MiB (`httpx_alone`).
+NOT_LOADED = {"collab.client.station", "collab.client.kept_reports", "collab.client.given_back", "collab.server.store", "httpx._main", "click", "rich", "pygments"}
 
+#: IT STARTS THE REAL ENTRY, `python -m collab.daemon_main` as Python itself does it, and imports nothing of ours before. It had a copy of the entry's first lines, and as the
+#: entry got `httpx_alone` the copy did not: on Python 3.12.3 its listener stood at 57.8 MiB of the 57.2 it may have, where a person's stands at 53.
+#: So what it changes it changes in Python (the clock, the one call to the C library), or once the entry has done all it does and hands over to `asyncio.run`.
 FAST = """
-import asyncio, sys, time, types, warnings
+import asyncio, ctypes, runpy, sys, time, warnings
 TIMES, mended, beats, session = 80.0, sys.argv[1] == "mended", sys.argv[2], sys.argv[3]
 real, began = time.monotonic, time.monotonic()
 class Loop(asyncio.SelectorEventLoop):
@@ -59,28 +61,37 @@ class Policy(asyncio.DefaultEventLoopPolicy):
     def new_event_loop(self):
         return Loop()
 asyncio.set_event_loop_policy(Policy())
-time.monotonic = lambda: began + (real() - began) * TIMES
-from collab import httpx_alone                              # FIRST, as `daemon_main` has it
-from collab.client import asks_first, daemon, light_http
-asks_first.time = light_http.time = types.SimpleNamespace(**{**vars(time), "monotonic": real})
-daemon.STATUS_HEARTBEAT /= TIMES
-from collab import daemon_main
-from collab.client.daemon import Daemon
-write, done = Daemon.write_status, 0
-def counted(self, *args, **more):
-    global done
-    done += sys._getframe(1).f_code.co_name == "_heartbeat_loop"
-    if done == 200:
-        with open(beats + ".modules", "w") as out:
-            out.write(" ".join(sys.modules))
-    with open(beats, "w") as out:
-        out.write(str(done))
-    return write(self, *args, **more)
-Daemon.write_status = counted
+BY_THE_REAL_ONE = {"collab.client.asks_first", "collab.client.light_http"}     # the deadlines of what is asked of the hub
+def fast():
+    now = real()
+    return now if sys._getframe(1).f_globals.get("__name__") in BY_THE_REAL_ONE else began + (now - began) * TIMES
+time.monotonic = fast
+library = ctypes.CDLL
+def none_for_the_mend(*args, **more):
+    if sys._getframe(1).f_code.co_name == "give_large_blocks_back":
+        raise OSError("as it was")
+    return library(*args, **more)
 if not mended:
-    daemon_main.give_large_blocks_back = lambda: False
+    ctypes.CDLL = none_for_the_mend
+run, done = asyncio.run, 0
+def begun(life, **more):
+    daemon = sys.modules["collab.client.daemon"]
+    daemon.STATUS_HEARTBEAT /= TIMES
+    write = daemon.Daemon.write_status
+    def counted(self, *args, **more):
+        global done
+        done += sys._getframe(1).f_code.co_name == "_heartbeat_loop"
+        if done == 200:
+            with open(beats + ".modules", "w") as out:
+                out.write(" ".join(sys.modules))
+        with open(beats, "w") as out:
+            out.write(str(done))
+        return write(self, *args, **more)
+    daemon.Daemon.write_status = counted
+    return run(life, **more)
+asyncio.run = begun
 sys.argv = ["collab.daemon_main", session]
-raise SystemExit(daemon_main.main())
+runpy.run_module("collab.daemon_main", run_name="__main__", alter_sys=True)
 """
 
 

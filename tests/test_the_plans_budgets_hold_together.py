@@ -165,6 +165,7 @@ class Relay:
             end.close()
 
 
+#: NOT THE COMMAND ITSELF, which asks its plan first and would start agents here. What that plan loads is not in it: at most 1.4 MiB more (2026-12-28), and there are nine to spare.
 VIEWER = """
 import sys
 import collab.cli                                  # what a person's `collab` has loaded by then
@@ -498,7 +499,8 @@ def test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte(session8):
     """Plan: growth under 1 MiB an hour. AN HOUR OF WORK, NOT AN HOUR: 14,400
     frames, 3,600 refreshes, 400 changed rosters and 360 rounds of the three
     polls, 60 of the one about the standby, against the live session, after ten minutes' worth to settle. What
-    grows with time alone, or with the terminal, is not in it. Measured: 0.0-0.1 MiB;
+    grows with time alone, or with the terminal, is not in it; nor is the level, for which the viewer above is weighed: this
+    begins by a script of its own, since nobody can press an hour into a real one. Measured: 0.0-0.1 MiB;
     17.4 before the polls stopped building TLS contexts.
 
     ONE ARENA IS NOT GROWTH. Python takes memory from the system 1 MiB at a time, and where in the hour the last one is

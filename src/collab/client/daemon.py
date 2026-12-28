@@ -6360,9 +6360,12 @@ def saved_hub_address(profile: SessionProfile, *, prefer_local: bool = False) ->
     never interrupted to go reading files, so a remote guest talking happily
     to a tunnel is never re-pointed at a loopback address it cannot reach.
     """
-    from ..server.session import HubConfig
-
-    cfg = HubConfig.load(profile.session_id, profile.home)
+    cfg = None
+    if (Path(profile.dir) / "hub.json").exists():
+        # ONLY WHERE THERE IS ONE: a guest has none, and asked here all the same it loaded the hub's session and its whole
+        # store at the first drop of its feed, 0.5 MiB for as long as it ran, to be told so.
+        from ..server.session import HubConfig
+        cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is not None:
         # A hub.json with no port yet — written but not started — composes
         # to `http://:0`, which is truthy and would be saved over a working

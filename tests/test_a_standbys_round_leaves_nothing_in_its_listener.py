@@ -283,7 +283,8 @@ def asked_often(monkeypatch):
 
 @linux
 def test_round_after_round_leaves_nothing_behind(asked_often, world, bob):  # noqa: F811
-    """In a process that makes its rounds as the listener does, one after the other, and nothing else; 15 s of it. TWO THINGS, since the first alone does not see the fault that was here:
+    """In a process that makes its rounds as the listener does, one after the other, and nothing else; 15 s of it. No listener, whose rounds are a minute apart: HOW MUCH MORE it
+    holds is asked here, and what a real one holds in all is asked by the test after this one. TWO THINGS, since the first alone does not see the fault that was here:
 
     WHAT EACH ROUND LEAVES, after ten to be warm. Over 90 more it was 1.1 MiB on Python 3.13, 0.8 on 3.10 and 0.1 on 3.12, and 0.1 to 1.0 from the 200th to the 400th. 40 KiB for each is
     allowed, 2 MiB for the fifty here: a listener that kept one block of a round would pass that.
