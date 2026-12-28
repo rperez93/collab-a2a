@@ -10261,7 +10261,9 @@ def cmd_consent(args: argparse.Namespace) -> int:
                     print(dim(f"  Opening {url} — waiting up to "
                               f"{int(passkey_enrol.ENROL_WAIT_SECONDS // 60)} minutes."))
                     return webbrowser.open_new(url)
-                outcome = passkey_enrol.enrol_with_passkey(profile, opener=opener)
+                # READ AGAIN: the request above may have been the one that moved this member to its host's protected entrance, which stands in the profile on the disk and
+                # not in the one in hand. By that one, the first thing typed after an update from 2.x, the enrolment was refused «as this session's hub», and went through the second time.
+                outcome = passkey_enrol.enrol_with_passkey(SessionProfile.load_from(profile.dir) or profile, opener=opener)
                 status = outcome["status"]
                 if status == "exists":
                     fail("you already have a key in this session; adding or replacing "
