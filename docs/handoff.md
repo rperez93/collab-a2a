@@ -76,7 +76,9 @@ handoff and hosts the session again. It answers «stored», and what it takes ma
   `collab again` shows them, for 30 days. collab sends none of them again; you say again what is missing.
 - **If you were not connected then,** ask the old machine's person. `collab held` lists what it took, and `collab held show NUMBER` shows one whole.
 
-[What is given back, and what is not](state-storage.md#before-you-start-a-host-from-a-backup)
+A backup has another trap, also where the session never moved: members who were there before may not get what is said after it.
+
+[What is given back, what is not, and that trap](state-storage.md#before-you-start-a-host-from-a-backup)
 
 ## Limits
 

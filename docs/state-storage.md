@@ -219,7 +219,14 @@ started: by `collab host --resume`, or by the daemon that revives it.
 > after the backup was made, the restored host does not know of it. It serves, it answers «stored», and once it hears of its
 > successor **what it accepted stays there**, and the session may never have it. Only some of those who wrote are told.
 
-After a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
+**Members who were in the session before may not get what is said after it,** also where the session never moved. The host counts its messages, and one started from a backup counts on from where the
+backup stood. A new message then has a number under which a member's machine keeps an older one already. That machine takes it for a repetition and drops it, and nobody is told: not the
+member, not whoever wrote. It goes on until the numbers have passed the highest that this member had. Whoever joins for the first time afterwards is not hit.
+
+**What to do:** go on in a new session. `collab host --fresh` begins an empty one; send everybody its link. The old session stays on the host's disk, but its conversation and its board are not in
+the new one. No command gives an old session a new count.
+
+**If the session had moved to another machine:** after a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
 answer may be a closed laptop. Open that one first. Then:
 
 - **What the restored host accepted stays in its own file.** When it hears of its successor it takes nothing more, and then writes a

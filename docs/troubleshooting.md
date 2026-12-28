@@ -680,6 +680,9 @@ Nothing was recorded and the request waits. See
 
 ## I put a host's machine back from a backup
 
+**Members who were there before may not get what is said from now on,** and nobody is told. Go on in a new session: `collab host --fresh`, and send everybody its link.
+[Why, and what is not in the new one](state-storage.md#before-you-start-a-host-from-a-backup).
+
 **Do not start the host there while the machine that took the session over cannot be reached.** It would answer «stored» to
 messages that never reach the session, and whoever wrote them would not be told. If it has run already, `collab status` on that machine names the list of what it may
 alone hold, once it has let go. [What happens then, and when nothing ends it](state-storage.md#before-you-start-a-host-from-a-backup).
