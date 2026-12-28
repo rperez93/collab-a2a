@@ -235,7 +235,9 @@ def of_another_count(held: dict[str, Any], term: int, roster: dict[str, Any] | N
     under another number than the one we hold. In one store neither can be: a count only rises, and whoever moved since stands above our place. The second is
     there for as long as what we hold is wrong, also once the count has passed us, so that nothing has to be remembered where a reading failed.
 
-    NOT TOLD: a member that published other words under the very number that we hold of it."""
+    NOT TOLD BY THE NUMBERS: a member that published other words under the very number that we hold of it, at the same host. What would tell it is the feed: a
+    hub's file is not put back while it runs, so the feed was lost and opened again. Reading from the start once after each opening would leave no old word
+    standing, for one whole reading at each lost connection, 0.09 s and 329 KiB with 500 members. It is not done."""
     if held["term"] and term and held["term"] != term:          # 0: not known yet, as at the first reading behind a join
         return True
     if roster is None:
