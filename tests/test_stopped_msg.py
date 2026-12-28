@@ -74,7 +74,7 @@ def test_nothing_here_still_reads_as_nothing(capsys):
     assert "collab join <url>#<invite>" in out
 
 
-def test_a_running_session_is_not_reported_as_stopped(capsys, monkeypatch):
+def test_a_running_session_is_not_reported_as_stopped(repo, capsys, monkeypatch):
     """The live one must not also show up in the 'stopped' list."""
     from collab import peers
     from collab.cli import main
@@ -87,7 +87,8 @@ def test_a_running_session_is_not_reported_as_stopped(capsys, monkeypatch):
 
     main(["discover"])
     out = capsys.readouterr().out
-    assert "stopped" not in out
+    # NOT IN THE FOLDER'S NAME, which is printed too: below one called «test_stopped_msg» every session was stopped.
+    assert cfg.session_id in out and "stopped" not in out.replace(str(repo), "")
 
 
 def test_a_stopped_session_stops_advertising_itself(monkeypatch):
