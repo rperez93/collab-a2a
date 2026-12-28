@@ -203,7 +203,9 @@ def test_a_choice_refused_before_the_hub_has_heard_of_the_setting_is_made_again(
         team.op("bob", "goal.release", {"goal_id": made, "revision": 1})
         rounds(team, daemons)
         kept["held"] = holders(team, made)
-        kept["told"] = [line for n in daemons for line in (read_status(team.profiles[n]).get("review") or {}).get("needs_person") or []]
+        # OF A GOAL THAT NOBODY HOLDS. The time of these daemons goes on by a second at each look that this test takes, and on a busy machine it
+        # takes many: past half an hour, whoever was given the goal here and says nothing of it is told of as well, and rightly so.
+        kept["told"] = [line for n in daemons for line in (read_status(team.profiles[n]).get("review") or {}).get("needs_person") or [] if "goal unheld" in line]
 
     team.live_with(life, 400)
     codes = [code for _, code in team.sent]
