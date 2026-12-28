@@ -371,45 +371,81 @@ def test_a_stop_in_the_middle_of_it_is_the_last_word(tmp_path, monkeypatch, when
     assert one.follow == "" and one.ended == "" and one._stop.is_set()
 
 
-def test_the_feed_that_falls_over_the_new_files_as_it_is_left_holds_nobody_back(two):
+@pytest.mark.parametrize("cut", ["before the decision", "after it"])
+def test_the_feed_that_falls_over_the_new_files_as_it_is_left_holds_nobody_back(two, cut):
     """CUT IN THE MOMENT THAT IT HAD DECIDED TO GO ON. The feed was on its way to say how the connection was lost, asked the new files for a
     module that it had not yet, and its ImportError took the place of the next program: the listener was gone, with a sentence that the
-    new one had not come up. That moment is some milliseconds long; here the feed waits for it."""
+    new one had not come up. That moment is some milliseconds long; here the feed waits for it. Cut after the decision it asks nothing any more."""
     two.bob.ok(two.tree, "daemon", "stop")
-    two.site.write("client/daemon.py", "                from .away import answered\n", "                await self._stop.wait()\n                from .away import answered\n")
+    waits, there = "                await self._stop.wait()\n", "                from .away import answered\n"
+    if cut == "after it":
+        there = "            except Exception as exc:  # any drop is a reconnect, not a crash\n"
+    two.site.write("client/daemon.py", there, waits + there if cut.startswith("before") else there + waits)
     two.bob.ok(two.site.root, "daemon", "start")
     until(lambda: two.listener.says()["state"] == "live")
     two.listener = Listening(two.listener.folder)
     now = two.site.replaced()
     os.kill(two.hub()["pid"], signal.SIGKILL)
     _comes(two, now)
-    assert "a fault on the way out holds nobody back (ImportError: " in two.listener.log(), "it was that moment"
+    assert ("a fault on the way out holds nobody back (ImportError: " in two.listener.log()) is cut.startswith("before"), "it was that moment"
+    assert "feed dropped" not in two.listener.log()
     two.alice.ok(two.tree, "resume", two.session)
     until(lambda: two.listener.is_live_as(now), 40)
     assert two.listener.is_the_same() and "ended" not in two.listener.says()
 
 
-@pytest.mark.parametrize("decided, raised", [("again", False), ("another protocol", False), ("nothing", True), ("a stop came after it", True)])
-def test_a_fault_is_passed_over_only_where_the_next_one_was_decided_upon(tmp_path, monkeypatch, caplog, decided, raised):
-    """ANY OTHER ends the listener with its traceback and its status, as ever: that is how one that died is told from one that was ended."""
+@pytest.mark.parametrize("decided, fault, passed", [
+    ("nothing", RuntimeError, False), ("again", RuntimeError, True), ("another protocol", RuntimeError, False), ("a stop came after it", RuntimeError, False),
+    ("again", SystemExit, False), ("again", KeyboardInterrupt, False), ("again", asyncio.CancelledError, False)])
+def test_a_fault_is_passed_over_only_where_the_next_one_is_to_come(tmp_path, monkeypatch, caplog, decided, fault, passed):
+    """ANY OTHER ends the listener with its traceback and its record, as ever: that is how one that died is told from one that was ended. Where the two
+    versions do not work together nobody comes, and «holds nobody back» was said there too, over a fault that was written down nowhere."""
     profile = SessionProfile(session_id="s_1", url="http://127.0.0.1:9", name="bob", host_name="alice", token="t", home=str(tmp_path))
-    monkeypatch.setattr(own_files, "again", lambda *a, **k: "it comes")
+    came, records = [], []
+    monkeypatch.setattr(own_files, "again", lambda *a, **k: came.append(a))
+    monkeypatch.setattr(daemon, "_log_crash", lambda where, exc: records.append(type(exc)))
 
     async def run(self):
         if decided != "nothing":
             self._go_on_as("9.9.9", PROTOCOL_MAJOR + (decided == "another protocol"))
         if decided.startswith("a stop"):
             self._stop_as_told()
-        raise ImportError("cannot import name 'x'")
+        raise fault("cannot import name 'x'")
     monkeypatch.setattr(daemon.Daemon, "run", run)
-    if raised:
-        with pytest.raises(ImportError):
-            asyncio.run(daemon.run_daemon(profile))
+
+    async def whole():
+        try:
+            return await daemon.run_daemon(profile)
+        except BaseException as exc:                    # noqa: BLE001 – a loop does not hand each of them on
+            return exc
+    after = asyncio.run(whole())
+    lines = [r for r in caplog.records if "holds nobody back" in r.message]
+    assert records == ([] if fault is asyncio.CancelledError else [fault])
+    if not passed:
+        assert type(after) is fault and lines == []
         return
+    after()
+    assert len(came) == 1 and len(lines) == 1
+    assert "RuntimeError: cannot import name 'x'" in lines[0].message and lines[0].exc_info is None, "one line, and no traceback"
+
+
+def test_a_stop_that_comes_while_the_loop_waits_for_its_threads_is_heard(tmp_path, monkeypatch):
+    """Whether to go on was read before that wait, and a SIGTERM in it was lost: the next version came up."""
+    profile = SessionProfile(session_id="s_1", url="http://127.0.0.1:9", name="bob", host_name="alice", token="t", home=str(tmp_path))
+    came, made = [], []
+    monkeypatch.setattr(own_files, "again", lambda *a, **k: came.append(a))
+
+    async def run(self):
+        made.append(self)
+        self._go_on_as("9.9.9", PROTOCOL_MAJOR)
+    monkeypatch.setattr(daemon.Daemon, "run", run)
     after = asyncio.run(daemon.run_daemon(profile))
-    assert (after and after()) == ("it comes" if decided == "again" else None)
-    [line] = [r for r in caplog.records if "holds nobody back" in r.message]
-    assert "ImportError: cannot import name 'x'" in line.message and line.exc_info is None, "one line, and no traceback"
+    status = Path(profile.dir) / "status.json"
+    assert "did not come up" in json.loads(status.read_text())["ended"], "on the disk before the way out, which may break"
+    made[0]._stop_as_told()
+    after()
+    said = json.loads(status.read_text())
+    assert came == [] and said["state"] == "stopped" and "ended" not in said
 
 
 # --- the net: files that no look at a version tells of --------------------------------------------------------------

@@ -4835,6 +4835,8 @@ class Daemon:
             self.ended = (f"collab was {changed} under this listener, and the two do not work together: "
                           "it has ended. Once the session's host runs the same, `collab daemon start` starts it as that")
             logger.warning("%s", self.ended)
+        with contextlib.suppress(Exception):    # ON THE DISK, before the way out: broken before its last word, it left no reason at all
+            self.write_status()
         self._stop.set()
 
     async def _met_new_files(self, fault: BaseException) -> None:
@@ -6034,6 +6036,11 @@ class Daemon:
                 self._http = None
                 raise
             except Exception as exc:  # any drop is a reconnect, not a crash
+                if self._stop.is_set():
+                    # NOBODY RECONNECTS ANY MORE, and what stands below loads eight modules where the connection had held until now: from the
+                    # next version's files, if that is why this one goes.
+                    self._http = None
+                    return
                 self._http = None
                 self.state = "reconnecting"
                 from .away import answered
@@ -6242,26 +6249,29 @@ async def run_daemon(profile: SessionProfile, *, bridge_port: int = 0) -> Any:
     one = Daemon(profile, bridge_port=bridge_port)
 
     def after() -> Any:
-        return functools.partial(own_files.again, profile.session_id, lock=one._lock) if one.follow else None
+        """What brings the next one, if one is to come still as it is called: the loop waits for its threads after this returns, and hears a
+        stop all the while."""
+        def go() -> None:
+            if one.follow:
+                own_files.again(profile.session_id, lock=one._lock)
+            one.state = "stopped"               # told to stop after all: the sentence that nobody came goes with it
+            with contextlib.suppress(Exception):
+                one.write_status()
+        return go if one.follow else None
     try:
         await one.run()
         return after()
     except asyncio.CancelledError:
         raise                               # shutdown, not a fault
     except BaseException as exc:            # noqa: BLE001
-        if one.ended and isinstance(exc, Exception):
-            # ON THE WAY OUT, WITH THE NEXT ONE DECIDED UPON. What this one loads then comes from the new files: a feed that lost its connection
+        if one.follow and isinstance(exc, Exception):
+            # ON THE WAY OUT, WITH THE NEXT ONE TO COME. What this one loads then comes from the new files: a feed that lost its connection
             # in that moment asked them how to say so, and its ImportError took the place of the next program. The listener was gone for
             # good, 1 time in 52 where the hub ended within milliseconds of the decision. The lock and the pid file are still this process's.
+            # ONLY THEN: where the two versions do not work together nobody comes, and a fault is one as ever.
             logger.warning("a fault on the way out holds nobody back (%s: %s)", type(exc).__name__, exc)
+            _log_crash("daemon", exc)           # with its place in the code, for whoever looks for it
             return after()
-        # THE OUTERMOST HANDLER, and it re-raises. A daemon that dies of an
-        # unhandled exception writes its traceback to `daemon.log` and then the
-        # process is gone; from every other surface that is indistinguishable
-        # from having been killed, which is the report that arrives — «it just
-        # stops». One line in the diagnostic record makes the two tellable
-        # apart, and re-raising leaves `daemon.log` and the exit status exactly
-        # as they were.
         _log_crash("daemon", exc)
         # HERE AND NOT IN THE WRITER. This is the one crash that is a death —
         # the process is going, and the record has to be on the disk before it
