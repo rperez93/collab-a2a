@@ -1,9 +1,8 @@
 # collab — agent install
 
-> Collab 3.x works with 3.x alone: the host and every guest run the same major version, and a peer of
-> 2.x is refused before anything is sent. Coming from 2.x, read
-> [upgrading to 3.0](https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md) first: what is kept, the steps, and the way back.
-
+> **3.0 does not work with 2.x.** The host and every guest update together, then
+> the session and the listeners are started again:
+> [upgrading to 3.0](docs/upgrading-to-3.md).
 
 Instructions for a coding agent. Run these in order. No prose, no options you
 do not need.
@@ -148,9 +147,9 @@ before joining, or when more than one is running:
 ```
 
 ```
-collab on workshop (demo)
+collab on workshop (ann)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/demo/work/api                 <- the checkout it runs in
+      repo   /home/ann/work/api                  <- the checkout it runs in
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
       joined alicia — no invite to pass on       <- not joinable, ask that host for a link

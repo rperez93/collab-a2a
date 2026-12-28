@@ -1,28 +1,25 @@
-# Which versions work together
+# What can meet what
 
-**Collab 3.x works with 3.x.** It speaks protocol 3, and a host and a guest of different protocols refuse
-each other before a token or an invite is sent. What each of them says, and how a session
-moves, is in [upgrading to 3.0](upgrading-to-3.md); run with each release from 2.0.0 to 2.5.0
-(`tests/test_two_majors_refuse_each_other.py`).
+**3.0 and 2.x do not meet in one session.** Update the host and every guest, then
+start the session and the listeners again: [upgrading to 3.0](upgrading-to-3.md) has the
+steps, what each side says when the versions differ, and what is kept on disk.
 
-Inside 3.x a newer minor version of one side is no reason for a refusal.
+A session's rules are kept by every program in it, not by the hub alone, and 3.0
+changed them. So the version is checked before anything else: a guest asks the host
+before it hands over an invite, the host asks the guest before it takes one, and
+every later request carries the version again. Neither side guesses for a program
+that does not say what it is.
 
-How the versions of 2.x get on with each other is on this page
-[as 2.5.0 had it](https://github.com/rperez93/collab-a2a/blob/v2.5.0/docs/compatibility.md).
+| Host | Guest | |
+|---|---|---|
+| 3.x | 3.x | meet, also where one has a newer minor version |
+| 3.x | 2.x | do not meet |
+| 2.x | 3.x | do not meet |
+| 2.x | 2.x | meet, [as in 2.5](#how-2x-got-on-with-itself) |
 
-## This version, after a handoff to another address
+## What 3.0 reads of a 2.5 home
 
-What a link says of its session proves nothing. A client goes by the host's own signature:
-
-| A member of this version | |
-|---|---|
-| Its listener was connected before the handoff | finds the new host by itself |
-| Comes by the new host's link, over https, and has the host's key | as itself |
-| Comes by that link over plain http, where a host signs no address | not as itself: the name «belongs to a participant who is offline» |
-| Comes by that link and has no key of the host: it listened with an older version only | not as itself |
-
-In the last two it joins under another name, or the host's human runs `collab kick NAME` first and it comes
-as a new participant of that name.
+All of it, and 2.5 reads it again on the way back: [what is kept](upgrading-to-3.md#what-is-kept), one row for each kind of thing.
 
 ## A client that is not collab's
 
@@ -41,3 +38,22 @@ on the extension's feed. It does not send the headers by itself, although the ca
 marks the extension that names them as required; whoever sets it up has to.
 
 Not tested: any other A2A client; and any of this through a real tunnel, on Windows or macOS.
+
+## How 2.x got on with itself
+
+Which versions of 2.x can meet, and what a handoff is to each, is on this page
+[as 2.5.0 had it](https://github.com/rperez93/collab-a2a/blob/v2.5.0/docs/compatibility.md).
+
+## Coming back after a handoff to another address
+
+What a link says of its session proves nothing. A client goes by the host's own signature:
+
+| A member | |
+|---|---|
+| Its listener was connected before the handoff | finds the new host by itself |
+| Comes by the new host's link, over https, and has the host's key | as itself |
+| Comes by that link over plain http, where a host signs no address | not as itself: the name «belongs to a participant who is offline» |
+| Comes by that link and has no key of the host: it listened with an older version only | not as itself |
+
+In the last two it joins under another name, or the host's human runs `collab kick NAME` first and it comes
+as a new participant of that name.

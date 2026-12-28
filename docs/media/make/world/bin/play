@@ -1,0 +1,6 @@
+#!/bin/sh
+# play STORY: the scratch world, its story, and a tmux of its own in place of this shell.
+new-world billing-api
+cp "/make/stories/$1.json" "$HOME/story.json"
+cd "$HOME/work/billing-api"
+exec tmux -L demo new-session -s work

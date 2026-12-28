@@ -1047,10 +1047,10 @@ def test_the_readme_quotes_the_real_default(cfg):
     """The settings table is what `collab config` prints, in prose."""
     import re
     from pathlib import Path
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    page = (Path(__file__).resolve().parent.parent / "docs" / "settings.md").read_text()
     row = re.search(r"^\| `watch_status_segments` \|.*\|\s*`([^`]+)`\s*\|$",
-                    readme, re.M)
-    assert row, "the README has lost its watch_status_segments row"
+                    page, re.M)
+    assert row, "docs/settings.md has lost its watch_status_segments row"
     assert row.group(1) == ",".join(config.DEFAULT_WATCH_STATUS_SEGMENTS)
 
 

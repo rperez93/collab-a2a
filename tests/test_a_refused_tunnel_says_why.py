@@ -568,7 +568,7 @@ def test_a_published_session_is_published_again_when_its_hub_is_revived(
 
 
 def test_the_no_tunnel_variable_alone_is_recorded_like_the_flag(hosting, monkeypatch):
-    """README: COLLAB_NO_TUNNEL=1 is «same as `collab host --no-tunnel`». It
+    """docs/settings.md: COLLAB_NO_TUNNEL=1 is «same as `collab host --no-tunnel`». It
     was not recorded, so a daemon restarted from another shell revived that
     hub with a tunnel (adversarial review of #159, mutant M4)."""
     from collab.server.session import hosted_sessions

@@ -12,8 +12,40 @@ collab panel add burn        # puts it on the dashboard
 ```
 
 `collab panel list` shows yours, which are placed, and what is wrong with one; `remove` takes one off and leaves
-the file; `path` prints the folder. On the dashboard, `:panel add burn right tasks 30%` does the same, and `r`
+the file; `path` prints the folder. `new` prints where the file is, and `run` shows it:
+
+```text
+$ collab panel run burn
+─ BURN ─────────────────────────────────────────────────────
+who             quota
+codex-1         not known
+────────────────────────────────────────────────────────────
+0 tasks that nobody has
+  0.02 s; on the dashboard it runs again every 60 s
+```
+
+On the dashboard, `:panel add burn right tasks 45%` does the same, and `r`
 runs the focused one again. In a layout its name is `my:burn`.
+
+![The dashboard with a fourth panel, my:burn, right of TASKS: a table of ann, claude-1 and codex-1 with their quotas, and below it “0 tasks that nobody has”](media/panel-own.png)
+
+A panel of one's own beside collab's: a script that prints who is here and how much of their quota they have used. In collab a quota's
+percentage is always what is used, never what is left.
+
+## When a panel does not show what it should
+
+`collab panel run NAME` prints the reason, whatever the panel's narrow heading had room for:
+
+| It says | Do |
+|---|---|
+| «no file for it in …/panels» | the name is on the dashboard and the script is gone: `collab panel new NAME`, or `remove` |
+| «NAME cannot be executed: chmod u+x …» | that command; a `.py` file does not need it |
+| «others may write to NAME: chmod go-w …» | that command |
+| «exit 3», or the last line of an error | the script failed: mend it, then `r` on the panel |
+| «cut at 5 s» | it took too long: let something else gather the figures, and the script only read them |
+
+On the dashboard the heading of such a panel says «old, from 16:41» over what it printed last, or the reason where it never
+printed anything. `r` runs the panel that has the focus: Tab until its heading has the ▶.
 
 ## Whose code it is
 
@@ -55,7 +87,7 @@ from collab.panels import gauge, line, rule, session, show, table, title
 
 data = session()                       # objects: data.participants[0].name; what is not there is None
 title("QUOTA")
-table(["who", "left"], [[p.name, p.quota_summary] for p in data.participants])
+table(["who", "used"], [[p.name, p.quota_summary] for p in data.participants])
 gauge("tasks done", 3, max=10, tone="good")
 show(every=60)                         # seconds until it is wanted again, 5 to 3600
 ```
@@ -73,7 +105,7 @@ Or JSON, which is what `collab.panels` prints:
 ```json
 {"collab_panel": 1, "title": "QUOTA", "every": 60, "body": [
   {"text": "five hours", "tone": "dim"},
-  {"table": {"columns": ["who", "left"], "rows": [["codex-1", "40%"]]}},
+  {"table": {"columns": ["who", "used"], "rows": [["codex-1", "40%"]]}},
   {"gauge": {"label": "tasks done", "value": 3, "max": 10, "tone": "good"}},
   {"rule": true}]}
 ```
@@ -102,7 +134,7 @@ of its processes share is counted for each, so one that forks many copies of its
 
 ## Changing the layout from outside
 
-`collab layout "…"` takes the words of the dashboard's `:` line ([the dashboard](watch-panel.md#the-dashboard)). Your
+`collab layout "…"` takes the words of the dashboard's `:` line ([the dashboard](dashboard.md#arrange-it)). Your
 agent can turn «put the agents on the left, tasks in the right two thirds, the chat at the bottom» into it:
 
 ```bash
@@ -112,7 +144,8 @@ collab layout undo
 ```
 
 Changes separated by `;` are made together or not at all. An open dashboard draws what was saved. `--revision ID`,
-with the id from `show`, refuses the change if the layout was changed since. «For this session» belongs to one open
+with the id from `show`, refuses the change if the layout was changed since. `undo` takes back a layout change and nothing else: after
+`collab config dashboard_layout` it says «nothing undone», and that command's `--unset` gives the shipped layout back. «For this session» belongs to one open
 dashboard and is typed there.
 
 ## A scene of your own
@@ -126,7 +159,9 @@ beside `config.json`. It is data: glyphs, a path and a marker for each kind of e
  "states": {"awaiting": {"suffix": " ?"}, "done": {"suffix": " ok"}}}
 ```
 
-`collab scene check station` says whether it is good, `preview` prints a frame, and `use` draws it from then on. At
+`collab scene check station` says whether it is good, `preview` prints a frame, and `use` draws it from then on. In the dashboard `:preview station` shows the same frame over
+the panels until Esc, and `:reset scene` goes back to the team map. The SCENE panel is hidden at the start: `collab layout "restore
+scene"`. At
 most 4 KiB, 32 nodes and 8 kinds of event; it is drawn in ASCII, and a character with no ASCII form is refused. It
 cannot choose which events are shown: a message that you may not see is not in the picture. It is checked again each
 time it is loaded, under the same rule of ownership; one that is not good any more leaves the built-in, with the reason.

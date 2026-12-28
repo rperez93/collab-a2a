@@ -253,7 +253,7 @@ a dozen times over.
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
 | Each daemon, resident, reviewing, in its first minutes | 45.9–46.6 MiB (about 49 MB), read again on 2026-12-27 | 60 MB |
-| … with a thousand requests waiting | 36.0 MiB, beside 32.5 for a new one with none; at most 42.3 while they go | 60 MB |
+| … with a thousand requests waiting | 36.3 MiB, beside 33.3 for a new one with none; at most 43.5 while they go | 60 MB |
 | A new member's first replay, 10,000 and 20,000 messages of 0.6 KB (2026-12-27, load 7) | 27 s and 56 s, its listener's processor 8.4 and 19.2 s; in 2.5.1, 10,000 took 70 s and 50 s | none |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
@@ -394,6 +394,19 @@ does in two hours, and has to stay under 60 MB without one of the steps above, w
 with messages, connections or real time it does not see, the slow rise among it: in nineteen hours of beats two listeners rose by 0.02 and 0.03 MiB an
 hour of their clock, where those at work rose by 0.29 to 0.31. That is what the runs of hours are for, and
 `benchmarks/growth.py run … --handoff-at 40` takes a session through a handoff in them.
+
+## 3.0 – what the proof of the host costs
+
+A member asks its host to prove itself, and to say where its protected entrance is, before anything goes to a plain address on the network.
+Measured on 28 December 2026 over a network of its own on one Linux machine, at a load of 5 to 6: three pairs by turns, 15 joins by a plain link and 15 commands in each run, medians,
+without the start of a listener.
+
+| | before | with it |
+|---|---|---|
+| A join | 414 · 378 · 351 ms | 410 · 382 · 398 ms |
+| A command, `collab who` | 238 · 249 · 237 ms | 257 · 254 · 232 ms |
+
+At most a twentieth of a second more for a join, and at most 20 ms for a command. In two of three comparisons a join took no longer that could be told.
 
 ## What other people's talk costs an agent that takes no part
 

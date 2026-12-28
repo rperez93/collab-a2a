@@ -34,9 +34,11 @@ def test_a_thousand_are_held_and_the_next_is_said_to_have_no_room(tmp_path):
     """MEASURED on 2026-12-27 at a load of about 15 on 14 processors: a thousand reports of 0.4 KiB each are 568 KiB on disk. Each took 11 ms to put there, a transaction with its
     fsync, and 1 ms of processor. What `collab status` and each look of the listener ask of it: under 1 ms.
 
-    ON A HUB AND TWO LISTENERS (2026-12-27, a load of 7 to 8, beside other work): the one that held a thousand stood at 36.0 MiB, the one that
-    held none at 32.5; at the most 42.3 while they went, of the 57.2 that a listener may have. Forty seconds with the hub away took 0.20 s of
-    processor beside 0.18, and `collab status` 0.12 s beside 0.10. Of the thousand about 480 arrived in the five minutes that they live, the rest ran out."""
+    ON A HUB AND TWO LISTENERS (2026-12-27, 19:05, a load of 4 to 6): the one that held a thousand stood at 36.3 MiB, the one that held none at 33.3; at the
+    most 43.5 while they went, of the 57.2 that a listener may have, and 40.2 two minutes after the last. Forty seconds with the hub away took 0.23 s of
+    processor beside 0.19, and `collab status` 0.14 s beside 0.11; the seven minutes from its return 7.0 s beside 4.1, so 1.7% of a processor beside 1.0. Of the
+    thousand about 480 arrived in the five minutes that they live, the rest ran out. Twelve hours before, at a load of 7 to 8, the figures were the same within
+    1.2 MiB and 0.03 s."""
     assert operations.MAX_QUEUED == 1_000 and operations.MAX_QUEUED_BYTES == 4 * 1024 * 1024
     box, began, cpu = operations.Outbox(tmp_path), time.monotonic(), time.process_time()
     _full(box)

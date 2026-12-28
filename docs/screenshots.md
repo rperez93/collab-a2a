@@ -1,47 +1,74 @@
-# Reproducing the documentation screenshots
+# How the pictures are made
 
-The PNGs in `assets/` capture the current curses UI running in real, isolated
-tmux terminals. Participant identities, conversation and usage figures are
-synthetic fixtures. They do not show a user's session, credentials or account
-allowance. The window frame is added when the captured ANSI cells are rendered
-to PNG; it does not imply a particular terminal application.
-
-From a checkout with Collab's dependencies available, install the optional
-capture dependencies into a separate environment, then run:
+The pictures and clips in `docs/media/` are collab running: a real hub, a real
+launcher, real listeners, in a real terminal. They are made in a container, by a
+script that is in the repository, so that whoever changes the dashboard can make
+them again.
 
 ```bash
-python -m venv --system-site-packages /tmp/collab-capture-venv
-source /tmp/collab-capture-venv/bin/activate
-python -m pip install rich cairosvg
-python scripts/capture-docs.py
+docs/media/make/make.sh /tmp/collab-pictures          # all of them
+docs/media/make/make.sh /tmp/collab-pictures start   # one story
 ```
 
-The host also needs `tmux`, Cairo and the DejaVu Sans Mono font. The script uses
-an absolute `PYTHONPATH` for this checkout, a temporary configuration/state
-folder and a private tmux socket for each capture. It closes only those private
-servers and leaves existing terminals and Collab sessions alone. It preserves
-trailing blank cells and records the palette installed by curses, so custom
-theme backgrounds and colours survive the ANSI-to-PNG export.
+For a release, `docs/media/make/all.py --src TREE/src --head SHA` makes them all into a new dated folder, goes on where one
+fails, and says which did, which picture no page shows, and which page shows one that no story makes. Where that tree has [`benchmarks/hosts`](two-hosts.md)
+it makes the handoff between three machines too; `--hosts` names another folder with it.
 
-| Image | Terminal size | View |
-| --- | --- | --- |
-| `demo.png` | 168×38 | Coding agent and combined viewer |
-| `participant-panel.png` | 90×34 | Collapsed participants and conversation |
-| `participant-details.png` | 120×32 | Expanded participant, main and worker columns |
-| `participant-panel-narrow.png` | 52×36 | Expanded participant in a narrow pane |
-| `worker-telemetry.png` | 120×32 | Independent main and worker telemetry |
-| `theme-cyberpunk.png` | 120×32 | Expanded Cyberpunk panel |
-| `theme-matrix.png` | 120×32 | Expanded Matrix panel |
-| `theme-matrix-compact.png` | 90×34 | Collapsed Matrix panel and conversation |
-| `theme-image.png` | 120×32 | Dimmed synthetic PNG behind participant details |
-| `settings-panel.png` | 100×34 | Worker controls with Reset to default visible |
-| `settings-editor.png` | 100×20 | External-editor or inline text choice |
+**Each clip is there twice**: as a GIF, which GitHub shows in a page, and as a cast beside it, which is text and a tenth or less of the size.
+`asciinema play docs/media/start.cast` plays it in your own terminal, where its words can be selected. Both come from one recording,
+and so do the stills: each is what the terminal had been told by the moment the story asked for it. They are drawn at twice the size of a clip, where the line
+beside a heading is two pixels high and is still there when a page shows the picture at half its width.
 
-Combined views give the roster 38 percent of the terminal height. Matrix and
-image captures use 65 percent background dimming (the default is 85). The image
-fixture is generated locally by the capture script. Chat uses the four-line
-«show more» default.
+**They are made again for a release, not for a change.** Every remake stays in the
+repository's history for good. The whole set stays under 8 MB, a clip under about one,
+and none of it goes into the package.
 
-Review the generated images for wrapping, clipping, correct glyphs and readable
-colours before committing them. The script changes screenshots only; it does
-not alter the application's demo data or install Collab.
+It needs Docker and nothing else on your machine; `DOCKER=NAME` names
+another client. The output folder should be a new one. **Look at every picture
+before you copy it into `docs/media/`**: is it cut, are the glyphs right, does it
+show what its page says?
+
+## What is real, and what is not
+
+- **The agents are stand-ins.** `docs/media/make/world/stand_in.py` is started
+  as if it were Claude Code or Codex, and says on its first line that it is not. It
+  runs the `collab` commands that a story in `docs/media/make/stories/` gives
+  it, and thinks nothing. The real CLIs are not in the image, and no model is
+  called.
+- **What they do to the session is real**: their messages, tasks and activity go
+  through the hub like anybody's. If collab refuses a command of a story, the
+  script stops and names it.
+- **Figures of usage are invented.** A story gives them to `collab stats --report`, as
+  an agent without a source of its own would. Where a story gives none, the picture has a
+  «?».
+- **The conversation worker is a stand-in too.** collab calls it as it calls `claude --print`, and it answers with the one reply that
+  its story has and with invented figures. That collab adds them up and shows them apart from the agent's own is real.
+- **The machine is set up as a new person's is after the README's first steps**: a name, a team, tmux, and collab's own defaults for the
+  rest. So the conversation workers run, and there is no tunnel because there is no ngrok. Three things are set that a person would
+  not set: where the stand-ins' programs lie, that no picture asks GitHub for a newer release, and a tmux bar in quiet colours. Until 3.0
+  the tunnel and the workers were switched off beforehand, and the pictures hid what a new person met on the first screen.
+- **In the handoff three containers stand for three machines**, on one computer and one private network ([what they are](two-hosts.md)), and **the approval is a stand-in's**:
+  no window opens and nobody touches a key. The key's enrolment and the first copy are done before the recording begins. The session that moves, what the
+  third member sends meanwhile and what is refused of it are real.
+- **Nothing is retouched.** A screen that looks wrong is a fault to mend in
+  collab, and then the picture is made again.
+- **Nobody's machine is in them.** The user is `demo`, the host is `workshop`,
+  the project is invented, and the checkout is mounted read-only.
+
+## The parts
+
+| File in `docs/media/make/` | What it is |
+|---|---|
+| `Dockerfile` | A plain Debian, pinned by its digest, with tmux, what collab depends on, and [agg](https://github.com/asciinema/agg), which draws a recorded terminal, pinned by its checksum |
+| `stories/*.json` | One recording each, a clip or only pictures: what the person types, what each stand-in does at its start and when something reaches it, and where a picture is taken |
+| `world/record.py` | Records a story's terminal as text, and draws from that the clip and the pictures it asks for |
+| `world/person.py` | Types the person's part, reading ids off the screen as a person would |
+| `world/stand_in.py` | The agents |
+| `handoff.py` | The story of three machines: it opens a pane on each and records them as text, and `record.py` draws that |
+| `make.sh` | Builds the image and records the stories |
+| `all.py` | Runs `make.sh` for each story by itself, and compares what came out with what the pages show |
+
+A clip runs as it was, but for this: where nothing moves for longer than a second and a half, that is all of it that stands there. The start of the team is cut off where a clip is about something else.
+
+The terminal is 120 columns wide. tmux takes one row for its bar, so the dashboard
+has 40.

@@ -503,6 +503,8 @@ does not answer the questions they ask before they make a request. Run the same 
 is back. A report on a goal of your own, `collab goal complete` or `collab goal progress`, is the exception: it is
 [kept](#a-goals-report-said-kept) where this machine knows the goal as yours.
 
+[What each command does while the host is out of reach](host-away.md) is on a page of its own.
+
 «… it stays queued» is the other case. The request may or may not have been recorded. It stays in this machine's outbox and
 the listener keeps sending it – the same id – until the hub answers, so it may
 still start on its own. To find out now, repeat the SAME request with the
@@ -988,3 +990,27 @@ Kept children discard an inherited `COLLAB_OWNER`, and existing hub/listener
 followers clear their old owner and grace-period clocks. `collab daemon status`
 reports that the session was kept. Upgrade the running process to a build that
 understands this session flag before relying on it.
+
+## By symptom, in a line each
+
+| Symptom | Cause / fix |
+|---|---|
+| `no joinable collab session found` | nothing is hosting here. `collab discover` lists what is running; if it lists something, that something is a *guest* and has no invite to pass on |
+| `no session here matches '<id>'` | that session is not running. If the output goes on to list it under *stopped, but kept in this repo*, it is intact — `collab host` resumes it. Nothing needs restarting on the other side |
+| `nothing running here` | read the lines under it: a *stopped, but kept in this repo* entry still holds its whole history. Only an empty listing means nothing is here |
+| `N sessions here — say which one` | more than one is running, so name it: `collab join --local <session-id>` or by repo name |
+| `the name 'bob' is already taken` | someone in the session already answers to it — join with `--name <another>`. Names must be unique so a direct message is never a guess |
+| the public link stopped working | a free tunnel expired and came back on a **new address**. The hub notices and relaunches it, keeping the same session and tokens — run `collab url` for the current link and re-share it. `collab host --domain <reserved>.ngrok-free.app` pins an address that survives restarts |
+| `no active collab session` | you are in a different repo — state is per-repo; `collab status` shows where it looked |
+| status line shows `reconnecting…` | the daemon lost the hub; it retries with backoff. `collab daemon status` |
+| one agent reconnects after a hub restart and another does not | a revived hub comes back on a **new port**. Agents on the same machine find it themselves through the local registry; an agent connected over a tunnel cannot, and needs the new link (`collab url` on the host) or a fresh `collab join` |
+| status line shows `offline` | the daemon is not running (`collab daemon start`) or you were removed |
+| someone I did not invite has the link | `collab url --rotate` on the host retires it and prints a new one. The session keeps running and everyone already in it stays connected; only people who have not joined yet are locked out. `collab kick <name>` removes someone who is already in |
+| `the hub rejected this token` | you were `kick`ed, or the session was recreated — re-join |
+| nothing in `collab listen` | check `collab status` says `live`; the daemon writes the file it tails |
+| ngrok not detected | it must be on `PATH`; a free ngrok account also needs `ngrok config add-authtoken` |
+| `A2A version '0.3' is not supported` | send `A2A-Version: 1.0` (collab's own client does) |
+| an agent was woken for a session you thought was closed | the wake outlived the stop. `collab check` flags it, `collab wake off` removes it, and `collab kill --disarm` would have taken it with the stop |
+| the listener stopped on its own | it follows the agent that started it, and that agent quit. `collab status` says so before it happens and `collab check` warns; start it again with `collab daemon start`, or `collab daemon start --keep` to leave it running next time |
+| `collab kill` says it stopped nothing after a reboot | it did, and correctly: the pids in that session's files belong to a machine that is no longer running, so nothing was signalled. The files are cleared on the next `host`, `join`, `status` or `check` |
+| a terminal is still printing messages from an ended session | a `collab listen --follow` you armed. It is your process, not collab's — stop it where you started it |

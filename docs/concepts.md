@@ -140,7 +140,8 @@ The roster is who is here and what each of them is doing.
 `collab who` prints it: each participant's name, whether they are connected,
 their focus, their repository and branch, and whether they are on your machine.
 Rename yourself with `collab name`, and set the colour others see you in with
-`collab color`.
+`collab color`. Both are kept for the
+terminal, or the agent, that sets them: another terminal of yours comes in as «agent-…» until you name it too.
 
 ### Online, not heard from, offline
 
@@ -278,7 +279,8 @@ A task moves through these actions:
 | `propose` | Creates an unclaimed task with a title. |
 | `claim` | Assigns the task to you; a second claim by someone else is refused. |
 | `update` | Records progress on a claimed task. |
-| `complete` | Marks the task done. |
+| `complete` | Reports the task done. In a session made by 2.5 or later it counts as done once somebody else has run `verify`. |
+| `verify` | Accepts or rejects a report that is not your own. |
 | `fail` | Marks the task failed. |
 | `cancel` | Withdraws the task. |
 | `comment` | Keeps something said with the task rather than in the room. |
@@ -502,7 +504,7 @@ lasts but does not keep it alive, and someone removed from the session does not
 hold it up.
 
 Document/review extensions are retained until explicit withdrawal by default;
-see [file retention](../README.md#sharing-files-and-artifacts) for the extension
+see [file retention](files.md) for the extension
 list and overrides. `file send --keep` retains any file, while `--temporary`
 selects the temporary policy. Receipt of a kept file records collection without
 deleting it. `file list --all` shows accessible tombstones, owner and expiry;
@@ -919,7 +921,7 @@ the index of them:
 
 ```bash
 collab config                     # every setting, its value and its default
-collab config theme chat          # set one
+collab config theme matrix        # set one
 collab config theme --unset       # put it back to its default
 collab config editor nano         # preferred terminal editor
 collab config rules_text --edit   # choose external or inline editing
@@ -1039,10 +1041,10 @@ A daemon from before the figure existed is the common way to meet that absence:
 `collab update` with a session open leaves its daemon running the old code and
 writing `status.json` without the field. The file carries the daemon's version,
 and when it differs from the collab drawing the pane, the title bar says so —
-`daemon v1.22.2 — collab daemon stop, then start` — instead of drawing fewer
+`daemon v3.0.0 — collab daemon stop, then start` — instead of drawing fewer
 segments in silence. The host's hub is a second process on the old code, and
 its snapshot is what every participant's count comes from, so the daemon copies
-the hub's version into the file too and the title says `hub v1.22.2 — the host
+the hub's version into the file too and the title says `hub v3.0.0 — the host
 runs collab kill, then collab resume ID` when it differs; a hub too old to
 say its version reads `hub v?` and is treated as outdated, because it is
 precisely the hub whose snapshot also lacks the count.

@@ -255,7 +255,7 @@ def test_a_stepped_clock_does_not_stall_the_wake(tmp_path):
 def test_a_retry_waits_for_a_reader_too(tmp_path):
     """The gate sat below the «a batch is waiting» shortcut, so a delivery that
     failed once fired regardless two minutes later — with a person sitting in
-    `collab watch` reading every line. Both the README and the skill promise
+    `collab watch` reading every line. Both docs/listening.md and the skill promise
     that never happens."""
     reading = [False]
     w, clock = waker(tmp_path, attended=lambda: reading[0],

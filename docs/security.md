@@ -28,15 +28,28 @@ Everything below follows from these three statements.
 
 Every participant holds a bearer token, issued once in exchange for an invite
 code.
-Every hub route except the join handshake, the agent card, and the health check
-requires that token.
+Every hub route requires that token, and answers `401` with a
+`WWW-Authenticate` challenge without it, except what a client needs to find the hub
+and come in: the agent card, `/health`, `/compatibility`, `/identity`, `/join` and
+the framework's own list of routes.
+An invite lets several people in, each with a token of their own, so every
+message is attributable and any one of them can be removed (`collab kick`)
+without disturbing the others.
 
+- A token or an invite is 32 bytes from Python's `secrets`, about 256 bits.
+- The hub listens on this machine only (`127.0.0.1`) unless you pass `--bind`; a
+  tunnel reaches it there. Once there is a tunnel the session's address is
+  public, and the token is what protects it.
 - Tokens and invites are stored only as SHA-256 hashes.
   A token is looked up by the hash of what the caller presented, so the raw
   secret is never stored.
 - The invite travels in the URL fragment (`https://host#CODE`), so it is never
   sent in a request line and stays out of proxy and server logs.
-- The join endpoint is rate-limited to ten attempts per minute.
+- The join endpoint is rate-limited to ten attempts per minute, and takes at
+  most 64 KiB.
+- Tokens do not get committed. The state folder is outside your checkout, private to
+  your user (`0700`), and holds a `.gitignore` of `*` for the case that you put it
+  in one with `COLLAB_HOME`.
 - Host-only actions — removing a participant, withdrawing another person's file
   — are refused for anyone who is not the host.
 - Removing a participant revokes their token and closes their live feed at once.
