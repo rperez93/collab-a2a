@@ -342,6 +342,42 @@ def test_closing_a_database_lets_go_of_no_lock_on_it(tmp_path):
     db.close()
 
 
+def test_a_new_database_has_its_name_only_when_nothing_of_it_is_open(tmp_path, monkeypatch):
+    """Between the open and the close of an empty file another thread took a lock on it, and the close let go of that."""
+    path, real, seen = tmp_path / "new.db", os.close, []
+
+    def close(fd):
+        seen.append(path.exists() and os.fstat(fd).st_ino == path.stat().st_ino)
+        real(fd)
+    monkeypatch.setattr(os, "close", close)
+    private_dirs.private_db(path)
+    assert seen and not any(seen) and _mode(path) == 0o600 and [p.name for p in tmp_path.iterdir()] == ["new.db"]
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["a disk with links", "one without"])
+def test_a_database_that_somebody_makes_in_the_same_moment_is_not_replaced(tmp_path, monkeypatch, links):
+    path, real = tmp_path / "a.db", os.stat
+
+    def stat_(what, *a, **kw):
+        if what == path and not looked:
+            looked.append(path)
+            path.write_text("theirs")                       # behind the look, and before ours is made
+            raise FileNotFoundError(2, "No such file", str(path))
+        return real(what, *a, **kw)
+    looked = []
+    monkeypatch.setattr(os, "stat", stat_)
+    if not links:
+        monkeypatch.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(PermissionError(1, "Operation not permitted")))
+    assert private_dirs.private_db(path) == path and looked
+    assert path.read_text() == "theirs" and [p.name for p in tmp_path.iterdir()] == ["a.db"]
+
+
+def test_a_new_database_on_a_disk_without_links_is_closed_as_well(tmp_path, monkeypatch, umask):
+    monkeypatch.setattr(os, "link", lambda *a, **kw: (_ for _ in ()).throw(PermissionError(1, "Operation not permitted")))
+    private_dirs.private_db(tmp_path / "a.db")
+    assert _mode(tmp_path / "a.db") == 0o600 and len(list(tmp_path.iterdir())) == 1
+
+
 def test_a_log_that_is_cut_leaves_an_older_one_as_closed_as_itself(tmp_path, umask):
     log = tmp_path / "daemon.log"
     capped = logcap.CappedFile(log)

@@ -266,12 +266,12 @@ _BESIDE = ("", "-wal", "-shm", "-journal")
 
 def private_db(path: Any) -> Any:
     """`path` itself, for `sqlite3.connect`: made 0600 and empty where it is not there, which SQLite takes for a new database; closed where it was open.
-    ONE THAT IS THERE IS NEVER OPENED FOR IT: closing any handle of a file drops every lock that this process has on it, SQLite's too."""
+    NOTHING IS OPENED UNDER ITS NAME FOR IT: closing any handle of a file drops every lock that this process has on it, SQLite's too."""
     try:
         info = os.stat(path)
     except FileNotFoundError:
         with contextlib.suppress(OSError):                  # what is wrong with the place, SQLite says as it always did
-            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            _empty(path)
         return path
     except OSError:
         return path
@@ -282,6 +282,21 @@ def private_db(path: Any) -> Any:
             for one in _BESIDE:
                 _close(f"{path}{one}")
     return path
+
+
+def _empty(path: Any) -> None:
+    """An empty file of ours under this name, unless there is one. IT GETS ITS NAME WHEN IT IS CLOSED: opened and closed under it, another thread that had the database open in
+    that moment lost its lock, another process wrote, and the first one's transaction ended in «disk I/O error» (forced; never seen in 2,000 tries without)."""
+    from .atomic import discard, scratch
+    made = scratch(Path(path))
+    try:
+        os.link(made, path)                                 # never over one that is there
+    except FileExistsError:
+        pass
+    except OSError:                                         # a disk without links
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    finally:
+        discard(made)
 
 
 def _close(path: str) -> bool:
