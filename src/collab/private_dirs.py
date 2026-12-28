@@ -264,9 +264,18 @@ def text_a_person_named(path: Path | str, text: str, encoding: str | None = None
 _BESIDE = ("", "-wal", "-shm", "-journal")
 
 
+def _in_memory(name: str) -> bool:
+    """Does SQLite keep it in memory, by the name alone or by the address (`uri=True`)?"""
+    return name == ":memory:" or name.startswith("file::memory:") or name.startswith("file:") and "mode=memory" in name.partition("?")[2].split("&")
+
+
 def private_db(path: Any) -> Any:
     """`path` itself, for `sqlite3.connect`: made 0600 and empty where it is not there, which SQLite takes for a new database; closed where it was open.
-    NOTHING IS OPENED UNDER ITS NAME FOR IT: closing any handle of a file drops every lock that this process has on it, SQLite's too."""
+    NOTHING IS OPENED UNDER ITS NAME FOR IT: closing any handle of a file drops every lock that this process has on it, SQLite's too.
+
+    A DATABASE IN MEMORY HAS NO FILE. Its name was taken for one, and an empty file called «:memory:» was left in the folder that the program stood in."""
+    if _in_memory(str(path)):
+        return path
     try:
         info = os.stat(path)
     except FileNotFoundError:

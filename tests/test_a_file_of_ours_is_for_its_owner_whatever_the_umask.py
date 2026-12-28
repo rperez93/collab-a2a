@@ -383,6 +383,26 @@ def test_what_sqlite_makes_beside_a_database_has_its_mode(tmp_path, umask):
     db.close()
 
 
+@pytest.mark.parametrize("name", [":memory:", "file::memory:", "file::memory:?cache=shared", "file:one?mode=memory", "file:one?cache=shared&mode=memory"])
+def test_a_database_in_memory_leaves_no_file(tmp_path, monkeypatch, name):
+    """An empty one called «:memory:» stood in the folder of every run that opened such a store: a tree that was not clean any more, and a file for somebody's commit."""
+    from collab.server.store import Store
+    monkeypatch.chdir(tmp_path)
+    sqlite3.connect(private_dirs.private_db(name), uri=name.startswith("file:")).execute("CREATE TABLE t (a)").connection.close()
+    if name == ":memory:":
+        Store(name).close()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["memory", "sub/:memory:"])
+def test_one_whose_name_only_looks_like_it_is_made_closed(tmp_path, umask, name):
+    """In a folder «:memory:» is a file's name to SQLite as any other."""
+    (tmp_path / "sub").mkdir()
+    path = tmp_path / name
+    sqlite3.connect(private_dirs.private_db(str(path))).close()
+    assert _mode(path) == 0o600
+
+
 def test_closing_a_database_lets_go_of_no_lock_on_it(tmp_path):
     """Any handle of a file that a process closes takes all of its locks on that file with it: another process then wrote into a transaction."""
     path = tmp_path / "a.db"
