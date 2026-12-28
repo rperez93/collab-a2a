@@ -191,6 +191,14 @@ def told_to(root: Path) -> int:
     return 0
 
 
+def read_at(root: Path) -> float:
+    """When the agent answered the last notice: the FIRST read after it. A later one that answers nothing does not move it. 0 where none did."""
+    with contextlib.suppress(OSError, ValueError):
+        data = _load(root)
+        return float(data["read_at"]) if data.get("answered") is True and type(data.get("read_at")) in (int, float) else 0.0
+    return 0.0
+
+
 def rung_to(root: Path) -> int:
     """The same for a monitor, which looks at the whole backlog: nor what was there at the second ring, whatever monitor made it."""
     if found := told_to(root):
@@ -278,7 +286,7 @@ def delivered(root: Path, seq: int, seqs: list[int] | None = None,
         before = _load(root)
         if before.get("expires_at"):
             if before.get("answered") is True:
-                read = {} if expires_at else {"answered": True, "upto": before["upto"]}
+                read = {} if expires_at else {"answered": True, "upto": before["upto"], "read_at": before.get("read_at")}
             else:
                 times, since = before["times"], before["since"]
         elif found := _unanswered(root):
@@ -340,7 +348,8 @@ def answered(root: Path, seq: int | None, *, upto: int = 0) -> None:
             if seq == 0:
                 (root / "attention.json").unlink(missing_ok=True)            # damaged: closed for good, whatever was read
                 return
-            _write(root, {**_load(root), "answered": True, "upto": upto})
+            data = _load(root)
+            _write(root, {**data, "answered": True, "upto": upto, "read_at": data.get("read_at") if data.get("answered") is True else time.time()})
         finally:
             fcntl.flock(guard, fcntl.LOCK_UN)
 

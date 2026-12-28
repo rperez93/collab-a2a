@@ -515,6 +515,39 @@ def test_what_came_while_it_had_not_read_rings_for_nobody_once_it_was_told(table
     assert kept == {"nothing new": 0, "new": 1}
 
 
+@pytest.mark.parametrize("pages", [1, 2])
+def test_a_late_read_does_not_hold_the_next_message_back(table, monkeypatch, pages):  # noqa: F811
+    """Rung, and read a quarter of an hour later: that read passed for somebody who reads by themselves, and a new message lay for ten minutes behind it."""
+    from collab.client import daemon_files
+    team, kept = table("ann", "bob"), {}
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: team.profiles["bob"])
+    monkeypatch.setattr(daemon_files, "time", team.clock)
+
+    def life(daemons):
+        waker = daemons["bob"].waker
+        _older(team.profiles["bob"], 250, -100_000)
+        say(team, "ann", "one that rings")
+        until(lambda: team.typed("bob") and waker.last_delivery, "rung for", 60)
+        assert _passes(team, "bob", 900) == 0
+        for _ in range(pages):
+            assert _command()[0] == 0
+            team.clock.ahead += 60
+        before, began = waker.last_delivery, team.clock.time()
+        say(team, "ann", "new")
+        while waker.last_delivery == before and team.clock.time() < began + 1_200:
+            team.clock.ahead += 5
+            time.sleep(0.1)
+        kept["seconds"] = waker.last_delivery - began
+        # Who reads by themselves, with no ring to answer, is still taken for a reader. That is as it was.
+        until(lambda: not attention.pending(daemons["bob"].paths.root) or _command("--limit", "5000")[0], "all read", 20)
+        time.sleep(0.5)
+        team.clock.ahead += 700
+        assert _command()[0] == 0 and daemons["bob"]._somebody_reads()
+    team.run_all(list(team.profiles.values()), life, 300)
+    assert 0 < kept["seconds"] < 300, kept
+
+
 def test_a_read_inside_the_delivery_answers_it(table, monkeypatch):  # noqa: F811
     """`claude-exec` and every other wake whose command IS the turn: its `recv` came before the delivery had ended, whose end shut the latch behind it."""
     import os

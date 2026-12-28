@@ -2945,6 +2945,13 @@ class Daemon:
         # behind «somebody is already reading» while the only reader had been
         # the notified turn, long finished. A poll in the window after a
         # delivered notice is that turn.
+        # AND THE READ THAT ANSWERS A RING IS THE RUNG TURN'S, HOWEVER LATE. An agent in the middle of long work reads a quarter of an hour after its ring,
+        # past the window above, and then the next message lay for ten minutes (622 s measured, and 87 to 107 after a prompt read). The pages that it
+        # reads after the first are the same turn's.
+        from .. import attention
+        answered = attention.read_at(self.paths.root)
+        if answered and polled_at < answered + wake.POLL_COUNTS_AS_LISTENING:
+            return False
         noticed = self._notice_delivered_at
         if noticed and noticed <= polled_at < noticed + wake.POLL_COUNTS_AS_LISTENING:
             return False

@@ -46,6 +46,7 @@ INSIDE = "in a temporary folder of 0700, which goes with it"
 THERE = "a file that is there: it makes none"
 #: (file, function): why it needs none of the four.
 NAMED = {
+    ("cli.py", "main"): "/dev/null, for what a closed pipe did not take",
     ("client/hub_client.py", "download_file"): ASKED, ("feedback_cli.py", "run"): ASKED, ("log_export.py", "run"): ASKED,
     ("client/onboard.py", "_takes"): "blanks, to see whether the disk has room", ("client/settings_tui.py", "run"): "/dev/null",
     ("client/standby.py", "_install"): THERE, ("server/ordered.py", "for_voters"): THERE,
