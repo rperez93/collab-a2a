@@ -437,3 +437,17 @@ def test_in_folders_that_a_person_named_only_the_named_few_are_open(person):  # 
     assert set(there) - {"theirs"} <= named and {"config.json.lock", "first-run.json", "statusline-hang.log"} <= set(there), there
     assert set(there.values()) == {"0o664"} and json.loads((config / "config.json").read_text())
     person(0o002, "kill")
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root enters every folder")
+def test_a_home_that_cannot_be_entered_ends_no_command(person):  # noqa: F811
+    """`su other` keeps the first person's COLLAB_HOME: every command ended in a traceback, also those that ask nothing of it."""
+    closed = person.home / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    person.env["COLLAB_HOME"] = str(closed / "x" / ".collab")
+    try:
+        done = person(0o022, "config")
+    finally:
+        closed.chmod(0o700)
+    assert done.returncode == 0 and "participant_refresh_interval" in done.stdout and "Traceback" not in done.stderr, done.stdout[-500:] + done.stderr

@@ -313,7 +313,10 @@ def close_files_from_before() -> list[str]:
     NOT BY THE STATUS LINE, which has no time for it and leaves the mark to the next."""
     said = []
     for where, folders in _with_our_files():
-        if (where / FILES_CLOSED).exists() or not where.is_dir() or whose(where):
+        try:
+            if (where / FILES_CLOSED).exists() or not where.is_dir() or whose(where):
+                continue
+        except OSError:                                     # `exists` raises for a folder that cannot be entered, up to 3.13: a COLLAB_HOME kept over `su`
             continue
         closed = 0
         for top in folders:
