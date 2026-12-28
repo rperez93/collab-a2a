@@ -82,7 +82,8 @@ class Watch:
 
 
 class Server(uvicorn.Server):
-    """uvicorn's own, with that look at the time."""
+    """uvicorn's own, with that look at the time. `on_tick` is there in 0.30.0, the oldest that `pyproject.toml` allows, in 0.52.4, 0.54.0 and 0.58.0: with each the line was said by a
+    real hub that was held for 2 s. On one that no longer calls it the hub runs all the same, and the line is never said (`tests/test_a_hub_that_stood_still_says_so.py` finds that)."""
 
     def __init__(self, config: Any) -> None:
         super().__init__(config)
