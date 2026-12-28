@@ -15,13 +15,22 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import collab
+from collab.server import whole
 from majors import Person, port, trees  # noqa: F401 – a fixture
 
 SRC = Path(collab.__file__).resolve().parents[1]
+
+#: What a hub calls outside its own folder.
+CALLED = {f"collab.{name}" for name in ("hub_main", "protocol", "telemetry", "succession", "diagnostics", "remote_requests", "stats", "quotas", "resources")}
+
+#: Asked for by functions of those that no hub calls, each with whose it is.
+NO_HUBS = {"collab.log_export": "a command's, `collab logs`", "collab.quota_sources": "a member's, whose own quota is read"}
+
 
 def _file(module: str) -> Path:
     path = SRC / Path(*module.split("."))
@@ -71,11 +80,11 @@ def loaded(tmp_path_factory):
 
 
 def test_nothing_that_the_server_asks_for_is_left_to_be_loaded_later(loaded):
-    """OF THE SERVER'S OWN MODULES. What those share with a member's programs has functions that no hub calls; one that it did call
-    is answered as below."""
+    """OF THE SERVER'S OWN MODULES AND OF THOSE IT CALLS INTO. The first were walked alone, and `collab.resources` came late: by way of
+    `protocol.public_stats`, when somebody posted figures for the first time, and was a 503."""
     held = set(loaded[0])
-    server = {m for m in held if m.startswith("collab.server") or m == "collab.hub_main"}
-    late = {asked: module for module in server for asked in _asked_for(module) if asked not in held}
+    server = {m for m in held if m.startswith("collab.server") or m in CALLED}
+    late = {asked: module for module in server for asked in _asked_for(module) if asked not in held and asked not in NO_HUBS}
     assert not late, f"{sorted(late)} put it into `whole.PARTS`"
 
 
@@ -85,9 +94,11 @@ def test_it_costs_a_hub_little(loaded):
     assert loaded[1] < 6 * 1024 and loaded[2] < 0.5
 
 
-@pytest.mark.parametrize("missing, status", [("collab.instant", 503), ("another_package", 500)])
-def test_a_part_that_could_not_be_loaded_is_said_and_not_an_error_without_a_reason(session, host_headers, missing, status):
+@pytest.mark.parametrize("missing, others, status", [("collab.instant", True, 503), ("another_package", True, 500), ("collab.instant", False, 500)],
+                         ids=["another version's", "not ours", "a name written wrong in a release"])
+def test_a_part_that_could_not_be_loaded_is_said_and_not_an_error_without_a_reason(session, host_headers, monkeypatch, missing, others, status):
     app = session["app"]
+    monkeypatch.setattr(whole, "files", SimpleNamespace(others=lambda: others))
 
     @app.get("/late")
     def late():

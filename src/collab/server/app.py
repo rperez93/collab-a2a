@@ -571,9 +571,9 @@ def create_app(
     @app.exception_handler(ImportError)
     async def _another_version(request: Request, exc: ImportError) -> JSONResponse:
         from .whole import SAID, is_of_another_version
-        if not is_of_another_version(exc):
+        if not await asyncio.to_thread(is_of_another_version, exc):
             raise exc
-        logger.error("a part of the hub could not be loaded: %s", exc)
+        logger.error("a part of the hub could not be loaded", exc_info=exc)      # which one asked for it is only there
         return JSONResponse(status_code=503, content={"detail": SAID})
 
     from .capabilities import install as install_capabilities

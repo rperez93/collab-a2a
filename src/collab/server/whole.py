@@ -9,20 +9,32 @@ NOT STARTED AGAIN BY ITSELF, as a listener is (`client/own_files`): that would e
 from __future__ import annotations
 
 import importlib
+from typing import Any
+
+from ..client import own_files
 
 #: What the server's functions import and nothing has loaded once the application is made. A TEST FINDS THE NEXT ONE.
-PARTS = ("activity", "client.host_term", "client.station_forward", "process_reads", "proxy_host", "routes", "server.host_role", "server.local_tls",
-         "server.task_proposals", "stats", "telemetry")
+PARTS = ("activity", "client.host_term", "client.station_forward", "consent", "ed25519_check", "process_reads", "proxy_host", "quotas", "resources",
+         "routes", "runtime_settings", "server.host_role", "server.local_tls", "server.task_proposals", "stats", "telemetry")
+
+#: What the files were as this hub began.
+files: Any = None
 
 SAID = ("this session's hub still runs the version from before an update, and a part of it that is needed for this was not loaded in "
         "time. Its host starts it again: `collab kill`, then `collab resume ID`. Look whether it was recorded before you send it again")
 
 
 def load() -> None:
+    global files
     for name in PARTS:
         importlib.import_module(f"collab.{name}")
+    try:
+        files = own_files.Files()
+    except OSError:                                         # in the middle of an install
+        files = None
 
 
 def is_of_another_version(exc: ImportError) -> bool:
-    """Of ours, that is: another package that is missing is that one's own fault, and says so."""
-    return str(exc.name or "").partition(".")[0] == "collab"
+    """Of ours, and with other files there than at the start. A NAME THAT IS WRITTEN WRONG in a release is no update: every member
+    would have the hub started again, for nothing. And another package that is missing is that one's own fault, and says so."""
+    return str(exc.name or "").partition(".")[0] == "collab" and files is not None and files.others()
