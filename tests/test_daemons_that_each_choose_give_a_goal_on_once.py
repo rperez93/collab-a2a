@@ -204,11 +204,16 @@ def test_a_choice_refused_before_the_hub_has_heard_of_the_setting_is_made_again(
     def on_its_way():
         return not team.sent if comes == "after the first refusal" else comes == "never" or not kept.get("a person was told")
 
+    switching = threading.Lock()
+
     def late(profile, **kw):
-        if team.here == "running" and on_its_way():
-            return None                     # still on its way
-        answer = publish(profile, **kw)
-        if team.here == "running" and profile.name == team.sent[0][0]:
+        # NOT WHILE IT IS SWITCHED ON: a publishing that had begun before read the new setting on its way out, and the first choice was taken at once.
+        with switching:
+            on = team.here == "running"
+            if on and on_its_way():
+                return None                 # still on its way
+            answer = publish(profile, **kw)
+        if on and profile.name == team.sent[0][0]:
             there.set()
         return answer
     monkeypatch.setattr(capabilities, "publish", late)
@@ -223,7 +228,8 @@ def test_a_choice_refused_before_the_hub_has_heard_of_the_setting_is_made_again(
     def life(daemons):
         kept["made"] = made = goal(team, "bob", "do A")
         team.until(lambda: team.handed("bob", "do A"), "the goal before bob")
-        team.here = "running"
+        with switching:
+            team.here = "running"
         team.op("bob", "goal.release", {"goal_id": made, "revision": 1})
         for _ in range(12):
             rounds(team, daemons, 1)
