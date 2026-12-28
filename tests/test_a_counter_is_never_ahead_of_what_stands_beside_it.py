@@ -4,6 +4,7 @@ two, and the rows had not: whoever was given it never asked for that again. Each
 from __future__ import annotations
 
 from collab.compatibility import request_headers
+from collab.server import hub as hubs
 
 EXT = "/ext/collab/v1"
 
@@ -34,3 +35,17 @@ def test_the_whole_list_of_skills_names_no_revision_that_it_has_not(client, sess
     held = {p["id"]: [s["name"] for s in p["skills"]] for p in whole["participants"]}
     held.update({p["id"]: [s["name"] for s in p["skills"]] for p in ask(since=whole["roster_rev"], limit=50)["participants"]})
     assert store.participant_by_id(bob.id).meta["skills"][0]["name"] == "new" and held[bob.id] == ["new"], (whole, held)
+
+
+def test_a_board_is_weighed_as_what_it_was_when_it_was_read(session, monkeypatch):
+    """The tasks were read, one of them grew, and the weight of the old ones was kept under the number of the change: from then on, and until a task
+    changed again, everybody was sent a board past its share by what had grown."""
+    store, inside = session["store"], session["app"].state.hub
+    monkeypatch.setattr(hubs, "TASKS_BYTES", 1_500)
+    for n in range(5):
+        store.upsert_task(f"T_{n}", title="t", state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="alice")
+    _after(monkeypatch, store, "tasks", lambda: [store.upsert_task(f"T_{n}", title="t" * 190, state="TASK_STATE_SUBMITTED", owner=None, room="r" * 190,
+                                                                   created_by="alice") for n in range(5)])
+    inside.snapshot()
+    shown = inside.snapshot()
+    assert hubs._bytes(shown["tasks"]) <= 1_500 and shown["tasks_more"] > 0

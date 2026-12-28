@@ -815,10 +815,13 @@ class Hub:
     #: At which change of the tasks the board was weighed, how many there were, and whether it fits.
     _weighed: tuple[int, int, bool] = (-1, 0, False)
 
-    def _board_fits(self, every_open: list[dict[str, Any]]) -> bool:
+    def _board_fits(self, every_open: list[dict[str, Any]], change: int) -> bool:
         """Are ALL open tasks, whoever may read them, within `TASKS_BYTES`? Then what any member is shown of them is. ONCE FOR EACH CHANGE of a
-        task and not for each reader: everybody asks every few seconds, and at 1,000 tasks weighing them took as long as all the rest."""
-        at = (self.store._task_rev, len(every_open))
+        task and not for each reader: everybody asks every few seconds, and at 1,000 tasks weighing them took as long as all the rest.
+
+        `change`: the number of the change as it was BEFORE they were read. Looked at here, it was that of a task that grew meanwhile, and the
+        weight without it stood for the board until a task changed again."""
+        at = (change, len(every_open))
         if self._weighed[:2] != at:
             self._weighed = (*at, _bytes([_on_the_board(task) for task in every_open]) <= TASKS_BYTES)
         return self._weighed[2]
@@ -839,6 +842,7 @@ class Hub:
         now = time.time()
         sees_ops = self.store._sees_operations(viewer) if viewer else False
         # A task in a private room is not on an outsider's board at all (S2.8).
+        change = self.store._task_rev
         every_open = self.store.tasks(open_only=True)
         open_list = [t for t in every_open
                      if self.store.may_read_room(t.get("room"), viewer)]
@@ -908,7 +912,7 @@ class Hub:
         people, people_cut = _people_within(people, viewer)
         rooms, rooms_more = _rooms_within(self.store.rooms(viewer or ""), set(self.store.private_rooms()))
         rows = [_on_the_board(task) for task in open_list]
-        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open) else TASKS_BYTES, viewer)
+        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open, change) else TASKS_BYTES, viewer)
         mine = [sum(1 for one in some if viewer and one.get("owner_id") == viewer) for some in (rows, tasks)]
         # THOSE THAT THE LISTED TASKS NAME COME FIRST: the title behind a task's project id is what they are here for.
         named = {task.get("project") for task in tasks}
