@@ -485,6 +485,18 @@ intake list
 intake new x
 dispute list
 goal show
+logs
+held
+thread list
+again
+unpause
+batch status
+kick bob
+who-can x
+inquire presence --to bob
+consent keys
+reasoning
+remote-launch show
 """
 #: These answer without it, or draw in another program: they end well and say nothing of it.
 ENDS_WELL = """
@@ -498,7 +510,6 @@ config
 config color
 name
 color
-logs
 discover
 rules
 theme
