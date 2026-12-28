@@ -471,7 +471,11 @@ Both versions side by side on one Linux machine, their time made to run 15 times
 as those of 2.5.1 did after the sixth hour. One run each, beside different loads. A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
-**A hub that has taken a session over is not explained yet.** After the handoff its highest was 170 MiB, against 152 for one of 2.5.1, in one run each. It does not climb. There is no bound for what a hub holds as a whole, neither in the plan nor in
+**A hub that others reach over its own TLS entrance climbed by some 50 MiB and fell back about every 77 minutes,** in 2.5.1 as in 3.0. Where a connection ended badly, before its handshake was through or after, the error and the connection held each other, in most
+cases with a buffer of 256 KiB, until Python's next full collection; 200 made on purpose left some 55 MiB, and leave nothing now.
+That such connections are what made the long run climb is inferred from the size and not shown; if it is so, the next long run on this version shows no such teeth in the second hub, from the handoff on.
+
+Side by side with the time pressed, the hub that had taken the session over stood at 102.4 MiB with 2.5.1 and at 105.1 with 3.0 after 3.3 hours of that time, one run each. There is no bound for what a hub holds as a whole, neither in the plan nor in
 a test; tests hold what one member can make it hold.
 
 ## What other people's talk costs an agent that takes no part
