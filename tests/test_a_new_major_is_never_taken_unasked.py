@@ -107,6 +107,10 @@ class Machine:
         self.root, self.url, self.python = root, url, python
         home = root / "home"
         home.mkdir()
+        # THE REPOSITORY IT STANDS IN IS ITS OWN. A process of collab's gets no PYTHONPATH out of the repository around it
+        # (`own_python.environment`), and that is the first `.git` upwards: one that somebody had in /tmp for a moment made
+        # everything here part of it, with `others`, where the pip is: «update failed, carrying on: … No module named pip».
+        (root / ".git").mkdir()
         kept = {k: v for k, v in os.environ.items() if not k.startswith(("COLLAB_", "PIP_", "CLAUDE", "ANTIGRAVITY"))}
         self.env = {**kept, "HOME": str(home), "PYTHONPATH": path, "COLLAB_CONFIG": str(root / "c/config.json"),
                     "COLLAB_STATE_DIR": str(root / "state"), "COLLAB_PEERS_DIR": str(root / "peers"),
