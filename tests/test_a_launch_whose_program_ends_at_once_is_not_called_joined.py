@@ -12,8 +12,10 @@ Real tmux servers, each on a socket of its own, and the station's own wait; the 
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import socket
+import subprocess
 import threading
 import time
 
@@ -210,6 +212,13 @@ def test_a_tmux_that_asks_a_slow_systemd_first_has_no_ended_program_joined(real,
 
 # -- what the wake is armed on ----------------------------------------------------------------
 
+def _armed(real):
+    """The command that types a line for this agent, as the launch left it; and its pane."""
+    entry = real.station.slots.get("builder")
+    profile = SessionProfile.load_from(station_mod.Path(entry["home"]) / "sessions" / real.station.session_id)
+    return list(wake.read_config(DaemonPaths(profile.dir).root).command), entry["window"]["pane"]
+
+
 @pytest.mark.parametrize("program", ["sleep 0.5\nexec sleep 600\n", WRAPPER.format(0.5, 600), WRAPPER.format(1.4, 600)],
                          ids=["a-shell-first", "python-first", "python-for-longer"])
 def test_the_wake_is_armed_on_the_agent_and_not_on_what_started_it(real, program):
@@ -217,11 +226,30 @@ def test_the_wake_is_armed_on_the_agent_and_not_on_what_started_it(real, program
     The station does not arm it again, so the member was joined and could not be woken."""
     real.program(program)
     assert _ask(real.station)[1]["state"] == "joined"
-    entry = real.station.slots.get("builder")
-    profile = SessionProfile.load_from(station_mod.Path(entry["home"]) / "sessions" / real.station.session_id)
-    argv = list(wake.read_config(DaemonPaths(profile.dir).root).command)
-    pane = entry["window"]["pane"]
+    argv, pane = _armed(real)
     assert argv[argv.index("--expect-command") + 1] == real.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}") == "sleep"
+
+
+def test_nothing_is_typed_where_another_program_stands_than_the_one_that_was_armed(real, monkeypatch, tmp_path):
+    """The other side of it. The wake is armed on what has stood there, and is held against that name at every line: waiting
+    longer for the agent must not end in a person's words typed into whatever took its place, a shell above all. By the
+    station's own command, and in the SAME process, so that only the name tells the two apart."""
+    agent = tmp_path / "bin" / "my-agent"
+    shutil.copy(shutil.which("bash"), agent)
+    ends = tmp_path / "ends"
+    real.program(f"exec {agent} -c 'while [ ! -e {ends} ]; do read -t 0.1 _; done; exec cat'\n")
+    assert _ask(real.station)[1]["state"] == "joined"
+    argv, pane = _armed(real)
+    assert argv[argv.index("--expect-command") + 1] == "my-agent"
+    monkeypatch.setenv("TMUX", f"{real.tmux.sock},0,0")
+    ends.touch()
+    until = time.monotonic() + 5
+    while (now := real.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}")) != "cat" and time.monotonic() < until:
+        time.sleep(0.05)
+    assert now == "cat"
+    done = subprocess.run(argv, input=json.dumps({"text": "words-for-the-agent"}), capture_output=True, text=True, timeout=60)
+    assert done.returncode == wake.TRY_AGAIN and "running cat, not the my-agent" in done.stdout + done.stderr, done
+    assert "words-for-the-agent" not in real.tmux("capture-pane", "-p", "-t", pane)
 
 
 def test_the_agents_that_ran_through_a_crash_are_settled_in_one_request_and_not_a_second_each(real, monkeypatch):
