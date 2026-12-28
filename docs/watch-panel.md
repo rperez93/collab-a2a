@@ -317,16 +317,3 @@ On Wayland, sway was asked too which window it held focused: the same one after
 every request, also with `focus_on_window_activation focus`. Not run: KDE, a real
 GNOME session, WSLg, Flatpak and Snap packages, and anything on macOS. The macOS
 column is Ghostty's scripting dictionary at the tags v1.3.0 and v1.4.0.
-
-Worker details distinguish the configured model from the last model reported by
-the provider. Claude stream responses supply actual model, context and both
-quota windows when present. Codex exec supplies worker token totals but no
-context-window measurement; an explicit worker quota source can report its
-account allowance independently. Missing measurements are never zero.
-
-In the combined viewer, Tab or Shift+Tab switches panes; `1` focuses
-Participants and `2` focuses Conversation without moving either scroll position.
-The footer shows keys for the focused pane. Expanded participant details have
-left padding and pack short facts and their observation ages onto shared rows.
-
-[How these screenshots are captured](screenshots.md).

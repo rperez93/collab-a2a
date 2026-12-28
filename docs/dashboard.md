@@ -205,13 +205,6 @@ set -g focus-events on
 There is nothing to switch on in collab. Outside tmux, and in iTerm2's `tmux -CC`, it cannot tell and goes on as if you were
 looking. [The figures](performance.md)
 
-**What a large session costs.** Nothing is laid out again until something changed: a
-frame like the last takes 0.054 ms of processor, whatever the session. One that changed
-takes 1.75 ms with four participants and 200 events of goals (at rest, 2026-12-27; 0.94
-in 2.5.0). On a machine at work it was some 6 ms with 2,000 events and 18 with 200
-participants as well, against 3 and 4 in 2.5.0, and a new event there took about 80 ms
-where it took 470. All of it is per change, and never per second.
-
 ## When something is wrong
 
 What you see, and what to press or type. The commands go into the same terminal, after `q`.
@@ -227,7 +220,7 @@ What you see, and what to press or type. The commands go into the same terminal,
 | `GOAL … BLOCKED`, and the agent's reason in CONVERSATION | whoever holds the goal cannot go on | `m` and answer what is missing. NEEDS YOU lists it only once a review has asked and got nowhere |
 | an agent «has not said what it is doing» for long, or `c` says that its pane «no longer exists» | its window may be closed or its program ended. TEAM can go on showing it as idle for a while | `q`, then `collab`: the plan says «launch» beside those that are not there, and Enter starts them |
 | `○ … offline` in TEAM | that member's listener is not connected | they see why with `collab check` |
-| `◌ … not heard from for 75 s` in TEAM | its connection is open and nothing comes over it. It is given no new work meanwhile and loses none ([the three words](concepts.md#online-not-heard-from-offline)) | nothing at first: the first thing that comes from it ends this. If it stays, look at that agent's machine |
+| `◌ … not heard from for 75 s` in TEAM | its connection is open and nothing comes over it. collab itself chooses it for nothing new meanwhile; what you send it by name waits until it is back, and it loses nothing ([the three words](concepts.md#online-not-heard-from-offline)) | nothing at first: the first thing that comes from it ends this. If it stays, look at that agent's machine |
 | `my:NAME · old, from 16:41 · …` | a script panel of yours fails; under it is what it last printed | `collab panel run NAME` prints the reason |
 | «layout NOT applied: … changed in another terminal» | the layout was changed elsewhere, and your screen did not show that yet | `:merge` keeps both, `:reload` takes theirs |
 | «+3 more · key 5» in HEALTH | not all of it fits | `5`, then `z` |
@@ -259,6 +252,9 @@ and does not reassure you.
   to everybody while the session is paused: reports, cancellations and verification go on too.
   A pause that came from an approved policy change has no reason and says
   only who;
+- «4 writes by ann, bob that may be held here only, taken after the session may have moved · `collab held` shows
+  them; ask them, then delete PATH» – this machine was the host, was brought back from a backup and let go again. It goes when you
+  delete that file ([more](state-storage.md#before-you-start-a-host-from-a-backup));
 - «goal g_… is reported done, and nobody else is here to verify it: collab goal show
   g_… · collab goal verify g_… --result verified» – a goal given on your behalf, from
   your request or by you, that no other member is there to look at, or that none has
@@ -317,6 +313,8 @@ and does not reassure you.
   `collab goal release g_…`;
 - «goal g_… has waited 15 minutes for something else to wake codex-1: that slot's wake_on has no «goal» · write to
   codex-1» – you chose [what may wake that agent](concepts.md#what-may-wake-the-agent-of-one-slot), and a goal is not among it;
+- «a question to codex-1 about … waited a day behind that slot's wake_on and was dropped · write to codex-1» – the same
+  choice kept a question from it, and it is not asked again;
 - «goal g_…: sent back 3×, the policy allows 2 – look at why · collab goal show g_…» – shown to everybody; nothing was refused;
 - «yours to decide · collab decide d_… · collab dispute list · about goal g_…,
   between A and B» – participants disagree and the session's rule picked you to
@@ -465,3 +463,12 @@ A change is checked first, then drawn, then written to `dashboard_layout`, and o
 the line say «layout saved for …». An impossible one is refused with the panel and the
 reason. If the file cannot be written it says «layout applied, NOT saved», and the
 settings file is left as it was. `collab config dashboard_layout --unset` gives the layout back that it came with.
+
+### What a large session costs
+
+Nothing is laid out again until something changed: a
+frame like the last takes 0.054 ms of processor, whatever the session. One that changed
+takes 1.75 ms with four participants and 200 events of goals (at rest, 2026-12-27; 0.94
+in 2.5.0). On a machine at work it was some 6 ms with 2,000 events and 18 with 200
+participants as well, against 3 and 4 in 2.5.0, and a new event there took about 80 ms
+where it took 470. All of it is per change, and never per second.
