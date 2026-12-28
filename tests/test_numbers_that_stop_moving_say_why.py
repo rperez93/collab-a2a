@@ -18,6 +18,8 @@ heartbeat behind the file, and when the file itself stops, the reason is in
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import argparse
 import asyncio
 import contextlib
@@ -58,7 +60,7 @@ def isolated_config(tmp_path, monkeypatch):
 
 def _join(base, session, name):
     rr = httpx.post(f"{base}/ext/collab/v1/join",
-                    json={"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name, "hello": {}},
+                    json={**OUR_JOIN, "invite": session["invite"], "name": name, "hello": {}},
                     timeout=10)
     rr.raise_for_status()
     return rr.json()
@@ -100,7 +102,7 @@ def beating_guest(live_server, session, tmp_path, isolated_config):
     thread.start()
     _wait(lambda: (profile.dir / "status.json").exists(), what="the first heartbeat")
     yield {"daemon": daemon, "profile": profile, "base": base,
-           "bob": {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {joined['token']}"}}
+           "bob": {**OUR_HEADERS, "Authorization": f"Bearer {joined['token']}"}}
     # Let the heartbeat cancel and reap its own refresh tasks before closing
     # the shared HTTP client; cancelling the owner tears through HTTP cleanup.
     loop.call_soon_threadsafe(daemon._stop.set)

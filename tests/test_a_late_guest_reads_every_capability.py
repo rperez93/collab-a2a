@@ -9,6 +9,8 @@ is easiest to miss: a skill that was WITHDRAWN is seen to have gone.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import time
 
 import pytest
@@ -20,14 +22,14 @@ SKILLS = "/ext/collab/v1/participant-skills"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str, *, orchestration: bool = True) -> dict:
     hello = {"orchestration": 1} if orchestration else {}
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": hello})
     assert r.status_code == 200, r.text
     return r.json()
@@ -207,7 +209,7 @@ def test_the_client_puts_and_pages_capabilities(live_server):
     session = live_server
     with httpx.Client(base_url=session["base"]) as http:
         a = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+            **OUR_JOIN, "invite": session["invite"],
             "name": "a", "hello": {"orchestration": 1}}).json()
     with HubClient(session["base"], a["token"]) as hub:
         put = hub.put_capabilities(_doc(1))

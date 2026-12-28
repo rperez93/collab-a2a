@@ -13,6 +13,8 @@ objective at all.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import argparse
 from types import SimpleNamespace
 
@@ -124,7 +126,7 @@ def test_an_older_client_reads_no_goal_through_the_route(world):
         goal_id = world.store._db.execute("SELECT goal_id FROM goals").fetchone()[0]
     import httpx
     seen = {who: httpx.get(f"{world.base}/ext/collab/v1/goals/{goal_id}",
-                           headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+                           headers={**OUR_HEADERS,
                                     "Authorization": f"Bearer {who}-token"}).status_code
             for who in ("ann", "olde")}
     assert seen == {"ann": 200, "olde": 404}

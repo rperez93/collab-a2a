@@ -11,6 +11,8 @@ cancellations and verification go on. Each test drives the real route.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -19,13 +21,13 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str) -> dict:
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+        **OUR_JOIN, "invite": session["invite"], "name": name,
         "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()
@@ -241,7 +243,7 @@ def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
     snapshot names the pauser for every reader, and the room hears both acts
     — older clients that read no operations included."""
     old = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "olde",
+        **OUR_JOIN, "invite": session["invite"], "name": "olde",
         "hello": {"machine_id": "m_00000000000000ab"}}).json()
     look = lambda who: client.get("/ext/collab/v1/snapshot",
                                   headers=_headers(who["token"])).json()["paused"]

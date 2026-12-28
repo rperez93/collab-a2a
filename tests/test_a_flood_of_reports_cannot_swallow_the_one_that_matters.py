@@ -12,6 +12,8 @@ written, however many came before it.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -34,7 +36,7 @@ def _small_budget_and_goals_in_a_line(monkeypatch, session):
 
 def _events(client, who, kind):
     page = client.get("/ext/collab/v1/history?limit=500", headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        **OUR_HEADERS,
         "Authorization": f"Bearer {who['token']}"}).json()["events"]
     return [e for e in page if ((e.get("body") or {}).get("op") or {}).get("kind") == kind]
 
@@ -110,7 +112,7 @@ def test_a_status_flood_on_one_request_goes_quiet_and_its_ending_is_kept(client,
     states = [e["body"]["op"]["body"]["state"] for e in _events(client, a, "wake.status")]
     assert states == ["started", "joined"]
     live = {e["seq"] for e in client.get("/ext/collab/v1/history?limit=500", headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        **OUR_HEADERS,
         "Authorization": f"Bearer {a['token']}"}).json()["events"]}
     assert 0 not in live
 
@@ -155,7 +157,7 @@ def test_blocked_has_its_own_64_and_the_65th_says_it_was_not_written(
     assert len(written) == 64
     assert written[-1]["body"]["outcome"]["notice"] == report_budget.BLOCKED_NOTICE
     seen = client.get(f"/ext/collab/v1/goals/{goal_id}", headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        **OUR_HEADERS,
         "Authorization": f"Bearer {ann['token']}"}).json()["goal"]
     assert seen["quiet"] == [answers[64]["quiet"]], "`collab goal show` says it too"
 
@@ -231,7 +233,7 @@ def test_alternating_endings_write_one_event_and_one_row_each(client, session, g
         _say(client, bob, goal_id, "stopped" if n % 2 else "uncertain")
     assert len(_events(client, ann, "goal.progress")) == 2
     rows = client.get("/ext/collab/v1/memory/timeline?limit=1000", headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        **OUR_HEADERS,
         "Authorization": f"Bearer {ann['token']}"}).json()["rows"]
     assert [r["detail"]["stage"] for r in rows if r["kind"] == "goal.progress"] == ["uncertain", "stopped"]
 

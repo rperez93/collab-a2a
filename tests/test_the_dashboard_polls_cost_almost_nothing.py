@@ -26,6 +26,8 @@ with both polls asked every frame instead of every ten seconds measured
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import resource
 import time
 
@@ -103,7 +105,7 @@ def test_the_ten_second_polls_cost_under_one_percent_of_a_core_for_the_whole_pro
     monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, s: Station()))
     monkeypatch.setattr(station_ipc, "station_dir", lambda session, create=False: tmp_path)
     r = httpx.post(f"{live_server['base']}{P_}/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "ann",
+        **OUR_JOIN, "invite": live_server["invite"], "name": "ann",
         "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
     viewer = T.Tui(Model(live_server["base"], r.json()), view="dashboard")
     D.frame(viewer, 120, 40)                            # the first frame builds; the rest must not

@@ -8,6 +8,8 @@ test_a_replica_holds_every_acknowledged_write.py.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import base64
 import json
 import socket
@@ -35,7 +37,7 @@ CANARY = "the merger is on friday"
 
 
 def _h(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 class World:

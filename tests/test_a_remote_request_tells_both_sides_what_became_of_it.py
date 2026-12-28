@@ -9,6 +9,8 @@ before it; none changes who may approve, or what an approval is.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 import time
 from types import SimpleNamespace
@@ -28,7 +30,7 @@ from test_approval_store import hub, signer  # noqa: F401
 from test_remote_strong_client import accept, remote  # noqa: F401
 from test_strong_approval_client import no_real_prompt, world  # noqa: F401
 
-H = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"}
+H = {**OUR_HEADERS}
 
 
 def _told(store):
@@ -161,7 +163,7 @@ def test_the_host_reads_the_outcome_of_its_own_connection_goal(remote, monkeypat
     invite = new_secret()
     w.store.add_invite(invite, ttl_seconds=600)
     joined = httpx.post(w.base + "/ext/collab/v1/join", headers=H, json={
-        "protocol_major": 2, "version": "2.0.0", "invite": invite, "name": "carol",
+        **OUR_JOIN, "invite": invite, "name": "carol",
         "hello": {"remote_consent_version": 2}}).json()
     offer = joined["remote_goal"]
     host = SimpleNamespace(dir=tmp_path / "host", session_id="s_test", name="alice",

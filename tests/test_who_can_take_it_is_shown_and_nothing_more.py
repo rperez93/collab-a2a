@@ -7,6 +7,8 @@ that only shows changing something.
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import json
 import time
 from types import SimpleNamespace
@@ -262,7 +264,7 @@ def test_the_clients_own_reads_are_what_the_command_uses(live_server):
     """Over HTTP, with the real client: its four methods, and the list of goals bounded and shaped."""
     import httpx
     r = httpx.post(f"{live_server['base']}{API}/join", timeout=10, json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "ann",
+        **OUR_JOIN, "invite": live_server["invite"], "name": "ann",
         "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}}).json()
     with HubClient(live_server["base"], r["token"], session=r["session_id"]) as hub:
         assert hub.open_goals() == {"goals": [], "more": False}

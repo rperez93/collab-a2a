@@ -12,6 +12,8 @@ The hub is real (the suite's `live_server`).
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import time
 
 import httpx
@@ -54,7 +56,7 @@ def test_a_request_made_from_the_composer_is_refined_in_private(hub, tmp_path):
 
     # An OLDER client – no orchestration in its hello – is told nothing either.
     c = httpx.Client(base_url=hub["base"], timeout=10)
-    olde = c.post(f"{P_}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": hub["invite"],
+    olde = c.post(f"{P_}/join", json={**OUR_JOIN, "invite": hub["invite"],
                                       "name": "olde", "hello": {}}).json()
     for path in ("/snapshot", "/history?limit=200", "/intakes", f"/intakes/{intake}"):
         r = c.get(P_ + path, headers=_h(olde["token"]))

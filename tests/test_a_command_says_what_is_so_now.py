@@ -7,6 +7,8 @@ person; `collab whoami` called an agent's own folder the repository's shared one
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import argparse
 import json
 import os
@@ -196,7 +198,7 @@ def test_a_private_room_names_its_members(live_server, monkeypatch, capsys, tmp_
     people = {}
     for name in ("ann", "hal"):
         people[name] = httpx.post(f"{live_server['base']}/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": name}).json()
+            **OUR_JOIN, "invite": live_server["invite"], "name": name}).json()
     profile = SimpleNamespace(room="general", name="ann")
     monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
     monkeypatch.setattr(cli, "_client", lambda _: HubClient(live_server["base"], people["ann"]["token"]))

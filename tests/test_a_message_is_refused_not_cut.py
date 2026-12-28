@@ -14,6 +14,8 @@ alternative in the sender's terms. What reaches the wake is whole.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 import time
 
@@ -24,13 +26,13 @@ from collab.protocol import MAX_MESSAGE, message_refusal
 
 def _join(client, session, name):
     r = client.post("/ext/collab/v1/join",
-                    json={"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name, "hello": {}})
+                    json={**OUR_JOIN, "invite": session["invite"], "name": name, "hello": {}})
     assert r.status_code == 200, r.text
     return r.json()
 
 
 def _headers(joined):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {joined['token']}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {joined['token']}"}
 
 
 def test_the_reason_names_the_length_the_limit_and_the_alternative():

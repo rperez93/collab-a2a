@@ -10,6 +10,8 @@ is the review loop's, and is not covered here.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import threading
 import time
 
@@ -24,7 +26,7 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _h(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 class World:
@@ -33,7 +35,7 @@ class World:
         self.people = {}
         for name in ("ann", "bob"):
             r = client.post("/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+                **OUR_JOIN, "invite": session["invite"], "name": name,
                 "hello": {"machine_id": f"m_{name}", "orchestration": 1}})
             assert r.status_code == 200, r.text
             self.people[name] = r.json()

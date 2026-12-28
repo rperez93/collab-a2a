@@ -5,6 +5,8 @@ station and the daemon do with the invite is in test_a_remote_launch_is_the_mach
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import itertools
 import json
 import time
@@ -71,7 +73,7 @@ class Session:
 
     def join(self, code, name="builder", kind="codex", machine=THERE, **extra):
         return self.client.post(f"{V1}/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": code, "name": name,
+            **OUR_JOIN, "invite": code, "name": name,
             "hello": {"agent_kind": kind, "machine_id": machine, "orchestration": 1}, **extra})
 
     def entered(self):
@@ -349,7 +351,7 @@ def test_no_members_place_is_taken_with_it(session_):
     """Not even by who proves to be that member: it is for somebody new."""
     op = session_.launch()
     code = session_.invited(op)
-    again = session_.client.post(f"{V1}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": session_.invite,
+    again = session_.client.post(f"{V1}/join", json={**OUR_JOIN, "invite": session_.invite,
                                                      "name": "builder", "hello": {}}).json()
     r = session_.join(code, resume_token=again["token"])
     assert r.status_code == 409 and _code(r) == "name_taken"
@@ -365,7 +367,7 @@ def test_the_code_is_kept_nowhere_as_it_is(session_):
 
 
 def test_nobody_says_of_themselves_that_they_were_launched(session_):
-    r = session_.client.post(f"{V1}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": session_.invite, "name": "eve",
+    r = session_.client.post(f"{V1}/join", json={**OUR_JOIN, "invite": session_.invite, "name": "eve",
                                                  "hello": {"launched": {"by": "p_x", "on": "p_y"}, "launched_by": "ann"}})
     assert r.status_code == 200
     roster = session_.client.get(f"{V1}/participants", headers=_headers(r.json()["token"])).json()["participants"]

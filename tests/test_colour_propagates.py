@@ -8,6 +8,8 @@ tested on its own still passed. So this walks the whole path.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab.client import tui
@@ -15,7 +17,7 @@ from collab.client import tui
 
 def join(client, invite, name):
     return client.post("/ext/collab/v1/join",
-                       json={"protocol_major": 2, "version": "2.0.0", "name": name, "invite": invite, "meta": {}})
+                       json={**OUR_JOIN, "name": name, "invite": invite, "meta": {}})
 
 
 def token_of(response):
@@ -25,7 +27,7 @@ def token_of(response):
 
 def roster(client, token):
     r = client.get("/ext/collab/v1/snapshot",
-                   headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"})
+                   headers={**OUR_HEADERS, "Authorization": f"Bearer {token}"})
     assert r.status_code < 400, r.text
     return r.json()["participants"]
 
@@ -47,7 +49,7 @@ def set_colour(client, token, value):
     # My first version of this posted {"figures", "identity"} and failed against
     # correct code — a test that invents its own protocol proves nothing.
     return client.post("/ext/collab/v1/stats",
-                       headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"},
+                       headers={**OUR_HEADERS, "Authorization": f"Bearer {token}"},
                        json={"stats": {}, "color": value})
 
 
@@ -107,7 +109,7 @@ def test_setting_a_colour_does_not_wipe_the_rest_of_the_identity(
     """`/stats` merges rather than replaces — reporting one number used to
     erase everything else, and a colour must not bring that back."""
     client.post("/ext/collab/v1/stats",
-                headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob}"},
+                headers={**OUR_HEADERS, "Authorization": f"Bearer {bob}"},
                 json={"stats": {"spend_usd": 1.5}, "machine_id": "m_0123456789abcdef"})
     set_colour(client, bob, "#00cccc")
 

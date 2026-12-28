@@ -5,6 +5,8 @@ launches. For codex, the Antigravity CLI and every other agent it was nothing at
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import json
 
 import pytest
@@ -154,7 +156,7 @@ def test_a_goal_that_asks_for_sub_agents_is_answered_where_there_are_none(client
     """None: a participant that says nothing of it. Nothing is claimed then."""
     goals, cal = Goals(client, team), team["cal"]
     r = client.put("/ext/collab/v1/capabilities", json={"cli": "gemini", "orchestration": 1, "rev": 1, **({} if native is None else {"delegation": {"native": native}})},
-                   headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {cal['token']}"})
+                   headers={**OUR_HEADERS, "Authorization": f"Bearer {cal['token']}"})
     assert r.status_code == 200, r.text
     ref, brief = settled(goals, subagents=True)
     done = goals.send("bob", "goal.set", brief, **ref, target={"participant": cal["id"]})

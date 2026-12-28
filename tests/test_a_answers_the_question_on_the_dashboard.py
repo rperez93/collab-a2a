@@ -6,6 +6,8 @@ second way to send one, which would refuse less than the command does.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import curses
 import os
 import re
@@ -220,7 +222,7 @@ def test_from_a_real_hub_the_question_goes_and_the_handler_has_the_answer(hub, m
         time.sleep(.02)
     assert viewer.dash.notice == "answered hal: “billing”"
     row = hub["client"].get(f"/ext/collab/v1/intakes/{ref['id']}", headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {hub['people']['hal']['token']}"}).json()["intake"]
+        **OUR_HEADERS, "Authorization": f"Bearer {hub['people']['hal']['token']}"}).json()["intake"]
     assert [q["answer"] for q in row["questions"]] == ["billing"] and ann["name"] == "ann"
 
 

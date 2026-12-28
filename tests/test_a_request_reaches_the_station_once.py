@@ -11,6 +11,8 @@ lifetime launches nothing.
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import asyncio
 import threading
 import time
@@ -417,7 +419,7 @@ def test_a_crash_between_sending_the_brief_and_remembering_it_still_delivers_onc
     def join(name):
         with httpx.Client(base_url=live_server["base"]) as http:
             return http.post("/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"],
+                **OUR_JOIN, "invite": live_server["invite"],
                 "name": name}).json()
 
     issuer, target = join("issuer"), join("target")

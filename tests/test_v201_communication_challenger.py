@@ -1,4 +1,5 @@
 """Independent integration counterexamples for the v2.0.1 communication bridge."""
+from this_version import OUR_JOIN
 import asyncio
 import json
 import os
@@ -96,7 +97,7 @@ async def test_two_native_workers_relay_main_handoff_and_decision_then_go_quiet(
     url = live_server["base"]
     async with httpx.AsyncClient() as http:
         joined = await http.post(url + EXT_PREFIX + "/join", json={
-            "invite": live_server["invite"], "name": "bob", "protocol_major": 2, "version": "2.0.0"})
+            "invite": live_server["invite"], "name": "bob", **OUR_JOIN})
         joined.raise_for_status()
         services = [make_service(tmp_path / "alice", url, "alice", live_server["host_token"], http),
                     make_service(tmp_path / "bob", url, "bob", joined.json()["token"], http)]

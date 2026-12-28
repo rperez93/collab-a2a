@@ -9,6 +9,8 @@ hub's own list, never worked out here.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 from types import SimpleNamespace
 
@@ -33,7 +35,7 @@ class World:
         self.people, self.who = {}, "ann"
         for name in PEOPLE:
             joined = httpx.post(f"{self.base}/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": server["invite"], "name": name,
+                **OUR_JOIN, "invite": server["invite"], "name": name,
                 "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
             assert joined.status_code == 200, joined.text
             self.people[name] = joined.json()
@@ -55,7 +57,7 @@ class World:
 
     def post(self, who, path, body):
         r = httpx.post(f"{self.base}/ext/collab/v1{path}", json=body, headers={
-            "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+            **OUR_HEADERS,
             "Authorization": f"Bearer {self.people[who]['token']}"})
         assert r.status_code == 200, r.text
 

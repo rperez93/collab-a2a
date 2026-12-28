@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 
 import pytest
@@ -12,7 +14,7 @@ from collab.protocol import EXTENSION_URI
 
 
 def _join(client, session, name="bob", resume_token=None, **hello):
-    body = {"protocol_major": 2, "version": "2.0.0",
+    body = {**OUR_JOIN,
             "invite": session["invite"], "name": name, "hello": hello or {"focus": "client side"}}
     if resume_token:
         body["resume_token"] = resume_token
@@ -88,24 +90,24 @@ def test_extension_requires_a_token(client):
 
 def test_invalid_token_is_rejected(client):
     assert client.get("/ext/collab/v1/snapshot",
-                      headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": "Bearer nope"}).status_code == 401
+                      headers={**OUR_HEADERS, "Authorization": "Bearer nope"}).status_code == 401
 
 
 def test_bad_invite_is_rejected(client):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0", "invite": "wrong", "name": "mallory"})
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN, "invite": "wrong", "name": "mallory"})
     assert r.status_code == 401
 
 
 def test_expired_invite_is_rejected(client, session):
     session["store"].add_invite("stale", ttl_seconds=-1)
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0", "invite": "stale", "name": "mallory"})
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN, "invite": "stale", "name": "mallory"})
     assert r.status_code == 401
     assert "expired" in r.json()["detail"]
 
 
 def test_only_the_host_can_remove_people(client, session, host_headers):
     bob = _join(client, session)
-    bob_headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
+    bob_headers = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
     assert client.post("/ext/collab/v1/revoke", json={"name": "alice"},
                        headers=bob_headers).status_code == 403
     assert client.post("/ext/collab/v1/revoke", json={"name": "bob"},
@@ -151,7 +153,7 @@ async def test_a_name_held_by_someone_online_is_refused_with_a_clear_reason(
     assert bob["name"] == "bob"
     await _connect(session, bob["id"])
 
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"], "name": "bob", "hello": {},
     })
     assert r.status_code == 409
@@ -177,7 +179,7 @@ def test_a_rejoin_keeps_what_was_already_known_about_them(client, session):
     _join(client, session, name="bob", resume_token=first["token"], focus="the auth refactor")
 
     people = client.get("/ext/collab/v1/snapshot",
-                        headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+                        headers={**OUR_HEADERS, "Authorization": f"Bearer {session['host_token']}"}
                         ).json()["participants"]
     bob = [p for p in people if p["name"] == "bob"]
     assert len(bob) == 1, "one row, not one per rejoin"
@@ -189,7 +191,7 @@ def test_a_rejoin_keeps_what_was_already_known_about_them(client, session):
 def test_the_old_token_stops_working_after_a_rejoin(client, session):
     """A hand-over, not a second key cut for the same door."""
     first = _join(client, session, name="bob")
-    old = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {first['token']}"}
+    old = {**OUR_HEADERS, "Authorization": f"Bearer {first['token']}"}
     assert client.get("/ext/collab/v1/snapshot", headers=old).status_code == 200
 
     _join(client, session, name="bob", resume_token=first["token"])
@@ -197,7 +199,7 @@ def test_the_old_token_stops_working_after_a_rejoin(client, session):
 
 
 def test_the_hosts_name_is_protected_too(client, session):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"], "name": "alice", "hello": {},
     })
     assert r.status_code == 409
@@ -206,14 +208,14 @@ def test_the_hosts_name_is_protected_too(client, session):
 def test_a_name_freed_by_a_rename_can_be_taken(client, session):
     """Rejection is about live collisions, not reserving names forever."""
     bob = _join(client, session, name="bob")
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
     client.post("/ext/collab/v1/rename", json={"name": "roberto"}, headers=headers)
     assert _join(client, session, name="bob")["name"] == "bob"
 
 
 def test_renaming_onto_a_taken_name_is_refused(client, session):
     bob = _join(client, session, name="bob")
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
     r = client.post("/ext/collab/v1/rename", json={"name": "alice"}, headers=headers)
     assert r.status_code == 409
 
@@ -223,8 +225,8 @@ def test_renaming_onto_a_taken_name_is_refused(client, session):
 def test_direct_messages_are_private(client, session, host_headers):
     bob = _join(client, session, name="bob")
     carol = _join(client, session, name="carol")
-    bob_h = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
-    carol_h = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {carol['token']}"}
+    bob_h = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
+    carol_h = {**OUR_HEADERS, "Authorization": f"Bearer {carol['token']}"}
 
     client.post("/ext/collab/v1/messages", json={"text": "just between us", "to": "alice"},
                 headers=bob_h)
@@ -242,7 +244,7 @@ def test_direct_messages_are_private(client, session, host_headers):
 
 def test_a_task_cannot_be_claimed_twice(client, session, host_headers):
     bob = _join(client, session, name="bob")
-    bob_h = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
+    bob_h = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
     task = client.post("/ext/collab/v1/tasks",
                        json={"action": "propose", "title": "migrate sessions"},
                        headers=host_headers).json()["task"]
@@ -272,7 +274,7 @@ def test_task_lifecycle_uses_real_a2a_states(client, host_headers):
 
 
 def _try_join(client, session, name, resume_token=None):
-    body = {"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name, "hello": {}}
+    body = {**OUR_JOIN, "invite": session["invite"], "name": name, "hello": {}}
     if resume_token is not None:
         body["resume_token"] = resume_token
     return client.post("/ext/collab/v1/join", json=body)
@@ -287,7 +289,7 @@ def test_an_offline_participants_name_cannot_be_taken_without_their_token(client
     token = carol["token"] if proof == "OTHER" else proof   # someone else's valid token is no proof either
     r = _try_join(client, session, "bob", resume_token=token)
     assert r.status_code == 409 and "offline" in r.json()["detail"]
-    old = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {bob['token']}"}
+    old = {**OUR_HEADERS, "Authorization": f"Bearer {bob['token']}"}
     assert client.get("/ext/collab/v1/snapshot", headers=old).status_code == 200, "bob's own token still works"
 
 
@@ -313,7 +315,7 @@ def test_a_host_profile_is_never_offered_as_rejoin_proof(tmp_path, monkeypatch):
 
 def test_removing_a_participant_frees_the_name_under_a_new_id(client, session):
     bob = _join(client, session, name="bob")
-    host = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+    host = {**OUR_HEADERS, "Authorization": f"Bearer {session['host_token']}"}
     assert client.post("/ext/collab/v1/revoke", json={"name": "bob"}, headers=host).status_code == 200
     again = _join(client, session, name="bob")
     assert again["id"] != bob["id"], "a removed participant's row is never handed to a newcomer"

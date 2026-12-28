@@ -1,6 +1,8 @@
 """The original visible URL establishes authority before any automatic route."""
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import asyncio
 import base64
 import json
@@ -43,7 +45,7 @@ async def test_a_forged_destination_with_its_own_certificate_never_receives_cred
         captured.append(headers + body)
         path = headers.split(b" ")[1]
         if path.endswith(b"/compatibility"):
-            value = {"protocol_major": 2, "version": "2.1.2"}
+            value = {**OUR_JOIN}
         elif path.endswith(b"/health"):
             value = {"session_id": "s_test"}
         else:
@@ -209,7 +211,7 @@ async def test_new_secure_metadata_replaces_a_public_daemon_pool(profile, tmp_pa
     def handler(request):
         if request.url.path.endswith("/compatibility"):
             return httpx.Response(200, stream=httpx.ByteStream(
-                json.dumps({"protocol_major": 2, "version": "2.1.2"}).encode()))
+                json.dumps({**OUR_JOIN}).encode()))
         if request.url.path.endswith("/identity"):     # asked without a token (L8)
             assert "Authorization" not in request.headers
             return httpx.Response(200, stream=httpx.ByteStream(

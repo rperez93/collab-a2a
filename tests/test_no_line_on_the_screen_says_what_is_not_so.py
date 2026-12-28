@@ -8,6 +8,8 @@ showed three and called the others «more».
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import dataclasses
 import re
 import time
@@ -54,7 +56,7 @@ def asked(hub, tmp_path):  # noqa: F811
         while viewer.dash.going and time.monotonic() < until:
             time.sleep(.02)
         return viewer.dash.notice
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {hub['people']['hal']['token']}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {hub['people']['hal']['token']}"}
     answers = lambda: [q["answer"] for q in hub["client"].get(     # noqa: E731
         f"/ext/collab/v1/intakes/{ref['id']}", headers=headers).json()["intake"]["questions"]]
     return SimpleNamespace(viewer=viewer, press=press, answers=answers, ref=ref, send=send)

@@ -1,4 +1,5 @@
 """A local address on another machine must never inherit the user's secrets."""
+from this_version import OUR_JOIN
 import asyncio
 import base64
 import json
@@ -230,7 +231,7 @@ async def test_a_pin_change_closes_the_old_daemon_pool_and_restarts_the_stream(p
     def handle(request):
         if request.url.path.endswith("compatibility"):
             return httpx.Response(200, stream=httpx.ByteStream(
-                json.dumps({"protocol_major": 2, "version": "2.1.2"}).encode()))
+                json.dumps({**OUR_JOIN}).encode()))
         if request.url.path.endswith("identity"):
             # An unread stream, as on the wire: `json=` cannot be read raw, which
             # is no answer, and no answer is no longer taken for an older hub.

@@ -1,6 +1,8 @@
 """Publication is explicit data sharing; delegation remains a conditional estimate."""
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import hashlib
 import os
 import time
@@ -54,7 +56,7 @@ def test_shared_content_is_authenticated_owned_and_review_only(client, session, 
     assert shown['untrusted'] is True and shown['entrypoint_only'] is True
     assert 'review' in shown
     session['store'].add_participant('other', 'other-token', is_host=False, meta={})
-    other = {'Collab-Protocol-Major': '2', 'Collab-Version': '2.0.0', 'Authorization': 'Bearer other-token'}
+    other = {**OUR_HEADERS, 'Authorization': 'Bearer other-token'}
     own = client.post(path, headers=other, json={**publication(), 'id': skill['id'], 'owner_id': skill['owner_id']}).json()['skill']
     assert own['id'] != skill['id'] and own['owner_id'] != skill['owner_id']
     assert client.delete(path + '/' + skill['id'], headers=other).status_code == 404

@@ -2,6 +2,8 @@
 anywhere. Shown with 2.5.0: a word in the role of a message that is none was in hub.log. A real hub, and its whole log file."""
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import itertools
 import json
 import logging
@@ -68,7 +70,7 @@ def test_no_word_of_a_request_is_in_the_hubs_log_wherever_it_stood(tmp_path, mon
             except httpx.HTTPError:
                 assert time.monotonic() < until and hub.poll() is None
                 time.sleep(0.1)
-        headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {cfg.host_token}",
+        headers = {**OUR_HEADERS, "Authorization": f"Bearer {cfg.host_token}",
                    "Content-Type": "application/json"}
         here = []
 

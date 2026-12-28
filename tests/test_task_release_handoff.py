@@ -1,11 +1,13 @@
 """collab task release / handoff, and the notices an ownership change sends (T_b079)."""
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 
 def _join(client, session, name):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
                                                  "invite": session["invite"], "name": name, "hello": {}})
     body = r.json()
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {body['token']}"}, body["id"]
 
 

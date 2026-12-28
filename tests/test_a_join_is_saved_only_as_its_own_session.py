@@ -7,6 +7,8 @@ over that member's profile, or over the host's own, and locked them out of their
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import http.server
 import json
 import time
@@ -410,7 +412,7 @@ class _Hub:
     def say(self, text):
         import httpx
         r = httpx.post(f"{self.url}/ext/collab/v1/messages", json={"text": text}, timeout=20, headers={
-            "Authorization": "Bearer host-token", "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"})
+            "Authorization": "Bearer host-token", **OUR_HEADERS})
         assert r.status_code == 200, r.text
 
     def texts(self):

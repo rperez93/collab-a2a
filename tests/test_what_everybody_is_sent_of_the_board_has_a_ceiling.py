@@ -4,6 +4,8 @@ would have had no roster at all, and nobody would have known why."""
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import time
 from types import SimpleNamespace
 
@@ -271,7 +273,7 @@ def test_a_session_takes_no_more_members_than_a_roster_has_room_for(session, mon
     monkeypatch.setattr(apps, "MEMBERS_MOST", 2)
     with TestClient(session["app"]) as client:
         bob = _join(client, session, "bob")
-        body = {"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "cal", "hello": {}}
+        body = {**OUR_JOIN, "invite": session["invite"], "name": "cal", "hello": {}}
         refused = client.post(f"{V1}/join", json=body)
         assert refused.status_code == 409 and "collab kick" in refused.json()["detail"]
         assert _join(client, session, "bob", resume_token=bob["token"])["token"], "whoever is one of them comes back"

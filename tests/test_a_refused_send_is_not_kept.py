@@ -12,6 +12,8 @@ megabyte-sized ones (Python's own allocations, unchanged by the sends).
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import gc
 import tracemalloc
 
@@ -25,7 +27,7 @@ def _send(client, headers, text, n, tag):
 
 
 def test_refused_sends_keep_no_task_and_no_memory(client, session):
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    headers = {**OUR_HEADERS,
                "Authorization": f"Bearer {session['host_token']}", "A2A-Version": "1.0"}
     store = session["app"].state.a2a_handler.task_store._impl
     _send(client, headers, "warm up", 3, "w")
@@ -53,7 +55,7 @@ def test_refused_sends_keep_no_task_and_no_memory(client, session):
 
 
 def test_an_accepted_send_keeps_no_task_either(client, session):
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    headers = {**OUR_HEADERS,
                "Authorization": f"Bearer {session['host_token']}", "A2A-Version": "1.0"}
     _send(client, headers, "hello", 5, "ok")
     store = session["app"].state.a2a_handler.task_store._impl

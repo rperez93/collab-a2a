@@ -13,6 +13,8 @@ The hub is real (the suite's `live_server`); the counts are its own.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import time
 
 import httpx
@@ -29,7 +31,7 @@ P_ = "/ext/collab/v1"
 
 
 def _h(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 def _op(kind, body, **extra):
@@ -42,7 +44,7 @@ def hub(live_server, tmp_path):
     c = httpx.Client(base_url=live_server["base"], timeout=10)
     people = {}
     for name in ("ann", "hal", "dave"):
-        r = c.post(f"{P_}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"],
+        r = c.post(f"{P_}/join", json={**OUR_JOIN, "invite": live_server["invite"],
                    "name": name, "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
         people[name] = r.json()
     for limiter in live_server["app"].state.operation_budgets.values():

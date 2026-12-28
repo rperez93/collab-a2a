@@ -1,3 +1,4 @@
+from this_version import OUR_JOIN
 import pytest
 
 from test_chat_is_the_only_kind_a_client_sends import _join, _rpc
@@ -88,7 +89,7 @@ def test_rejoining_legacy_client_clears_prior_capability(client, session):
     with session['store'].edit_meta(first['id']) as meta:
         meta['remote_consent_version'] = 2
     response = client.post('/ext/collab/v1/join', json={
-        'protocol_major': 2, 'version': '2.0.0', 'invite': session['invite'],
+        **OUR_JOIN, 'invite': session['invite'],
         'name': 'returning', 'hello': {}, 'resume_token': first['token']})
     assert response.status_code == 200, response.text
     second = response.json()

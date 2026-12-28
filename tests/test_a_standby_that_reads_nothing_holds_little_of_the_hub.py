@@ -12,6 +12,8 @@ Measured 2026-12-22 (Linux, Python 3.13), one run each, with other test runs bes
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import json
 import os
 import socket
@@ -31,7 +33,7 @@ from collab.server.store import Store
 from collab.server.tunnel import free_port
 
 V1 = "/ext/collab/v1"
-HEADERS = {"Collab-Protocol-Major": "2", "Collab-Version": "2.5.0"}
+HEADERS = {**OUR_HEADERS}
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="no /proc to measure by")
 

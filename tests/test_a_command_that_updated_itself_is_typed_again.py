@@ -8,6 +8,8 @@ Each release from its tag, in a folder of its own that is swapped for 3.x at the
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import os
 import shutil
 import subprocess
@@ -134,7 +136,7 @@ def test_a_client_that_is_half_2x_asks_no_host_whichever_way_it_came(monkeypatch
     from collab.compatibility import advertisement, incompatibility
     three = {"protocol_major": 3, "version": "3.0.0"}
     monkeypatch.setattr(collab, "__version__", "2.5.0")
-    for peer in (three, {"protocol_major": 2, "version": "2.5.0"}, None):
+    for peer in (three, {**OUR_JOIN}, None):
         assert "run the same command again" in incompatibility(peer, role="host")
     assert incompatibility(three, role="guest") == "", "and a hub judges its guests as ever"
     monkeypatch.setattr(collab, "__version__", "3.0.0")

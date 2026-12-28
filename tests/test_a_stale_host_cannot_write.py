@@ -11,6 +11,8 @@ never hands over behaves exactly as it did.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import hashlib
 import re
 import json
@@ -26,7 +28,7 @@ from collab.server import authority
 from collab.server.app import create_app
 from collab.server.store import Store
 
-HEADERS = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"}
+HEADERS = {**OUR_HEADERS}
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
 

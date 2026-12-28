@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import curses
 import os
 import socket
@@ -514,7 +516,7 @@ def client(session):
 
 @pytest.fixture()
 def host_headers(session):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {session['host_token']}"}
 
 
 @pytest.fixture()

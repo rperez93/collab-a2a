@@ -14,6 +14,8 @@ that.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import logging
 import os
 import subprocess
@@ -41,7 +43,7 @@ def test_no_marker_reaches_hub_log_or_an_issue_draft(tmp_path, monkeypatch):
         hub = subprocess.Popen([sys.executable, "-m", "collab.hub_main", cfg.session_id],
                                stdout=out, stderr=out, env=env, start_new_session=True)
     try:
-        headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        headers = {**OUR_HEADERS,
                    "Authorization": f"Bearer {cfg.host_token}", "A2A-Version": "1.0"}
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:

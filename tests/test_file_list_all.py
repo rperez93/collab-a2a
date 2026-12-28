@@ -1,4 +1,5 @@
 """A file that ended (collected, expired, withdrawn) is explained, not silently gone."""
+from this_version import OUR_HEADERS, OUR_JOIN
 import argparse
 import json
 from types import SimpleNamespace
@@ -82,9 +83,9 @@ def test_a_hostile_state_is_scrubbed_before_printing(monkeypatch, capsys):
 
 
 def _join(client, session, name):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
                                                  "invite": session["invite"], "name": name, "hello": {}})
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {r.json()['token']}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {r.json()['token']}"}
 
 
 def test_all_never_reveals_another_pairs_private_file(client, session, host_headers):

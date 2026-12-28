@@ -20,6 +20,8 @@ test bounds the difference at 25 ms, for a loaded machine.
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import json
 import socket
 import statistics
@@ -235,7 +237,7 @@ def test_the_right_session_costs_one_small_read(live_server):
     command is bounded (measured 0.5–1.7 ms; bound 25 ms, for a loaded machine)."""
     import httpx
     r = httpx.post(f"{live_server['base']}/ext/collab/v1/join", timeout=10, json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "lee",
+        **OUR_JOIN, "invite": live_server["invite"], "name": "lee",
         "hello": {}})
     token = r.json()["token"]
     session = httpx.get(f"{live_server['base']}/ext/collab/v1/identity", timeout=5).json()["session_id"]

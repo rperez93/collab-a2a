@@ -8,6 +8,8 @@ too large to be read."""
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import asyncio
 import functools
 import gzip
@@ -447,5 +449,5 @@ def test_a_join_whose_snapshot_is_too_large_is_a_join(live_server, tmp_path, mon
 def test_a_joins_answer_has_a_size_that_no_board_makes(live_server):
     for n in range(200):
         live_server["store"].upsert_task(f"T_{n}", title="t" * 200, state="TASK_STATE_SUBMITTED", owner=None, room="general", created_by="alice", detail="d" * 8_000)
-    answer = httpx.post(f"{live_server['base']}{V1}/join", timeout=20, json={"protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "bob", "hello": {}})
+    answer = httpx.post(f"{live_server['base']}{V1}/join", timeout=20, json={**OUR_JOIN, "invite": live_server["invite"], "name": "bob", "hello": {}})
     assert answer.status_code == 200 and len(answer.content) < 8_000 and answer.json()["token"] and type(answer.json()["seq"]) is int

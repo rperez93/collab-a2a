@@ -13,6 +13,8 @@ is the one the session runs.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import argparse
 import base64
 import json
@@ -140,7 +142,7 @@ def _ask(w, *, request_id="sr_abcdef012345", skill="example", args=ARGS, strengt
     if strength is not None:
         ask["required_strength"] = strength
     r = httpx.post(w.base + "/ext/collab/v1/messages/by-id",
-                   headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+                   headers={**OUR_HEADERS,
                             "Authorization": f"Bearer {w.host_token}"},
                    json={"to_id": w.bob.id, "body": {"skill_request": ask}})
     assert r.status_code == 200, r.text

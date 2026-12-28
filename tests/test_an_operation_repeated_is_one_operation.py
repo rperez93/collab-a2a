@@ -20,7 +20,8 @@ daemon would.
 
 from __future__ import annotations
 
-from this_version import OUR_HEADERS
+from this_version import OUR_HEADERS, OUR_JOIN
+
 
 import asyncio
 import json
@@ -50,7 +51,7 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
@@ -60,7 +61,7 @@ def _join(client, session, name: str, *, orchestration: bool = True,
     if orchestration:
         hello["orchestration"] = ORCHESTRATION_VERSION
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": hello})
     assert r.status_code == 200, r.text
     joined = r.json()
@@ -305,7 +306,7 @@ def test_a_chunked_flood_is_cut_at_the_cap_on_a_real_server(live_server):
     session = live_server
     with httpx.Client(base_url=session["base"]) as http:
         r = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+            **OUR_JOIN, "invite": session["invite"],
             "name": "flood", "hello": {"orchestration": 1}})
         token = r.json()["token"]
         sent = {"n": 0}
@@ -344,7 +345,7 @@ def test_a_silent_body_is_cut_at_its_deadline(live_server, monkeypatch):
     session = live_server
     with httpx.Client(base_url=session["base"]) as http:
         token = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+            **OUR_JOIN, "invite": session["invite"],
             "name": "silent", "hello": {}}).json()["token"]
     where = urlsplit(session["base"])
     before, began = _cpu(), time.monotonic()
@@ -389,7 +390,7 @@ def test_an_older_peer_reads_no_operation_by_any_route(client, session, pair):
         for events in (hist, rep):
             assert any(e["kind"] == KIND_OP for e in events) is sees
     again = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": "olde2", "hello": {}}).json()
     shown = client.get("/ext/collab/v1/snapshot", headers=_headers(again["token"])).json()
     assert not any(e["kind"] == KIND_OP for e in shown["recent"])
@@ -404,7 +405,7 @@ def test_a_peer_that_rejoins_on_an_older_build_stops_receiving_operations(
     store = session["store"]
     assert supports_orchestration(store.participant_by_id(a["id"]).meta)
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": "bob", "hello": {}, "resume_token": a["token"]})
     assert r.status_code == 200, r.text
     assert not supports_orchestration(store.participant_by_id(a["id"]).meta)
@@ -454,7 +455,7 @@ def test_submit_op_returns_the_outcome_and_raises_a_refusal_with_its_code(live_s
     with httpx.Client(base_url=session["base"]) as http:
         def join(name, machine):
             t = http.post("/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+                **OUR_JOIN, "invite": session["invite"],
                 "name": name, "hello": {"orchestration": 1}}).json()
             http.post("/ext/collab/v1/stats", headers=_headers(t["token"]),
                       json={"machine_id": machine})
@@ -736,7 +737,7 @@ def test_submit_op_hands_back_a_429_as_send_the_same_op_later(live_server):
         tokens = []
         for name in ("bob", "carol"):
             t = http.post("/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+                **OUR_JOIN, "invite": session["invite"],
                 "name": name, "hello": {"orchestration": 1,
                                         "machine_id": "m_00000000000000aa"}}).json()
             tokens.append(t)
@@ -807,7 +808,7 @@ def test_a_launch_right_after_joining_needs_no_stats_post(client, session):
     hello = gather("starting the team")
     assert schema_machine(hello)
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": "fresh", "hello": hello})
     joined = r.json()
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",

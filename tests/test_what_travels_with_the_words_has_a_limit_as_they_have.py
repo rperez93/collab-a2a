@@ -7,6 +7,8 @@ nothing; a task's room, which is in everybody's ROSTER, likewise: one request of
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import json
 
 import pytest
@@ -103,7 +105,7 @@ def bob(live_server, tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     joined = httpx.post(f"{live_server['base']}{EXT}/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "bob", "hello": {}}).json()
+        **OUR_JOIN, "invite": live_server["invite"], "name": "bob", "hello": {}}).json()
     profile = SessionProfile(session_id="s_test", url=live_server["base"], name="bob", host_name="alice", token=joined["token"],
                              home=str(tmp_path / "home"), participant_id=live_server["store"].participant_for_token(joined["token"]).id, room="general")
     profile.save()
