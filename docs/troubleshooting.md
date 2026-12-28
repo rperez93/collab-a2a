@@ -509,6 +509,16 @@ still start on its own. To find out now, repeat the SAME request with the
 `--request <id>` it printed: the same id never starts anything twice, and the
 answer tells you which it was.
 
+## The hub's log says «this hub stood still for … s»
+
+For that time it answered nobody, by any way in: commands waited or said that the hub gave no answer, and listeners may
+have connected anew. Nothing is lost by it, and nothing has to be done after a single one. The line is written for more
+than a second, at most once a minute, with the longest and the number of them.
+
+Read what it did meanwhile. If it computed for hardly any of the time, it was kept waiting: many pages from disk mean that
+the machine is short of memory, none that something else held it, a disk or a machine that was itself held.
+If it computed all the while, please report it, with the line.
+
 ## A goal's report said «KEPT»
 
 The hub did not answer, and the report is on your machine. Whoever gave you the goal does not know of it yet, or,

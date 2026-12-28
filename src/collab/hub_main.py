@@ -586,8 +586,9 @@ def main() -> int:
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
         from .server.connections import Crowd, behind_a_proxy, limit
+        from .server.stood_still import Server
         crowd = Crowd(limit())
-        server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
+        server = Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
                                                # NO WEBSOCKETS: nothing here speaks them, and one
                                                # that was refused left its place taken (R32-5).

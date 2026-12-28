@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-28 (3.0: a hub that stood still says so)
+* **Not yet in the bundle, later than the pin**: where the hub's loop was late by more than a second, `hub.log` has one line with how long, how long the process computed meanwhile and how many pages of its memory came from disk, at most once a minute with the longest and the number (`server/stood_still.py`). It looks at the time in uvicorn's own tick and has no clock of its own.
+
 ## 2026-12-27 (3.0: the host signs where its protected entrance is)
 * **Not yet in the bundle, later than the pin**: a member that knows its host's protected entrance on the network sends nothing to a plain address there again. It learns of the entrance from its join, or from the host's word in `/identity`, signed with the key it keeps (`succession.Question.entrance`, `compatibility.HostProof`). That word is part of the proof, «none» included: at a plain address of the network an answer without it is refused (`compatibility.NOT_WHOLE`); the port in `/health` is tried and never written down. Commands go in by it themselves (`HubClient._go_in`), and what a listener does beside its feed waits for its first choice of an address (`routes.CHOOSING`). It is kept in `routes.json` and beside the host's key in `host-term.json`. A host whose certificate had to be made anew says so for two weeks (`server/session.entrance_renewed`). See `docs/local-routes.md`. The pin and verification stamps are unchanged.
 
