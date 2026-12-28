@@ -549,8 +549,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   starting. A launch that names another machine than the station it reaches
   is refused before anything is recorded, and its issuer's own machine starts
   nothing for it. Waking an agent on another machine is refused by the hub.
-  The cross-machine path was exercised on one machine with two machine ids,
-  never on two machines.
+  The cross-machine path was exercised between two containers that share no
+  file, on one computer ([what that shows](two-hosts.md#what-was-seen-between-two-hosts)),
+  never on two computers.
 - **By default, any member can bring agents in from its own machine.** If you
   host a session, a guest can start up to 16 agents an hour on a machine of its
   own (`launches_per_hour`), and each becomes a full member: it reads the open

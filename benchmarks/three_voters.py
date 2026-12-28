@@ -11,13 +11,14 @@ TOOL AND NO SETTING: it makes throwaway sessions of its own, in a folder you nam
 (PYTHONPATH has to lead to `src` of this checkout on each.) `run`: a machine that hears no leader stands after a pause drawn
 anew each time; one that leads writes, some of it as operations that are asked for again under their id; what it was told is
 stored goes into `told.txt`, on the disk, before the next. Stopped and started again it goes on, once it has heard both others;
-with one of them lost it says so, and `--nothing-was-put-back` is your word that its folder is no older copy. `check` says whether the three
+with one of them lost it says so. A file named `stop` in its folder ends it. `--nothing-was-put-back` is your word that its folder is no older copy. `check` says whether the three
 files are one history, whether all that was called stored is in it, and whether anything is there twice.
 
 WHAT GOES OVER THE LINE is signed with a secret that `begin` made and is NOT ENCRYPTED: drawn text and nothing else. Stop all
 three before `check`; and let all three run together for a while first, or it says that one is behind.
 
-It has been run on ONE computer, in three processes. On three it has never been run by us.
+It has been run on ONE computer: in three processes, and on three isolated hosts of containers (`benchmarks/hosts/voters.py`).
+On three computers it has never been run by us.
 """
 from __future__ import annotations
 
@@ -97,7 +98,7 @@ def run(folder: Path, seconds: float, vouched: bool) -> int:
     from collab.protocol import Envelope
     from collab.server.ordered import NotKnown, Paused, Record
     from collab.server.quorum import Refused
-    from collab.server.store import Store
+    from collab.server.store import OperationExpired, Store
     drill = json.loads((folder / "drill.json").read_text())
     me, at, line = drill["me"], drill["at"], Line(drill["secret"])
     record = Record(folder / "votes.db", me, lambda machine, message: line.ask(at[machine], message),
@@ -125,16 +126,25 @@ def run(folder: Path, seconds: float, vouched: bool) -> int:
     chance, run_id = random.Random(), os.urandom(4).hex()
     until = started + seconds
     ops: list[tuple[str, str]] = []
+    beaten = False
     try:
         with open(folder / "told.txt", "a", encoding="utf-8") as told:
-            while time.monotonic() < until:
+            while time.monotonic() < until and not (folder / "stop").exists():
                 if record.why != last:
                     last = record.why
                     print(f"{time.strftime('%H:%M:%S')} {me}: {last or 'leads, and takes writes'}", flush=True)
                 if record.why:
-                    time.sleep(0.2 + chance.random() * 1.5)
+                    # DRAWN FROM MORE THAN A ROUND TAKES. With one machine silent a round of questions lasts `record.wait`, and
+                    # standing is two of them: two that drew from a second and a half stood over each other again and again,
+                    # each with its own vote, and once in five runs nobody led for a minute.
+                    time.sleep(0.2 + chance.random() * (3 * record.wait if beaten else 1.5))
+                    if not record.why:
+                        continue
+                    began, won = time.monotonic(), False
                     with contextlib.suppress(Refused):
-                        led += bool(record.why) and record.stand() and record.ready(5.0)
+                        won = record.stand() and record.ready(5.0)
+                    led += won
+                    beaten = not won and time.monotonic() - began >= record.wait        # somebody did not answer
                     continue
                 n += 1
                 try:
@@ -150,6 +160,10 @@ def run(folder: Path, seconds: float, vouched: bool) -> int:
                         store.append(Envelope(kind="chat", sender="ann", sender_id="p_ann", room="general", text=said))
                 except (NotKnown, Paused):
                     unknown += 1
+                    continue
+                except OperationExpired:
+                    # A LEADER WHOSE CLOCK WAS DAYS AHEAD has retired that id: refused, and never carried out again.
+                    ops, unknown = [], unknown + 1
                     continue
                 stored += 1
                 told.write(said + "\n")

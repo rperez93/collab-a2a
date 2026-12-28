@@ -395,6 +395,24 @@ with messages, connections or real time it does not see, the slow rise among it:
 hour of their clock, where those at work rose by 0.29 to 0.31. That is what the runs of hours are for, and
 `benchmarks/growth.py run … --handoff-at 40` takes a session through a handoff in them.
 
+## Between two hosts
+
+Containers on one computer, joined by a network that `tc netem` slowed ([what that shows and what it does
+not](two-hosts.md#what-was-seen-between-two-hosts)). One run each, on a machine that other work kept busy: orders of size, no
+bounds. Reproduce with `benchmarks/hosts/stories.py away | handoff | restored | slow FOLDER`.
+
+| | |
+|---|---:|
+| A member's link cut in silence, until the host shows it offline: left to TCP | 945 s |
+| The same with 45 s for an acknowledgement (Linux) | 49 s |
+| `collab handoff`, no delay | 2.6 s |
+| `collab handoff`, 100 ms each way, 0.5 % loss, 4 Mbit/s | 16 s |
+| A standby's first copy over that link, with one file of 6 MB | 141 s |
+| A restored host, from reaching its successor to letting go | 3.4 s |
+
+At 300 ms each way, 1 % loss and 1 Mbit/s, `collab standby sync` failed on its deadline twice and was done at the third
+time, with 11 of its 14 blocks kept from before. No handoff was run over that link.
+
 ## 3.0 – what the proof of the host costs
 
 A member asks its host to prove itself, and to say where its protected entrance is, before anything goes to a plain address on the network.

@@ -218,16 +218,21 @@ on drawn schedules: one history, nothing acknowledged lost and no operation twic
 while processes were killed, frozen, cut off, and put back from older copies one at
 a time. With three stores in one process: competing candidates, a line cut one way,
 a clock days wrong. On the votes alone, without a store: a record whose end was torn
-off. *Not shown:* three computers, their disks, a real line, a power cut; a loss during
-a transfer, a route that expires, a voter that is revoked; and anything that a hub
-would answer.
+off. The drill below ran on three isolated hosts, containers on one computer with
+their files in memory: five runs to the end, one history each time, and nothing lost
+of some 800 writes that had been called stored. A new leader was there in 5 seconds
+after a crash, and in 11 to 55 where a machine had fallen silent. Three more runs
+stopped before their end on what the drill itself expected, which its first lines
+name; none on a lost write or a second history. *Not shown:* three
+computers, their disks, a real line, a power cut; a loss during a transfer, a route
+that expires, a voter that is revoked; and anything that a hub would answer.
 
 *What it still takes:* a network between the voters; the hub writing through the
 record, and hearing from a majority before a read that decides who may see
 something, since a machine that is cut off goes on answering reads; and a way for members to believe a new host that the lost one never signed
 for. Three more things are needed once it is used: replacing a machine that is
 lost for good, shortening the record, and taking a new version of the tables. `benchmarks/three_voters.py` is a drill on throwaway
-sessions for whoever has three machines. We have run it on one.
+sessions for whoever has three machines. We have run it on one computer.
 
 **What a member sees when it has no connection.** After a minute its
 dashboard (HEALTH) says «no connection to the session from here since 10:31»,
