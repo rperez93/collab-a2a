@@ -128,7 +128,7 @@ def test_our_own_client_gets_every_page_it_reads_side_by_side(full):
     def read():
         with HubClient(full.cfg.local_url, "bob-token") as client:
             client._client.event_hooks["response"].append(seen)
-            got.append(len(client._request("GET", f"{V1}/history", params={"limit": 500})["events"]))
+            got.append(len(client.history(limit=500)))
     _ask_and_read_nothing(full, 2)
     time.sleep(2)
     threads = [threading.Thread(target=read) for _ in range(2)]
