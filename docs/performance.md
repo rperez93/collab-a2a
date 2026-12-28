@@ -519,6 +519,16 @@ half is still to come.
 The steps are half of the difference in hours 3 to 6. The distance between the versions grows from 0.4 to 1.1 MiB in these hours and then stays: the same 1.1 that the small sessions have from their first hour. In a second run, its time pressed, with a handoff, tasks, wakes and private messages, both rose alike up to hour 3.2, by 0.57 MiB an hour in 2.5.1 and 0.58 in 3.0.
 This takes nothing from what was seen: two of seven were over the bound. Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
 
+**The next long run: its first hour, and no more.** It has run since 11:22 on 28 December 2026 on `3c9a703d`, which has the mends named here, in the same way as the two before it. One run, one hour, in MiB:
+
+| After one hour | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d` |
+|---|---|---|---|
+| Seven listeners | 52.9–53.6 | 53.4–53.8 | 52.2–52.7 |
+| … their own memory, the median | 37.9 | 38.3 | 37.3 |
+| The hub that took the session over, 1 and 20 minutes after the handoff | 105 → 138 | 94 → 125 | 99 → 101 |
+
+That hub stood level where the other two climbed by 33 and 31. It is a first sign that the mend of its TLS entrance (below) is what it needed, and no verdict: the earlier ones fell back after about 77 minutes, and this one has not run so long. Whether the listeners stay under their bound is not said by an hour either: in the run on `ee113858` the first passed it after six and a half.
+
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
 
