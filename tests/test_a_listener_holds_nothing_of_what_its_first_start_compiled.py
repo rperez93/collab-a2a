@@ -93,6 +93,15 @@ def _all_whole(folder):
     return len(found)
 
 
+#: MiB by which a first start may stand above one that had nothing to compile. Seen: 0.4 at the most, in 24 runs.
+NOTHING = 1.0
+#: MiB that compiling has to cost, or this has no question any more. MEASURED on 28 December 2026, whole, three runs on each Python, between a listener that compiled and one
+#: that did not: 7.4 to 9.4 on 3.10.14, 7.1 to 8.1 on 3.11.18, 9.2 to 11.0 on 3.12.3, 9.0 to 10.2 on 3.13.18, and 6.1 on GitHub's 3.10 and 3.11. It was 9.2 to 14.7 until a
+#: guest's listener stopped loading the hub's store and three modules more, and the bound was 8. HALF OF THE LEAST SEEN, AND THREE TIMES `NOTHING`: a listener that kept
+#: what it compiled is still told from one that did not, and the day compiling costs nothing this says so.
+COMPILING = 3.0
+
+
 @linux
 def test_it_stands_where_one_stands_that_had_nothing_to_compile(live_server, package, tmp_path):
     """THREE LISTENERS, a dozen seconds after their start. `MARK` in its environment is what a listener has that was started
@@ -121,8 +130,8 @@ def test_it_stands_where_one_stands_that_had_nothing_to_compile(live_server, pac
     print("whole and own MiB: compiling {:.2f} {:.2f}, first start {:.2f} {:.2f}, second {:.2f} {:.2f};".format(*before, *now, *compiled),
           f"live after {slow:.2f}, {took:.2f} and {quick:.2f} s")
     for of in (0, 1):
-        assert now[of] < compiled[of] + 1.0
-        assert before[of] > compiled[of] + 8.0, "compiling costs nothing any more: there is nothing left to do here"
+        assert now[of] < compiled[of] + NOTHING
+        assert before[of] > compiled[of] + COMPILING, "compiling costs nothing any more: there is nothing left to do here"
 
 
 @linux
