@@ -63,7 +63,7 @@ NAMED = {
     ("client/passkey.py", "open"): "a page", ("client/station.py", "_open"): "an agent",
 }
 #: How many there are in one function, where it is not one.
-SEVERAL = {("statusline/watchdog.py", "arm"): 2, ("setting_edit.py", "edit_text"): 2, ("worker_runtime.py", "_prepare"): 4, ("skills.py", "_install_locked"): 3,
+SEVERAL = {("statusline/watchdog.py", "arm"): 2, ("worker_runtime.py", "_prepare"): 4, ("skills.py", "_install_locked"): 3,
            ("skills.py", "_install_skills_dir"): 2, ("client/station.py", "_open"): 2}
 
 
@@ -121,7 +121,9 @@ def _makes_a_file(node):
         return may_write(0) and (first is None or isinstance(first, ast.Name) or isinstance(first, ast.Constant) and len(str(first.value)) < 4)
     if last == "connect" and "sqlite3" in name:
         return "private_db(" not in text and "mode=ro" not in text and "mode='ro'" not in text and "mode=rw'" not in text
-    return last in ("write_text", "write_bytes", "touch", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler") or (
+    if last == "touch":
+        return not any(k.arg == "mode" and isinstance(k.value, ast.Constant) and not k.value.value & 0o077 for k in node.keywords)
+    return last in ("write_text", "write_bytes", "TimedRotatingFileHandler", "RotatingFileHandler", "FileHandler") or (
         name.startswith("shutil.") and last in ("copy", "copy2", "copyfile", "copytree", "move")) or last == "basicConfig" and any(k.arg in ("filename", None) for k in node.keywords)
 
 

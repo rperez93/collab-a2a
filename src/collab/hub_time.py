@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .private_dirs import private_text
+
 FILE = "hub-time.json"
 #: Written again where it differs by more, or is older: each roster is a few milliseconds late, and one every nine seconds would be a file every nine seconds.
 WORTH, FRESH = 1.0, 60.0
@@ -90,7 +92,7 @@ def note(directory: Path | str, body: Any) -> None:
         path = Path(directory) / FILE
         temporary = scratch(path)
         try:
-            temporary.write_text(json.dumps({"hub": told, "since_boot": _since_boot(), "date": _date(), "boot": _boot()}))
+            private_text(temporary, json.dumps({"hub": told, "since_boot": _since_boot(), "date": _date(), "boot": _boot()}))
             temporary.replace(path)
         finally:
             discard(temporary)
