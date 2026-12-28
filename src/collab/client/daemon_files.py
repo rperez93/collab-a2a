@@ -37,7 +37,7 @@ from typing import Any
 from .. import lockfile, logcap
 from ..config import SessionProfile
 from . import exclusive
-from ..private_dirs import private_folder, private_open, private_text
+from ..private_dirs import private_folder, private_open, private_text, private_text_whole
 
 
 @dataclass
@@ -511,7 +511,8 @@ def polled(profile: SessionProfile) -> None:
     and the difference between them is worth showing rather than flattening.
     """
     try:
-        private_text(DaemonPaths(profile.dir).root / POLL_FILE, str(time.time()))
+        # WHOLE: read while it was empty it was «never polled», and an agent that was reading by itself was woken for what it was reading.
+        private_text_whole(DaemonPaths(profile.dir).root / POLL_FILE, str(time.time()))
     except OSError:
         pass
 

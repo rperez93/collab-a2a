@@ -87,6 +87,19 @@ def test_what_an_agent_says_of_its_work_is_not_replaced_by_its_listener(profile)
     assert said == [] and one._boundary_at == 0.0 and len(times) > 20
 
 
+def test_an_agent_that_reads_by_itself_is_taken_for_one_at_every_look(profile):
+    """Read while it was empty, its last poll was none: `collab check` said that nobody listens, and its listener woke it for what it was reading, a turn too many."""
+    one = daemon.Daemon.__new__(daemon.Daemon)
+    one.profile, one.paths, one._notice_delivered_at = profile, daemon.DaemonPaths(profile.dir), 0.0
+    one.bridge = types.SimpleNamespace(clients=0)
+    one.waker = types.SimpleNamespace(turn_ended=0.0, last_message_attempt=0.0, last_delivery=0.0, root=one.paths.root)
+    assert not one._somebody_reads()
+    daemon.polled(profile)
+    with _again_and_again(lambda: daemon.polled(profile)) as times:
+        found = {one._somebody_reads() for _ in range(LOOKS // 4)}
+    assert found == {True} and len(times) > 20
+
+
 def test_what_could_not_be_written_leaves_the_old_text_and_nothing_beside_it(tmp_path, monkeypatch):
     """On a full disk the file was empty from then on."""
     path = tmp_path / "current"
