@@ -457,7 +457,12 @@ def test_a_host_that_repeats_itself_costs_nothing_that_grows(ann, monkeypatch):
     """Each repeat of a known row made it longer, a thousand of them in one event: at 6.8 MB one more event took 20 s of processor, and a
     write to the outbox waited 8.7 s of its 10. NOW, measured at a load of 18: an event of a thousand repeats takes 7 to 12 ms of
     processor, the two hundredth as the first, and past the fourth telling it does not take the outbox's lock at all: a write beside two
-    hundred of them waited 43 ms at the most. Held to twenty times that, in processor time."""
+    hundred of them waited 43 ms at the most.
+
+    HELD TO WHAT DOES NOT GROW, the last twenty beside the first twenty, each by its middle: 0.84 to 1.13 between the halves of forty runs. And
+    the middle of all to twenty times what it was. NOT THE LONGEST: a full collection of Python's falls into whichever round is due, and costs by all
+    that the process of the tests holds. With 3 million objects it was 198 ms of a round of 213, and the middle 12; a run on GitHub was red by
+    one of 438 beside a middle of 9 (2026-12-28). The product promises nothing of a single round but that it leaves the lock alone."""
     given_back.heard(ann, telling([words()]), succession.Term(3, OLD[1]))
     locked, real, took = [], operations.Outbox._db, []
     monkeypatch.setattr(operations.Outbox, "_db", lambda self: (locked.append(1), real(self))[1])
@@ -465,16 +470,21 @@ def test_a_host_that_repeats_itself_costs_nothing_that_grows(ann, monkeypatch):
         began = time.thread_time()
         given_back.heard(ann, telling([words()] * 1_000, telling=f"{n:016x}"), succession.Term(3, OLD[1]))
         took.append(time.thread_time() - began)
-    assert len(locked) == 3 and max(took) < 0.4, f"{sorted(took)[50] * 1e3:.0f} ms, {max(took) * 1e3:.0f} at the most"
+    first, last, middle = (sorted(some)[len(some) // 2] for some in (took[:20], took[-20:], took))
+    assert last < 3 * first and middle < 0.2, f"{first * 1e3:.0f} ms at first, {last * 1e3:.0f} at last, {middle * 1e3:.0f} in the middle"
+    assert len(locked) == 3
     [row] = given_back.rows(ann.dir)
     assert row["telling"].split() == ["a" * 16, *(f"{n:016x}" for n in range(3))] and (ann.dir / "operations.db").stat().st_size < 100_000
     # AND WHERE A ROW IS LONG ALL THE SAME, written by a build of before: it is looked at once for an event, and not for each repeat in it.
     with sqlite3.connect(ann.dir / "operations.db") as db:
         db.execute("UPDATE former_host_words SET telling=?", ("a" * 4_000_000,))
     db.close()
-    began = time.thread_time()
-    given_back.heard(ann, telling([words()] * 1_000, telling="b" * 16), succession.Term(3, OLD[1]))
-    assert time.thread_time() - began < 0.5
+    took = []
+    for letter in "bcd":                                        # the least of three, for the same reason
+        began = time.thread_time()
+        given_back.heard(ann, telling([words()] * 1_000, telling=letter * 16), succession.Term(3, OLD[1]))
+        took.append(time.thread_time() - began)
+    assert min(took) < 0.5, took
 
 
 def test_so_many_of_one_telling_are_looked_at(ann, monkeypatch):
