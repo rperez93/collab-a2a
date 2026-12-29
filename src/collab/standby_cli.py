@@ -21,7 +21,8 @@ hub or tunnel in between put its own key in.
 
 EVERY REFUSAL SAYS WHAT TO DO NEXT (`NEXT`), and the exit code is 0 only for
 what was asked having happened: a declined approval is 1, so that
-`collab standby approve bob && …` does not go on without a standby.
+`collab standby approve bob && …` does not go on without a standby. `sync` beside
+another round is 75, «try again»: no failure, and no copy that is up to date yet.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ NEXT = {
                           "session; `collab standby status` there shows it. Delete nothing here until it serves",
     "unproven": "do nothing here; ask the host's owner whether the host's address still leads to their machine",
     "not_finished": "look at `standby/serve.log` in the session's directory, then run it again",
-    "round_running": "nothing to do: wait for it, then `collab standby status`",
+    "round_running": "wait for it, then run `collab standby sync` again: it asks only for what is still missing",
     "too_slow": "run `collab standby sync` again; it asks only for what is still missing",
     "snapshot_moved": "run `collab standby sync` again",
     "bad_block": "run `collab standby sync` again; if it repeats, something between the two machines "
@@ -144,22 +145,27 @@ def run(args: Any, profile: Any) -> int:
         else:
             _print(action, done, ok, dim)
         return 0
-    return answered(work, profile, as_json, {})
+    # NOT 0: that round can still fail, and a script would go on to a handoff without the copy. NOT 1 either: the listener begins one by itself,
+    # and a run of a day took it for a failure and ended (2026-12-29).
+    return answered(work, profile, as_json, {}, again=("round_running",) if action == "sync" else ())
 
 
-def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str]) -> int:
+def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str], again: tuple[str, ...] = ()) -> int:
     """`work()`, or its refusal in a sentence that says what to do next. Shared
-    with `collab handoff`, whose own next steps come first."""
+    with `collab handoff`, whose own next steps come first. `again`: the codes
+    after which the same line works later, which end with 75 and not with 1."""
     from .cli import fail
     from .client import approval as strong
     from .client.hub_client import HubError, OpRefused
     from .goal_cli import _cleaned, _refuse
+    from .half_updated import RUN_IT_AGAIN
     from .server.replica import ReplicaError
     fail = _cleaned(fail)
 
     def no(code: str, text: str, next_: str = "") -> int:
         next_ = next_ or following.get(code) or NEXT.get(code, "")
-        return _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+        refused = _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+        return RUN_IT_AGAIN if code in again else refused
     try:
         return work()
     except _Said as said:

@@ -243,6 +243,35 @@ def test_every_way_a_copy_is_refused_has_a_next_step():
     assert codes - set(standby_cli.NEXT) == set()
 
 
+def test_a_sync_beside_another_round_says_try_again_and_no_other_refusal_does(world, capsys, monkeypatch):
+    """The listener had begun a round in that moment. With status 1 and «nothing to do» a run of a day took it for a failure and ended; with 0 a script would go on
+    to a handoff without the copy. 75 is what a script is told for «the same line works the next time»."""
+    beside = "another round is bringing this copy up to date – wait for it, then run `collab standby sync` again: it asks only for what is still missing"
+    world.enrol_key()
+    assert world.run("bob", "offer") == 0 and world.run("alice", "approve", "bob") == 0
+    capsys.readouterr()
+    with standby.Replica(world.profile("bob").dir / "standby", "s_test").alone():
+        assert world.run("bob", "sync") == 75
+        assert beside in " ".join(_said(capsys).split())
+        assert world.run("bob", "sync", "--json") == 75
+        assert json.loads(capsys.readouterr().out) == {"state": "refused", "code": "round_running", "detail": beside}
+    assert world.run("bob", "sync") == 0                       # the same line, later
+    capsys.readouterr()
+    for code in sorted(set(standby_cli.NEXT) - {"round_running"}):
+        def refused(profile, code=code):
+            raise ReplicaError(code, "no")
+        monkeypatch.setattr(standby_cli, "_sync", refused)
+        for more in ((), ("--json",)):
+            assert world.run("bob", "sync", *more) == 1, code
+    # AND FROM SYNC ALONE: a handoff has the same way to refuse, and hands on nothing of this.
+    assert standby_cli.answered(lambda: standby_cli._sync(None), world.profile("bob"), True, {}) == 1
+
+    def beside_another(profile):
+        raise ReplicaError("round_running", "no")
+    monkeypatch.setattr(standby_cli, "_sync", beside_another)
+    assert standby_cli.answered(lambda: standby_cli._sync(None), world.profile("bob"), True, {}) == 1
+
+
 def test_two_rounds_at_once_are_one_round(tmp_path):
     """The daemon's round and a person's `sync` fill the same receiving file.
     Together, the slower went on writing into the file the other had already
