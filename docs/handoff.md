@@ -87,6 +87,8 @@ A backup has another trap, also where the session never moved: members who were 
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy is always a little behind.** It follows by itself while the listener of that machine runs, once a minute at the most: a session
   of 100 MB about every seven minutes, one of 543 MB every 35. `collab standby sync` brings it up to date at once, and a handoff copies the rest by itself.
+- **A shared file that is damaged on the host stands in the way of a handoff.** Run `collab standby sync` on the standby's machine first, and hand over only after it has ended with 0: it names such a file, and so does `collab handoff`, which then gives up at once. Whoever shared the file, or the host, runs `collab file rm ID` and shares it again;
+  then `collab standby sync`, and the handoff. A standby that lacks a file for a reason of its own, a full disk for example, can still keep the session frozen for up to ten minutes; that is by reading.
 - With the host out of reach nothing is copied and `sync` is refused. The copy stays as it was.
 - One standby for a session.
 - During the freeze a command is refused where it is typed: run it again. In one run between two
