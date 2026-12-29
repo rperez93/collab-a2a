@@ -241,6 +241,10 @@ class Snapshot:
         # may already be another file's, whose bytes would then be sent.
         self._reading = threading.Lock()
         self._sizes = {f["id"]: f["size"] for f in manifest["files"] if f["state"] == "present"}
+        #: The files that went out whole and are damaged HERE: their bytes are not the ones on record, and no round brings those.
+        self.damaged: set[str] = set()
+        self._digests = {f["id"]: f["sha256"] for f in manifest["files"]}
+        self._sending, self._sent = threading.Lock(), ("", 0, hashlib.sha256())
 
     def close(self) -> None:
         with self._reading:
@@ -282,7 +286,37 @@ class Snapshot:
         except OSError:
             # Collected or expired since the snapshot: the next one says so.
             raise ReplicaError("file_gone", f"{file_id} is no longer kept") from None
+        self._weigh(file_id, part, raw, size)
         return self.seal.close(f"file {file_id} {part}", raw)
+
+
+    def _weigh(self, file_id: str, part: int, raw: bytes, size: int) -> None:
+        """TAKEN AS IT IS SENT, and so a standby that says «I lack one» makes this host read nothing: its word has a number and no names, and a hundred
+        gigabytes may be kept here. What it lacks it has just asked for, one part after the other. Asked in another order, nothing is known of it.
+        Of another size than on record it is not «damaged»: the next list has it as lost."""
+        with self._sending:
+            of, following, digest = self._sent if part else (file_id, 0, hashlib.sha256())
+            if of != file_id or part != following:
+                return
+            digest.update(raw)
+            self._sent = (file_id, part + 1, digest)
+            if part * BLOCK + len(raw) == size and digest.hexdigest() != self._digests[file_id]:
+                self.damaged.add(file_id)
+
+
+def named(files: list[str]) -> str:
+    return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+
+
+def damage(files: list[str], then: str = "`collab standby sync` again") -> str:
+    """What is said of files that are damaged at the host, and THE WAY OUT, by id: a handoff is refused while it keeps such a file, and that refusal said only
+    «run `collab standby sync` again», which said the same. AND THE LAST STEP: the host goes by what the standby told it last, and a file taken
+    out is no event that a listener would make a round for."""
+    one = len(files) == 1
+    it, they = ("it", "It is") if one else ("them", "They are")
+    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged: {named(files)}. "
+            f"{they} not in the standby's copy, and no handoff is possible while the host keeps {it} – whoever shared {it if one else 'one'}, or the host's "
+            f"owner, runs `collab file rm {files[0] if one else 'ID'}`, and shares {it} again; then {then}")
 
 
 class Host:

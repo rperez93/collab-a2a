@@ -340,7 +340,7 @@ def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, cap
     lost, going, hurt = share("lost"), share("going"), share("hurt")
     (files / lost).unlink()
     said, done = sync(0)
-    assert f"1 shared file is not in it, because the host no longer has it whole; no round brings it: {lost} " in said and "again" not in said.split("the host's key")[0]
+    assert f"1 shared file is not in it, because the host no longer has it, or not whole; no round brings it: {lost} " in said and "again" not in said.split("the host's key")[0]
     assert done["lost_files"] == [lost]
     assert (done["state"], done["missing_files"], done["owed_files"], done["damaged_files"]) == ("incomplete", 1, 0, [])
 
@@ -354,7 +354,7 @@ def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, cap
         assert world.run("bob", "sync") == 75
         assert "1 shared file that the host has is not in it yet – run `collab standby sync` again" in " ".join(_said(capsys).split())
     said, done = sync(0)
-    assert done["lost_files"] == sorted([lost, going]) and f"2 shared files are not in it, because the host no longer has them whole; no round brings them: {', '.join(done['lost_files'])}" in said
+    assert done["lost_files"] == sorted([lost, going]) and f"2 shared files are not in it, because the host no longer has them, or not whole; no round brings them: {', '.join(done['lost_files'])}" in said
 
     (files / hurt).write_bytes(b"x" * (files / hurt).stat().st_size)
     (world.profile("bob").dir / "standby" / "files" / hurt).unlink()

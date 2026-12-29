@@ -101,15 +101,20 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
                                     "members_who_will_need_a_fresh_link": links})
     say("the session is frozen; the standby is copying the last of it")
     until = time.monotonic() + GRANTED_IN
-    state = "frozen"
+    state, damaged = "frozen", []
     while state == "frozen" and time.monotonic() < until:
         time.sleep(0.5)
         try:
-            state = str(hub.handoff().get("state") or "")
+            said = hub.handoff()
+            state, damaged = str(said.get("state") or ""), said.get("damaged") or []
         except HubError:
             # This hub ends once the new host serves: its silence is an answer
             # only if the new host proves the rest.
             break
+    if state == "active" and damaged:
+        from .server.replica import damage
+        raise _Said("file_damaged", "nothing was handed over, this host still holds the session and everybody was told – "
+                                    + damage(damaged, "`collab standby sync` on the standby's machine, and the handoff again"))
     if state == "active":
         raise _Said("handoff_abandoned", "the standby did not finish in time; this host still holds the session "
                                          "and everybody was told – try again")
