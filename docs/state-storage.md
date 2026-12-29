@@ -480,7 +480,7 @@ A session has at most one standby.
   |---|---|
   | 0 | The copy is up to date. A shared file that the host itself no longer has, or not whole, is not in it, and `sync` names it: no round brings it, and a handoff goes ahead without it |
   | 75 | «try again»: the same line works later. Another round is under way, the host is busy, the time was over, or a shared file is still to come |
-  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host or cannot be read there: no handoff is possible while the host keeps it, `collab file rm ID` takes it out, and then `collab standby sync` again |
+  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host or cannot be read there, and no handoff is possible while that is so. [What to do](handoff.md#a-shared-file-that-stands-in-the-way) |
 
   A script goes by the status, or with `--json` by `owed_files`, and not by `state`: that says `incomplete` also where only files are missing that the
   host no longer has, while the host calls the same copy `ready`. Give the waiting after a 75 a limit of its own. A listener's round is ended after 630 seconds, but a `sync` that somebody has stopped (Ctrl-Z) holds
@@ -523,7 +523,7 @@ Run `collab standby sync` there first, and hand over only after it has ended wit
 1. **Check.** The hub asks the standby's address, and checks that its copy lacks no shared file the host still has. Anything missing is said, and nothing has changed.
 2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment. A member keeps the key of its host once that host has served it, and has nothing to check a new one by before: one that joined or was started in those very seconds may stay behind. It joins again under its own name, with a link from the new host (`collab url` there).
 3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
-4. **Last round.** The standby copies what is still missing. Where a shared file is damaged on the host or cannot be read there, the host gives the handoff up as soon as the standby has copied the rest, tells the session, and names the file and the way out to its person.
+4. **Last round.** The standby copies what is still missing. Where a shared file is damaged on the host or cannot be read there, the host gives the handoff up as soon as the standby has copied the rest, tells the session, and names the file and the way out to its person. Files that the host itself has lost do not come along: `collab handoff` says how many before it asks for the approval, as of the standby's last sync.
 5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
 6. **Serve.** The standby's machine becomes the host, under the next term. Listeners look for the session again and find it at the address they were told. The old host becomes a member and ends its own hub and tunnel. A standby that kept its address open with `--url` has no tunnel of collab's: the session is on record there as kept local, `collab host` and `collab resume` start none for it, and the address its owner leads there works for as long as it leads to the hub's port. `--tunnel` starts one.
 

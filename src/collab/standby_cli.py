@@ -77,6 +77,9 @@ NEXT = {
     "too_many_files": "the host collects some shared files (`collab file list`), then sync again",
     "file_gone": "run `collab standby sync` again",
     "file_unreadable": "run `collab standby sync` again; it names the file, and what to do",
+    "file_not_allowed": "run `collab standby sync` again; it names the file, and what to do",
+    "files_unreachable": "the host's owner makes the folder `files` in the session's directory there accessible to the user that the hub runs as, or brings its disk "
+                         "back, and then it is run again. Remove no file for it: they may all be whole",
     "bad_request": "run `collab standby sync` again",
     "no_snapshot": "the host's owner looks at `hub.log` in the session's directory there",
     "busy": "run `collab standby sync` again in a few seconds",
@@ -155,7 +158,7 @@ def run(args: Any, profile: Any) -> int:
         if action == "sync" and done["damaged_files"]:
             if not as_json:
                 from .server.replica import damage
-                fail(damage(done["damaged_files"]))
+                fail(damage({one: (what["kind"], what["why"]) for one, what in done["damaged_why"].items()}))
             return 1
         return RUN_IT_AGAIN if action == "sync" and done["owed_files"] else 0
     return answered(work, profile, as_json, {}, again=LATER if action == "sync" else ())
@@ -335,7 +338,9 @@ def _sync(profile: Any) -> dict[str, Any]:
             "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
             # `missing` are all that are not here; `owed` those of them that the host still has. THE LOST BY NAME: one whose size has changed at the host
             # counts as lost there, and whoever shared it can only look at it if it is named.
-            "missing_files": len(done.state.missing), "owed_files": len(done.state.owed), "damaged_files": done.damaged,
+            "missing_files": len(done.state.missing), "owed_files": len(done.state.owed), "damaged_files": sorted(done.damaged),
+            "damaged_why": {one: {"kind": kind, "why": why} for one, (kind, why) in sorted(done.damaged.items())},
+            "all_gone_at_the_host": 1 < done.on_record == len(done.state.lost),
             "lost_files": sorted(set(done.state.missing) - set(done.state.owed)),
             "seconds": round(done.seconds, 2),
             "copy": str(_directory(profile) / "replica.db"),
@@ -480,6 +485,8 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
             from .server.replica import named
             also(f"{len(lost)} shared file{' is' if len(lost) == 1 else 's are'} not in it, because the host no longer has "
                  f"{'it, or not whole; no round brings it' if len(lost) == 1 else 'them, or not whole; no round brings them'}: {named(lost)}")
+            if done["all_gone_at_the_host"]:
+                also("all shared files of this session are gone from the host at once: is its disk where it should be?")
         if coming := done["owed_files"] - len(done["damaged_files"]):
             also(f"{coming} shared file{'' if coming == 1 else 's'} that the host has {'is' if coming == 1 else 'are'} not in it yet – run `collab standby sync` again")
         also(f"the host's key: {done['host_fingerprint']} – the same one its owner saw when approving")

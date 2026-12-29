@@ -190,9 +190,10 @@ class Enrolment:
             self._save()
             return was
 
-    def holds(self, snapshot: str, seq: int, missing: int, now: float) -> None:
+    def holds(self, snapshot: str, seq: int, missing: int, lost: int, all_of: int, now: float) -> None:
+        """`all_of`: how many files are on record, where the host has not one of them; else 0."""
         with self._lock:
-            self._doc["held"] = {"snapshot": snapshot, "seq": seq, "missing": missing, "at": now}
+            self._doc["held"] = {"snapshot": snapshot, "seq": seq, "missing": missing, "lost": lost, "all_of": all_of, "at": now}
             self._save()
 
 
@@ -626,13 +627,15 @@ def install(app, hub, store, session_id: str, require) -> None:
     @app.get(f"{EXT_PREFIX}/replica/held", tags=["collab"])
     async def held(request: Request) -> dict[str, Any]:
         """The standby says what it now holds, for the status, and how many shared
-        files it lacks THAT THIS HOST HAS (`standby.State.owed`). Its word: nothing
-        is decided by it here, and a handoff proves it again."""
+        files it lacks THAT THIS HOST HAS (`standby.State.owed`), and how many that this
+        host has not. Its word: nothing is decided by it here, and a handoff proves it again."""
         user = require(request)
         limited(fetches, user)
         snapshot = await asyncio.to_thread(serving, request, user)
-        missing = number(request.query_params.get("missing"))
-        await asyncio.to_thread(enrolment.holds, snapshot.id, snapshot.manifest["seq"], missing,
+        missing, lost = number(request.query_params.get("missing")), number(request.query_params.get("lost") or "0")
+        listed = snapshot.manifest["files"]
+        all_of = len(listed) if all(f["state"] == "missing" for f in listed) else 0
+        await asyncio.to_thread(enrolment.holds, snapshot.id, snapshot.manifest["seq"], missing, lost, all_of,
                                 time.time())
         return {"state": "noted"}
 

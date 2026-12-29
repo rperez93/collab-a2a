@@ -2576,6 +2576,18 @@ def create_app(
         if not _may_touch(record, user.id):
             raise HTTPException(status_code=403, detail="that file was not shared with you")
         path = _blob(file_id)
+
+        def cannot_read() -> str:
+            try:
+                with open(path, "rb"):
+                    return ""
+            except FileNotFoundError:
+                return "" if files_dir.is_dir() else "its folder of files is not there"     # a file alone: said below
+            except OSError as exc:
+                return exc.strerror or "no reason given"
+        if record['state'] == 'available' and (why := await asyncio.to_thread(cannot_read)):
+            # NOT «no such file», and no bare 500: it is there, and what is wrong is for the host's person to mend. Nothing is marked, so it can be fetched then.
+            raise HTTPException(status_code=503, detail=f"the host has this file and cannot read it ({why}); ask the host's person to look, and try again then")
         if record['state'] == 'expired' or (record['state'] == 'available' and not path.exists()):
             recovery = (f"durable copy: {record['source']}" if record.get('source') else
                         "no durable copy was recorded; ask the owner to share it again")

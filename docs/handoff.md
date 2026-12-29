@@ -80,6 +80,24 @@ A backup has another trap, also where the session never moved: members who were 
 
 [What is given back, what is not, and that trap](state-storage.md#before-you-start-a-host-from-a-backup)
 
+## A shared file that stands in the way
+
+Run `collab standby sync` on the standby's machine first, and hand over only after it has ended with 0. It names such a file with the reason, in the
+system's own words, and so does `collab handoff`, which gives up as soon as the standby has copied the rest.
+
+| what it says | what to do on the host's machine |
+|---|---|
+| «the host may not read a shared file: ID (Permission denied)» | The file may well be whole, as after a restore by another user. Make `files/ID` in the session's directory readable for the user that the hub runs as. **Do not remove it:** `collab file rm` deletes it |
+| «the host cannot get into its folder of shared files», or that folder «is not there» | The same for the folder `files`, or bring its disk back. Remove no file |
+| «the host's own copy of a shared file is damaged: ID» | Its bytes are not the ones that were shared. Whoever shared it, or the host, runs `collab file rm ID` and shares it again |
+| «the host cannot read a shared file: ID (Input/output error)», or another reason | The same: `collab file rm ID`, and share it again |
+
+Then `collab standby sync` once more, and the handoff.
+
+A file that the host itself has lost does not stop a handoff, and is not at the new host: `collab standby sync` names it, and `collab handoff` says before the
+approval how many there are, as of the standby's last sync. If nobody took them away, do not hand over yet: look at the folder `files` in the session's directory
+on the host first. If all are gone at once, both commands say so: an empty folder in the place of a disk that is away looks the same as files that were lost.
+
 ## Limits
 
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,
@@ -87,10 +105,6 @@ A backup has another trap, also where the session never moved: members who were 
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy is always a little behind.** It follows by itself while the listener of that machine runs, once a minute at the most: a session
   of 100 MB about every seven minutes, one of 543 MB every 35. `collab standby sync` brings it up to date at once, and a handoff copies the rest by itself.
-- **A shared file whose bytes are wrong on the host stands in the way of a handoff.** Run `collab standby sync` on the standby's machine first, and hand over only after it has ended with 0: it names such a file. So does `collab handoff`, which gives up as soon as the standby has copied the rest. Whoever shared the file, or the host, runs `collab file rm ID` and shares it again;
-  then `collab standby sync`, and the handoff.
-- **Not covered: a shared file that the host cannot read at all,** as with a bad sector. A handoff still keeps the session frozen for up to ten minutes and names no file; `sync` ends with 75 each time, and the next handoff is refused and sends you back to `sync`. That was tried, with a file that could not be read and a shorter limit.
-  The way out is the same once you know the file. Nothing names it yet: `collab file list` shows what is shared, and it is one that cannot be fetched, by reading. Try with `collab file get ID --keep`: without `--keep` a file that does arrive counts as received, and the host may let go of its copy.
 - Where the standby's own disk is full, the session is frozen for some two minutes and the host holds it again. The host's person reads that the standby did not finish in time; the standby's log says `disk_full`.
 - With the host out of reach nothing is copied and `sync` is refused. The copy stays as it was.
 - One standby for a session.

@@ -74,6 +74,13 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     from .standby_cli import _Said, gesture, member
     who = member(hub, name)
     prepared = hub.handoff("prepare", {"participant": who})
+    # WHAT DOES NOT COME WITH IT, before anybody says yes: that a session went without its files stood nowhere but in `sync` on the other machine.
+    if left := int(prepared.get("files_left_behind") or 0):
+        if (of := int(prepared.get("all_of") or 0)) > 1:        # AN EMPTY MOUNT in the disk's place looks just so
+            say(f"all {of} shared files of this session are gone from this host at once: is its disk where it should be?")
+        say(f"{left} shared file{'' if left == 1 else 's'} will not be there: this host no longer has {'it' if left == 1 else 'them'}, or not whole, and "
+            f"{name}'s copy has {'it' if left == 1 else 'them'} not either, as of its last sync. If nobody took {'it' if left == 1 else 'them'} away, do not hand over yet: look at the folder `files` in this session's directory. "
+            f"`collab standby sync` on that machine names {'it' if left == 1 else 'them'}")
     links: list[str] = []
 
     def sound(payload: dict[str, Any]) -> bool:
@@ -122,7 +129,7 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     while time.monotonic() < until:
         proved = routes.proved_at(started["address"], profile.session_id, known, timeout=5.0)
         if proved is not None and proved > known:
-            return {"state": "handed_over", "address": started["address"], "term": int(proved),
+            return {"state": "handed_over", "address": started["address"], "term": int(proved), "files_left_behind": left,
                     "members_who_need_a_fresh_link": links}
         time.sleep(0.5)
     raise _Said("not_served_yet", "the session was given to the standby, which does not serve it yet: leave this "

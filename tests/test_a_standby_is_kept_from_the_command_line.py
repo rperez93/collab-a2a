@@ -359,11 +359,12 @@ def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, cap
     (files / hurt).write_bytes(b"x" * (files / hurt).stat().st_size)
     (world.profile("bob").dir / "standby" / "files" / hurt).unlink()
     said, done = sync(1)
-    assert f"the host's own copy of a shared file is damaged or cannot be read: {hurt}." in said and f"`collab file rm {hurt}`, and shares it again; then `collab standby sync` again" in said
+    assert f"the host's own copy of a shared file is damaged: {hurt}." in said and f"`collab file rm {hurt}`, and shares it again; then `collab standby sync` again" in said
     assert "not in it yet" not in said
     # AND THE HANDOFF, which knows how many the copy lacks and not why, promises no more than `sync` says: of one to come, that it is brought.
     assert "it brings a file that is still to come, and names one that is damaged or cannot be read here" in handoff_cli.NEXT["copy_incomplete"]
     assert (done["missing_files"], done["owed_files"], done["damaged_files"], done["lost_files"]) == (3, 1, [hurt], sorted([lost, going]))
+    assert done["damaged_why"] == {hurt: {"kind": "wrong_bytes", "why": ""}}
     with HubClient(world.profile("alice").url, world.profile("alice").token) as hub:
         assert hub.delete_file(hurt)["state"] == "withdrawn"    # the way out that it names, by the host
         assert hub.standby()["standby"]["state"] == "incomplete", "and so the last step is part of it"

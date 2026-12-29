@@ -1593,27 +1593,29 @@ def test_a_file_damaged_since_the_last_sync_ends_a_handoff_at_once_and_is_named(
     assert world.run("alice", "handoff", "bob") == 1
     assert time.monotonic() - began < 60                        # ten minutes; a slow machine has its part of one
     said = " ".join(capsys.readouterr().err.split())
-    assert "nothing was handed over, this host still holds the session" in said and f"is damaged or cannot be read: {hurt}." in said and whole not in said
+    assert "nothing was handed over, this host still holds the session" in said and f"is damaged: {hurt}." in said and whole not in said
     assert f"`collab file rm {hurt}`, and shares it again; then `collab standby sync` on the standby's machine, and the handoff again" in said
     assert world.store.authority()["state"] == "active" and world.say("cal", "after") is not None
     ended = [e for e in world.store.history(limit=20) if e.kind == "system" and (e.body or {}).get("event") == "handoff-abandoned"]
     assert len(ended) == 1 and "damaged" in ended[0].text and hurt not in ended[0].text, "everybody is told once, and of no file that may be for one of them"
-    assert "damaged" not in world.ask("cal", "GET", "/handoff").json() and world.ask("alice", "GET", "/handoff").json()["damaged"] == [hurt]
+    assert "damaged" not in world.ask("cal", "GET", "/handoff").json() and world.ask("alice", "GET", "/handoff").json()["damaged"] == {hurt: ["wrong_bytes", ""]}
     _until_it_says(world, hurt)
     # NOT A WORD OF IT where the file is mended and the handoff made again: what was said of the one before is not said of this one.
     path.write_bytes(good)
     assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
-    assert all((world.bob.dir / "files" / one).exists() for one in (whole, hurt)) and world.app.state.handoff_damaged == []
+    assert all((world.bob.dir / "files" / one).exists() for one in (whole, hurt)) and world.app.state.handoff_damaged == {}
 
 
-def test_a_file_the_host_cannot_read_ends_a_handoff_at_once_and_is_named(world, capsys, monkeypatch):
-    """A BAD SECTOR, for which the file's mode stands here: its size is there, so each list has it as present, and the read failed as «no longer kept». The session
-    stood frozen for the whole limit, `sync` said «run it again» for ever, and no side named the file. Frozen 2.2 s now (2026-12-29)."""
+def test_a_file_the_host_may_not_read_ends_a_handoff_and_is_not_to_be_removed(world, capsys, monkeypatch):
+    """ITS SIZE IS THERE, so each list has it as present, and the read failed as «no longer kept»: the session stood frozen for the whole limit, `sync` said «run it
+    again» for ever, and no side named the file. AND THE WAY OUT first said to remove it. After a restore by another user such a file is whole: made readable,
+    it comes over byte for byte."""
     if os.geteuid() == 0:
         pytest.skip("whoever runs this reads a file of any mode")
     monkeypatch.setattr(handoff, "LONGEST", 90.0)               # or a red would come after ten minutes
     world.standby()
-    hurt = _shared(world, "hurt", b"hurt" * 50)
+    good = b"good" * 50
+    hurt = _shared(world, "hurt", good)
     path = world.host_dir / "files" / hurt
     path.chmod(0)
     capsys.readouterr()
@@ -1621,13 +1623,86 @@ def test_a_file_the_host_cannot_read_ends_a_handoff_at_once_and_is_named(world, 
     assert world.run("alice", "handoff", "bob") == 1
     assert time.monotonic() - began < 60
     said = " ".join(capsys.readouterr().err.split())
-    assert f"is damaged or cannot be read: {hurt}." in said and f"`collab file rm {hurt}`" in said and world.store.authority()["state"] == "active"
+    assert f"the host may not read a shared file: {hurt} (Permission denied)." in said and world.store.authority()["state"] == "active"
+    readable, removed = said.index("the host's owner makes it readable"), said.index(f"Only if that does not help: `collab file rm {hurt}` deletes it")
+    assert readable < removed and f"`files/{hurt}` in the session's directory there" in said
     _until_it_says(world, hurt)
-    assert world.run("bob", "standby", "sync") == 1
-    assert f"is damaged or cannot be read: {hurt}." in " ".join(capsys.readouterr().err.split())
-    # THE WAY OUT, as printed.
-    assert world.ask("alice", "DELETE", f"/files/{hurt}").json()["state"] == "withdrawn"
+    assert world.run("bob", "standby", "sync", "--json") == 1
+    assert json.loads(capsys.readouterr().out)["damaged_why"] == {hurt: {"kind": "not_allowed", "why": "Permission denied"}}
+    path.chmod(0o600)
     assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
+    assert (world.bob.dir / "files" / hurt).read_bytes() == good
+
+
+@pytest.mark.parametrize("trouble", ["shut", "away"])
+def test_no_handoff_goes_ahead_from_a_host_that_cannot_enter_its_folder_of_files(world, capsys, trouble):
+    """EVERY SHARED FILE WAS LEFT BEHIND, and every command ended with 0: the host took each for lost. Three good files, played on the version before
+    (2026-12-29): the new host answered 410 for each, and nobody had been told a word."""
+    if os.geteuid() == 0 and trouble == "shut":
+        pytest.skip("whoever runs this enters any folder")
+    world.standby()
+    raw = {_shared(world, f"f{n}", f"good {n}".encode() * 40): f"good {n}".encode() * 40 for n in range(3)}
+    folder = world.host_dir / "files"
+    away = folder.with_name("away")
+    folder.chmod(0o600) if trouble == "shut" else folder.rename(away)
+    why = "the host cannot get into its folder of shared files (Permission denied)" if trouble == "shut" else "the host's folder of shared files is not there – is its disk?"
+    try:
+        capsys.readouterr()
+        for who, argv in (("bob", ("standby", "sync")), ("alice", ("handoff", "bob"))):
+            assert world.run(who, *argv) == 1
+            said = " ".join(capsys.readouterr().err.split())
+            assert why in said and "Remove no file for it" in said
+            assert not any(one in said for one in raw), "one trouble, and not three files"
+        assert world.store.authority()["state"] == "active" and "handoff-started" not in str([e.body for e in world.store.history(limit=20)])
+    finally:
+        folder.chmod(0o700) if trouble == "shut" else away.rename(folder)
+    assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
+    assert {one: (world.bob.dir / "files" / one).read_bytes() for one in raw} == raw
+
+
+@pytest.mark.parametrize("lost", [0, 1, 2, 3])
+def test_what_stays_behind_is_said_before_anybody_says_yes(world, capsys, monkeypatch, lost):
+    """The files that the host itself has lost: a handoff goes ahead without them, and that stood nowhere but in `sync` on the other machine.
+    ALL THREE AT ONCE is more likely a disk that is away, with an empty folder in its place, and is said so on both sides."""
+    from collab import standby_cli as asks
+    world.standby()
+    for one in [_shared(world, f"f{n}", b"f" * 50) for n in range(3)][:lost]:
+        (world.host_dir / "files" / one).unlink()
+    capsys.readouterr()
+    assert world.run("bob", "standby", "sync") == 0
+    assert ("all shared files of this session are gone from the host at once: is its disk" in capsys.readouterr().out) == (lost == 3)
+
+    def asked(*args, **kw):
+        raise ReplicaError("busy", "asked")                     # here the person is asked, and has read what stands above
+    monkeypatch.setattr(asks, "gesture", asked)
+    assert world.run("alice", "handoff", "bob") == 1
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("will not be there" in said) == bool(lost)
+    assert ("all 3 shared files of this session are gone from this host at once: is its disk where it should be?" in said) == (lost == 3)
+    assert not lost or f"{lost} shared file{'' if lost == 1 else 's'} will not be there: this host no longer has {'it' if lost == 1 else 'them'}, or not whole" in said
+    assert not lost or "as of its last sync. If nobody took" in said and "do not hand over yet: look at the folder `files`" in said
+
+
+def test_who_fetches_a_file_that_the_host_cannot_read_is_told_so(world):
+    """«500 Internal Server Error», where the folder or the file is not the hub's to read. It is not gone, and nothing is marked: readable again, it is fetched."""
+    if os.geteuid() == 0:
+        pytest.skip("whoever runs this reads a file of any mode")
+    one = _shared(world, "one", b"one" * 50)
+    folder = world.host_dir / "files"
+    for path, shut in ((folder, 0o600), (folder / one, 0)):
+        mode = path.stat().st_mode & 0o777
+        path.chmod(shut)
+        try:
+            r = world.ask("cal", "GET", f"/files/{one}/content")
+            assert r.status_code == 503 and "the host has this file and cannot read it (Permission denied)" in r.json()["detail"]
+        finally:
+            path.chmod(mode)
+        assert world.ask("cal", "GET", f"/files/{one}/content").content == b"one" * 50
+    away = folder.rename(folder.with_name("away"))
+    r = world.ask("cal", "GET", f"/files/{one}/content")
+    assert r.status_code == 503 and "its folder of files is not there" in r.json()["detail"]
+    away.rename(folder)
+    assert world.ask("cal", "GET", f"/files/{one}/content").content == b"one" * 50
 
 
 def test_a_handoff_begun_as_another_was_given_up_has_its_own_time(world, monkeypatch):
@@ -1678,9 +1753,9 @@ def test_a_handoff_is_given_up_over_a_damaged_file_by_the_hosts_own_measure(worl
     for one in files.iterdir():
         one.unlink()                                            # whatever is said from here on, it is said without a look at a file
     assert _says_it_lacks(world, state, 1, by=succession.new_signing_key()[0]) == "bad_signature" == _says_it_lacks(world, state, 1, signature="")
-    assert world.store.authority()["state"] == "frozen" and world.app.state.handoff_damaged == []
+    assert world.store.authority()["state"] == "frozen" and world.app.state.handoff_damaged == {}
     assert _says_it_lacks(world, state, 1) == "file_damaged" and world.store.authority()["state"] == "active"
-    assert world.app.state.handoff_damaged == [ids[1]]
+    assert world.app.state.handoff_damaged == {ids[1]: ("wrong_bytes", "")}
     assert _says_it_lacks(world, state, 1) == "not_frozen", "once"
 
 

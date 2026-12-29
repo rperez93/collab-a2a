@@ -66,7 +66,7 @@ from . import authority
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
-from .replica import damage
+from .replica import ReplicaError, damage, enter
 
 logger = logging.getLogger("collab.hub")
 
@@ -127,7 +127,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
     #: Which handoff this is, counted from the hub's start: what waits for one ends with it.
     app.state.handoff_number = 0
     #: The files that the last handoff was given up for, damaged here. For the command of the host's human, which waits.
-    app.state.handoff_damaged = []
+    app.state.handoff_damaged = {}
 
     async def told(event: str, text: str, **body: Any) -> None:
         await hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text,
@@ -154,6 +154,11 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             raise Refused(409, "no_copy", "the standby holds no copy yet")
         if held["missing"]:
             raise Refused(409, "copy_incomplete", f"the standby lacks {held['missing']} shared file{'' if held['missing'] == 1 else 's'} this host has")
+        if store.files():
+            try:
+                enter(directory / "files")              # before anybody is asked, and before the freeze: no round gets a list then
+            except ReplicaError as exc:
+                raise Refused(409, exc.code, exc.detail) from None
         if route is None:
             raise Refused(409, "no_route", "the standby has published no address, or it has ended")
         return person, found, route
@@ -210,7 +215,8 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         except Rejected as exc:
             raise Refused(exc.status, exc.code) from None
         return {"request_id": made["request_id"], "approval_digest": made["digest"],
-                "expires_at": made["expires_at"], **what["payload"]}
+                "expires_at": made["expires_at"], "files_left_behind": (enrolment.held or {}).get("lost") or 0,
+                "all_of": (enrolment.held or {}).get("all_of") or 0, **what["payload"]}
 
     @app.post(f"{EXT_PREFIX}/handoff/start", tags=["collab"])
     async def start(request: Request) -> dict[str, Any]:
@@ -247,7 +253,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             # message the host had acknowledged – would have been left behind.
             # From here to the freeze a new one says «active».
             await asyncio.to_thread(app.state.replica_forget)
-            app.state.handoff_damaged = []
+            app.state.handoff_damaged = {}
             app.state.handoff_number += 1                   # before the freeze: from here on the one before has nothing to wait for
             async with hub._publish_lock:
                 # TOLD, VOIDED AND FROZEN IN ONE TRANSACTION: `remember` runs
@@ -349,13 +355,13 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             if int(missing):
                 # IT HAS ALL THAT CAN BE HAD, and this host's own bytes of a file are wrong: no other round mends that. Each try counted as movement, and
                 # the session stood frozen for the whole of `LONGEST`, with nobody told which file (2026-12-29; 2.5.1 as well).
-                if not (hurt := sorted(snapshot.damaged)):
+                if not (hurt := dict(snapshot.damaged)):
                     raise not_whole
                 app.state.handoff_damaged = hurt            # before the state: the command that waits goes by the state, and reads both at once
                 try:
                     store.move_authority("thaw")
                 except authority.WrongState as exc:
-                    app.state.handoff_damaged = []
+                    app.state.handoff_damaged = {}
                     raise Refused(409, exc.code, "the handoff ended before this arrived") from None
                 raise Refused(409, "file_damaged", damage(hurt))
             private, _ = succession.host_key(directory)
