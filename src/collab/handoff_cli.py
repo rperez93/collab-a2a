@@ -29,7 +29,7 @@ NEXT = {
     "not_active": "`collab status` says who holds the session",
     "no_copy": "run `collab standby sync` on the standby's machine first",
     "copy_incomplete": "run `collab standby sync` on the standby's machine again: it brings a file that is still to come, and names one that is "
-                       "damaged here, with what to do",
+                       "damaged or cannot be read here, with what to do",
     "no_route": "run `collab standby serve` on the standby's machine first",
     "route_not_reached": "run `collab standby serve` on the standby's machine again",
     "other_version": "with both on one version, run `collab standby serve` on the standby's machine again",

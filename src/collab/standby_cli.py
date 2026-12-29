@@ -76,6 +76,7 @@ NEXT = {
     "too_large": "this session cannot have a standby",
     "too_many_files": "the host collects some shared files (`collab file list`), then sync again",
     "file_gone": "run `collab standby sync` again",
+    "file_unreadable": "run `collab standby sync` again; it names the file, and what to do",
     "bad_request": "run `collab standby sync` again",
     "no_snapshot": "the host's owner looks at `hub.log` in the session's directory there",
     "busy": "run `collab standby sync` again in a few seconds",

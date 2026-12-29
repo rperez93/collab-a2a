@@ -38,7 +38,7 @@ signature by the key the host's human approved.
 GIVING UP. Frozen and not relinquished, no grant exists anywhere, so the host may
 simply go on: after `WAIT` seconds in which the last round has not moved – or
 `LONGEST` in all – it thaws and says so. AT ONCE where the standby lacks a file
-whose bytes are wrong HERE: no round mends that. A hub that dies here is thawed when it
+whose bytes are wrong HERE, or cannot be read: no round mends that. A hub that dies here is thawed when it
 starts (`host_role.settle`). What was voided stays void.
 
 THE ONE BAD MOMENT, said to the human before the gesture: relinquished, and the
@@ -124,6 +124,8 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
     enrolment = app.state.replica_enrolment
     changing = asyncio.Lock()
     app.state.handoff_task = None
+    #: Which handoff this is, counted from the hub's start: what waits for one ends with it.
+    app.state.handoff_number = 0
     #: The files that the last handoff was given up for, damaged here. For the command of the host's human, which waits.
     app.state.handoff_damaged = []
 
@@ -246,6 +248,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             # From here to the freeze a new one says «active».
             await asyncio.to_thread(app.state.replica_forget)
             app.state.handoff_damaged = []
+            app.state.handoff_number += 1                   # before the freeze: from here on the one before has nothing to wait for
             async with hub._publish_lock:
                 # TOLD, VOIDED AND FROZEN IN ONE TRANSACTION: `remember` runs
                 # after the event and is the last thing before the commit.
@@ -253,25 +256,29 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                     store._append_keyed, env, remember=lambda db, seq: authority.void_and_freeze(
                         db, f"handoff to {person.id}", lambda d: void(d, time.time())) and env)
                 await hub._deliver(env)
-            app.state.handoff_task = asyncio.create_task(give_up())
+            app.state.handoff_task = asyncio.create_task(give_up(app.state.handoff_number))
             await asyncio.to_thread(standby_main.ask, route["url"], session_id, found["signing"], wake=True)
         return {"state": "frozen", "address": route["url"]}
 
-    async def give_up() -> None:
-        """Thaw a handoff that stopped moving."""
+    async def give_up(mine: int) -> None:
+        """Thaw a handoff that stopped moving. ITS OWN, by its number: «frozen» alone was also the next one, begun in the second between two looks,
+        which then ran on the clock of the first and was cut short by as long as that had lasted."""
         began = time.monotonic()
         while True:
             await asyncio.sleep(1.0)
             held = await asyncio.to_thread(store.authority)
-            if held["state"] != authority.FROZEN:
+            if held["state"] != authority.FROZEN or app.state.handoff_number != mine:
                 return
             now, moved = time.monotonic(), max(began, app.state.replica_touched)
             if now - moved < WAIT and now - began < LONGEST:
                 continue
-            try:
-                await asyncio.to_thread(store.move_authority, "thaw")
-            except authority.WrongState:
-                return                      # it was finished in this very second
+            async with changing:            # a handoff begins and ends under it: none can begin between this look and the thaw
+                if app.state.handoff_number != mine:
+                    return
+                try:
+                    await asyncio.to_thread(store.move_authority, "thaw")
+                except authority.WrongState:
+                    return                  # it was finished in this very second
             await told("handoff-abandoned", "the handoff was not finished in time; this host holds the session "
                                             "again. Approvals asked for before it have to be asked for again")
             return
@@ -372,7 +379,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                 given = await asyncio.to_thread(give)
             except Refused as exc:
                 if exc.detail["code"] == "file_damaged":
-                    await told("handoff-abandoned", "the handoff was given up, since a shared file is damaged on this host; it holds the session again. "
+                    await told("handoff-abandoned", "the handoff was given up, since a shared file is damaged on this host or cannot be read there; it holds the session again. "
                                                     "Approvals asked for before it have to be asked for again")
                 raise
         # EVERY FEED ENDS, so that each listener looks for the session again

@@ -97,7 +97,7 @@ class Round:
     fetched: int = 0                # blocks that crossed the network
     reused: int = 0
     seconds: float = 0.0
-    #: Of the files owed, those whose bytes at the host are not the ones it recorded: no round brings them, and no handoff goes past them.
+    #: Of the files owed, those whose bytes at the host are not the ones it recorded, or cannot be read there: no round brings them, and no handoff goes past them.
     damaged: list[str] = field(default_factory=list)
 
 
@@ -409,7 +409,9 @@ class Replica:
                 try:
                     raw = seal.open(f"file {f['id']} {part}", source.file_part(snapshot, f["id"], part))
                 except ReplicaError as exc:
-                    if exc.code == "file_gone":
+                    if exc.code in ("file_gone", "file_unreadable"):
+                        if exc.code == "file_unreadable":
+                            self._damaged.append(f["id"])
                         making.unlink(missing_ok=True)
                         return False
                     raise
@@ -457,7 +459,7 @@ class HubSource:
                         timeout=QUIET, deadline=left)
         except light_http.LightError as exc:
             code = "unreachable"
-            for known in ("not_the_standby", "private_rooms_not_replicated", "snapshot_moved", "file_gone",
+            for known in ("not_the_standby", "private_rooms_not_replicated", "snapshot_moved", "file_gone", "file_unreadable",
                           "rate_limited", "busy", "disk_full", "too_large"):
                 if exc.status and f'"{known}"' in str(exc):
                     code = known

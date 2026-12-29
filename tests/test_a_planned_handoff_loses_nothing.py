@@ -1582,7 +1582,6 @@ def test_a_file_damaged_since_the_last_sync_ends_a_handoff_at_once_and_is_named(
     """THE SESSION STOOD FROZEN FOR TEN MINUTES. The host asks before a handoff what the standby lacked after its last round, and a file shared or damaged
     since is not in that. The last round could not bring it, each try of the standby's counted as movement, and at the end nobody was told which file.
     A NEW FILE THAT IS WHOLE is brought by that last round. Measured: 2.0 s frozen over the damaged one, 2.2 without (2026-12-29)."""
-    from collab.server import handoff
     monkeypatch.setattr(handoff, "LONGEST", 90.0)               # or a red would come after ten minutes
     world.standby()
     whole, hurt = _shared(world, "whole", b"whole" * 50), _shared(world, "hurt", b"hurt" * 50)
@@ -1594,7 +1593,7 @@ def test_a_file_damaged_since_the_last_sync_ends_a_handoff_at_once_and_is_named(
     assert world.run("alice", "handoff", "bob") == 1
     assert time.monotonic() - began < 60                        # ten minutes; a slow machine has its part of one
     said = " ".join(capsys.readouterr().err.split())
-    assert "nothing was handed over, this host still holds the session" in said and f"is damaged: {hurt}." in said and whole not in said
+    assert "nothing was handed over, this host still holds the session" in said and f"is damaged or cannot be read: {hurt}." in said and whole not in said
     assert f"`collab file rm {hurt}`, and shares it again; then `collab standby sync` on the standby's machine, and the handoff again" in said
     assert world.store.authority()["state"] == "active" and world.say("cal", "after") is not None
     ended = [e for e in world.store.history(limit=20) if e.kind == "system" and (e.body or {}).get("event") == "handoff-abandoned"]
@@ -1605,6 +1604,47 @@ def test_a_file_damaged_since_the_last_sync_ends_a_handoff_at_once_and_is_named(
     path.write_bytes(good)
     assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
     assert all((world.bob.dir / "files" / one).exists() for one in (whole, hurt)) and world.app.state.handoff_damaged == []
+
+
+def test_a_file_the_host_cannot_read_ends_a_handoff_at_once_and_is_named(world, capsys, monkeypatch):
+    """A BAD SECTOR, for which the file's mode stands here: its size is there, so each list has it as present, and the read failed as «no longer kept». The session
+    stood frozen for the whole limit, `sync` said «run it again» for ever, and no side named the file. Frozen 2.2 s now (2026-12-29)."""
+    if os.geteuid() == 0:
+        pytest.skip("whoever runs this reads a file of any mode")
+    monkeypatch.setattr(handoff, "LONGEST", 90.0)               # or a red would come after ten minutes
+    world.standby()
+    hurt = _shared(world, "hurt", b"hurt" * 50)
+    path = world.host_dir / "files" / hurt
+    path.chmod(0)
+    capsys.readouterr()
+    began = time.monotonic()
+    assert world.run("alice", "handoff", "bob") == 1
+    assert time.monotonic() - began < 60
+    said = " ".join(capsys.readouterr().err.split())
+    assert f"is damaged or cannot be read: {hurt}." in said and f"`collab file rm {hurt}`" in said and world.store.authority()["state"] == "active"
+    _until_it_says(world, hurt)
+    assert world.run("bob", "standby", "sync") == 1
+    assert f"is damaged or cannot be read: {hurt}." in " ".join(capsys.readouterr().err.split())
+    # THE WAY OUT, as printed.
+    assert world.ask("alice", "DELETE", f"/files/{hurt}").json()["state"] == "withdrawn"
+    assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
+
+
+def test_a_handoff_begun_as_another_was_given_up_has_its_own_time(world, monkeypatch):
+    """THE WAITER OF THE FIRST LOOKS ONCE A SECOND, and by «frozen» alone it took the second for its own: that one was cut short by as long as the first had
+    lasted, after 1.6 s of its 9 in the trial that showed it. By its number it ends with its own."""
+    monkeypatch.setattr(handoff, "LONGEST", 4.0)
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    time.sleep(3.2)
+    world.store.move_authority("thaw")                          # given up, by whatever it may be
+    _freeze(world, monkeypatch)                                 # at once: the first waiter has not looked since
+    began = time.monotonic()
+    while world.store.authority()["state"] == "frozen":
+        assert time.monotonic() - began < 20
+        time.sleep(0.05)
+    assert time.monotonic() - began > 3.5, "on the clock of the one before"
+    assert world.run("bob", "standby", "sync") == 0             # and the hub goes on
 
 
 def _until_it_says(world, word):

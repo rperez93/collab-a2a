@@ -405,6 +405,36 @@ def test_the_host_knows_which_of_the_files_it_sent_are_damaged_there(pair):
     assert other.damaged == {"f_large"}
 
 
+@pytest.mark.parametrize("why, code", [("EIO", "file_unreadable"), ("EACCES", "file_unreadable"), ("EISDIR", "file_unreadable"),
+                                       ("ENOENT", "file_gone"), ("EMFILE", "busy"), ("ENFILE", "busy"), ("ENOMEM", "busy")])
+def test_only_what_is_the_files_own_fault_makes_it_damaged(pair, monkeypatch, why, code):
+    """A HUB THAT IS OUT OF DESCRIPTORS reads the same file a moment later: called damaged, it would have been taken out by its owner. In the second of three parts. And what the copy has it keeps."""
+    import builtins
+    import errno
+    pair.share("f_had", b"had" * 50)
+    assert pair.round().state.ready
+    pair.share("f_a", os.urandom(BLOCK * 3))
+    wire, asked, real = pair.wire(), [], open
+
+    def fails(path, *args, **kw):
+        if str(path) == str(pair.files / "f_a"):
+            asked.append(path)
+            if len(asked) == 2:
+                raise OSError(getattr(errno, why), os.strerror(getattr(errno, why)))
+        return real(path, *args, **kw)
+    monkeypatch.setattr(builtins, "open", fails)
+    if code == "busy":                                          # the round ends, and the same line works later
+        with _refused("busy"):
+            pair.round(wire)
+        assert wire.snapshot.damaged == set()
+    else:
+        done = pair.round(wire)
+        hurt = ["f_a"] if code == "file_unreadable" else []
+        assert done.state.owed == ["f_a"] and done.damaged == hurt == sorted(wire.snapshot.damaged)
+    assert (pair.replica.files / "f_had").read_bytes() == b"had" * 50
+    assert pair.round().state.ready
+
+
 # --- what it costs ---------------------------------------------------------------------------------
 
 def test_the_digest_of_what_is_sent_costs_little_and_holds_nothing(pair, monkeypatch):

@@ -41,6 +41,7 @@ and its tunnel's credentials are not in the file at all.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -102,6 +103,12 @@ def fingerprint(public: str, signing: str) -> str:
     host (`collab.succession`); compared apart, the second would be forgotten."""
     digest = hashlib.sha256(base64.b64decode(public) + base64.b64decode(signing)).hexdigest()[:32]
     return " ".join(digest[i:i + 4] for i in range(0, 32, 4))
+
+
+#: Why one file cannot be read, by the system's numbers: the FILE's fault, or its sector's or its owner's, which no other try mends. NOT the rest: a hub that is
+#: out of descriptors or memory (EMFILE, ENFILE, ENOMEM) reads the same file a moment later, and would have called every file damaged meanwhile.
+OF_THE_FILE = frozenset(getattr(errno, name) for name in (
+    "EIO", "EACCES", "EPERM", "EISDIR", "ELOOP", "ENXIO", "ENODATA", "EBADMSG", "EUCLEAN", "EREMOTEIO") if hasattr(errno, name))
 
 
 class Seal:
@@ -241,7 +248,7 @@ class Snapshot:
         # may already be another file's, whose bytes would then be sent.
         self._reading = threading.Lock()
         self._sizes = {f["id"]: f["size"] for f in manifest["files"] if f["state"] == "present"}
-        #: The files that went out whole and are damaged HERE: their bytes are not the ones on record, and no round brings those.
+        #: The files that are damaged HERE: they went out whole and are not what is on record, or cannot be read. No round brings those.
         self.damaged: set[str] = set()
         self._digests = {f["id"]: f["sha256"] for f in manifest["files"]}
         self._sending, self._sent = threading.Lock(), ("", 0, hashlib.sha256())
@@ -283,9 +290,17 @@ class Snapshot:
             with open(self.files / file_id, "rb") as f:
                 f.seek(part * BLOCK)
                 raw = f.read(BLOCK)
-        except OSError:
+        except FileNotFoundError:
             # Collected or expired since the snapshot: the next one says so.
             raise ReplicaError("file_gone", f"{file_id} is no longer kept") from None
+        except OSError as exc:
+            if exc.errno not in OF_THE_FILE:
+                raise ReplicaError("busy", f"this host cannot read its files just now ({exc.strerror})") from None
+            # A BAD SECTOR: the size is there, so each list has it as present, and it was «no longer kept» here. A handoff stood frozen for its whole
+            # limit, `sync` said «run it again» for ever, and nobody was told which file.
+            with self._sending:
+                self.damaged.add(file_id)
+            raise ReplicaError("file_unreadable", f"{file_id} cannot be read here ({exc.strerror})") from None
         self._weigh(file_id, part, raw, size)
         return self.seal.close(f"file {file_id} {part}", raw)
 
@@ -314,7 +329,7 @@ def damage(files: list[str], then: str = "`collab standby sync` again") -> str:
     out is no event that a listener would make a round for."""
     one = len(files) == 1
     it, they = ("it", "It is") if one else ("them", "They are")
-    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged: {named(files)}. "
+    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged or cannot be read: {named(files)}. "
             f"{they} not in the standby's copy, and no handoff is possible while the host keeps {it} – whoever shared {it if one else 'one'}, or the host's "
             f"owner, runs `collab file rm {files[0] if one else 'ID'}`, and shares {it} again; then {then}")
 
