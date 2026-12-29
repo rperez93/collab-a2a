@@ -96,12 +96,12 @@ def _all_whole(folder):
 #: MiB by which a first start may stand above one that had nothing to compile. Seen: 0.4 at the most, in 24 runs.
 NOTHING = 1.0
 #: MiB that compiling has to cost, or this has no question any more. MEASURED on 29 December 2026, whole, three runs on each Python, between a listener that compiled and one
-#: that did not: 0.9 to 1.1 on 3.10.14, 2.2 to 2.4 on 3.11.18, 5.3 to 5.4 on 3.12.3, 4.6 to 4.7 on 3.13.18. It was 7 to 11 the day before, when each thread still had a heap
-#: of its own (`daemon_main.give_large_blocks_back`), and 9 to 15 before a guest's listener stopped loading the hub's store. THREE TIMES `NOTHING`.
-COMPILING = 3.0
-#: NOT ASKED OF 3.10 AND 3.11: with one heap what compiling leaves there is used again, and next to nothing is left to guard. That a first start stands where a second does is
-#: asked of every Python. To be asked of them again if a first start there stands higher than this once more: the figures are printed.
-COSTS = sys.version_info >= (3, 12)
+#: that did not: 0.9 to 1.1 on 3.10.14, 2.2 to 2.4 on 3.11.18 (2.1 by another hand), 5.3 to 5.4 on 3.12.3, 4.6 to 4.7 on 3.13.18. It was 7 to 11 the day before, when each
+#: thread still had a heap of its own (`daemon_main.give_large_blocks_back`), and 9 to 15 before a guest's listener stopped loading the hub's store.
+COMPILING = 3.0 if sys.version_info >= (3, 12) else 1.5
+#: NOT ASKED OF 3.10: with one heap what compiling leaves there is used again, and the rest lies inside the 1.0 that is allowed. That a first start stands where a second does
+#: is asked of every Python. To be asked of 3.10 again if a first start there stands higher than this once more: the figures are printed.
+COSTS = sys.version_info >= (3, 11)
 
 
 @linux

@@ -51,6 +51,9 @@ def give_large_blocks_back() -> bool:
     had without it. Python's own lock lets one thread work at a time as it is, and Python's small objects lie in no heap of glibc's. BEFORE THE FIRST THREAD: a heap that
     is there stays. OVER A `MALLOC_ARENA_MAX` OF THE PERSON'S, which is meant for their programs: a listener has a bound of ours to keep.
 
+    ITS `True` IS NO PROOF OF THE ONE HEAP. Told once there are heaps the C library does nothing of it, or half – with twelve there two more came – and answers 1 all the
+    same. What proves it is the test that reads the maps of a living listener.
+
     BY A CALL AND NOT BY THE VARIABLE, which every program a listener starts would have inherited. For the listener alone: it is
     what runs for days. NOTHING HAPPENS where there is no glibc, and nothing is raised: a listener that cannot be told this is
     the listener it always was."""
