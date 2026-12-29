@@ -227,7 +227,13 @@ def test_start_and_collab_alone_that_join_a_running_session_do_it_as_the_new_one
         assert out.count("INSTALLED") == 1 and out.count("joined s_") == 1
         _is_live(one, tag)
         one.env["COLLAB_AGENT_ID"] = "ann-in-a-test"
-        assert sorted(map(len, (there := _there(one)).values())) == [1, 1] and all(on for [on] in there.values()), there
+        # BOTH LISTENERS, and by a deadline: `_is_live` waits for the one who joined, by its own word. Asked once, the host did not have everybody
+        # connected yet, one time in a run of a thousand tests (2026-12-29).
+        there, until = _there(one), time.monotonic() + 40
+        while not all(all(on) for on in there.values()) and time.monotonic() < until:
+            time.sleep(0.1)
+            there = _there(one)
+        assert list(there.values()) == [[True], [True]], there
     finally:
         one.env["COLLAB_AGENT_ID"] = "bob-in-a-test"
         one.over()
@@ -243,7 +249,9 @@ def test_the_last_of_2x_stays_what_it_is_and_says_so(machine, command):
         code, out, err = one.types("host", "--no-tunnel", "--port", _port(), "--name", "ann")
         assert code == 0 and f"collab {NEXT} is available and was not installed" in out, out + err
         _is_live(one, "v2.5.1")
-    assert "INSTALLED" not in (out if command == "host" else (out := one.types("start", "--no-tunnel")[1])), out
+    if command == "start":
+        out = one.types("start", "--no-tunnel")[1]
+    assert "INSTALLED" not in out, out
 
 
 def _again(one: Machine) -> None:

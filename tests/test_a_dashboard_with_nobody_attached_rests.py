@@ -616,7 +616,8 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
                 time.sleep(0.3)
             tmux("send-keys", "-t", dash, "Enter")
             time.sleep(0.2)
-            assert "[I" not in (left := tmux("capture-pane", "-p", "-t", dash)) and "[O" not in left, left
+            left = tmux("capture-pane", "-p", "-t", dash)
+            assert "[I" not in left and "[O" not in left, left
             tmux("send-keys", "-t", dash, "C-c")
             assert shown("ready$", 5) is not None           # typed before it, the next words are lost, one time in sixty
         for _ in range(5):

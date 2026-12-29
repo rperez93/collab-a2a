@@ -318,7 +318,8 @@ def schedule(folder, seed, steps=70, wait=0.4, rule="", end=40.0, script=()):
         stored = [t for a, t in said if "ok" in a]
         assert not (lost := [t for t in stored if t not in texts]), f"ANSWERED AS STORED, AND LOST: {lost}"
         # «Paused» is a promise as well: written nowhere. Of an operation somebody else may have been told otherwise.
-        assert not (there := [t for a, t in said if a.get("no") == "Paused" and t.startswith("m ") and t in texts]), f"SAID TO BE NOWHERE, AND THERE: {there}"
+        there = [t for a, t in said if a.get("no") == "Paused" and t.startswith("m ") and t in texts]
+        assert not there, f"SAID TO BE NOWHERE, AND THERE: {there}"
         assert len(texts) == len(set(texts)), f"TWICE: {sorted(t for t in set(texts) if texts.count(t) > 1)}"
         by: dict[str, list[str]] = {}
         for m, k, text in asked:

@@ -181,7 +181,8 @@ def test_goals_requests_approvals_a_standbys_copy_and_a_stations_journal_go_ther
     assert {r["state"] for r in was["requests"]} == {"awaiting_clarification", "committed"} and {a["state"] for a in was["approvals"]} >= {"pending", "consumed"}
     for tree, name in ((three, "3.x"), (old, "2.5.0, after 3.x")):
         found = by(tree, "dump")
-        assert not (gone := lost(was, found)), f"{name} does not find what 2.5.0 kept:\n" + "\n".join(gone)
+        gone = lost(was, found)
+        assert not gone, f"{name} does not find what 2.5.0 kept:\n" + "\n".join(gone)
         if tree is three:
             by(three, "touch")
             wrong = unreadable_by_250(first, shape(filled))
