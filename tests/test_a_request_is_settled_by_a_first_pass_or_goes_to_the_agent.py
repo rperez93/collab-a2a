@@ -443,11 +443,12 @@ def test_a_read_refused_for_the_moment_does_not_lose_a_claimed_request(world, mo
 
 
 def test_a_read_refused_for_good_puts_the_request_to_the_agent(world, monkeypatch):
-    world.request()
+    made = world.request()
     refining, reads = world.refining(Scripted()), HubClient.intake
     monkeypatch.setattr(HubClient, "intake", lambda self, intake_id: (_ for _ in ()).throw(OpRefused(429, "rate_limited", "x")))
     assert refining.tick().did == "waiting"
     world.now += F.HOLD + 1
+    assert not refining.holds(made), "a step was at work on it, and has ended"
     assert refining.tick() == PT.Result("handed", "too_long")
     monkeypatch.setattr(HubClient, "intake", reads)
     assert [k for _, k, _ in world.show(refining)] == ["yours:1"]
