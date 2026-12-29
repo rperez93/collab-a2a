@@ -87,8 +87,11 @@ A backup has another trap, also where the session never moved: members who were 
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy is always a little behind.** It follows by itself while the listener of that machine runs, once a minute at the most: a session
   of 100 MB about every seven minutes, one of 543 MB every 35. `collab standby sync` brings it up to date at once, and a handoff copies the rest by itself.
-- **A shared file that is damaged on the host stands in the way of a handoff.** Run `collab standby sync` on the standby's machine first, and hand over only after it has ended with 0: it names such a file, and so does `collab handoff`, which then gives up at once. Whoever shared the file, or the host, runs `collab file rm ID` and shares it again;
-  then `collab standby sync`, and the handoff. A standby that lacks a file for a reason of its own, a full disk for example, can still keep the session frozen for up to ten minutes; that is by reading.
+- **A shared file whose bytes are wrong on the host stands in the way of a handoff.** Run `collab standby sync` on the standby's machine first, and hand over only after it has ended with 0: it names such a file. So does `collab handoff`, which gives up as soon as the standby has copied the rest. Whoever shared the file, or the host, runs `collab file rm ID` and shares it again;
+  then `collab standby sync`, and the handoff.
+- **Not covered: a shared file that the host cannot read at all,** as with a bad sector. A handoff still keeps the session frozen for up to ten minutes and names no file; `sync` ends with 75 each time, and the next handoff is refused and sends you back to `sync`. That was tried, with a file that could not be read and a shorter limit.
+  The way out is the same once you know the file. Nothing names it yet: `collab file list` shows what is shared, and it is one that cannot be fetched, by reading. Try with `collab file get ID --keep`: without `--keep` a file that does arrive counts as received, and the host may let go of its copy.
+- Where the standby's own disk is full, the session is frozen for some two minutes and the host holds it again. The host's person reads that the standby did not finish in time; the standby's log says `disk_full`.
 - With the host out of reach nothing is copied and `sync` is refused. The copy stays as it was.
 - One standby for a session.
 - During the freeze a command is refused where it is typed: run it again. In one run between two
