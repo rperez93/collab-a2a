@@ -54,10 +54,10 @@ print(json.dumps(said))
 """
 
 
-def _run(code: str) -> str:
+def _run(code: str, **more: str) -> str:
     # NOTHING OF WHOEVER RUNS THE TESTS: the variable of the same meaning would make every case pass.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MALLOC_", "GLIBC_TUNABLES"))}
-    done = subprocess.run([sys.executable, "-c", code], env={**env, "PYTHONPATH": SRC}, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", code], env={**env, "PYTHONPATH": SRC, **more}, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return done.stdout
 
@@ -84,6 +84,34 @@ sys.argv = ["daemon_main"]
 assert daemon_main.main() == 2
 """ + BLOCKS
     assert json.loads(_run(code)) == [[True, False]] * 3
+
+
+#: Six threads at one time, each with small blocks of the C library's: how many of them have a heap of their own? BY GLIBC'S OWN MARK again, the third bit of that size:
+#: a block that is not of the main heap.
+HEAPS = """
+import ctypes, threading
+libc = ctypes.CDLL(None)
+libc.malloc.restype, libc.malloc.argtypes = ctypes.c_void_p, [ctypes.c_size_t]
+at, together = [], threading.Barrier(6)
+def asks():
+    together.wait()
+    mine = [libc.malloc(2000) for _ in range(200)]
+    at.append(bool(ctypes.c_size_t.from_address(mine[-1] - ctypes.sizeof(ctypes.c_size_t)).value & 4))
+    together.wait()
+threads = [threading.Thread(target=asks) for _ in range(6)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print(sum(at))
+"""
+
+
+@glibc_only
+def test_a_listeners_threads_have_one_heap_between_them():
+    """THROUGH `main` again. Without the call each has its own, and keeps what was freed in it: 4 MiB in a listener at work, 2.6 of them for nothing."""
+    assert int(_run(HEAPS)) >= 5, "without the call: glibc no longer does this, and there is nothing left to do"
+    began = "import sys\nfrom collab import daemon_main\nsys.argv = ['daemon_main']\nassert daemon_main.main() == 2\n" + HEAPS
+    assert int(_run(began)) == 0
+    assert int(_run(HEAPS, MALLOC_ARENA_MAX="16")) >= 5 and int(_run(began, MALLOC_ARENA_MAX="16")) == 0, "also where the person's environment says another number"
 
 
 @glibc_only

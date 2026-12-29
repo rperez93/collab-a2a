@@ -17,7 +17,7 @@ from .client.daemon_files import DaemonPaths, capture_logging_into, setup_loggin
 
 #: From this size on the C library gives a block a mapping of its own: the value that was measured, below.
 OWN_MAPPING = 1024 * 1024
-_M_MMAP_THRESHOLD = -3                                       # glibc's malloc.h
+_M_MMAP_THRESHOLD, _M_ARENA_MAX = -3, -8                     # glibc's malloc.h
 
 
 def give_large_blocks_back() -> bool:
@@ -44,6 +44,13 @@ def give_large_blocks_back() -> bool:
     MALLOC_MMAP_THRESHOLD_: from 40.9 and 40.8 to 41.9 and 41.7, with no step. 2.4.4 makes the names too and did not grow in
     104 minutes; what else differs between the two is not known.
 
+    AND ONE HEAP FOR ALL THREADS. glibc gives a thread that asks for memory while another does a heap of its own, up to eight for each core, and what is freed in
+    one is of use to that one alone. A listener's threads each do a little now and then: ten to thirteen heaps, 4 MiB of them, most of it free. With one heap a
+    listener at work held 2.6 MiB less (38.3 of its own and not 40.9, after 6,000 beats and 3,840 messages, Python 3.13, 2026-12-28), and took no more of the
+    processor. NOBODY WAITS FOR IT that could be seen: of 180 bursts of 500 messages in some 1.5 s three had the listener's loop late by more than 0.06 s (0.13 at the most), as two of 246
+    had without it. Python's own lock lets one thread work at a time as it is, and Python's small objects lie in no heap of glibc's. BEFORE THE FIRST THREAD: a heap that
+    is there stays. OVER A `MALLOC_ARENA_MAX` OF THE PERSON'S, which is meant for their programs: a listener has a bound of ours to keep.
+
     BY A CALL AND NOT BY THE VARIABLE, which every program a listener starts would have inherited. For the listener alone: it is
     what runs for days. NOTHING HAPPENS where there is no glibc, and nothing is raised: a listener that cannot be told this is
     the listener it always was."""
@@ -53,7 +60,8 @@ def give_large_blocks_back() -> bool:
         import ctypes
         libc = ctypes.CDLL(None)
         libc.gnu_get_libc_version                            # musl and others have a `mallopt` of another meaning, or none
-        return libc.mallopt(_M_MMAP_THRESHOLD, OWN_MAPPING) == 1
+        one_heap = libc.mallopt(_M_ARENA_MAX, 1) == 1
+        return libc.mallopt(_M_MMAP_THRESHOLD, OWN_MAPPING) == 1 and one_heap
     except Exception:                                        # noqa: BLE001 – no ctypes, no such symbol
         return False
 

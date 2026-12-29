@@ -95,11 +95,13 @@ def _all_whole(folder):
 
 #: MiB by which a first start may stand above one that had nothing to compile. Seen: 0.4 at the most, in 24 runs.
 NOTHING = 1.0
-#: MiB that compiling has to cost, or this has no question any more. MEASURED on 28 December 2026, whole, three runs on each Python, between a listener that compiled and one
-#: that did not: 7.4 to 9.4 on 3.10.14, 7.1 to 8.1 on 3.11.18, 9.2 to 11.0 on 3.12.3, 9.0 to 10.2 on 3.13.18, and 6.1 on GitHub's 3.10 and 3.11. It was 9.2 to 14.7 until a
-#: guest's listener stopped loading the hub's store and three modules more, and the bound was 8. HALF OF THE LEAST SEEN, AND THREE TIMES `NOTHING`: a listener that kept
-#: what it compiled is still told from one that did not, and the day compiling costs nothing this says so.
+#: MiB that compiling has to cost, or this has no question any more. MEASURED on 29 December 2026, whole, three runs on each Python, between a listener that compiled and one
+#: that did not: 0.9 to 1.1 on 3.10.14, 2.2 to 2.4 on 3.11.18, 5.3 to 5.4 on 3.12.3, 4.6 to 4.7 on 3.13.18. It was 7 to 11 the day before, when each thread still had a heap
+#: of its own (`daemon_main.give_large_blocks_back`), and 9 to 15 before a guest's listener stopped loading the hub's store. THREE TIMES `NOTHING`.
 COMPILING = 3.0
+#: NOT ASKED OF 3.10 AND 3.11: with one heap what compiling leaves there is used again, and next to nothing is left to guard. That a first start stands where a second does is
+#: asked of every Python. To be asked of them again if a first start there stands higher than this once more: the figures are printed.
+COSTS = sys.version_info >= (3, 12)
 
 
 @linux
@@ -131,7 +133,7 @@ def test_it_stands_where_one_stands_that_had_nothing_to_compile(live_server, pac
           f"live after {slow:.2f}, {took:.2f} and {quick:.2f} s")
     for of in (0, 1):
         assert now[of] < compiled[of] + NOTHING
-        assert before[of] > compiled[of] + COMPILING, "compiling costs nothing any more: there is nothing left to do here"
+        assert not COSTS or before[of] > compiled[of] + COMPILING, "compiling costs nothing any more: there is nothing left to do here"
 
 
 @linux

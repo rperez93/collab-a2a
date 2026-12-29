@@ -24,6 +24,17 @@ NOBODYS = {"click", "rich", "pygments", "html", "collab.server.store", "collab.c
            "collab.client.given_back"}
 
 
+def _heaps_of_threads(pid: int) -> list[str]:
+    """Those that glibc made for a thread: 64 MiB from a multiple of 64 MiB on, in use at the beginning and closed from there to the end. BY BOTH: a thread's stack begins at such
+    a place too, now and then, and in 12 of 330 listeners that had none one was counted by the first alone."""
+    maps, whole, found = Path(f"/proc/{pid}/maps").read_text().splitlines(), 64 << 20, []
+    for line, after in zip(maps, maps[1:]):
+        (low, high), (then, end) = ((int(x, 16) for x in one.split()[0].split("-")) for one in (line, after))
+        if low % whole == 0 and high == then and end == low + whole and after.split()[1] == "---p":
+            found.append(line)
+    return found
+
+
 def test_a_listener_that_is_at_work_has_loaded_none_of_what_it_never_uses(live_server, tmp_path):
     """BY PYTHON'S OWN ACCOUNT of what it imports (`PYTHONPROFILEIMPORTTIME`), so that nothing of ours is in that process. AFTER ITS FIRST BEATS: its figures, its look
     at what waits and its outbox load what they need by then, and one of them brought the station's module for a file that is not there."""
@@ -51,6 +62,10 @@ def test_a_listener_that_is_at_work_has_loaded_none_of_what_it_never_uses(live_s
                     seen.add(status.stat().st_mtime_ns)
             except (OSError, ValueError):                    # not there yet, or being written
                 pass
+        if Path(f"/proc/{listener.pid}/maps").exists():
+            # AND ONE HEAP FOR ITS THREADS (`daemon_main.give_large_blocks_back`).
+            threads = len(list(Path(f"/proc/{listener.pid}/task").iterdir()))
+            assert threads > 4 and not (heaps := _heaps_of_threads(listener.pid)), (threads, heaps)
     finally:
         listener.terminate()
         try:
