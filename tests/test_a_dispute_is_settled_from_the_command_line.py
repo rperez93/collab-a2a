@@ -113,7 +113,8 @@ def disputed(world, said):
     world.seq = world.say("bob", "keep refunds")
     assert world.run("ann", "dispute", "open", "--thread", THREAD, "--seq", str(world.seq), *ASK) == 0
     world.dispute = world.rows("ann")[0]["id"]
-    assert world.dispute in (told := said()) and "ann" in told and "bob" in told
+    told = said()
+    assert world.dispute in told and "ann" in told and "bob" in told
     return world
 
 
@@ -218,7 +219,8 @@ def test_every_refusal_says_its_code_and_what_to_do(disputed, said):
     # A second question over the same thread is answered, and NOT added.
     assert w.run("bob", "dispute", "open", "--thread", THREAD, "--seq", str(w.seq), "--question", "mine?",
                  "--option", "a", "--option", "b") == 1
-    assert "already waits" in (told := said()) and "was not added" in told
+    told = said()
+    assert "already waits" in told and "was not added" in told
 
     assert w.run(judge, "decide", d, *decide, "--evidence", "test:a") == 0
     said()

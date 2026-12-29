@@ -71,7 +71,8 @@ def test_at_80_by_24_health_is_not_there_while_nothing_is_wrong_and_5_opens_it(t
     assert "HEALTH" not in screen and "SINCE YOU LEFT" in screen and "TEAM" in screen
     assert "HEALTH" in _paint(_viewer(tmp_path), 120, 40, now=NOW)
     viewer.handle(ord("5"))
-    assert "▶ HEALTH" in (opened := _paint(viewer, 80, 24, now=NOW)) and "daemon live" in opened
+    opened = _paint(viewer, 80, 24, now=NOW)
+    assert "▶ HEALTH" in opened and "daemon live" in opened
     viewer.handle(27)
     assert _paint(viewer, 80, 24, now=NOW) == screen
 

@@ -527,7 +527,8 @@ def test_so_much_is_shown_at_once_and_only_that_is_looked_at(ann, monkeypatch, c
     said = capsys.readouterr().out
     assert "number 10." in said and "number 59." in said and "number 9." not in said, "all looked at: the last ones"
     goal_cli.run_again(SimpleNamespace(request=None, all=True), ann)
-    assert "number 1." in (said := capsys.readouterr().out) and "number 59." in said
+    said = capsys.readouterr().out
+    assert "number 1." in said and "number 59." in said
     monkeypatch.setattr(given_back, "AT_ONCE_CHARACTERS", 5)
     assert len(given_back.some_of(given_back.rows(ann.dir))) == 1, "one, however long"
 

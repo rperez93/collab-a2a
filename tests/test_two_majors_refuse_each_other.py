@@ -320,7 +320,8 @@ def test_the_switch_that_the_page_names_ends_the_notice(seven_kept, monkeypatch)
     import io
     first_run, host, mark = seven_kept
     monkeypatch.setenv("COLLAB_FIRST_RUN", "0")
-    assert first_run.notice("status", out=(out := io.StringIO())) is False
+    out = io.StringIO()
+    assert first_run.notice("status", out=out) is False
     assert out.getvalue() == "" and host.asked == [] and not mark.exists(), "and it is not used up"
 
 

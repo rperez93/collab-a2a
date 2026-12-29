@@ -66,7 +66,8 @@ def refused(source: str) -> str:
 def test_every_file_can_be_read_by_the_oldest_python():
     files = sorted((ROOT / "src").rglob("*.py"))
     assert len(files) > 200, "it looked somewhere else"
-    assert not {str(f.relative_to(ROOT)): why for f in files if (why := refused(f.read_text(encoding="utf-8")))}
+    whys = {str(f.relative_to(ROOT)): refused(f.read_text(encoding="utf-8")) for f in files}
+    assert not {name: why for name, why in whys.items() if why}
 
 
 @pytest.mark.parametrize("source, readable", [

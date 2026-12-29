@@ -228,7 +228,8 @@ def test_the_real_process_keeps_so_many_and_serves_a_member_beside_them(tmp_path
                        headers={**HEADERS, "Authorization": "Bearer bob-token"})
         heard, until = b"", time.monotonic() + 10
         while b"a word for the feed" not in heard and time.monotonic() < until:
-            assert (more := feed.recv(65536)), "a member's feed was ended for strangers"
+            more = feed.recv(65536)
+            assert more, "a member's feed was ended for strangers"
             heard += more
         assert r.status_code == 200
         # AND NO WEBSOCKETS: an upgrade is a request like any other, and its place is given back.

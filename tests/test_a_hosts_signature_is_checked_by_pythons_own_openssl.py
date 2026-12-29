@@ -163,7 +163,9 @@ def test_a_refusal_leaves_no_error_for_the_next_who_looks_and_takes_none_of_anot
     # THE CONTROL, and somebody else's: an algorithm that is not there leaves an error, and it is still there after ours.
     make = library.EVP_PKEY_new_raw_public_key
     make.restype, make.argtypes = check._calls()["EVP_PKEY_new_raw_public_key"]
-    assert make(1, None, KEY, 32) is None and (theirs := peek())
+    assert make(1, None, KEY, 32) is None
+    theirs = peek()
+    assert theirs
     assert openssl.verify(KEY, TURNED, MESSAGE) is False and peek() == theirs
     wipe()
 

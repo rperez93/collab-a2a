@@ -460,7 +460,8 @@ def test_opening_a_machine_begins_its_station_or_says_that_nothing_can_start_yet
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(
         lambda cls, sid, *, terminal=None, offers=False: begun.append((sid, terminal, offers)) or running))
     assert _run("allow", me) == 0 and begun == [("s_test", tmux, True)]
-    assert "already" in (said := capsys.readouterr().out) and "NOTHING" not in said
+    said = capsys.readouterr().out
+    assert "already" in said and "NOTHING" not in said
 
     def fails(cls, sid, *, terminal=None, offers=False):
         raise station_ipc.StationError("it exited during start", "start_failed")
@@ -561,7 +562,8 @@ def test_a_folder_that_cannot_be_written_is_said_and_the_setting_stands(world, m
         raise PermissionError(13, "Permission denied", "spawn.lock")
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(full))
     assert _run("allow", world.profile) == 0 and remote.published(world.profile) == "allow"
-    assert "its station did not start" in (said := capsys.readouterr().out) and "Permission denied" in said
+    said = capsys.readouterr().out
+    assert "its station did not start" in said and "Permission denied" in said
 
 
 def test_a_station_that_begins_in_time_carries_it_out_once(world, monkeypatch):

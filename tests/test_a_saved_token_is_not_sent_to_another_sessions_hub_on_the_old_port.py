@@ -155,7 +155,8 @@ def test_a_join_at_the_old_port_leaves_the_saved_token_here_and_goes_on_as_a_new
     token = moved["cal"].record("profile.json")["token"]
     said = moved["cal"]("join", f"{moved['url']}/#{olgas['invite']}", "--name", "cal", "--no-daemon", "--no-update-check")
     assert said.returncode == 0, said.stdout + said.stderr
-    assert '"name"' in (sent := moved["joins"].read_text()) and token not in sent
+    sent = moved["joins"].read_text()
+    assert '"name"' in sent and token not in sent
     saved = [json.loads(p.read_text()) for p in moved["cal"].home.rglob("sessions/*/profile.json")]
     assert {p["session_id"] for p in saved} == {moved["session"], olgas["session_id"]}
     assert next(p for p in saved if p["session_id"] == moved["session"])["token"] == token
