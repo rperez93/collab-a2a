@@ -177,21 +177,31 @@ class Refining(Paid):
         return (isinstance(row, dict) and set(row.get("roles") or []) == {"candidate"} and row.get("state") == "received"
                 and f"new:{int(row.get('revision') or 1)}" not in (row.get("notified") or []))
 
-    def _in_time(self, intake_id: str, turns: int) -> bool:
+    #: The request that a step is at work on now.
+    _at = ""
+
+    def _in_time(self, intake_id: str, turns: int, most: float | None = None) -> bool:
         now = self._clock()
         if len(self._since) > 4 * REMEMBERED:
             self._since.clear()
-        return 0 <= now - self._since.setdefault((intake_id, turns), now) < HOLD
+        return 0 <= now - self._since.setdefault((intake_id, turns), now) < (HOLD if most is None else most)
 
     def holds(self, intake_id: str) -> bool:
         """Should the agent's line about this request wait? False with the pass off, for every
-        request that is not its own, and once `HOLD` has gone by."""
+        request that is not its own, and once `HOLD` has gone by.
+
+        NOT IN THE MIDDLE OF A STEP. One that had begun in time, late, went on past it: the agent was told to claim the request, or to settle it, and the
+        same step then asked its question or made the goal. Whoever holds it now ends in time by itself (`_work`), or has it done. A step that
+        hangs keeps the agent from it for as long again, and no longer."""
         if not self._on(self._read()):
             return False
         kept = self._record["requests"].get(intake_id)
         if kept is None and not self._new(intake.known(self.profile).get(intake_id)):
             return False
-        return (kept is None or kept["with"] == "pass") and self._in_time(intake_id, kept["turns"] if kept else 0)
+        turns = kept["turns"] if kept else 0
+        # `_at` FIRST: read behind the time, a step could end between the two, with its line not yet marked as shown.
+        most = 2 * HOLD if self._at == intake_id else HOLD
+        return (kept is None or kept["with"] == "pass") and self._in_time(intake_id, turns, most)
 
     def _put(self, intake_id: str, **changed: Any) -> bool:
         rows = dict(self._record["requests"])
@@ -304,6 +314,13 @@ class Refining(Paid):
         return Result("idle")
 
     def _work(self, intake_id: str, chosen: Settings) -> Result:
+        self._at = intake_id                                # before its time is looked at: `holds` asks from another thread
+        try:
+            return self._work_on(intake_id, chosen)
+        finally:
+            self._at = ""
+
+    def _work_on(self, intake_id: str, chosen: Settings) -> Result:
         from .hub_client import HubError, OpRefused
         kept = self._record["requests"].get(intake_id)
         if not self._in_time(intake_id, kept["turns"] if kept else 0):

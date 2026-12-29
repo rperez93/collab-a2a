@@ -453,6 +453,34 @@ def test_a_read_refused_for_good_puts_the_request_to_the_agent(world, monkeypatc
     assert [k for _, k, _ in world.show(refining)] == ["yours:1"]
 
 
+@pytest.mark.parametrize("hangs", [False, True])
+@pytest.mark.parametrize("which", ["the one that asks", "the one after the answer"])
+def test_a_request_is_not_put_to_the_agent_while_a_step_is_at_work_on_it(world, which, hangs):
+    """The step had begun in time, and the time ran out in the middle: hal's agent was told «take it with `collab intake claim`», or that ann had answered
+    and to settle it, and the same step then asked ann, or made the goal. The same work twice (seen on a slow machine). One that hangs is another thing."""
+    made, model = world.request(), Scripted(clarify(), ready())
+    refining = world.refining(model)
+    assert refining.holds(made)                             # its time begins
+    if which != "the one that asks":
+        assert refining.tick().status == "intake.clarify"
+        world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1}, "question_id": world.row(made)["questions"][0]["question_id"], "answer": "the API"})
+        intake.remember(world.profiles["hal"], made, state="refining")
+        assert refining.holds(made)
+    real, seen = refining._lock, []
+
+    def slow():
+        world.now += F.HOLD * (2 if hangs else 1) + 1       # the time has been looked at already: now the turn, or the hub, is slow
+        seen.append(([key for _, key, _ in world.lines()], refining.holds(made)))
+        return real()
+    refining._lock = slow
+    assert refining.tick().did == "asked"
+    [(due, held)] = seen
+    assert due and held is not hangs, "there was a line to keep back"
+    refining._lock = real
+    if not hangs:
+        assert world.show(refining) == [], "and it is told of neither afterwards"
+
+
 @pytest.mark.parametrize("then", ["on", "off", "stopped"])
 @pytest.mark.parametrize("dies", ["before it is known here", "before it is written down", "never: the answer is lost"])
 def test_a_claim_that_landed_is_ours_whatever_died_after_it(world, monkeypatch, dies, then):
@@ -687,6 +715,8 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     """Three daemons. A clear request: hal's agent is handed one line in all, the goal. An
     ambiguous one: ann has one question, and until she answers nothing at all happens."""
     model = Scripted(ready(), clarify(), ready(objective="review the API pull requests"))
+    # NO STORY OF THE TIME IT HAS: its three minutes are some four seconds of ours, in which a loaded machine does not get through a step.
+    monkeypatch.setattr(F, "HOLD", 3_600.0)
 
     def refining(daemon):
         if daemon.profile.name != "hal":
