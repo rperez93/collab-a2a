@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from collab import cli, standby_cli
+from collab import cli, handoff_cli, standby_cli
 from collab.client import approval as strong
 from collab.client import standby
 from collab.client.hub_client import HubClient
@@ -340,7 +340,8 @@ def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, cap
     lost, going, hurt = share("lost"), share("going"), share("hurt")
     (files / lost).unlink()
     said, done = sync(0)
-    assert "1 shared file is not in it, because the host no longer has it; no round brings it" in said and "again" not in said.split("the host's key")[0]
+    assert f"1 shared file is not in it, because the host no longer has it whole; no round brings it: {lost} " in said and "again" not in said.split("the host's key")[0]
+    assert done["lost_files"] == [lost]
     assert (done["state"], done["missing_files"], done["owed_files"], done["damaged_files"]) == ("incomplete", 1, 0, [])
 
     with monkeypatch.context() as now:
@@ -352,16 +353,26 @@ def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, cap
             path.unlink()
         assert world.run("bob", "sync") == 75
         assert "1 shared file that the host has is not in it yet – run `collab standby sync` again" in " ".join(_said(capsys).split())
-    assert sync(0)[1]["missing_files"] == 2
+    said, done = sync(0)
+    assert done["lost_files"] == sorted([lost, going]) and f"2 shared files are not in it, because the host no longer has them whole; no round brings them: {', '.join(done['lost_files'])}" in said
 
     (files / hurt).write_bytes(b"x" * (files / hurt).stat().st_size)
     (world.profile("bob").dir / "standby" / "files" / hurt).unlink()
     said, done = sync(1)
-    assert f"the host's own copy of a shared file is damaged: {hurt}." in said and f"`collab file rm {hurt}`" in said and "not in it yet" not in said
-    assert (done["missing_files"], done["owed_files"], done["damaged_files"]) == (3, 1, [hurt])
+    assert f"the host's own copy of a shared file is damaged: {hurt}." in said and f"`collab file rm {hurt}`, and shares it again; then `collab standby sync` again" in said
+    assert "not in it yet" not in said
+    # AND THE HANDOFF, which knows how many the copy lacks and not why, promises no more than `sync` says: of one to come, that it is brought.
+    assert "it brings a file that is still to come, and names one that is damaged here" in handoff_cli.NEXT["copy_incomplete"]
+    assert (done["missing_files"], done["owed_files"], done["damaged_files"], done["lost_files"]) == (3, 1, [hurt], sorted([lost, going]))
     with HubClient(world.profile("alice").url, world.profile("alice").token) as hub:
         assert hub.delete_file(hurt)["state"] == "withdrawn"    # the way out that it names, by the host
-    assert sync(0)[1]["owed_files"] == 0
+        assert hub.standby()["standby"]["state"] == "incomplete", "and so the last step is part of it"
+        assert sync(0)[1]["owed_files"] == 0 and hub.standby()["standby"]["state"] == "ready"
+
+    changed = share("changed")                                  # of another size at the host: still to come, and then named as one it no longer has whole
+    (files / changed).write_bytes(b"x")
+    said, done = sync(0)
+    assert changed in done["lost_files"] and changed in said
 
 
 def test_two_rounds_at_once_are_one_round(tmp_path):

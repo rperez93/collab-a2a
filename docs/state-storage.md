@@ -478,11 +478,12 @@ A session has at most one standby.
 
   | status | what it means |
   |---|---|
-  | 0 | The copy is up to date. A shared file that the host itself has lost is not in it, and it says so: no round brings it, and a handoff goes ahead without it |
+  | 0 | The copy is up to date. A shared file that the host itself no longer has whole is not in it, and `sync` names it: no round brings it, and a handoff goes ahead without it |
   | 75 | «try again»: the same line works later. Another round is under way, the host is busy, the time was over, or a shared file is still to come |
-  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host: no handoff is possible while the host keeps it, and `collab file rm ID` takes it out |
+  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host: no handoff is possible while the host keeps it, `collab file rm ID` takes it out, and then `collab standby sync` again |
 
-  Give the waiting after a 75 a limit of its own. A listener's round is ended after 630 seconds, but a `sync` that somebody has stopped (Ctrl-Z) holds
+  A script goes by the status, or with `--json` by `owed_files`, and not by `state`: that says `incomplete` also where only files are missing that the
+  host no longer has, while the host calls the same copy `ready`. Give the waiting after a 75 a limit of its own. A listener's round is ended after 630 seconds, but a `sync` that somebody has stopped (Ctrl-Z) holds
   its place until it goes on or is ended. Where the other round was a handoff, this machine is the host afterwards, and `sync` ends with 1.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;

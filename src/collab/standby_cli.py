@@ -159,12 +159,18 @@ def run(args: Any, profile: Any) -> int:
     return answered(work, profile, as_json, {}, again=LATER if action == "sync" else ())
 
 
+def _named(files: list[str]) -> str:
+    return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+
+
 def _damaged(files: list[str]) -> str:
-    """The way out, by id: the host refuses a handoff while it keeps such a file, and said only «run `collab standby sync` again», which said the same."""
-    one, named = len(files) == 1, ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged: {named}. "
+    """The way out, by id: the host refuses a handoff while it keeps such a file, and said only «run `collab standby sync` again», which said the same.
+    AND THE LAST STEP: the host goes by what the standby told it last, and a file taken out is no event that a listener would make a round for."""
+    one = len(files) == 1
+    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged: {_named(files)}. "
             f"{'It is' if one else 'They are'} not in the copy, and no handoff is possible while the host keeps {'it' if one else 'them'} – whoever shared "
-            f"{'it' if one else 'one'}, or the host's owner, runs `collab file rm {files[0] if one else 'ID'}`, and shares {'it' if one else 'them'} again")
+            f"{'it' if one else 'one'}, or the host's owner, runs `collab file rm {files[0] if one else 'ID'}`, and shares {'it' if one else 'them'} again; "
+            "then `collab standby sync` again")
 
 
 def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str], again: tuple[str, ...] = ()) -> int:
@@ -339,8 +345,10 @@ def _sync(profile: Any) -> dict[str, Any]:
     done = one_round(profile)
     return {"state": "ready" if done.state.ready else "incomplete", "seq": done.state.seq,
             "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
-            # `missing` are all that are not here; `owed` those of them that the host still has.
+            # `missing` are all that are not here; `owed` those of them that the host still has. THE LOST BY NAME: one whose size has changed at the host
+            # counts as lost there, and whoever shared it can only look at it if it is named.
             "missing_files": len(done.state.missing), "owed_files": len(done.state.owed), "damaged_files": done.damaged,
+            "lost_files": sorted(set(done.state.missing) - set(done.state.owed)),
             "seconds": round(done.seconds, 2),
             "copy": str(_directory(profile) / "replica.db"),
             # The key this copy was really opened with, kept on this machine.
@@ -480,9 +488,9 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
     elif action == "sync":
         ok(f"the copy holds the session up to event {done['seq']} ({done['fetched_blocks']} blocks "
            f"fetched, {done['reused_blocks']} already here, {done['seconds']:g} s)")
-        if lost := done["missing_files"] - done["owed_files"]:
-            also(f"{lost} shared file{' is' if lost == 1 else 's are'} not in it, because the host no longer has "
-                 f"{'it; no round brings it' if lost == 1 else 'them; no round brings them'}")
+        if lost := done["lost_files"]:
+            also(f"{len(lost)} shared file{' is' if len(lost) == 1 else 's are'} not in it, because the host no longer has "
+                 f"{'it whole; no round brings it' if len(lost) == 1 else 'them whole; no round brings them'}: {_named(lost)}")
         if coming := done["owed_files"] - len(done["damaged_files"]):
             also(f"{coming} shared file{'' if coming == 1 else 's'} that the host has {'is' if coming == 1 else 'are'} not in it yet – run `collab standby sync` again")
         also(f"the host's key: {done['host_fingerprint']} – the same one its owner saw when approving")
