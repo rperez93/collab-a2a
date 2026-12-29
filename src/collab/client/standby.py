@@ -97,6 +97,8 @@ class Round:
     fetched: int = 0                # blocks that crossed the network
     reused: int = 0
     seconds: float = 0.0
+    #: Of the files owed, those whose bytes at the host are not the ones it recorded: no round brings them, and no handoff goes past them.
+    damaged: list[str] = field(default_factory=list)
 
 
 class Replica:
@@ -235,7 +237,7 @@ class Replica:
         self._keep(state)           # the copy is in place; its files are not yet
         state.missing = self._files(source, seal, manifest, on_time)
         self._keep(state)
-        return Round(state, fetched, reused, clock() - began)
+        return Round(state, fetched, reused, clock() - began, sorted(self._damaged))
 
     # --- the list -------------------------------------------------------------------
 
@@ -379,6 +381,7 @@ class Replica:
                on_time: Callable[[], None]) -> list[str]:
         """Fetch the files the session still keeps; those that are not here after."""
         private_folder(self.files)
+        self._damaged: list[str] = []
         listed, missing = {f["id"]: f for f in manifest["files"]}, []
         for kept in list(self.files.iterdir()):
             if kept.name.removesuffix(authority.RECEIVING) not in listed:
@@ -415,6 +418,8 @@ class Replica:
             out.flush()
             os.fsync(out.fileno())
         if making.stat().st_size != f["size"] or digest.hexdigest() != f["sha256"]:
+            if making.stat().st_size == f["size"]:      # each part came sealed: they are the host's own bytes. Of another size it lists it as lost next time
+                self._damaged.append(f["id"])
             making.unlink(missing_ok=True)
             return False
         os.replace(making, path)

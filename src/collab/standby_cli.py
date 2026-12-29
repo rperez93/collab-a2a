@@ -21,8 +21,8 @@ hub or tunnel in between put its own key in.
 
 EVERY REFUSAL SAYS WHAT TO DO NEXT (`NEXT`), and the exit code is 0 only for
 what was asked having happened: a declined approval is 1, so that
-`collab standby approve bob && …` does not go on without a standby. `sync` beside
-another round is 75, «try again»: no failure, and no copy that is up to date yet.
+`collab standby approve bob && …` does not go on without a standby. `sync` is 75,
+«try again», where the same line works later (`LATER`, and a file still to come).
 """
 
 from __future__ import annotations
@@ -85,6 +85,12 @@ NEXT = {
 }
 
 
+#: The refusals of `sync` after which THE SAME LINE WORKS LATER, and that end with 75. NOT 0: a script would go on to a handoff without the copy.
+#: NOT 1 either: the listener begins a round by itself, and a run of a day took the refusal beside it for a failure and ended (2026-12-29).
+#: `bad_block` and its like say «run it again» too, and may say so for good: they are 1.
+LATER = ("round_running", "too_slow", "snapshot_moved", "busy", "rate_limited")
+
+
 class _Said(Exception):
     """A refusal this command makes itself."""
 
@@ -121,9 +127,10 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 
 
 def run(args: Any, profile: Any) -> int:
-    from .cli import _client, dim, ok
+    from .cli import _client, dim, fail, ok
     from .goal_cli import _cleaned
-    ok, dim = _cleaned(ok), _cleaned(dim)
+    from .half_updated import RUN_IT_AGAIN
+    ok, dim, fail = _cleaned(ok), _cleaned(dim), _cleaned(fail)
     action = getattr(args, "standby_action", None) or "status"
     as_json = bool(getattr(args, "json", False))
     say = (lambda text: None) if as_json else (lambda text: print(dim(f"  {text}")))
@@ -144,10 +151,20 @@ def run(args: Any, profile: Any) -> int:
             print(json.dumps(done))
         else:
             _print(action, done, ok, dim)
-        return 0
-    # NOT 0: that round can still fail, and a script would go on to a handoff without the copy. NOT 1 either: the listener begins one by itself,
-    # and a run of a day took it for a failure and ended (2026-12-29).
-    return answered(work, profile, as_json, {}, again=("round_running",) if action == "sync" else ())
+        if action == "sync" and done["damaged_files"]:
+            if not as_json:
+                fail(_damaged(done["damaged_files"]))
+            return 1
+        return RUN_IT_AGAIN if action == "sync" and done["owed_files"] else 0
+    return answered(work, profile, as_json, {}, again=LATER if action == "sync" else ())
+
+
+def _damaged(files: list[str]) -> str:
+    """The way out, by id: the host refuses a handoff while it keeps such a file, and said only «run `collab standby sync` again», which said the same."""
+    one, named = len(files) == 1, ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    return (f"the host's own copy of {'a shared file' if one else f'{len(files)} shared files'} is damaged: {named}. "
+            f"{'It is' if one else 'They are'} not in the copy, and no handoff is possible while the host keeps {'it' if one else 'them'} – whoever shared "
+            f"{'it' if one else 'one'}, or the host's owner, runs `collab file rm {files[0] if one else 'ID'}`, and shares {'it' if one else 'them'} again")
 
 
 def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str], again: tuple[str, ...] = ()) -> int:
@@ -322,7 +339,9 @@ def _sync(profile: Any) -> dict[str, Any]:
     done = one_round(profile)
     return {"state": "ready" if done.state.ready else "incomplete", "seq": done.state.seq,
             "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
-            "missing_files": len(done.state.missing), "seconds": round(done.seconds, 2),
+            # `missing` are all that are not here; `owed` those of them that the host still has.
+            "missing_files": len(done.state.missing), "owed_files": len(done.state.owed), "damaged_files": done.damaged,
+            "seconds": round(done.seconds, 2),
             "copy": str(_directory(profile) / "replica.db"),
             # The key this copy was really opened with, kept on this machine.
             "host_fingerprint": Keys(_directory(profile)).host_fingerprint()}
@@ -461,9 +480,11 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
     elif action == "sync":
         ok(f"the copy holds the session up to event {done['seq']} ({done['fetched_blocks']} blocks "
            f"fetched, {done['reused_blocks']} already here, {done['seconds']:g} s)")
-        if done["missing_files"]:
-            also(f"{done['missing_files']} shared file(s) are missing from it – run it again; one the "
-                 "host has lost stays missing")
+        if lost := done["missing_files"] - done["owed_files"]:
+            also(f"{lost} shared file{' is' if lost == 1 else 's are'} not in it, because the host no longer has "
+                 f"{'it; no round brings it' if lost == 1 else 'them; no round brings them'}")
+        if coming := done["owed_files"] - len(done["damaged_files"]):
+            also(f"{coming} shared file{'' if coming == 1 else 's'} that the host has {'is' if coming == 1 else 'are'} not in it yet – run `collab standby sync` again")
         also(f"the host's key: {done['host_fingerprint']} – the same one its owner saw when approving")
         also(NOT_YET)
     else:

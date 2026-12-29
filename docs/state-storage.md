@@ -473,7 +473,17 @@ Another member's machine can keep an up-to-date copy of a session's file, and th
 A session has at most one standby.
 
 - **Enrolment.** The standby's owner offers their machine, which makes two keys: one seals the copy, the other is the one it would sign as the session's host with. The host's human then approves exactly that member, machine and pair of keys with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
-- **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. If its listener is bringing the copy up to date in that moment, `sync` ends with status 75, «try again»: wait for it, then run the same line again. `collab standby status` works for every member. `collab standby remove` ends it, and the address with it. On the standby's machine `collab kill` and `collab agent delete` are refused while a host still counts on a copy kept in that agent's folder – whichever session it belongs to; end the standby first – and `collab kill` also when that host does not answer, since the copy may then be the last one; `collab kill --purge --yes` deletes it all the same. Ending a session hosted in the same folder keeps the folder while a copy is in it.
+- **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it, and the address with it. On the standby's machine `collab kill` and `collab agent delete` are refused while a host still counts on a copy kept in that agent's folder – whichever session it belongs to; end the standby first – and `collab kill` also when that host does not answer, since the copy may then be the last one; `collab kill --purge --yes` deletes it all the same. Ending a session hosted in the same folder keeps the folder while a copy is in it.
+- **How `sync` ends, for a script.** It goes on to a handoff only after 0.
+
+  | status | what it means |
+  |---|---|
+  | 0 | The copy is up to date. A shared file that the host itself has lost is not in it, and it says so: no round brings it, and a handoff goes ahead without it |
+  | 75 | «try again»: the same line works later. Another round is under way, the host is busy, the time was over, or a shared file is still to come |
+  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host: no handoff is possible while the host keeps it, and `collab file rm ID` takes it out |
+
+  Give the waiting after a 75 a limit of its own. A listener's round is ended after 630 seconds, but a `sync` that somebody has stopped (Ctrl-Z) holds
+  its place until it goes on or is ended. Where the other round was a handoff, this machine is the host afterwards, and `sync` ends with 1.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;
   - requests while they are being refined;
@@ -492,7 +502,7 @@ A session has at most one standby.
 | `empty` | Enrolled; no copy yet |
 | `ready` | Whole, and nothing has happened since |
 | `behind` | Whole as of a while ago |
-| `incomplete` | Shared files are missing from it |
+| `incomplete` | Shared files that the host still has are missing from it |
 | `excluded` | The policy keeps private rooms on the host |
 | `removed` | The member has left the session |
 

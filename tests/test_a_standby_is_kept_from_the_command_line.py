@@ -16,15 +16,18 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from collab import cli, standby_cli
 from collab.client import approval as strong
 from collab.client import standby
 from collab.client.hub_client import HubClient
+from collab.protocol import EXT_PREFIX, Envelope
 from collab.server import replica
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from collab.server.replica import ReplicaError
+from this_version import OUR_HEADERS
 from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -243,7 +246,7 @@ def test_every_way_a_copy_is_refused_has_a_next_step():
     assert codes - set(standby_cli.NEXT) == set()
 
 
-def test_a_sync_beside_another_round_says_try_again_and_no_other_refusal_does(world, capsys, monkeypatch):
+def test_a_sync_beside_another_round_says_try_again_and_so_do_four_more_refusals(world, capsys, monkeypatch):
     """The listener had begun a round in that moment. With status 1 and «nothing to do» a run of a day took it for a failure and ended; with 0 a script would go on
     to a handoff without the copy. 75 is what a script is told for «the same line works the next time»."""
     beside = "another round is bringing this copy up to date – wait for it, then run `collab standby sync` again: it asks only for what is still missing"
@@ -257,12 +260,14 @@ def test_a_sync_beside_another_round_says_try_again_and_no_other_refusal_does(wo
         assert json.loads(capsys.readouterr().out) == {"state": "refused", "code": "round_running", "detail": beside}
     assert world.run("bob", "sync") == 0                       # the same line, later
     capsys.readouterr()
-    for code in sorted(set(standby_cli.NEXT) - {"round_running"}):
+    later = {"round_running", "too_slow", "snapshot_moved", "busy", "rate_limited"}
+    assert later < set(standby_cli.NEXT)
+    for code in sorted(standby_cli.NEXT):
         def refused(profile, code=code):
             raise ReplicaError(code, "no")
         monkeypatch.setattr(standby_cli, "_sync", refused)
         for more in ((), ("--json",)):
-            assert world.run("bob", "sync", *more) == 1, code
+            assert world.run("bob", "sync", *more) == (75 if code in later else 1), code
     # AND FROM SYNC ALONE: a handoff has the same way to refuse, and hands on nothing of this.
     assert standby_cli.answered(lambda: standby_cli._sync(None), world.profile("bob"), True, {}) == 1
 
@@ -270,6 +275,93 @@ def test_a_sync_beside_another_round_says_try_again_and_no_other_refusal_does(wo
         raise ReplicaError("round_running", "no")
     monkeypatch.setattr(standby_cli, "_sync", beside_another)
     assert standby_cli.answered(lambda: standby_cli._sync(None), world.profile("bob"), True, {}) == 1
+
+
+@pytest.mark.parametrize("code", ["too_slow", "snapshot_moved", "busy", "rate_limited"])
+def test_after_a_75_the_same_line_works_later(world, capsys, monkeypatch, code):
+    """WHAT 75 PROMISES, met for real and not by its name: the refusal comes from the clock or from the hub, and the same line then brings the copy."""
+    from collab.server import auth
+    from collab.server.replica import Host
+
+    def a_list(token):
+        return httpx.get(f"{world.profile('bob').url}{EXT_PREFIX}/replica/manifest", timeout=20, headers={**OUR_HEADERS, "Authorization": f"Bearer {token}"})
+    world.enrol_key()
+    assert world.run("bob", "offer") == 0 and world.run("alice", "approve", "bob") == 0
+    capsys.readouterr()
+    with monkeypatch.context() as now:
+        if code == "too_slow":
+            real = standby.one_round
+            now.setattr(standby, "one_round", lambda profile: real(profile, seconds=0.0))
+            now.setattr(standby, "_status", lambda profile, seconds, status=standby._status: status(profile, 30.0))
+        elif code == "snapshot_moved":                          # the host makes another between the list and the first block
+            def moved(self, snapshot, wanted, ask=standby.HubSource.blocks):
+                world.store.append(Envelope(kind="chat", sender="alice", room="general", text="meanwhile"))
+                assert a_list(self.profile.token).status_code == 200
+                return ask(self, snapshot, wanted)
+            now.setattr(standby.HubSource, "blocks", moved)
+        elif code == "busy":                                    # a snapshot is being taken
+            def taking(self, *args, take=Host.take):
+                assert self._busy.acquire(blocking=False)
+                try:
+                    return take(self, *args)
+                finally:
+                    self._busy.release()
+            now.setattr(Host, "take", taking)
+        else:                                                   # the thirteenth in a minute
+            for _ in range(12):
+                assert a_list("bob-token").status_code == 200
+        assert world.run("bob", "sync", "--json") == 75
+        assert json.loads(capsys.readouterr().out)["code"] == code
+    if code == "rate_limited":                                  # a minute on, by the hub's clock
+        monkeypatch.setattr(auth, "time", SimpleNamespace(**{**vars(time), "time": lambda real=time.time: real() + 61}))
+    assert world.run("bob", "sync", "--json") == 0
+    done = json.loads(capsys.readouterr().out)
+    assert done["state"] == "ready" and done["seq"] == world.store.max_seq()
+
+
+def test_a_file_that_is_not_in_the_copy_is_lost_or_to_come_or_damaged(world, capsys, monkeypatch):
+    """THREE THINGS THAT WERE ONE WORD, «missing – run it again», and status 0. Lost by the host: no round brings it, and a script that waits for it waits for
+    ever. Gone while it was copied: the next round settles it. Damaged at the host: the host refuses a handoff for as long as it keeps the file, and said
+    only «run sync again», which said the same."""
+    def share(name):
+        up = httpx.post(f"{world.profile('cal').url}{EXT_PREFIX}/files", files={"file": (name, name.encode() * 50)}, timeout=20, headers={
+            **OUR_HEADERS, "Authorization": "Bearer cal-token"}).json()
+        return up["file"]["id"] if "file" in up else up["id"]
+
+    def sync(status):
+        assert world.run("bob", "sync") == status
+        said = " ".join(_said(capsys).split())
+        assert world.run("bob", "sync", "--json") == status
+        return said, json.loads(capsys.readouterr().out)
+    world.enrol_key()
+    assert world.run("bob", "offer") == 0 and world.run("alice", "approve", "bob") == 0
+    capsys.readouterr()
+    files = Path(world.store.path).parent / "files"
+    lost, going, hurt = share("lost"), share("going"), share("hurt")
+    (files / lost).unlink()
+    said, done = sync(0)
+    assert "1 shared file is not in it, because the host no longer has it; no round brings it" in said and "again" not in said.split("the host's key")[0]
+    assert (done["state"], done["missing_files"], done["owed_files"], done["damaged_files"]) == ("incomplete", 1, 0, [])
+
+    with monkeypatch.context() as now:
+        def gone(self, snapshot, file_id, part, ask=standby.HubSource.file_part):
+            (files / going).unlink(missing_ok=True)
+            return ask(self, snapshot, file_id, part)
+        now.setattr(standby.HubSource, "file_part", gone)
+        for path in (world.profile("bob").dir / "standby" / "files").iterdir():
+            path.unlink()
+        assert world.run("bob", "sync") == 75
+        assert "1 shared file that the host has is not in it yet – run `collab standby sync` again" in " ".join(_said(capsys).split())
+    assert sync(0)[1]["missing_files"] == 2
+
+    (files / hurt).write_bytes(b"x" * (files / hurt).stat().st_size)
+    (world.profile("bob").dir / "standby" / "files" / hurt).unlink()
+    said, done = sync(1)
+    assert f"the host's own copy of a shared file is damaged: {hurt}." in said and f"`collab file rm {hurt}`" in said and "not in it yet" not in said
+    assert (done["missing_files"], done["owed_files"], done["damaged_files"]) == (3, 1, [hurt])
+    with HubClient(world.profile("alice").url, world.profile("alice").token) as hub:
+        assert hub.delete_file(hurt)["state"] == "withdrawn"    # the way out that it names, by the host
+    assert sync(0)[1]["owed_files"] == 0
 
 
 def test_two_rounds_at_once_are_one_round(tmp_path):

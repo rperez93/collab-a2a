@@ -51,7 +51,7 @@ The second start uses the words that you typed, and it happens once, before anyt
 A bare `collab` can update too, as it begins to host. It has asked you something by then, so it ends with a sentence:
 «nothing was started, and nothing was sent – run the same command again».
 
-**In a script:** the exit status is that of the second start. A command that asks to be run again ends with status **75**, «try again»: the same line works the next time. Both
+**In a script:** the exit status is that of the second start. Where it asks to be run again it ends with status **75**, «try again». Everywhere in collab that means: the same line works later. Both
 sentences are on standard error. `collab resume` never updates.
 
 `--no-update-check` skips the look for one `collab host` or `collab join`, and `COLLAB_NO_UPDATE_CHECK=1` turns it off everywhere.
