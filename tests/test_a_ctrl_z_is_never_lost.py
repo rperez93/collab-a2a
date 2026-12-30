@@ -2,7 +2,9 @@
 
 The terminal made a signal of the key, and ncurses has that one ignored while it writes the screen. MEASURED HERE, 2026-12-27, with a dashboard
 that paints without pause: 192, 196 and 200 of 200 presses lost as a signal, 0 of 200 as a key. One that is used paints a few times a second:
-there it was one press of some two hundred, and nothing said so."""
+there it was one press of some two hundred, and nothing said so.
+
+A SIGNAL FROM SOMEBODY ELSE (`kill -TSTP`) fell into the same moment still: 44 of 45 with that dashboard, 45 of 45 in 2.5.1 (2026-12-30)."""
 from __future__ import annotations
 
 import curses
@@ -13,6 +15,7 @@ import shlex
 import signal
 import sys
 import termios
+import threading
 import time
 from pathlib import Path
 
@@ -75,6 +78,18 @@ time.sleep(60)
 """
 
 
+def told(pid: int) -> str:
+    """What the kernel says of this process and of the signal that stops it."""
+    try:
+        lines = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines())
+    except OSError:
+        return "it has ended"
+    bit = 1 << (signal.SIGTSTP - 1)
+    has = [word for name, word in (("SigIgn", "ignored"), ("SigCgt", "caught"), ("SigBlk", "blocked"), ("SigPnd", "waiting"), ("ShdPnd", "waiting"))
+           if int(lines.get(name, "0"), 16) & bit]
+    return f"{lines['State'].strip()}, the signal {' and '.join(has) or 'by default'}"
+
+
 class Desk(Screen):
     def __init__(self, root: Path, code: str, **env: str) -> None:
         self.root = root
@@ -115,6 +130,13 @@ class Desk(Screen):
             time.sleep(0.002)
         return False
     seen = 0
+
+    def stop_from_outside(self, turn, seconds: float = 5) -> None:
+        """AND IF IT DOES NOT STOP, what there is to know of it: GitHub's red of 2026-12-30 said neither the turn nor the state, and its cause stayed open."""
+        before = told(self.pid)
+        os.kill(self.pid, signal.SIGTSTP)
+        after = told(self.pid)
+        assert self.stops(seconds), f"turn {turn}: not stopped within {seconds:g} s. Before the signal: {before}. Right after: {after}. Now: {told(self.pid)}"
 
     def goes_on(self) -> None:
         (self.root / "fg").touch()
@@ -182,13 +204,141 @@ def test_who_started_it_and_waits_is_stopped_with_it(desk):
 
 def test_a_stop_that_somebody_else_asks_for_is_carried_out_as_before(desk):
     one = desk(DASHBOARD)
-    for _ in range(2):
-        os.kill(one.pid, signal.SIGTSTP)
-        assert one.stops(5) and one.stopped()[1:3] == ["True", "True"]
+    for turn in (1, 2):
+        one.stop_from_outside(turn)
+        assert one.stopped()[1:3] == ["True", "True"]
         one.goes_on()
         time.sleep(0.5)
     one.type(b"\x1a")
     assert one.stops(5)
+
+
+def test_thirty_stops_from_outside_while_it_paints_and_not_one_is_lost(desk):
+    """Without a handler that stands before the screen all thirty were lost."""
+    one, lost = desk(PAINTS), []
+    for n in range(30):
+        time.sleep(0.005 + n % 10 * 0.003)
+        before = told(one.pid)
+        os.kill(one.pid, signal.SIGTSTP)
+        if one.stops(1.0):
+            assert one.stopped()[1:4] == ["True"] * 3, "the shell has its terminal as it was"
+            one.goes_on()
+        else:
+            lost.append(before)
+    assert not lost, f"{len(lost)} of 30 were lost; before them: {sorted(set(lost))}"
+    one.type(b"q")
+    assert one.ended() == "0 True True True"
+
+
+@pytest.mark.parametrize("code", [DASHBOARD, SETTINGS, DEMO, DEMO_BOTH], ids=["dashboard", "settings", "demo", "demo-both"])
+def test_each_of_our_screens_is_stopped_from_outside_as_by_its_key(desk, code):
+    one = desk(code)
+    for turn in (1, 2):
+        one.stop_from_outside(turn)
+        assert one.stopped()[1:4] == ["True"] * 3
+        time.sleep(0.2)
+        drawn = len(one.drawn)
+        assert not one.stops(0.2) and one.drawn[drawn:] == b""
+        one.goes_on()
+        assert until(lambda: len(one.drawn) > drawn + 200, 5), "nothing is on the screen after `fg`"
+        if code is DASHBOARD:
+            assert until(lambda: b"\x1b[?25l" in one.drawn[drawn:] and b"\x1b[?1006;1000h" in one.drawn[drawn:], 3), "its cursor is seen, or it hears no click"
+        time.sleep(0.3)
+    one.type(b"\x1a")
+    assert one.stops(5), "the key after it"
+
+
+#: Our four screens, each held at one place until there is a file `go`. It says by a file `held` that it is there.
+HELD = """
+import curses, os, time
+import collab.client.tui as t
+def hold():
+    open("held", "w").close()
+    while not os.path.exists("go"): time.sleep(.01)
+def before(real):
+    def runs(*a, **k):
+        hold()
+        return real(*a, **k)
+    return runs
+def after(real):
+    def runs(*a, **k):
+        real(*a, **k)
+        hold()
+    return runs
+if PLACE == "before the screen": curses.initscr = before(curses.initscr)
+elif PLACE == "before its key": t.StopKey.__init__ = before(t.StopKey.__init__)
+else: t.StopKey.end = after(t.StopKey.end)
+"""
+
+
+class HeldDesk(Desk):
+    def __init__(self, root: Path, place: str, code: str, **env: str) -> None:
+        self.place = place
+        super().__init__(root, f"PLACE = {place!r}\n{HELD}{code}", **env)
+
+    def begun(self, turn: int) -> None:
+        assert until(lambda: b"PID " in self.drawn and b"\n" in self.drawn.split(b"PID ")[1], 10), self.drawn[-300:]
+        self.pid = int(self.drawn.split(b"PID ")[1].split()[0])
+        if self.place == "after its end":
+            assert until(lambda: b"\x1b[?1049h" in self.drawn, 20)
+            self.up()
+            self.type(b"q")
+        assert until(lambda: (self.root / "held").exists(), 20), self.drawn[-300:]
+
+
+@pytest.mark.parametrize("code", [DASHBOARD, SETTINGS, DEMO, DEMO_BOTH], ids=["dashboard", "settings", "demo", "demo-both"])
+@pytest.mark.parametrize("place", ["before the screen", "before its key", "after its end"])
+def test_there_is_no_moment_in_which_a_stop_is_only_caught(tmp_path, place, code):
+    """ncurses does not stop it any more. Before there is a key, and after it, a handler that only stood there would have been worse than none."""
+    one = HeldDesk(tmp_path, place, code)
+    try:
+        for turn in (1, 2):
+            one.stop_from_outside(f"{turn}, {place}")
+            assert one.stopped()[1:4] == ["True"] * 3, "the shell has its terminal as it was"
+            time.sleep(0.1)
+            drawn = len(one.drawn)
+            one.goes_on()
+            time.sleep(0.2)
+            if place != "before its key":
+                assert one.drawn[drawn:] == b"", "it painted on the shell's own screen"
+        (tmp_path / "go").touch()
+        if place == "after its end":
+            assert one.ended().split()[1:] == ["True"] * 3
+            return
+        assert until(lambda: b"\x1b[?1049h" in one.drawn and len(one.drawn) > 400, 10), "it did not go on"
+        time.sleep(1)
+        one.type(b"\x1a")
+        assert one.stops(5) and one.stopped()[1:4] == ["True"] * 3, "and its key is its key"
+    finally:
+        one.close()
+
+
+def test_what_somebody_set_at_a_stop_before_its_key_stays_set(tmp_path):
+    one = HeldDesk(tmp_path, "before its key", DASHBOARD, STTY="1")
+    try:
+        one.stop_from_outside(1)
+        one.goes_on()
+        (tmp_path / "go").touch()
+        one.up()
+        one.type(b"q")
+        assert one.ended() == "0 True True False"
+    finally:
+        one.close()
+
+
+def test_a_terminal_that_takes_nothing_holds_a_stop_back_and_does_not_lose_it(desk):
+    """Its window hangs, and the painting waits for it. Python hears of the signal behind the write; ncurses had it ignored, and it was gone."""
+    one = desk(PAINTS)
+    one.reading = False                                     # nobody reads what it paints
+    one.thread.join(2)
+    time.sleep(0.5)                                         # the terminal is full by now
+    os.kill(one.pid, signal.SIGTSTP)
+    assert not one.stops(0.5), told(one.pid)
+    one.reading = True
+    one.thread = threading.Thread(target=one._read, daemon=True)
+    one.thread.start()
+    assert one.stops(5), told(one.pid)
+    assert one.stopped()[1:4] == ["True"] * 3
 
 
 def test_where_the_signal_was_ignored_from_the_start_the_key_stops_nothing(desk):
@@ -196,6 +346,14 @@ def test_where_the_signal_was_ignored_from_the_start_the_key_stops_nothing(desk)
     one = desk(DASHBOARD, IGNORED="1")
     one.type(b"\x1a")
     assert not one.stops(1.5) and stat(one.pid)[0] in "SR"
+    one.type(b"q")
+    assert one.ended()
+
+
+def test_where_the_signal_was_ignored_from_the_start_nobody_else_stops_it_either(desk):
+    one = desk(DASHBOARD, IGNORED="1")
+    os.kill(one.pid, signal.SIGTSTP)
+    assert not one.stops(1.5) and stat(one.pid)[0] in "SR" and "ignored" in told(one.pid)
     one.type(b"q")
     assert one.ended()
 
@@ -386,6 +544,25 @@ def test_the_end_of_every_screen_is_the_end_of_its_key(terminal, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         T.on_screen(raises)
     assert signal.getsignal(signal.SIGTSTP) == before[0] and not T._left(fd).exists()
+
+
+def test_where_no_screen_can_be_opened_the_signal_is_as_it_was(monkeypatch):
+    """A terminal that ncurses does not know; and a thread that may set no handler gets its screen all the same."""
+    before, seen = signal.getsignal(signal.SIGTSTP), []
+
+    def none(_run):
+        seen.append(signal.getsignal(signal.SIGTSTP))
+        raise curses.error("setupterm: could not find terminal")
+    monkeypatch.setattr(curses, "wrapper", none)
+    monkeypatch.setattr(T, "put_back", lambda: None)
+    with pytest.raises(curses.error):
+        T.on_screen(lambda win: 0)
+    assert seen == [T._told_without_a_key] and signal.getsignal(signal.SIGTSTP) == before
+    monkeypatch.setattr(curses, "wrapper", lambda run: run(None))
+    elsewhere = threading.Thread(target=lambda: seen.append(T.on_screen(lambda win: 7)))
+    elsewhere.start()
+    elsewhere.join()
+    assert seen[1:] == [7] and signal.getsignal(signal.SIGTSTP) == before
 
 
 @pytest.mark.parametrize("whose", ["another shell's", "set again since", "no record of ours"])

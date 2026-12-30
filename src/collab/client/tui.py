@@ -4026,7 +4026,7 @@ class StopKey:
             if signal.getsignal(signal.SIGTSTP) is signal.SIG_IGN:
                 return
             modes, none = termios.tcgetattr(fd), _no_character(fd)
-            # FOR A STOP THAT SOMEBODY ELSE ASKS FOR (`kill -TSTP`): once ours has been in its place, that of ncurses cannot be put back.
+            # FOR A STOP THAT SOMEBODY ELSE ASKS FOR (`kill -TSTP`), in place of the one that `on_screen` has there until now.
             self._before[signal.SIGTSTP] = signal.signal(signal.SIGTSTP, self._told)
         except (OSError, ValueError, termios.error):        # no terminal, or not the main thread: as it was
             return
@@ -4066,12 +4066,8 @@ class StopKey:
 
     def _stop(self, whom: int) -> None:
         """What ncurses does itself at that signal, which cannot be called from here."""
-        import signal
-
         def stops() -> None:
-            signal.signal(signal.SIGTSTP, signal.SIG_DFL)
-            os.kill(whom, signal.SIGTSTP)                   # stopped here, until `fg`
-            signal.signal(signal.SIGTSTP, self._told)
+            _stopped_until_fg(whom, self._told)
         if curses.isendwin():
             # THE SCREEN IS GIVEN UP ALREADY, to an editor that is stopped with us, or for good. Given up again it raised: the settings
             # ended under vi, and the words that were not saved yet went with them.
@@ -4122,6 +4118,30 @@ class StopKey:
         self._unmark()
         if StopKey._now is self:
             StopKey._now = None
+
+
+def _stopped_until_fg(whom: int, told) -> None:
+    import signal
+    signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+    os.kill(whom, signal.SIGTSTP)                           # stopped here, until `fg`
+    signal.signal(signal.SIGTSTP, told)
+
+
+def _told_without_a_key(_number, _frame) -> None:
+    """A stop from outside while no `StopKey` is there: before the screen is open, before its loop has made one, and after the end. NCURSES DOES NOT DO IT ANY
+    MORE (`on_screen`), so a signal that is only caught here would stop nothing."""
+    try:
+        up = not curses.isendwin()
+    except curses.error:                                    # there has been no screen yet
+        up = False
+    if up:
+        curses.def_prog_mode()
+        curses.endwin()
+    _stopped_until_fg(os.getpid(), _told_without_a_key)
+    if up:
+        curses.def_shell_mode()                             # as in `StopKey._stop`
+        curses.reset_prog_mode()
+        curses.doupdate()
 
 
 def _no_character(fd: int) -> bytes:
@@ -4206,14 +4226,24 @@ def on_screen(loop) -> int:
     """`curses.wrapper`, for a loop that may answer GONE.
 
     On a terminal that has gone the wrapper cannot put its modes back, and raises – which whoever opened the screen takes for «this terminal
-    cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed."""
-    said = []
+    cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed.
+
+    WHO STOPS IT FROM OUTSIDE (`kill -TSTP`) IS HEARD, WHATEVER IT IS WRITING. ncurses has that signal ignored for as long as it writes the screen, and the
+    kernel drops one that comes then: 44 of 45 with a dashboard that paints without pause, and 45 of 45 in 2.5.1 (2026-12-30). BUT ONLY WHERE THE PROGRAM HAD
+    NO HANDLER OF ITS OWN WHEN THE SCREEN WAS OPENED: with one there it leaves the signal alone for good. So ours stands before it, until after the end.
+    IT RESTS ON THIS: Python runs a handler between two of its instructions, and so behind a write of ncurses and never in it. A terminal that takes
+    nothing (a full one, whose window hangs) holds the stop back until it does, where it was lost before."""
+    import signal
+    said, before = [], None
 
     def heard(win) -> int:
         said.append(loop(win))
         return said[-1]
-    put_back()
+    with contextlib.suppress(ValueError):                   # not the main thread, which alone may set one: then as ncurses has it
+        if signal.getsignal(signal.SIGTSTP) is not signal.SIG_IGN:      # ignored from the start it stays so
+            before = signal.signal(signal.SIGTSTP, _told_without_a_key)
     try:
+        put_back()
         return curses.wrapper(heard)
     except curses.error:
         if said == [GONE]:
@@ -4222,6 +4252,8 @@ def on_screen(loop) -> int:
     finally:
         if StopKey._now is not None:
             StopKey._now.end()
+        if before is not None:
+            signal.signal(signal.SIGTSTP, before)
 
 
 def say_gone(what: str) -> int:
