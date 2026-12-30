@@ -420,10 +420,14 @@ class Crash(BaseException):
     """The process is gone: nothing on the way up handles it."""
 
 
+def _publish(world):
+    world.app.state.replica_enrolment.publish(world.ids["bob"], "http://127.0.0.1:9", time.time() + 600)
+
+
 def _freeze(world, monkeypatch):
     """The host's side up to the freeze, with nobody woken at the standby."""
     monkeypatch.setattr(standby_main, "ask", lambda *a, **k: "")
-    world.app.state.replica_enrolment.publish(world.ids["bob"], "http://127.0.0.1:9", time.time() + 600)
+    _publish(world)
     with world.client(world.profiles["alice"]) as hub:
         prepared = hub.handoff("prepare", {"participant": world.ids["bob"]})
         links = prepared["members_who_will_need_a_fresh_link"]
@@ -1819,14 +1823,40 @@ def test_a_handoff_leaves_no_more_behind_than_the_person_said_yes_to(world, caps
     assert world.ask("cal", "GET", f"/files/{here}/content", base=world.new).content == b"here" * 50
 
 
-def test_the_count_that_was_approved_is_the_one_that_holds(world, monkeypatch):
-    """More of them between the question and the start: asked again. And a standby that says too many ends nothing: this host's own list has fewer."""
+def test_a_standby_that_says_too_many_are_gone_ends_no_handoff(world, monkeypatch):
+    """Its word alone is not enough: this host's own list has none as gone, and the session is given away as approved."""
     world.standby(serve=False)
+    _shared(world, "here", b"here" * 50)
     _freeze(world, monkeypatch)
     state = standby.one_round(world.bob).state
-    lied = _says_it_lacks(world, state, 1, lost=9)
-    assert lied == "not_the_last_round" and world.store.authority()["state"] == "frozen"
-    world.store.move_authority("thaw")
+    doc = {"session": "s_test", "snapshot": state.snapshot, "missing": 0, "lost": 9, "claim": CLAIM}
+    r = world.ask("bob", "GET", "/handoff/finish", snapshot=state.snapshot, missing=0, lost=9, claim=CLAIM,
+                  signature=succession.sign(standby.Keys(world.here).signing()[0], "holds", doc))
+    assert r.status_code == 200 and world.store.authority()["state"] == "relinquished"
+
+
+def test_the_count_after_a_handoff_is_what_truly_stayed(world, capsys):
+    """Two were gone as the person said yes, and one of them was back on the host's disk by the last round: it comes along."""
+    world.standby()
+    back, gone = (_shared(world, name, name.encode() * 50) for name in ("back", "gone"))
+    files = world.host_dir / "files"
+    (files / gone).unlink()
+    (files / back).rename(world.host_dir / "away")
+    assert world.run("bob", "standby", "sync") == 0
+    (world.host_dir / "away").rename(files / back)
+    windows = len(world.hello.windows)
+    capsys.readouterr()
+    assert world.run("alice", "handoff", "bob", "--json") == 0
+    assert "2 shared files will not be there" in world.hello.windows[windows]["review_text"]
+    assert json.loads(capsys.readouterr().out)["files_left_behind"] == 1
+    assert (world.bob.dir / "files" / back).read_bytes() == b"back" * 50
+
+
+def test_the_count_that_was_approved_is_the_one_that_holds(world, monkeypatch):
+    """More of them between the question and the start: asked again."""
+    monkeypatch.setattr(standby_main, "ask", lambda *a, **k: "")
+    world.standby(serve=False)
+    _publish(world)
     gone = _shared(world, "gone", b"gone" * 50)
     prepared = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]}).json()
     assert prepared["files_left_behind"] == 0 and prepared["files_that_will_not_be_there"] == "none"
