@@ -449,7 +449,7 @@ and should not be expected to work on one core.
 
 ## 3.0 – what a listener and a hub hold
 
-**At rest a listener holds as much as one of 2.5.1. At work it holds more. It keeps to its 60 MB for the first twelve hours, and not for a whole day:** at work for a day one holds 59.1 to 60.5 million bytes, by one run on one machine under Python 3.13. The figures of that day stand below, under «Three days at work».
+**At rest a listener holds as much as one of 2.5.1. At work it holds more. It keeps to its 60 MB for the first twelve hours, and not for a whole day:** at work for a day one holds 59.1 to 60.8 million bytes, by two runs on one machine under Python 3.13. The figures of those days stand below, under «Three days at work» and after it.
 
 The listener of a guest without messages, after some 2,400 beats, in MiB:
 
@@ -543,6 +543,23 @@ Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
 - **An ordinary listener ends its day about 0.9 MiB of its own above 2.5.1,** where the build before ended 1.6 above.
 - **The one of 2.5.1 that passed the bound** belongs to an agent that was not woken again for 20 hours and 47 minutes, with a backlog that only it had. That this is why was not shown. In neither run of 3.0 was an agent left unwoken: the longest wait was a minute and a half.
 - **That fault's mend** was tried in a later run, on `8ae93723`: an agent's read was made to fail on purpose, and the agent did not try again. It was rung once more after 30 minutes and 2 seconds and read everything; of 389 rows none was missing and none came twice. [What a failed read means](listening.md#when-nothing-arrives)
+
+**A second day of 3.0** was run the same way on `8ae93723`, 29 to 30 December 2026, with a read that was made to fail on purpose. It says the same: the bound was held for the first twelve hours, and not for the day. In MiB:
+
+| At 24 hours | `3c9a703d` | `8ae93723` |
+|---|---|---|
+| Seven listeners | 56.4–**57.7** | 56.8–**58.0** |
+| … over the bound | **three** | **four** |
+| … the first passed it after | 12.8 hours | 13.5 hours |
+| Their own memory, the median | 42.0 | 41.9 |
+| Its rise an hour, hours 1 to 6, 6 to 12, 12 to 18, 18 to 24 | 0.53, 0.18, 0.06, 0.05 | 0.54, 0.16, 0.13, 0.08 |
+| The listener of the former standby | 56.4 | 56.8 |
+| The dashboard, which may have 45 | 43.1 | 42.9 |
+| The hub that took the session over, highest | 106.0 | 102.8 |
+
+All four came over it by the slow rise. It gathers in the heaps, the main one and those of the threads, 13.5 at the first hour and 17.8 at the last, and hardly in Python's own memory, 22.0 and 22.5. What it is that stays there is not known. Two of 3,448 commands failed in that day, and each said that nothing had been sent.
+
+The bound itself has not been changed by this: it is 60 MB. What it is to be for a listener that works for a day is the owner's to say.
 
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
