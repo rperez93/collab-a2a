@@ -84,8 +84,8 @@ def test_one_port_that_comes_to_two_addresses_of_the_machine_is_two_connections(
                     s.connect((where, server.port))
                     s.settimeout(10)
                     held.append(s)
-            _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
-            assert _get(server, who="bob") == 200
+            assert _get(server, who="bob") == 200           # HE COMES AFTER THEM ALL: they are taken in the order they came, so all of them have been by now
+            assert len(server.crowd.here) <= 20 + 20 // 8
             assert all(_ended(s) for s in held), "each of them was timed"
         finally:
             for s in held:
@@ -135,7 +135,7 @@ def test_the_one_that_waited_longest_without_a_request_makes_room(monkeypatch):
         for _ in range(200):                    # ten times what there is room for, many in one turn of the loop
             server.connect(b"GET / HT")
         assert _ended(first)
-        _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
+        assert _get(server) == 200 and len(server.crowd.here) <= 20 + 20 // 8, "looked at when one that came after all of them has been answered"
         assert [_get(server) for _ in range(30)] == [200] * 30, "and nobody is kept out by them"
 
 
@@ -172,7 +172,7 @@ def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
             pass
         for _ in range(200):
             server.connect(_asks("/slow"))
-        _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
+        assert _get(server, who="bob") == 200 and len(server.crowd.here) <= 20 + 20 // 8, "looked at when one that came after all of them has been answered"
         assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
         server.go.set()
         assert b"last" in feed.recv(4096)

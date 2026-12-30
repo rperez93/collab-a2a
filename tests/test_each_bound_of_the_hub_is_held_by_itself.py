@@ -223,6 +223,72 @@ def test_whoever_waits_for_a_place_gets_it_before_one_that_comes_later(monkeypat
     asyncio.run(run())
 
 
+def test_a_place_that_nobody_told_of_is_found_by_looking(monkeypatch):
+    """One that hangs is known by two looks at it, a second apart, and by nothing else that would wake those who wait."""
+    monkeypatch.setattr(paced, "OPEN", 1)
+
+    async def run():
+        go, begun = asyncio.Event(), []
+        layer = _layer(go, begun)
+        first, waits = Asked(layer, path="/first", length=1), Asked(layer, path="/waits", length=1)
+        await first.comes(1, last=True)
+        await waits.comes(1, last=True)
+        await _settle()
+        assert begun == [EXT_PREFIX + "/first"] and len(layer.waiting["p_1"]) == 1
+        layer.open["p_1"].clear()
+        until = time.monotonic() + paced.WAIT / 2           # the first is not let go before that: its end would wake the other
+        while len(begun) == 1 and time.monotonic() < until:
+            await asyncio.sleep(0.02)
+        found = begun[1:]
+        go.set()
+        await asyncio.wait_for(asyncio.gather(first.task, waits.task), 30)
+        assert found == [EXT_PREFIX + "/waits"], "a place was there, and nobody looked"
+    asyncio.run(run())
+
+
+def test_whoever_leaves_the_line_wakes_the_next(monkeypatch):
+    """With the look of every second put out of use: two places that come free together are both taken, and those whose time is over are all refused, by one that
+    comes and may not even wait."""
+    whole, ahead = asyncio.wait_for, [0.0]
+    monkeypatch.setattr(paced, "OPEN", 2)
+    monkeypatch.setattr(paced, "WAITING", 2)
+    monkeypatch.setattr(paced, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
+    monkeypatch.setattr(asyncio, "wait_for", lambda what, seconds: whole(what, None))
+
+    async def run(over):
+        go, later, asked, begun = asyncio.Event(), asyncio.Event(), [], []
+
+        async def app(scope, receive, send):
+            await receive()
+            begun.append(scope["path"])
+            await (go if len(begun) <= 2 else later).wait()     # and nothing is answered before: one whose answer nobody takes gives its place up
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
+            await send({"type": "http.response.body", "body": b"ok"})
+        layer = paced.PacedAnswers(app)
+        for n in range(4):
+            asked.append(Asked(layer, path=f"/{n}", length=1))
+            await asked[-1].comes(1, last=True)
+        await _settle()
+        assert len(layer.open["p_1"]) == len(layer.waiting["p_1"]) == 2
+        if over:
+            ahead[0] += paced.WAIT
+            asked.append(Asked(layer, path="/one too many", length=1))
+            await _settle()
+            assert [one.status for one in asked] == [None, None, 503, 503, 503]
+        go.set()                                            # the first two end, together; the others not before both have begun
+        if not over:
+            await _settle()
+            assert len(begun) == 4, "one place is taken, and nobody woke the next for the other"
+        later.set()
+        _, left = await asyncio.wait([one.task for one in asked], timeout=10)
+        for one in left:
+            one.cancel()
+        assert not left, "nobody woke them"
+        assert over or [one.status for one in asked] == [200] * 4
+    asyncio.run(run(False))
+    asyncio.run(run(True))
+
+
 class Line:
     """A connection as `Crowd` sees one."""
 
