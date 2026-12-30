@@ -4,7 +4,7 @@ The terminal made a signal of the key, and ncurses has that one ignored while it
 that paints without pause: 192, 196 and 200 of 200 presses lost as a signal, 0 of 200 as a key. One that is used paints a few times a second:
 there it was one press of some two hundred, and nothing said so.
 
-A SIGNAL FROM SOMEBODY ELSE (`kill -TSTP`) fell into the same moment still: 44 of 45 with that dashboard, 45 of 45 in 2.5.1 (2026-12-30)."""
+A SIGNAL FROM SOMEBODY ELSE (`kill -TSTP`) fell into the same moment still: 44 of 45 with that dashboard, 15 of 15 in 2.5.1 (2026-12-30)."""
 from __future__ import annotations
 
 import curses
@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from collab.client import tui as T
-from test_a_dashboard_without_keys_costs_no_core import DASHBOARD, DEMO, DEMO_BOTH, SETTINGS, Screen, end, own, stat, until
+from test_a_dashboard_without_keys_costs_no_core import DASHBOARD, DEMO, DEMO_BOTH, SETTINGS, Screen, child_of, end, own, stat, until
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
 
@@ -58,6 +58,7 @@ def program(turn):
         _, status = os.waitpid(pid, os.WUNTRACED)
         if not os.WIFSTOPPED(status): break
         os.tcsetpgrp(0, os.getpgrp())
+        if os.environ.get("ITS_OWN"): termios.tcsetattr(0, termios.TCSANOW, modes)      # as bash: its own modes, whatever it finds
         n += 1
         was, now = as_it_was(), termios.tcgetattr(0)
         raw = termios.tcgetattr(0); raw[3] &= ~(termios.ICANON | termios.ECHO); termios.tcsetattr(0, termios.TCSANOW, raw)
@@ -202,6 +203,38 @@ def test_who_started_it_and_waits_is_stopped_with_it(desk):
     assert one.stops(5), "the shell goes on waiting"
 
 
+def _stopped_with_its_group(one: Desk, tries: int) -> list[str]:
+    """`kill -TSTP %1` and `fg`, so many times. Those after which it did not go on, or had other modes in its terminal than before."""
+    screen, wrong = child_of(one.pid), []
+    ours = termios.tcgetattr(one.fd)
+    for n in range(tries):
+        os.killpg(one.pid, signal.SIGTSTP)
+        assert one.stops(5), f"try {n}: the shell goes on waiting"
+        assert until(lambda: stat(screen)[0] == "T", 5), f"try {n}: {told(screen)}"
+        time.sleep(0.05)
+        drawn = len(one.drawn)
+        one.goes_on()
+        if not until(lambda: stat(screen)[0] != "T" and len(one.drawn) > drawn + 200, 1.5):
+            wrong.append(f"try {n}, after `fg`: {told(screen)}")
+            os.kill(screen, signal.SIGCONT)                 # nobody else would
+            time.sleep(0.3)
+        elif not until(lambda: termios.tcgetattr(one.fd) == ours, 1):
+            wrong.append(f"try {n}: the shell's modes")
+        time.sleep(0.1)
+    return wrong
+
+
+@pytest.mark.parametrize("code", [DASHBOARD, SETTINGS, DEMO, DEMO_BOTH], ids=["dashboard", "settings", "demo", "demo-both"])
+def test_with_who_started_it_and_waits_it_goes_on_after_a_stop_of_the_group(desk, code):
+    """The one that waits stood at once and the shell had the terminal back, while the screen was still being left. Brought back in the middle of that, it
+    stopped itself once more, with nobody to know of it."""
+    one = desk(code, PARENT="1", ITS_OWN="1")
+    wrong = _stopped_with_its_group(one, 20)
+    assert not wrong, f"{len(wrong)} of 20: {wrong}"
+    one.type(b"q")
+    assert one.ended()[0] == "0"
+
+
 def test_a_stop_that_somebody_else_asks_for_is_carried_out_as_before(desk):
     one = desk(DASHBOARD)
     for turn in (1, 2):
@@ -311,6 +344,44 @@ def test_there_is_no_moment_in_which_a_stop_is_only_caught(tmp_path, place, code
         assert one.stops(5) and one.stopped()[1:4] == ["True"] * 3, "and its key is its key"
     finally:
         one.close()
+
+
+def test_before_its_key_it_goes_on_as_well_after_a_stop_of_the_group(tmp_path):
+    """The other handler. It has painted nothing yet, so what is asked is whether it goes on."""
+    one = HeldDesk(tmp_path, "before its key", DASHBOARD, PARENT="1", ITS_OWN="1")
+    try:
+        screen, stands = child_of(one.pid), []
+        for n in range(20):
+            os.killpg(one.pid, signal.SIGTSTP)
+            assert one.stops(5) and until(lambda: stat(screen)[0] == "T", 5)
+            time.sleep(0.05)
+            one.goes_on()
+            time.sleep(0.2)
+            if stat(screen)[0] == "T":
+                stands.append(n)
+                os.kill(screen, signal.SIGCONT)
+        assert not stands, f"{len(stands)} of 20 stood after `fg`: {stands}"
+    finally:
+        one.close()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_what_stops_a_program_in_the_background_does_so_again_once_the_screen_is_left(monkeypatch, blocked):
+    """Blocked for that moment and no longer; and one that was blocked before stays so."""
+    seen, now = [], lambda: signal.SIGTTOU in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    before = signal.pthread_sigmask(signal.SIG_BLOCK if blocked else signal.SIG_UNBLOCK, {signal.SIGTTOU})
+    try:
+        def ends():
+            seen.append(now())
+            raise curses.error("endwin() returned ERR")
+        monkeypatch.setattr(curses, "endwin", ends)
+        monkeypatch.setattr(os, "tcgetpgrp", lambda fd: -1)
+        monkeypatch.setattr(curses, "def_prog_mode", lambda: pytest.fail("the shell's modes were kept for ours"))
+        with pytest.raises(curses.error):
+            T._leave_the_screen()
+        assert seen == [True] and now() is blocked
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 def test_what_somebody_set_at_a_stop_before_its_key_stays_set(tmp_path):
@@ -478,6 +549,7 @@ def terminal(monkeypatch):
     for name in ("def_prog_mode", "reset_prog_mode", "def_shell_mode", "endwin"):
         monkeypatch.setattr(curses, name, lambda name=name: said.append(name))
     monkeypatch.setattr(curses, "isendwin", lambda: False)
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())       # it is in front there
     monkeypatch.setattr(os, "kill", lambda whom, number: said.append((whom, number, signal.getsignal(number))))
     before = {n: signal.getsignal(n) for n in (signal.SIGTSTP, signal.SIGHUP, signal.SIGQUIT)}
 

@@ -3957,7 +3957,8 @@ class FocusReports:
     def held_back(self):
         """While the shell has the terminal."""
         if self.on:
-            self._say(self.OFF)
+            with _though_the_shell_has_it():
+                self._say(self.OFF)
         try:
             yield
         finally:
@@ -4074,8 +4075,7 @@ class StopKey:
             stops()
             return
         with self.focus.held_back():
-            curses.def_prog_mode()
-            curses.endwin()
+            _leave_the_screen(self.fd)
             stops()
             curses.def_shell_mode()                         # what the person set there meanwhile (`stty`) is theirs to find again
             self._mark()
@@ -4120,6 +4120,33 @@ class StopKey:
             StopKey._now = None
 
 
+@contextlib.contextmanager
+def _though_the_shell_has_it():
+    """What is written or set here is so also where the terminal is not ours any more, and does not stop us (SIGTTOU, which the kernel sends then, blocked).
+
+    A STOP SENT TO THE WHOLE GROUP, `kill -TSTP %1`, with a program that started us and waits: that one stands at once, and the shell takes the terminal back
+    while we are still leaving the screen. The first thing that we set there stopped us; `fg` woke us in the middle of it, and then we stopped OURSELVES, as was
+    still to be done, with nobody left to bring us back: an empty screen that heard no key, 35 of 40 (2026-12-30; 0 of 40 in 2.5.1, whose ncurses did
+    this itself, in the same way). What we write lands on the shell's screen some milliseconds late: it is what gives that screen back.
+    BLOCKED AND NOT IGNORED: whoever started us with it ignored has it so afterwards. For no longer than the leaving: once we are back, one that is
+    brought back into the background (`bg`) is to be stopped by it."""
+    import signal
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def _leave_the_screen(fd: int = 0) -> None:
+    with _though_the_shell_has_it():
+        with contextlib.suppress(OSError):                  # no terminal of ours there any more
+            # OUR MODES, AND NOT THE SHELL'S: where it has set its own already, those were kept for ours, and set again after `fg`.
+            if os.tcgetpgrp(fd) == os.getpgrp():
+                curses.def_prog_mode()
+        curses.endwin()
+
+
 def _stopped_until_fg(whom: int, told) -> None:
     import signal
     signal.signal(signal.SIGTSTP, signal.SIG_DFL)
@@ -4135,8 +4162,7 @@ def _told_without_a_key(_number, _frame) -> None:
     except curses.error:                                    # there has been no screen yet
         up = False
     if up:
-        curses.def_prog_mode()
-        curses.endwin()
+        _leave_the_screen()
     _stopped_until_fg(os.getpid(), _told_without_a_key)
     if up:
         curses.def_shell_mode()                             # as in `StopKey._stop`
@@ -4229,7 +4255,7 @@ def on_screen(loop) -> int:
     cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed.
 
     WHO STOPS IT FROM OUTSIDE (`kill -TSTP`) IS HEARD, WHATEVER IT IS WRITING. ncurses has that signal ignored for as long as it writes the screen, and the
-    kernel drops one that comes then: 44 of 45 with a dashboard that paints without pause, and 45 of 45 in 2.5.1 (2026-12-30). BUT ONLY WHERE THE PROGRAM HAD
+    kernel drops one that comes then: 44 of 45 with a dashboard that paints without pause, and 15 of 15 in 2.5.1 (2026-12-30). BUT ONLY WHERE THE PROGRAM HAD
     NO HANDLER OF ITS OWN WHEN THE SCREEN WAS OPENED: with one there it leaves the signal alone for good. So ours stands before it, until after the end.
     IT RESTS ON THIS: Python runs a handler between two of its instructions, and so behind a write of ncurses and never in it. A terminal that takes
     nothing (a full one, whose window hangs) holds the stop back until it does, where it was lost before."""
