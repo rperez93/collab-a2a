@@ -204,7 +204,7 @@ def test_the_terminals_own_words_behind_a_key_are_looked_past(monkeypatch, behin
 WORLD = """
 import json, os, sys, time
 from collab import demo, goal_cli, intake_cli
-from collab.client import ask_record, composer, dashboard as D, tui
+from collab.client import answering, ask_record, composer, dashboard as D, tui
 def note(what, **k):
     with open("log", "a") as log:
         log.write(json.dumps([what, k]) + chr(10))
@@ -240,9 +240,18 @@ def drawn(self, win):
         os.rename("hold", "held"); time.sleep(.4)
     typed.clear()
 tui.Tui.draw = drawn
-hand = tui.Tui.handle
+hand, inside, dropped = tui.Tui.handle, [], answering.drop
+def drops(dash):                                            # a line that begins with Esc: the loop drops it, and `handle` never hears of it
+    dropped(dash)
+    if not inside:
+        note("key", key=27, at=time.monotonic(), notice=dash.notice, text=None)
+answering.drop = drops
 def handled(self, key):
-    stays = hand(self, key)
+    inside.append(key)
+    try:
+        stays = hand(self, key)
+    finally:
+        inside.clear()
     typed.append(key)
     note("key", key=key, at=time.monotonic(), notice=self.dash.notice, text=self.dash.prompt if self.dash.prompt is not None else
          self.composer.text if self.composer is not None and self.composer.is_open else None)
@@ -312,6 +321,14 @@ class Pty:
     def last(self) -> dict:
         return next((said for what, said in reversed(self.log()) if what == "key"), {})
 
+    def reads(self, since: float, keys=()) -> None:
+        """Until it has read something typed after that moment, or one of these keys. NOT IF IT HAS ENDED, or for ever: what came of it is asked behind this."""
+        end = time.monotonic() + 10
+        while time.monotonic() < end and self.proc.poll() is None:
+            if (said := self.last()).get("at", 0) >= since and (not keys or said["key"] in keys):
+                return
+            time.sleep(.01)
+
     def held_up(self) -> None:
         """The loop stands still from now, for 0.6 s."""
         (self.root / "slow-now").unlink(missing_ok=True)
@@ -347,16 +364,27 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
     """In pieces, as it comes through a slow connection or from two commands, and as a program types it that sends key after
     key. «m», 25 ms, «y message for you⏎go on now⏎» put «go on now» into the room, five times of five; «q» and then its rest
     ended the viewer, and «stop it» at 12 ms a key started an agent (review, M1 and M2). The gaps are real, and nothing here
-    tells the viewer what came together."""
+    tells the viewer what came together.
+
+    THE ENTER BEHIND A LINE IS TYPED WHEN THE LINE HAS BEEN READ. After 0.2 s of its own it was red once in some fifty runs (2026-12-30): a viewer that stood
+    still for longer read the two as one, and the notice was on its screen and not in the record here."""
     one = screen(frame)
 
-    def typed(line):
+    def typed(line, held=False):
         one.type("\x1b", .1, "\x1bOB", .3)                      # the notice of the one before goes
         if line[0][0] != "\x1b":
             one.until(lambda: one.last().get("notice") == "")
+        if held:
+            one.held_up()
+        began = time.monotonic()
         one.type(*line)
         late = one.late
-        one.type(.2, "\r", .3)
+        one.reads(began)
+        one.type(.2)
+        began = time.monotonic()
+        one.type("\r")
+        one.reads(began, (10, 13))
+        one.type(.3)
         return one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID, late
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
@@ -369,6 +397,8 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
                 break
             one = screen(frame)             # THIS MACHINE WAS LATE WITH A KEY, and 25 ms apart they are a hand's: asked again
         assert nothing, (line, late, one.did(), one.last(), "and the Enter behind it leaves the notice standing")
+    for line in (["\x1bmy hello\rgo on\r"], ["quit it"]):
+        assert typed(line, held=True)[0], (line, "by a viewer that stood still meanwhile", one.did(), one.last())
     one.type("j", .3)
     assert one.last()["notice"] == ""
 

@@ -17,6 +17,7 @@ import sys
 import termios
 import threading
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -433,7 +434,8 @@ def test_a_terminal_that_takes_nothing_does_not_lose_a_stop(desk):
     where = writes_to_a_terminal(one.pid)
     assert where is not False, "it sleeps, and not in a write to its terminal"
     if where is None:
-        print("\nthe kernel does not say here in which call it stands: that it is its write is taken from its standing still")
+        # A WARNING, which a run names at its end: printed in a test that passes it was seen by nobody.
+        warnings.warn("the kernel does not say here in which call the dashboard stands: that it is its write is taken from its standing still", stacklevel=1)
     os.kill(one.pid, signal.SIGTSTP)
     if not one.stops(0.5):
         one.reading = True
