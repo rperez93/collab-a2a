@@ -145,10 +145,10 @@ class Desk(Screen):
         return False
     seen = 0
 
-    def stop_from_outside(self, turn, seconds: float = 5) -> None:
+    def stop_from_outside(self, turn, seconds: float = 5, whom=os.kill) -> None:
         """AND IF IT DOES NOT STOP, what there is to know of it: GitHub's red of 2026-12-30 said neither the turn nor the state, and its cause stayed open."""
         before = told(self.pid)
-        os.kill(self.pid, signal.SIGTSTP)
+        whom(self.pid, signal.SIGTSTP)
         after = told(self.pid)
         assert self.stops(seconds), f"turn {turn}: not stopped within {seconds:g} s. Before the signal: {before}. Right after: {after}. Now: {told(self.pid)}"
 
@@ -246,6 +246,34 @@ def test_with_who_started_it_and_waits_it_goes_on_after_a_stop_of_the_group(desk
     assert not wrong, f"{len(wrong)} of 20: {wrong}"
     one.type(b"q")
     assert one.ended()[0] == "0"
+
+
+#: Whatever is asked or kept while the screen is left takes 4 ms: the shell has set its own modes meanwhile.
+SLOWLY = """
+import curses, os, time
+def slow(module, name, before):
+    real = getattr(module, name)
+    def runs(*a):
+        if before: time.sleep(.004)
+        found = real(*a)
+        if not before: time.sleep(.004)
+        return found
+    setattr(module, name, runs)
+import collab.client.tui as t
+ready = t.StopKey.__init__
+def made(*a, **k):
+    ready(*a, **k)
+    slow(os, "tcgetpgrp", False); slow(curses, "def_prog_mode", True)
+t.StopKey.__init__ = made
+"""
+
+
+@pytest.mark.parametrize("code", [DASHBOARD, SETTINGS, DEMO, DEMO_BOTH], ids=["dashboard", "settings", "demo", "demo-both"])
+def test_the_shells_modes_are_never_kept_for_its_own(desk, code):
+    """By the ordinary clock once in some 900 stops of the group; with the gap held open 20 of 20 on each of them."""
+    one = desk(SLOWLY + code, PARENT="1", ITS_OWN="1")
+    wrong = _stopped_with_its_group(one, 10)
+    assert not wrong, f"{len(wrong)} of 10: {wrong}"
 
 
 def test_a_stop_that_somebody_else_asks_for_is_carried_out_as_before(desk):
@@ -388,8 +416,7 @@ def test_what_stops_a_program_in_the_background_does_so_again_once_the_screen_is
             seen.append(now())
             raise curses.error("endwin() returned ERR")
         monkeypatch.setattr(curses, "endwin", ends)
-        monkeypatch.setattr(os, "tcgetpgrp", lambda fd: -1)
-        monkeypatch.setattr(curses, "def_prog_mode", lambda: pytest.fail("the shell's modes were kept for ours"))
+        monkeypatch.setattr(curses, "def_prog_mode", lambda: pytest.fail("the shell may have the terminal by now, and its modes would be kept for ours"))
         with pytest.raises(curses.error):
             T._leave_the_screen()
         assert seen == [True] and now() is blocked
@@ -497,6 +524,33 @@ def test_an_editor_opened_from_the_settings_is_stopped_and_brought_back_with_its
     assert one.stops(5) and one.stopped()[1:4] == ["True"] * 3, "and the screen after it stops as any other"
 
 
+def test_a_stop_of_the_group_while_the_editor_has_the_screen_leaves_both_as_they_were(tmp_path, desk):
+    """THE ONE PLACE THAT KEEPS THE MODES ANEW, before the editor has the terminal. Its words come into the settings, and those have their own modes again."""
+    editor = tmp_path / "editor"
+    editor.write_text(EDITOR.format(python=sys.executable))
+    editor.chmod(0o755)
+    one = desk(SETTINGS, VISUAL=str(editor), PARENT="1", ITS_OWN="1")
+    ours = termios.tcgetattr(one.fd)
+    for key in (b"\r", b"\r", b"y"):
+        one.type(key)
+        time.sleep(0.6)
+    assert until(lambda: b"THE EDITOR IS UP" in one.drawn, 10), one.drawn[-600:]
+    its = termios.tcgetattr(one.fd)
+    assert its != ours
+    one.type(b"kept ")
+    for turn in (1, 2):
+        time.sleep(0.3)
+        one.stop_from_outside(turn, whom=os.killpg)
+        one.goes_on()
+        termios.tcsetattr(one.fd, termios.TCSANOW, its)     # as an editor does itself when it is back; this one is too small for that
+    drawn = len(one.drawn)
+    one.type(b"so far!")
+    assert until(lambda: b"kept so far" in one.drawn[drawn:], 10), "the words are not in the settings"
+    assert until(lambda: termios.tcgetattr(one.fd) == ours, 2), "the settings have other modes than before"
+    wrong = _stopped_with_its_group(one, 5)
+    assert not wrong, f"{len(wrong)} of 5: {wrong}"
+
+
 def test_after_ctrl_s_the_key_stops_it_as_before(desk):
     """Ctrl-S held the output back, the painting waited for it, and the key waited for the painting: nothing until Ctrl-Q, and no word of it."""
     one = desk(PAINTS)
@@ -548,6 +602,35 @@ def test_after_a_kill_that_nobody_can_catch_the_next_one_puts_the_terminal_back(
     assert one.ended("2").split()[2:] == ["True", "True"] and not list((one.root / "state" / "terminals").iterdir())
 
 
+@pytest.mark.parametrize("when", ["while it is stopped", "while it runs"])
+def test_what_somebody_sets_in_its_terminal_does_not_become_its_own(desk, when):
+    """`stty` between the stop and the `fg`, or from another window. Kept as its own at the next stop, `stty sane` left it deaf after `fg`: no key, no «q»."""
+    one = desk(DASHBOARD)
+    ours = termios.tcgetattr(one.fd)
+
+    def somebody() -> list:
+        modes = termios.tcgetattr(one.fd)
+        if when == "while it runs":                         # `stty sane`
+            modes[0] |= termios.IXON | termios.ICRNL
+            modes[1] |= termios.ONLCR
+            modes[3] |= termios.ECHO | termios.ICANON
+            modes[6][termios.VSUSP] = b"\x1a"
+        else:                                               # `stty -echo intr ^X`
+            modes[3] &= ~termios.ECHO
+            modes[6][termios.VINTR] = b"\x18"
+        termios.tcsetattr(one.fd, termios.TCSANOW, modes)
+        return modes
+    if when == "while it runs":
+        somebody()
+    one.stop_from_outside(1)
+    theirs = somebody() if when != "while it runs" else termios.tcgetattr(one.fd)
+    one.goes_on()
+    assert until(lambda: termios.tcgetattr(one.fd) == ours, 2), "it goes on with somebody else's modes"
+    time.sleep(0.3)
+    one.type(b"q")
+    assert one.ended()[0] == "0" and termios.tcgetattr(one.fd) == theirs, "and what was set in the shell is the shell's"
+
+
 def test_what_somebody_set_while_it_was_stopped_stays_set(desk):
     """`stty -ixon` between a Ctrl-Z and the `fg` was undone at the end: ncurses put back what it had found at the start."""
     one = desk(DASHBOARD, STTY="1")
@@ -568,7 +651,6 @@ def terminal(monkeypatch):
     for name in ("def_prog_mode", "reset_prog_mode", "def_shell_mode", "endwin"):
         monkeypatch.setattr(curses, name, lambda name=name: said.append(name))
     monkeypatch.setattr(curses, "isendwin", lambda: False)
-    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())       # it is in front there
     monkeypatch.setattr(os, "kill", lambda whom, number: said.append((whom, number, signal.getsignal(number))))
     before = {n: signal.getsignal(n) for n in (signal.SIGTSTP, signal.SIGHUP, signal.SIGQUIT)}
 
@@ -600,7 +682,7 @@ def test_the_key_is_the_one_that_the_person_set(terminal):
     for key in (29, "\x1d"):                                # `getch` has a number, and `get_wch` a letter
         said.clear()
         assert stop.pressed(key)
-        assert said == ["def_prog_mode", "endwin", (0, signal.SIGTSTP, signal.SIG_DFL), "def_shell_mode", "reset_prog_mode", "all of it", "painted"]
+        assert said == ["endwin", (0, signal.SIGTSTP, signal.SIG_DFL), "def_shell_mode", "reset_prog_mode", "all of it", "painted"]
     assert signal.getsignal(signal.SIGTSTP) == stop._told
 
 

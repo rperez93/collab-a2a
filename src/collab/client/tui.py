@@ -4075,7 +4075,7 @@ class StopKey:
             stops()
             return
         with self.focus.held_back():
-            _leave_the_screen(self.fd)
+            _leave_the_screen()
             stops()
             curses.def_shell_mode()                         # what the person set there meanwhile (`stty`) is theirs to find again
             self._mark()
@@ -4138,12 +4138,11 @@ def _though_the_shell_has_it():
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
-def _leave_the_screen(fd: int = 0) -> None:
+def _leave_the_screen() -> None:
+    """OUR MODES ARE NOT KEPT AGAIN HERE. They have been since the screen was set up, and nothing of ours changes them but the editor from the settings, which
+    keeps them itself. At a stop of the whole group the shell may have set its own by now: those were kept for ours, and every later `fg` set them again, also
+    where the terminal was asked for first, whose it is (once in some 900, 2026-12-30: between the answer and the keeping)."""
     with _though_the_shell_has_it():
-        with contextlib.suppress(OSError):                  # no terminal of ours there any more
-            # OUR MODES, AND NOT THE SHELL'S: where it has set its own already, those were kept for ours, and set again after `fg`.
-            if os.tcgetpgrp(fd) == os.getpgrp():
-                curses.def_prog_mode()
         curses.endwin()
 
 
