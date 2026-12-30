@@ -631,6 +631,10 @@ class Daemon:
                 at += 1
             elif refining is not None and refining.holds(intake_id):
                 at += 1                     # the first pass has it (`refine`); the lines behind it wait for nothing
+            elif refining is not None and key in ((known_intakes(self.profile).get(intake_id) or {}).get("notified") or []):
+                # AGAIN, now that it is not held: a step that ended between the two looks had made the goal and marked the line as shown, and the agent
+                # was told to claim what was a goal already. 20 of 240 such steps, with somebody who asks without a pause.
+                self._intake_due.pop(at)
             else:
                 break
         if at == len(self._intake_due):

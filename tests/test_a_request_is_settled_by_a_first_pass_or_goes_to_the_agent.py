@@ -482,6 +482,44 @@ def test_a_request_is_not_put_to_the_agent_while_a_step_is_at_work_on_it(world, 
         assert world.show(refining) == [], "and it is told of neither afterwards"
 
 
+async def test_a_line_is_not_typed_for_what_a_step_did_between_the_two_looks(world, monkeypatch):
+    """The listener read what had been shown, a step made the goal, and `holds` said that nobody has the request any more: «take it with `collab intake
+    claim`», of a request that was a goal by then."""
+    made, refining = world.request(), world.refining(Scripted())
+    with HubClient(world.live["base"], "hal-token") as hub:
+        due = intake_notices.pass_once(world.profiles["hal"], hub, {})
+    assert [key for _, key, _ in due] == ["new:1"]
+    daemon, put, holds, looked = d.Daemon.__new__(d.Daemon), [], refining.holds, []
+    daemon.profile, daemon._waking, daemon._refining, daemon._intake_due = world.profiles["hal"], None, refining, list(due)
+    daemon.waker = SimpleNamespace(last_attempt=0.0, failed_at=0.0, last_delivery=0.0, config=lambda: SimpleNamespace(enabled=True))
+
+    async def wake(batch, line):
+        put.append(line)
+    daemon._wake = wake
+
+    def between(intake_id):
+        looked.append(refining.tick().status)               # what had been shown is read already
+        return holds(intake_id)
+    monkeypatch.setattr(refining, "holds", between)
+    assert not await daemon._maybe_intake_notice()
+    assert looked == ["goal.set"] and put == [] and daemon._intake_due == [] and len(world.goals()) == 1
+
+
+def test_what_a_step_did_is_marked_as_shown_before_its_request_is_let_go(world, monkeypatch):
+    """THE LISTENER'S SECOND LOOK RESTS ON THIS ORDER (`_over`). Let go first, the request was nobody's for a moment, with its line unmarked: the agent
+    would be told to claim what was a goal already."""
+    made, refining, marked = world.request(), world.refining(Scripted()), []
+    keep = refining._keep
+
+    def lets_go(**changed):
+        if made in refining._record["requests"] and made not in changed.get("requests", {made: 1}):
+            marked.append("new:1" in (intake.known(world.profiles["hal"])[made].get("notified") or []))
+        return keep(**changed)
+    monkeypatch.setattr(refining, "_keep", lets_go)
+    assert refining.tick().status == "goal.set"
+    assert marked == [True]
+
+
 @pytest.mark.parametrize("then", ["on", "off", "stopped"])
 @pytest.mark.parametrize("dies", ["before it is known here", "before it is written down", "never: the answer is lost"])
 def test_a_claim_that_landed_is_ours_whatever_died_after_it(world, monkeypatch, dies, then):
