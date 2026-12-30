@@ -399,6 +399,7 @@ status, codes and figures.
   typed through one, and a request can.
 - With the budget spent, turns stopped or new work paused your agent has the request at once;
   with the hub away or another turn running, as a rule within three minutes; with a hub that hardly answers, or several requests at once, it can be a quarter of an hour or more.
+- If your agent was told of a request and then receives its goal as well, go by the goal: it is the same work, and there is only one. It can happen where a connection drops at the wrong moment, a step hangs, or the first pass is switched off in the middle of one.
 
 ## Agent settings and machine settings
 
