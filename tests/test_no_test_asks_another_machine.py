@@ -114,3 +114,14 @@ def test_a_run_fails_for_what_no_test_asked(tmp_path, when):
 def test_and_one_in_which_nobody_asked_does_not(tmp_path):
     code, said = _a_run_of(tmp_path, "def test_it():\n    pass\n")
     assert code == 0 and "1 passed" in said and "ANOTHER MACHINE" not in said
+
+
+def test_no_command_looks_for_a_newer_collab(noted):
+    """Neither here, nor as a program, nor as one with an environment of its own: `update.check` is what each `collab host` and `collab join` begins with."""
+    from collab import update
+    assert update.check(force=True).error == "disabled"
+    tree = str(Path(update.__file__).parents[1])
+    for env in (None, {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "PYTHONPATH": tree}):
+        done = subprocess.run([sys.executable, "-c", "from collab import update; print(update.check(force=True).error)"], env=env, capture_output=True, text=True, timeout=30)
+        assert done.stdout.strip() == "disabled", done.stderr
+    assert noted() == []

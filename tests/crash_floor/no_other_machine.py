@@ -1,6 +1,9 @@
 """NO TEST ASKS ANOTHER MACHINE. Five tests of the way to a host had «192.168.1.50» for one that is not there, and really asked it, on the network of whoever ran them
 (2026-12-30): at somebody's home it may be anybody's machine, and what a test then says depends on it.
 
+AND GITHUB, by far the most asked: whoever ran the suite, on four Pythons, asked its API for a newer collab each time that a test started `collab host` or `collab join`
+without saying otherwise, unseen until that night (`COLLAB_NO_UPDATE_CHECK` in `conftest.py`).
+
 Here is what sees it: a hook on Python's own `connect`, in the suite's process (`conftest.py`) and in every Python that a test starts (`sitecustomize.py`). The connection
 is REFUSED before anything leaves, noted, and the test that asked fails (`_no_other_machine_was_asked`): refused alone, it was taken for a host that is off.
 

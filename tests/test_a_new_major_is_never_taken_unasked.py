@@ -118,7 +118,7 @@ class Machine:
         self.env = {**kept, "HOME": str(home), "PYTHONPATH": path, "COLLAB_CONFIG": str(root / "c/config.json"),
                     "COLLAB_STATE_DIR": str(root / "state"), "COLLAB_PEERS_DIR": str(root / "peers"),
                     "COLLAB_HOME": str(root / "c/home"), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_WORKER": "1",
-                    "NO_COLOR": "1", **env}
+                    "COLLAB_NO_UPDATE_CHECK": "0", "NO_COLOR": "1", **env}         # it looks for a newer one, and `releases` answers
 
     def _start(self, argv, **how):
         return subprocess.Popen([self.python, "-c", DRIVER, self.url, *argv], cwd=self.root, env=self.env, **how)

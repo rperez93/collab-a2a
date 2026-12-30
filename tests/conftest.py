@@ -54,6 +54,11 @@ from collab.server.store import Store
 # probe itself choose their ports explicitly.
 os.environ["COLLAB_NGROK_API_PORTS"] = ""
 
+# NO COMMAND OF A TEST LOOKS FOR A NEWER COLLAB. `collab host` and `collab join` ask GitHub as they start (`update.check`), and so did every test that
+# runs one, from each runner and from the owner's own machine, until the guard on other machines saw it (2026-12-30). By the product's own switch; a test that is ABOUT
+# that look takes it away again, or gives a program «0», and brings somebody in GitHub's place.
+os.environ["COLLAB_NO_UPDATE_CHECK"] = "1"
+
 # WHOEVER IMPORTS THIS FILE IS KEPT OUT OF THE OWNER'S CONFIG, FIXTURE OR NO FIXTURE.
 # The guard below (`_never_the_machines_own_config`) is an autouse fixture, and
 # a probe file outside this folder that borrowed the suite's fixtures with
@@ -228,6 +233,8 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
                "TESTS_LEAVE_CRASHES_IN": _CRASHES}
     if env is not None and env.get("PYTHONPATH") and not env.get("TESTS_OTHER_MACHINES_ASKED"):
         env = {**env, "TESTS_OTHER_MACHINES_ASKED": _OTHERS_ASKED}      # one that has the floor, written out by hand, and not the file
+    if env is not None and env.get("PYTHONPATH") and "COLLAB_NO_UPDATE_CHECK" not in env:
+        env = {**env, "COLLAB_NO_UPDATE_CHECK": "1"}
     _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
 
 
