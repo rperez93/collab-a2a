@@ -345,7 +345,28 @@ def named(files: list[str]) -> str:
     return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
 
 
-def damage(files: dict[str, Any], then: str = "`collab standby sync` again") -> str:
+def left_behind(count: int, all_of: int) -> str:
+    """What the host's person reads before they say yes, of the files that will not be at the new host; "" for none. `all_of`: how many are on record, where the
+    host has not one of them (`Enrolment.holds`)."""
+    if not count:
+        return ""
+    it = "it" if count == 1 else "them"
+    # AN EMPTY MOUNT in the disk's place looks just so.
+    every = f"all {all_of} shared files of this session are gone from this host at once: is its disk where it should be? " if all_of > 1 else ""
+    return (f"{every}{count} shared file{'' if count == 1 else 's'} will not be there: this host no longer has {it}, or not whole, and the standby's copy has {it} not "
+            f"either, as of its last sync. If nobody took {it} away, do not hand over yet: look at the folder `files` in this session's directory. "
+            f"`collab standby sync` on the standby's machine names {it}")
+
+
+def gone_since(count: int) -> str:
+    one = count == 1
+    it = "it" if one else "them"
+    return (f"since the standby's last sync {count} more shared file{' is' if one else 's are'} gone from this host, or not whole, and nobody had said yes to leaving {it} "
+            f"behind. If nobody took {it} away, look at the folder `files` in this session's directory; then `collab standby sync` on the standby's machine, "
+            f"which names {it}, and the handoff again")
+
+
+def damage(files: dict[str, Any], then: str = "`collab standby sync` again", where: str = "there") -> str:
     """What is said of files that are damaged at the host or cannot be read there (`Snapshot.damaged`), and THE WAY OUT, by id: a handoff is refused while it keeps
     such a file, and that refusal said only «run `collab standby sync` again», which said the same. AND THE LAST STEP: the host goes by what the
     standby told it last, and a file taken out is no event that a listener would make a round for.
@@ -363,7 +384,7 @@ def damage(files: dict[str, Any], then: str = "`collab standby sync` again") -> 
         remove = f"`collab file rm {some[0] if one else 'ID'}`"
         if kind == NOT_ALLOWED:
             words += (f" so. {'It' if one else 'They'} may well be whole: the host's owner makes {it} readable for the user that the hub runs as (`files/{some[0] if one else 'ID'}` "
-                      f"in the session's directory there); then {then}. Only if that does not help: {remove} deletes {it}, and whoever has {it} shares {it} again")
+                      f"in the session's directory {where}); then {then}. Only if that does not help: {remove} deletes {it}, and whoever has {it} shares {it} again")
         else:
             words += f" – whoever shared {it if one else 'one'}, or the host's owner, runs {remove}, and shares {it} again; then {then}"
         said.append(words)

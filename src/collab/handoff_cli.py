@@ -34,6 +34,10 @@ NEXT = {
     "route_not_reached": "run `collab standby serve` on the standby's machine again",
     "other_version": "with both on one version, run `collab standby serve` on the standby's machine again",
     "members_changed": "run it again and read the new list",
+    "files_changed": "run it again and read how many",
+    # Read by the host's own person, who is here.
+    "files_unreachable": "make the folder `files` in this session's directory accessible to the user that the hub runs as, or bring its disk back, and then run "
+                         "it again. Remove no file for it: they may all be whole",
     "members_unread": "run it again",
 }
 
@@ -61,6 +65,8 @@ def run(args: Any, profile: Any) -> int:
             print(json.dumps(done))
             return 0
         ok(f"{args.name}'s machine hosts the session now, at {done['address']}; this machine is a member of it")
+        if stayed := done["files_left_behind"]:
+            say(f"{stayed} shared file{'' if stayed == 1 else 's'} did not come along: the list there no longer has {'it' if stayed == 1 else 'them'}")
         if done["members_who_need_a_fresh_link"]:
             say("these need a fresh link, from `collab url` on that machine: "
                 + ", ".join(done["members_who_need_a_fresh_link"]))
@@ -74,13 +80,6 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     from .standby_cli import _Said, gesture, member
     who = member(hub, name)
     prepared = hub.handoff("prepare", {"participant": who})
-    # WHAT DOES NOT COME WITH IT, before anybody says yes: that a session went without its files stood nowhere but in `sync` on the other machine.
-    if left := int(prepared.get("files_left_behind") or 0):
-        if (of := int(prepared.get("all_of") or 0)) > 1:        # AN EMPTY MOUNT in the disk's place looks just so
-            say(f"all {of} shared files of this session are gone from this host at once: is its disk where it should be?")
-        say(f"{left} shared file{'' if left == 1 else 's'} will not be there: this host no longer has {'it' if left == 1 else 'them'}, or not whole, and "
-            f"{name}'s copy has {'it' if left == 1 else 'them'} not either, as of its last sync. If nobody took {'it' if left == 1 else 'them'} away, do not hand over yet: look at the folder `files` in this session's directory. "
-            f"`collab standby sync` on that machine names {'it' if left == 1 else 'them'}")
     links: list[str] = []
 
     def sound(payload: dict[str, Any]) -> bool:
@@ -88,6 +87,7 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
         links[:] = listed
         return (payload["participant"] == who and payload["address"] == prepared["address"]
                 and payload["standby_signing_key"] == prepared["standby_signing_key"]
+                and type(payload["files_that_will_not_be_there"]) is str
                 and type(payload["if_something_fails"]) is str and type(payload["voided"]) is str
                 and type(listed) is list and all(type(n) is str for n in listed))
 
@@ -97,6 +97,8 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
             else "everybody follows by themselves")
         if links:
             say("those run an older collab or are away; they need a fresh link afterwards")
+        if payload["files_that_will_not_be_there"] != "none":
+            say(payload["files_that_will_not_be_there"])
         say(f"ended with it: {payload['voided']}")
         say(payload["if_something_fails"])
     request_id, receipt = gesture(hub, prepared, "session.handoff", sound, show, profile,
@@ -105,15 +107,17 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     # the new host by.
     known = succession.Term(int(hub.handoff().get("term") or 1), succession.host_key(profile.dir)[1])
     started = hub.handoff("start", {"participant": who, "approval_request_id": request_id, "receipt": receipt,
-                                    "members_who_will_need_a_fresh_link": links})
+                                    "members_who_will_need_a_fresh_link": links,
+                                    "files_left_behind": prepared["files_left_behind"], "all_of": prepared["all_of"]})
     say("the session is frozen; the standby is copying the last of it")
     until = time.monotonic() + GRANTED_IN
-    state, damaged = "frozen", []
+    state, damaged, gone, left = "frozen", {}, 0, int(prepared["files_left_behind"])
     while state == "frozen" and time.monotonic() < until:
         time.sleep(0.5)
         try:
             said = hub.handoff()
-            state, damaged = str(said.get("state") or ""), said.get("damaged") or []
+            state, damaged, gone = str(said.get("state") or ""), said.get("damaged") or {}, int(said.get("gone_since") or 0)
+            left = int(said.get("files_left_behind") or 0)      # once it is given away: what truly stayed
         except HubError:
             # This hub ends once the new host serves: its silence is an answer
             # only if the new host proves the rest.
@@ -121,7 +125,10 @@ def _hand_over(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     if state == "active" and damaged:
         from .server.replica import damage
         raise _Said("file_damaged", "nothing was handed over, this host still holds the session and everybody was told – "
-                                    + damage(damaged, "`collab standby sync` on the standby's machine, and the handoff again"))
+                                    + damage(damaged, "`collab standby sync` on the standby's machine, and the handoff again", "here"))
+    if state == "active" and gone:
+        from .server.replica import gone_since
+        raise _Said("files_gone", "nothing was handed over, this host still holds the session and everybody was told – " + gone_since(gone))
     if state == "active":
         raise _Said("handoff_abandoned", "the standby did not finish in time; this host still holds the session "
                                          "and everybody was told – try again")

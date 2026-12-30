@@ -131,7 +131,7 @@ def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen:
     # seconds, took that for «it was another», and stopped for good – the one
     # machine that had the session (review R9c-1).
     keys = standby.Keys(directory)
-    holds = {"snapshot": state.snapshot, "missing": len(state.owed),
+    holds = {"snapshot": state.snapshot, "missing": len(state.owed), "lost": len(set(state.missing) - set(state.owed)),
              "claim": _claim(directory, "" if said["state"] == authority.RELINQUISHED else state.snapshot)}
     said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
         keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
@@ -261,6 +261,13 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")
         authority.adopt(db, int(grant["term"]), now)
+        # WHAT DID NOT COME IS NOT «available» HERE: the list said so to everybody for good, and each fetch that the file was gone. THE DISK SAYS WHICH. Where nobody
+        # named a copy, the row says where its bytes may be yet.
+        came = {path.name for path in (copy.parent / "files").iterdir()} if (copy.parent / "files").is_dir() else set()
+        for file_id, in db.execute("SELECT id FROM files WHERE state='available'").fetchall():
+            if file_id not in came:
+                db.execute("UPDATE files SET state='expired', source=CASE WHEN COALESCE(source, '')='' THEN ? ELSE source END WHERE id=?",
+                           (f"none that is known; it did not come over at the handoff, and may lie yet on the former host's machine as `files/{file_id}` in this session's directory", file_id))
         db.execute("INSERT OR REPLACE INTO succession (term, link) VALUES (?,?)",
                    (int(grant["term"]), json.dumps(doc["link"])))
         name = db.execute("SELECT name FROM participants WHERE id=? AND revoked=0",

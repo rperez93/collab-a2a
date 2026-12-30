@@ -430,7 +430,7 @@ def _freeze(world, monkeypatch):
         request, receipt = standby_cli.gesture(hub, prepared, "session.handoff", lambda p: True, lambda p: None,
                                                world.profiles["alice"], "")
         hub.handoff("start", {"participant": world.ids["bob"], "approval_request_id": request, "receipt": receipt,
-                              "members_who_will_need_a_fresh_link": links})
+                              "members_who_will_need_a_fresh_link": links, "files_left_behind": prepared["files_left_behind"], "all_of": prepared["all_of"]})
     assert world.store.authority()["state"] == "frozen"
 
 
@@ -514,8 +514,8 @@ def test_a_copy_from_a_handoff_that_was_given_up_is_not_enough_for_the_next(worl
             meta["focus"] = "in between"
     _freeze(world, monkeypatch)
     signature = succession.sign(standby.Keys(world.here).signing()[0], "holds", {
-        "session": "s_test", "snapshot": first.snapshot, "missing": 0, "claim": CLAIM})
-    r = world.ask("bob", "GET", "/handoff/finish", snapshot=first.snapshot, missing=0, claim=CLAIM,
+        "session": "s_test", "snapshot": first.snapshot, "missing": 0, "lost": 0, "claim": CLAIM})
+    r = world.ask("bob", "GET", "/handoff/finish", snapshot=first.snapshot, missing=0, lost=0, claim=CLAIM,
                   signature=signature)
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "not_the_last_round"), "the host's own judgement"
     assert world.store.authority()["state"] == "frozen"
@@ -1036,8 +1036,8 @@ def test_only_the_approved_key_is_given_the_session_and_only_for_the_frozen_copy
     state = standby.Replica(world.here, "s_test").state()
 
     def finish(who="bob", snapshot=state.snapshot, missing=0, by=key, signed=None, claim=CLAIM):
-        doc = {"session": "s_test", "snapshot": snapshot, "missing": missing, "claim": claim, **(signed or {})}
-        r = world.ask(who, "GET", "/handoff/finish", snapshot=snapshot, missing=missing, claim=claim,
+        doc = {"session": "s_test", "snapshot": snapshot, "missing": missing, "lost": 0, "claim": claim, **(signed or {})}
+        r = world.ask(who, "GET", "/handoff/finish", snapshot=snapshot, missing=missing, lost=0, claim=claim,
                       signature=succession.sign(by, "holds", doc))
         return r.status_code, r.json().get("detail", {}).get("code")
     assert finish() == (409, "not_frozen")
@@ -1625,7 +1625,7 @@ def test_a_file_the_host_may_not_read_ends_a_handoff_and_is_not_to_be_removed(wo
     said = " ".join(capsys.readouterr().err.split())
     assert f"the host may not read a shared file: {hurt} (Permission denied)." in said and world.store.authority()["state"] == "active"
     readable, removed = said.index("the host's owner makes it readable"), said.index(f"Only if that does not help: `collab file rm {hurt}` deletes it")
-    assert readable < removed and f"`files/{hurt}` in the session's directory there" in said
+    assert readable < removed and f"`files/{hurt}` in the session's directory here" in said, "its reader is at the host"
     _until_it_says(world, hurt)
     assert world.run("bob", "standby", "sync", "--json") == 1
     assert json.loads(capsys.readouterr().out)["damaged_why"] == {hurt: {"kind": "not_allowed", "why": "Permission denied"}}
@@ -1652,6 +1652,7 @@ def test_no_handoff_goes_ahead_from_a_host_that_cannot_enter_its_folder_of_files
             assert world.run(who, *argv) == 1
             said = " ".join(capsys.readouterr().err.split())
             assert why in said and "Remove no file for it" in said
+            assert ("in this session's directory accessible" if who == "alice" else "in the session's directory there accessible") in said
             assert not any(one in said for one in raw), "one trouble, and not three files"
         assert world.store.authority()["state"] == "active" and "handoff-started" not in str([e.body for e in world.store.history(limit=20)])
     finally:
@@ -1661,26 +1662,22 @@ def test_no_handoff_goes_ahead_from_a_host_that_cannot_enter_its_folder_of_files
 
 
 @pytest.mark.parametrize("lost", [0, 1, 2, 3])
-def test_what_stays_behind_is_said_before_anybody_says_yes(world, capsys, monkeypatch, lost):
+def test_what_stays_behind_is_said_before_anybody_says_yes(world, capsys, lost):
     """The files that the host itself has lost: a handoff goes ahead without them, and that stood nowhere but in `sync` on the other machine.
     ALL THREE AT ONCE is more likely a disk that is away, with an empty folder in its place, and is said so on both sides."""
-    from collab import standby_cli as asks
     world.standby()
     for one in [_shared(world, f"f{n}", b"f" * 50) for n in range(3)][:lost]:
         (world.host_dir / "files" / one).unlink()
     capsys.readouterr()
     assert world.run("bob", "standby", "sync") == 0
     assert ("all shared files of this session are gone from the host at once: is its disk" in capsys.readouterr().out) == (lost == 3)
-
-    def asked(*args, **kw):
-        raise ReplicaError("busy", "asked")                     # here the person is asked, and has read what stands above
-    monkeypatch.setattr(asks, "gesture", asked)
-    assert world.run("alice", "handoff", "bob") == 1
+    assert world.run("alice", "handoff", "bob") == 0
     said = " ".join(capsys.readouterr().out.split())
-    assert ("will not be there" in said) == bool(lost)
-    assert ("all 3 shared files of this session are gone from this host at once: is its disk where it should be?" in said) == (lost == 3)
-    assert not lost or f"{lost} shared file{'' if lost == 1 else 's'} will not be there: this host no longer has {'it' if lost == 1 else 'them'}, or not whole" in said
-    assert not lost or "as of its last sync. If nobody took" in said and "do not hand over yet: look at the folder `files`" in said
+    before, after = said[:said.index("the session is frozen")], said[said.index("the session is frozen"):]
+    assert ("will not be there" in before) == bool(lost) == ("did not come along" in after)
+    assert ("all 3 shared files of this session are gone from this host at once: is its disk where it should be?" in before) == (lost == 3)
+    assert not lost or f"{lost} shared file{'' if lost == 1 else 's'} will not be there: this host no longer has {'it' if lost == 1 else 'them'}, or not whole" in before
+    assert not lost or "as of its last sync. If nobody took" in before and "do not hand over yet: look at the folder `files`" in before
 
 
 def test_who_fetches_a_file_that_the_host_cannot_read_is_told_so(world):
@@ -1729,10 +1726,10 @@ def _until_it_says(world, word):
         time.sleep(0.1)
 
 
-def _says_it_lacks(world, state, missing, by=None, signature=None):
-    doc = {"session": "s_test", "snapshot": state.snapshot, "missing": missing, "claim": CLAIM}
+def _says_it_lacks(world, state, missing, by=None, signature=None, lost=0):
+    doc = {"session": "s_test", "snapshot": state.snapshot, "missing": missing, "lost": lost, "claim": CLAIM}
     by = by or standby.Keys(world.here).signing()[0]
-    return world.ask("bob", "GET", "/handoff/finish", snapshot=state.snapshot, missing=missing, claim=CLAIM,
+    return world.ask("bob", "GET", "/handoff/finish", snapshot=state.snapshot, missing=missing, lost=lost, claim=CLAIM,
                      signature=succession.sign(by, "holds", doc) if signature is None else signature).json()["detail"]["code"]
 
 
@@ -1759,9 +1756,9 @@ def test_a_handoff_is_given_up_over_a_damaged_file_by_the_hosts_own_measure(worl
     assert _says_it_lacks(world, state, 1) == "not_frozen", "once"
 
 
-def test_a_file_cut_short_at_the_host_holds_no_handoff_up(world, monkeypatch):
-    """Of another size than on record. Cut short WHILE IT IS SENT it is still owed, and the standby tries again; the next list has it as lost, and the session
-    goes on without it, as with any file that the host no longer has."""
+def test_a_file_cut_short_at_the_host_as_it_is_sent_is_in_nobodys_yes(world, monkeypatch):
+    """Of another size than on record. Cut short WHILE IT IS SENT it is still owed, and the standby tries again; the next list has it as lost, and nobody had said
+    yes to that: given up. Approved with the count, the session goes on without it."""
     world.standby(serve=False)
     short = _shared(world, "short", b"short" * 50)
     _freeze(world, monkeypatch)
@@ -1773,8 +1770,73 @@ def test_a_file_cut_short_at_the_host_holds_no_handoff_up(world, monkeypatch):
         with pytest.raises(ReplicaError, match="not_the_last_round"):
             takeover.attempt(world.bob, CHOSEN)
     assert world.store.authority()["state"] == "frozen"
+    with pytest.raises(ReplicaError, match="1 more shared file is gone from this host, or not whole"):
+        takeover.attempt(world.bob, CHOSEN)
+    assert world.store.authority()["state"] == "active"
+    _freeze(world, monkeypatch)
     assert takeover.attempt(world.bob, CHOSEN) is True
     assert world.store.authority()["state"] == "relinquished" and not (world.bob.dir / "files" / short).exists()
+
+
+@pytest.mark.parametrize("before, after", [(0, 3), (1, 1), (2, 0)])
+def test_a_handoff_leaves_no_more_behind_than_the_person_said_yes_to(world, capsys, before, after):
+    """WHAT WENT SINCE THE STANDBY'S LAST SYNC WAS IN NO COUNT. Three good files, shared after it, stayed behind an empty folder: every command ended with 0, not a word
+    of files, and this host had «3 lost» on record as it gave the session away (2026-12-29). Now it is given up, and the next one asks with the true count."""
+    world.standby()
+    folder = world.host_dir / "files"
+
+    def lose(n):
+        ids = [_shared(world, f"f{k}", b"f" * 50) for k in range(n)]
+        for one in ids:
+            (folder / one).unlink()
+        return ids
+    gone = lose(before)
+    assert world.run("bob", "standby", "sync") == 0
+    gone += lose(after)
+    here = _shared(world, "here", b"here" * 50)
+    capsys.readouterr()
+    began = time.monotonic()
+    if after:
+        assert world.run("alice", "handoff", "bob") == 1 and time.monotonic() - began < 60
+        said = " ".join(capsys.readouterr().err.split())
+        assert f"since the standby's last sync {after} more shared file{' is' if after == 1 else 's are'} gone from this host" in said
+        assert world.store.authority()["state"] == "active" and world.say("cal", "after") is not None
+        ended = [e for e in world.store.history(limit=20) if e.kind == "system" and (e.body or {}).get("event") == "handoff-abandoned"]
+        assert len(ended) == 1 and "nobody had said yes" in ended[0].text and not any(one in ended[0].text for one in gone)
+        assert "gone_since" not in world.ask("cal", "GET", "/handoff").json()
+    # THE NEXT ONE KNOWS: the last round told the host. And whoever says yes in the window reads it there, also where the command is silent.
+    windows = len(world.hello.windows)
+    assert world.run("alice", "handoff", "bob", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["files_left_behind"] == before + after
+    [window] = world.hello.windows[windows:]
+    assert f"{before + after} shared file{'' if before + after == 1 else 's'} will not be there" in window["review_text"]
+    # AND THE NEW HOST'S LIST IS TRUE: «available» for good, with each fetch a 410, is what it said.
+    listed = {f["id"] for f in world.ask("cal", "GET", "/files", base=world.new).json()["files"]}
+    assert listed == {here}
+    for one in gone:
+        r = world.ask("cal", "GET", f"/files/{one}/content", base=world.new)
+        assert r.status_code == 410 and f"may lie yet on the former host's machine as `files/{one}`" in r.json()["detail"]
+    assert world.ask("cal", "GET", f"/files/{here}/content", base=world.new).content == b"here" * 50
+
+
+def test_the_count_that_was_approved_is_the_one_that_holds(world, monkeypatch):
+    """More of them between the question and the start: asked again. And a standby that says too many ends nothing: this host's own list has fewer."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    state = standby.one_round(world.bob).state
+    lied = _says_it_lacks(world, state, 1, lost=9)
+    assert lied == "not_the_last_round" and world.store.authority()["state"] == "frozen"
+    world.store.move_authority("thaw")
+    gone = _shared(world, "gone", b"gone" * 50)
+    prepared = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]}).json()
+    assert prepared["files_left_behind"] == 0 and prepared["files_that_will_not_be_there"] == "none"
+    (world.host_dir / "files" / gone).unlink()
+    assert world.run("bob", "standby", "sync") == 0
+    body = {"participant": world.ids["bob"], "approval_request_id": prepared["request_id"], "receipt": "r" * 43,
+            "members_who_will_need_a_fresh_link": prepared["members_who_will_need_a_fresh_link"], "files_left_behind": 0, "all_of": 0}
+    for wrong, code in (({}, "files_changed"), ({"files_left_behind": -1}, "missing_field"), ({"all_of": "3"}, "missing_field")):
+        r = world.ask("alice", "POST", "/handoff/start", {**body, **wrong})
+        assert r.json()["detail"]["code"] == code and world.store.authority()["state"] == "active"
 
 
 @pytest.mark.parametrize("missing, said", [(1, "lacks 1 shared file this host has"), (2, "lacks 2 shared files this host has")])
@@ -1792,7 +1854,7 @@ def test_every_refusal_of_a_handoff_says_what_to_do_next(world, capsys):
     codes = set(re.findall(r'Refused\(\s*\d+, "([a-z_]+)"', src))
     known = set(handoff_cli.NEXT) | set(standby_cli.NEXT)
     # What a person never meets: the command sends whole bodies, and the standby's own step has no person at it.
-    never = {"missing_field", "bad_request", "granted_to_another", "not_frozen", "not_the_last_round", "file_damaged", "bad_signature"}
+    never = {"missing_field", "bad_request", "granted_to_another", "not_frozen", "not_the_last_round", "file_damaged", "files_gone", "bad_signature"}
     assert len(codes) > 10 and codes - known - never - {"no_approval_surface"} == set()
     assert world.run("alice", "handoff", "bob") == 1
     assert "collab standby approve NAME" in capsys.readouterr().err

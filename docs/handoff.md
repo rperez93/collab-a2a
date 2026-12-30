@@ -94,9 +94,14 @@ system's own words, and so does `collab handoff`, which gives up as soon as the 
 
 Then `collab standby sync` once more, and the handoff.
 
-A file that the host itself has lost does not stop a handoff, and is not at the new host: `collab standby sync` names it, and `collab handoff` says before the
-approval how many there are, as of the standby's last sync. If nobody took them away, do not hand over yet: look at the folder `files` in the session's directory
-on the host first. If all are gone at once, both commands say so: an empty folder in the place of a disk that is away looks the same as files that were lost.
+A file that the host itself has lost does not stop a handoff, and is not at the new host. `collab standby sync` names it. `collab handoff` says how many there are
+before anybody says yes, and so does the approval's window. **If nobody took them away, do not hand over yet:** look at the folder `files` in the session's
+directory on the host first. If all are gone at once, both commands say so: an empty folder in the place of a disk that is away looks the same as files that
+were lost.
+
+The handoff leaves no more behind than you said yes to. Where more have gone since the standby's last sync, the host gives the handoff up and says how many. After a
+handoff the new host no longer lists what did not come along. Whoever fetches such a file by its ID is told that its bytes may still lie on the former host's
+machine.
 
 ## Limits
 
