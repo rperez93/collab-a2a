@@ -326,18 +326,32 @@ def test_what_somebody_set_at_a_stop_before_its_key_stays_set(tmp_path):
         one.close()
 
 
-def test_a_terminal_that_takes_nothing_holds_a_stop_back_and_does_not_lose_it(desk):
-    """Its window hangs, and the painting waits for it. Python hears of the signal behind the write; ncurses had it ignored, and it was gone."""
+def test_a_terminal_that_takes_nothing_does_not_lose_a_stop(desk):
+    """Its window hangs, and the painting waits for it. Python hears of the signal behind the write; ncurses had it ignored, and it was gone.
+
+    CARRIED OUT AS SOON AS SOMEBODY READS, OR AT ONCE: the kernel wakes the write for the signal, and where ncurses stood at its last few bytes they still
+    find room. That it had to be held back was asked here too, and was wrong in 7 of 76 (2026-12-30)."""
+    from test_a_dashboard_without_keys_costs_no_core import spent
     one = desk(PAINTS)
     one.reading = False                                     # nobody reads what it paints
     one.thread.join(2)
-    time.sleep(0.5)                                         # the terminal is full by now
+
+    def stands(seconds: float = 0.3) -> bool:
+        """IN ITS WRITE, AND NOT ONLY LATE: this one paints without pause, so asleep at every look and with no tick of a processor for so long it waits for
+        the terminal. One that a busy machine keeps waiting is ready to run all that time (`R`), and not asleep."""
+        used, end = spent(one.pid), time.monotonic() + seconds
+        while time.monotonic() < end:
+            if stat(one.pid)[0] != "S" or spent(one.pid) != used:
+                return False
+            time.sleep(0.005)
+        return True
+    assert until(stands, 20), f"it goes on painting: {told(one.pid)}"
     os.kill(one.pid, signal.SIGTSTP)
-    assert not one.stops(0.5), told(one.pid)
-    one.reading = True
-    one.thread = threading.Thread(target=one._read, daemon=True)
-    one.thread.start()
-    assert one.stops(5), told(one.pid)
+    if not one.stops(0.5):
+        one.reading = True
+        one.thread = threading.Thread(target=one._read, daemon=True)
+        one.thread.start()
+        assert one.stops(5), told(one.pid)
     assert one.stopped()[1:4] == ["True"] * 3
 
 
