@@ -101,11 +101,11 @@ were lost.
 
 Where the host finds at the last step that more have gone than you said yes to, it gives the handoff up and says how many. What
 did not come along is still on the new host's list, and whoever fetches it is told that it is gone. Its bytes may still lie on the former host's machine: if the
-session goes back there, the file is there again.
+session goes back there, the file is there again, unless its time was over or it was removed meanwhile.
 
 ## Limits
 
-- **Handing the session back to the machine that still has such files is the right way to get them back.** They are there again and can be fetched. Only the count before the approval is too high then: it says that files will not be there which that machine has in its own folder.
+- **Handing the session back to the machine that still has such files is the right way to get them back.** They are there again and can be fetched, unless their time was over or they were removed meanwhile. Only the count before the approval is too high then: it says that files will not be there which that machine has in its own folder.
 - **How many files stay behind is reckoned from what the standby's machine holds.** A file whose copy has gone bad there, at the same size, counts as held: the handoff goes through, and the file is wrong at the new host. Whoever fetches it is told that its bytes are wrong.
 - **Your yes is to a number of files, and not to which.** If one of them is removed and another is lost in the same moment, the handoff goes through.
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,
