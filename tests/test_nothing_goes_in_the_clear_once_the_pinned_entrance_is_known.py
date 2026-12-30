@@ -24,7 +24,7 @@ from collab.config import SessionProfile, session_dir
 from collab.server import local_tls
 from test_a_host_that_changed_is_sent_nothing_by_the_products_own_clients import (  # noqa: F401  (fixtures)
     INVITE, REFUSED, WORDS, Door, _carried, _typed, caller, door)
-from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, PUBLIC, SECURE, _answers
+from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, PUBLIC, SECURE, _answers, _signs_nothing
 from test_a_plain_address_of_the_network_has_to_prove_its_host import KEY, WAYS, at, member  # noqa: F401  (fixtures)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
 
@@ -120,6 +120,8 @@ async def test_a_false_port_leads_to_a_certificate_that_does_not_fit(holder, mon
         if address == PLAIN:
             more["says"].append({"entrance": 1})
             return True
+        if address == SECURE:
+            return False                        # nobody is at the port it had, and the real network is not asked
         return await answered(address, session_id, **more)
     monkeypatch.setattr(routes, "healthy", healthy)
     assert await _chosen(holder()) == ("", "entrance") and stranger.raw == []
@@ -150,6 +152,20 @@ async def test_an_entrance_is_knocked_at_for_as_long_as_the_plain_address_is_ask
         await asyncio.sleep(0)
         assert asyncio.all_tasks() <= before, "none is left knocking"
     assert left
+
+
+async def test_a_knock_is_closed_as_soon_as_it_was_answered():
+    """Left open it kept one of the places that an entrance has, for as long as the listener that knocked runs."""
+    gone = asyncio.Event()
+
+    async def door(reader, writer):
+        assert await reader.read() == b"", "and not a word is said"
+        writer.close()
+        gone.set()
+    server = await asyncio.start_server(door, "127.0.0.1", 0)
+    assert await routes._opens(f"https://127.0.0.1:{server.sockets[0].getsockname()[1]}", 2)
+    await asyncio.wait_for(gone.wait(), 2)
+    server.close()
 
 
 async def test_an_entrance_that_was_just_named_is_tried_again_where_it_refused_at_first(holder, monkeypatch):
@@ -203,6 +219,7 @@ async def test_a_member_from_before_learns_what_its_certificate_is_for_before_it
 async def test_a_hub_on_its_own_machine_alone_has_no_entrance_for_others(holder, monkeypatch):
     """Somebody led a port of their own to it. Its members hold a certificate, and no way to use it: they go on as they did, with the proof."""
     _answers(monkeypatch, (PLAIN, [True]))
+    _signs_nothing(monkeypatch)
     assert (await _chosen(holder(secure=OPEN_EVERYWHERE)))[0] == PLAIN
 
 

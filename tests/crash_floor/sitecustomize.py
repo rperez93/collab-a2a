@@ -21,3 +21,7 @@ try:
     atexit.register(_none_needed)
 except (KeyError, OSError):
     pass
+
+import no_other_machine
+
+no_other_machine.watch()

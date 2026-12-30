@@ -24,7 +24,7 @@ from collab.client import away, host_term, light_http, unreached
 from collab.client import hub_client as H
 from collab.config import SessionProfile, session_dir
 from test_a_host_that_changed_is_sent_nothing_by_the_products_own_clients import INVITE, REFUSED, Door, _carried, _typed, door  # noqa: F401  (fixture)
-from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, SECURE, _answers
+from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, SECURE, _answers, _signs_nothing
 from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
     ANOTHER, HASH, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, _said, at, member)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
@@ -367,6 +367,7 @@ async def test_one_unproved_answer_to_the_public_question_is_not_written_down(ho
     monkeypatch.setattr(compatibility, "in_the_open", lambda address: address.startswith("http://"))
     profile = holder(secure=OPEN_EVERYWHERE)
     _answers(monkeypatch, (PLAIN, [{"entrance": 1}, True]))
+    _signs_nothing(monkeypatch)
     for _ in range(2):
         assert (await _chosen(profile))[0] == PLAIN
         assert not routes.pinned(routes.load(profile)) and host_term.entrance(profile.dir) == {}

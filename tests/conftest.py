@@ -65,6 +65,7 @@ os.environ["COLLAB_NGROK_API_PORTS"] = ""
 # the environment, inherited by every process it starts. The fixture still
 # gives each test its own on top of this; a value already set is left alone.
 import atexit as _atexit  # noqa: E402
+import importlib.util as _importlib_util  # noqa: E402
 import shutil as _shutil  # noqa: E402
 import subprocess as _subprocess  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
@@ -166,6 +167,31 @@ _CRASHES = os.environ["TESTS_LEAVE_CRASHES_IN"]
 _CRASH_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor")
 os.environ["PYTHONPATH"] = os.pathsep.join([_CRASH_FLOOR, *filter(None, [os.environ.get("PYTHONPATH")])])
 
+# NO TEST ASKS ANOTHER MACHINE: `crash_floor/no_other_machine.py`, which every Python that a test starts reads too.
+if not os.environ.get("TESTS_OTHER_MACHINES_ASKED"):
+    os.environ["TESTS_OTHER_MACHINES_ASKED"] = os.path.join(os.environ["TESTS_HOME"], "another-machine-was-asked")
+_OTHERS_ASKED = os.environ["TESTS_OTHER_MACHINES_ASKED"]
+_watcher = _importlib_util.spec_from_file_location("no_other_machine", os.path.join(_CRASH_FLOOR, "no_other_machine.py"))
+(_no_other_machine := _importlib_util.module_from_spec(_watcher)).__spec__.loader.exec_module(_no_other_machine)
+_no_other_machine.watch()
+
+
+def _others_asked():
+    try:
+        with _open(_OTHERS_ASKED, encoding="utf-8", errors="replace") as said:
+            return said.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+@pytest.fixture(autouse=True)
+def _no_other_machine_was_asked():
+    before = len(_others_asked())
+    yield
+    if asked := _others_asked()[before:]:
+        pytest.fail("a test asked another machine than this one, and was refused: " + "; ".join(dict.fromkeys(asked)), pytrace=False)
+
+
 def _with_the_model_floor(path):
     """The floor just before the first folder that has one of the machine's own: a test's stand-ins stay in front of it."""
     folders = path.split(_SEP)
@@ -191,7 +217,7 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
         env = {**given, "PATH": _with_the_model_floor(given["PATH"]), "TESTS_MODEL_CLI_ASKED": given.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
     if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(_SEP):
         env = {**env, "PYTHONPATH": _CRASH_FLOOR + _SEP + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
-               "TESTS_LEAVE_CRASHES_IN": _CRASHES}
+               "TESTS_LEAVE_CRASHES_IN": _CRASHES, "TESTS_OTHER_MACHINES_ASKED": env.get("TESTS_OTHER_MACHINES_ASKED") or _OTHERS_ASKED}
     _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
 
 

@@ -39,10 +39,17 @@ def _answers(monkeypatch, *by_turns):
             says.append(word if isinstance(word, dict) else {})
         return bool(word)
     async def opens(address, seconds):
-        return False                            # and nobody of the real network is knocked at
+        return False
     monkeypatch.setattr(routes, "healthy", healthy)
     monkeypatch.setattr(routes, "_opens", opens)
     return asked
+
+
+def _signs_nothing(monkeypatch):
+    """The host at the plain address names no entrance, and is not really asked: the address may be somebody's, on the network of whoever runs this."""
+    async def signs(profile, address):
+        return False
+    monkeypatch.setattr(routes, "_signs_an_entrance", signs)
 
 
 async def test_a_link_that_comes_back_in_between_leaves_the_member_on_the_entrance(profile, monkeypatch):
@@ -85,6 +92,7 @@ async def test_in_every_other_case_nothing_more_is_asked_than_before(profile, mo
     """The second question costs up to four seconds, so it is put only where a plain address of the network says that the host is there.
     Held before: only where a plain address was about to be USED. It is the same moment, and nothing is used there now."""
     _knows(monkeypatch, **known)
+    _signs_nothing(monkeypatch)
     asked = _answers(monkeypatch, *words)
     assert await routes.select(profile) == wanted
     assert len(asked) == turns
