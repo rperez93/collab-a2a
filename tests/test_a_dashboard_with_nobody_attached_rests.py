@@ -659,7 +659,13 @@ def test_in_a_real_tmux_a_window_behind_another(tmp_path, option):
         assert shown("press q again", 5) is not None, "the draft was thrown away by a report"
         time.sleep(0.1)                                     # as a hand: within 20 ms the two are a line that was typed in
         tmux("send-keys", "-t", dash, "q")
-        assert shown("ready$", 10) is not None, tmux("capture-pane", "-p", "-t", dash)
+        # NOT ITS PROMPT, which stands on the shell's screen from before («ready$ fg») as soon as the dashboard has left its own: what was typed then went to one that
+        # was still ending, and its reports were on (once, 2026-12-30; the end took 84 ms at the most in 110 others). The shell is back when it is in front.
+        began = time.monotonic()
+        while (front := tmux("display-message", "-p", "-t", dash, "#{pane_current_command}").strip()) != "bash":
+            assert time.monotonic() - began < 10, f"{front} is still in front: " + tmux("capture-pane", "-p", "-t", dash)
+            time.sleep(0.02)
+        print(f"ended {time.monotonic() - began:.2f} s after its «q»")
         quiet()
     finally:
         tmux("kill-server")

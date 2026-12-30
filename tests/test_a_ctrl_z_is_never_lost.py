@@ -91,6 +91,18 @@ def told(pid: int) -> str:
     return f"{lines['State'].strip()}, the signal {' and '.join(has) or 'by default'}"
 
 
+def writes_to_a_terminal(pid: int) -> bool | None:
+    """Does it stand in a write to a terminal? None where the kernel does not say: of a program that runs, to somebody who may not ask, on another machine."""
+    number = {"x86_64": 1, "aarch64": 64}.get(os.uname().machine)
+    try:
+        call = Path(f"/proc/{pid}/syscall").read_text().split()
+        if number is None or not call[0].isdigit():
+            return None
+        return int(call[0]) == number and os.readlink(f"/proc/{pid}/fd/{int(call[1], 16)}").startswith("/dev/pts/")
+    except (OSError, IndexError):
+        return None
+
+
 class Desk(Screen):
     def __init__(self, root: Path, code: str, **env: str) -> None:
         self.root = root
@@ -417,6 +429,11 @@ def test_a_terminal_that_takes_nothing_does_not_lose_a_stop(desk):
             time.sleep(0.005)
         return True
     assert until(stands, 20), f"it goes on painting: {told(one.pid)}"
+    # AND WHERE IT SLEEPS: one that waits for a key sleeps as well, and with less to paint this would be green and ask nothing.
+    where = writes_to_a_terminal(one.pid)
+    assert where is not False, "it sleeps, and not in a write to its terminal"
+    if where is None:
+        print("\nthe kernel does not say here in which call it stands: that it is its write is taken from its standing still")
     os.kill(one.pid, signal.SIGTSTP)
     if not one.stops(0.5):
         one.reading = True
