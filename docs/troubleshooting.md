@@ -938,6 +938,15 @@ all were as a signal. Where Ctrl-Z still does nothing:
   dashboard has nowhere to go back to.
 - The program hangs in the middle of a painting. Ctrl-C is a signal as before.
 
+**A stop that another program sends** (`kill -TSTP`) is still a signal, in 3.0 too. Two things can happen with it that
+do not happen with the key, and the mends of both follow:
+
+- **The dashboard goes on as if nothing had come.** The signal came while the screen was being written. Send it again.
+- **The dashboard stays empty after `fg` and hears no key.** `kill -CONT` with the number of the dashboard's own
+  process wakes it. It takes a stop sent to the whole group (`kill -TSTP %1`) where another program started the
+  dashboard and waits for it, and then it is common: 35 of 40 in one count, 13 of 20 in another. It is new in 3.0.
+  Stop the dashboard with Ctrl-Z instead.
+
 **Ctrl-S no longer freezes these screens.** It used to hold the output back until Ctrl-Q,
 and Ctrl-Z with it. While one of them is up neither key does anything; in the shell
 both are as they were.
