@@ -176,6 +176,10 @@ _watcher = _importlib_util.spec_from_file_location("no_other_machine", os.path.j
 _no_other_machine.watch()
 
 
+#: Which notes a test was failed for, by their number in that file; and how many another run had written there before.
+_OTHERS_TOLD, _OTHERS_BEFORE = set(), []
+
+
 def _others_asked():
     try:
         with _open(_OTHERS_ASKED, encoding="utf-8", errors="replace") as said:
@@ -188,7 +192,9 @@ def _others_asked():
 def _no_other_machine_was_asked():
     before = len(_others_asked())
     yield
-    if asked := _others_asked()[before:]:
+    asked = _others_asked()[before:]
+    _OTHERS_TOLD.update(range(before, before + len(asked)))
+    if asked:
         pytest.fail("a test asked another machine than this one, and was refused: " + "; ".join(dict.fromkeys(asked)), pytrace=False)
 
 
@@ -215,9 +221,13 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
     given = _ENVIRON if env is None else env
     if given.get("PATH") and any(_led_to(n, given["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
         env = {**given, "PATH": _with_the_model_floor(given["PATH"]), "TESTS_MODEL_CLI_ASKED": given.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
+    if env is None and _ENVIRON.get("PYTHONPATH") and _CRASH_FLOOR not in _ENVIRON["PYTHONPATH"].split(_SEP):
+        env = dict(_ENVIRON)                                            # a test has put a PYTHONPATH of its own into this process's
     if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(_SEP):
         env = {**env, "PYTHONPATH": _CRASH_FLOOR + _SEP + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
-               "TESTS_LEAVE_CRASHES_IN": _CRASHES, "TESTS_OTHER_MACHINES_ASKED": env.get("TESTS_OTHER_MACHINES_ASKED") or _OTHERS_ASKED}
+               "TESTS_LEAVE_CRASHES_IN": _CRASHES}
+    if env is not None and env.get("PYTHONPATH") and not env.get("TESTS_OTHER_MACHINES_ASKED"):
+        env = {**env, "TESTS_OTHER_MACHINES_ASKED": _OTHERS_ASKED}      # one that has the floor, written out by hand, and not the file
     _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
 
 
@@ -250,8 +260,21 @@ def _mocks_answer_as_sockets_do():
 _mocks_answer_as_sockets_do()
 
 
+def _asked_by_no_test():
+    """What was asked outside a test's own time: as a file is read, or by a fixture of a whole module."""
+    return [line for n, line in enumerate(_others_asked()) if n >= _OTHERS_BEFORE[0] and n not in _OTHERS_TOLD]
+
+
+def pytest_sessionfinish(session):
+    if _asked_by_no_test() and session.exitstatus in (0, 5):
+        session.exitstatus = 1
+
+
 def pytest_terminal_summary(terminalreporter):
     """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
+    if asked := _asked_by_no_test():
+        terminalreporter.section("ANOTHER MACHINE WAS ASKED outside a test's own time, and refused: this run has failed")
+        terminalreporter.write("\n".join(dict.fromkeys(asked)) + "\n")
     died = []
     for name in sorted(os.listdir(_CRASHES)) if os.path.isdir(_CRASHES) else ():
         with open(os.path.join(_CRASHES, name), encoding="utf-8", errors="replace") as kept:
@@ -297,6 +320,7 @@ LEFT_THREAD_DEADLINE = 2.0   # one deadline for the whole test, not one per thre
 
 
 def pytest_configure(config):
+    _OTHERS_BEFORE[:] = [len(_others_asked())]
     cut_off.watch()                             # a run that is ended from outside takes its fixtures down
     config.addinivalue_line(
         "markers", "leaves_collab_thread(reason): this test leaves a collab "

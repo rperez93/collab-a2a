@@ -6,9 +6,10 @@ again (question 18, A). Each says what it held before. What else that rule asks 
 from __future__ import annotations
 
 
+import httpx
 import pytest
 
-from collab import routes
+from collab import compatibility, routes
 from collab.config import SessionProfile
 
 PLAIN, SECURE, PUBLIC = "http://192.168.1.50:7700", "https://192.168.1.50:7701", "https://public.example"
@@ -46,10 +47,11 @@ def _answers(monkeypatch, *by_turns):
 
 
 def _signs_nothing(monkeypatch):
-    """The host at the plain address names no entrance, and is not really asked: the address may be somebody's, on the network of whoever runs this."""
-    async def signs(profile, address):
-        return False
-    monkeypatch.setattr(routes, "_signs_an_entrance", signs)
+    """The host at the plain address is off when it is asked for its signature, and is not really asked: the address may be somebody's, on the network of whoever runs
+    this. THE STEP BELOW `_signs_an_entrance` and not that one itself, which is what the tests that use this are about."""
+    async def off(*args, **more):
+        raise httpx.ConnectError("nobody is there")
+    monkeypatch.setattr(compatibility, "check_host", off)
 
 
 async def test_a_link_that_comes_back_in_between_leaves_the_member_on_the_entrance(profile, monkeypatch):
