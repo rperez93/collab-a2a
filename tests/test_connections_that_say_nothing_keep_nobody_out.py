@@ -84,8 +84,8 @@ def test_one_port_that_comes_to_two_addresses_of_the_machine_is_two_connections(
                     s.connect((where, server.port))
                     s.settimeout(10)
                     held.append(s)
-            time.sleep(0.3)
-            assert len(server.crowd.here) <= 20 + 20 // 8 and _get(server, who="bob") == 200
+            _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
+            assert _get(server, who="bob") == 200
             assert all(_ended(s) for s in held), "each of them was timed"
         finally:
             for s in held:
@@ -99,6 +99,18 @@ def _come_to(hub, count, seconds=5):  # noqa: F811
         assert time.monotonic() < until, f"{seen} connections and not {count}"
         time.sleep(0.1)
     return True
+
+
+def _until(so, what, seconds=10):
+    """Waited for by what the server has done, and not for a time: it runs on a thread of its own, and a machine may stand still for longer than any pause here."""
+    until = time.monotonic() + seconds
+    while not so():
+        assert time.monotonic() < until, f"not within {seconds} s: {what}"
+        time.sleep(0.02)
+
+
+def _owners(server):
+    return [line.owner for line in list(server.crowd.here.values())]
 
 
 def _get(server, path="/", who=""):
@@ -122,15 +134,15 @@ def test_the_one_that_waited_longest_without_a_request_makes_room(monkeypatch):
         time.sleep(0.1)
         for _ in range(200):                    # ten times what there is room for, many in one turn of the loop
             server.connect(b"GET / HT")
-        time.sleep(0.5)
-        assert _ended(first) and len(server.crowd.here) <= 20 + 20 // 8
+        assert _ended(first)
+        _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
         assert [_get(server) for _ in range(30)] == [200] * 30, "and nobody is kept out by them"
 
 
 def test_one_whose_request_is_being_answered_is_never_the_one(monkeypatch):
     with _served(20, monkeypatch, head=60) as server:
         slow = [server.connect(_asks("/slow", "bob")) for _ in range(10)]
-        time.sleep(0.3)
+        _until(lambda: _owners(server).count("bob") == 10, "it is known whose they are")
         for _ in range(100):
             server.connect()
         time.sleep(0.3)
@@ -160,8 +172,7 @@ def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
             pass
         for _ in range(200):
             server.connect(_asks("/slow"))
-        time.sleep(0.5)
-        assert len(server.crowd.here) <= 20 + 20 // 8
+        _until(lambda: len(server.crowd.here) <= 20 + 20 // 8, "room was made")
         assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
         server.go.set()
         assert b"last" in feed.recv(4096)
@@ -171,17 +182,16 @@ def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
     with _served(5, monkeypatch, head=60) as server:
         for _ in range(5):
             server.connect(_asks("/slow", "bob"))
-        time.sleep(0.3)
+        _until(lambda: _owners(server).count("bob") == 5, "it is known whose they are")
         assert _get(server) == 503
         server.go.set()
-        time.sleep(0.5)
-        assert _get(server) == 200
+        _until(lambda: _get(server) == 200, "they are answered, and somebody else is let in")
 
 
 def test_whoever_has_most_open_makes_room_for_one_who_has_fewer_and_for_the_host(monkeypatch):
     with _served(20, monkeypatch, head=60) as server:
         many = [server.connect(_asks("/feed", who)) for who in ["ann"] * 11 + ["bob"] * 9]
-        time.sleep(0.3)
+        _until(lambda: sorted(_owners(server)) == ["ann"] * 11 + ["bob"] * 9, "it is known whose they are")
         assert _get(server) == 503, "a stranger ends nobody's"
         for who in ("cal", "host"):
             assert server.connect(_asks("/feed", who)).recv(15) == b"HTTP/1.1 200 OK"
@@ -194,8 +204,7 @@ def test_whoever_has_most_open_makes_room_for_one_who_has_fewer_and_for_the_host
         for _ in range(19):
             hosts.append(server.connect(_asks("/feed", "host")))
             assert hosts[-1].recv(15) == b"HTTP/1.1 200 OK"
-        time.sleep(0.5)
-        assert [c.owner for c in server.crowd.here.values()] == ["host"] * 20
+        _until(lambda: _owners(server) == ["host"] * 20, "all of them the host's")
         assert _get(server, who="ann") == 503 and _get(server, who="host") == 503, "and never the host's own"
 
 
@@ -203,7 +212,7 @@ def test_a_flood_of_silent_strangers_ends_no_members_feed_and_keeps_no_member_ou
     """Not even where every place but one is a member's: what comes in this moment is nobody's yet."""
     with _served(20, monkeypatch, head=60) as server:
         feeds = [server.connect(_asks("/feed", f"m{n % 5}")) for n in range(19)]
-        time.sleep(0.3)
+        _until(lambda: "" not in (whose := _owners(server)) and len(whose) == 19, "it is known whose they are")
         got = []
         for _ in range(20):
             for _ in range(20):
@@ -219,12 +228,12 @@ def test_a_flood_of_silent_strangers_ends_no_members_feed_and_keeps_no_member_ou
 
 def test_a_request_has_its_time_to_be_said_and_an_answer_has_more(monkeypatch):
     with _served(20, monkeypatch) as server:
+        began = time.monotonic()                        # BEFORE THEM: the time of each begins as it comes, and not when the server has got round to the last
         silent, begun = server.connect(), server.connect(b"GET / HTTP/1.1\r\nHost: ")
         slow = server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
         again = server.connect(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         assert again.recv(4096).startswith(b"HTTP/1.1 200")
         again.sendall(b"GET / HTTP/1.1\r\nHo")            # the second on it is never finished
-        began = time.monotonic()
         assert _ended(silent) and _ended(begun)
         assert 0.5 < time.monotonic() - began < 5
         again.settimeout(10)

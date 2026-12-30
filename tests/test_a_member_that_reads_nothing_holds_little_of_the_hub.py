@@ -363,6 +363,14 @@ def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
         assert layer.turns == {} and layer.under_way == {}
 
 
+async def _come(so, what, seconds=10):
+    """Waited for by what has happened, and not for a time: a runner that stood still for a third of a second was ahead of the line in the test (GitHub, 2026-12-30)."""
+    until = time.monotonic() + seconds
+    while not so():
+        assert time.monotonic() < until, f"not within {seconds} s: {what}"
+        await asyncio.sleep(0.01)
+
+
 def _layer(size, go):
     """The layer alone before an app that answers `size` bytes; `ask` gives the status, and nothing is taken until `go`."""
     async def app(scope, receive, send):
@@ -390,7 +398,7 @@ def test_only_a_participant_is_let_through_a_total_that_is_full(named):
         layer, ask = _layer(paced.CALLER // 2, go)
         asked = [asyncio.create_task(ask(got, client=(f"10.0.0.{n}", 1), **(
             {"user": SimpleNamespace(id=f"p_{n}")} if named else {}))) for n in range(12)]
-        await asyncio.sleep(0.05)
+        await _come(lambda: len(got) == 12, "an answer to each, or its refusal")
         assert sum(layer.under_way.values()) == (12 if named else 8) * (paced.CALLER // 2)
         go.set()
         await asyncio.gather(*asked)
@@ -421,7 +429,7 @@ def test_only_a_read_is_ever_refused(method, refused):
     async def both():
         layer = paced.PacedAnswers(app)
         first = asyncio.create_task(ask(layer, 0, "GET"))
-        await asyncio.sleep(0.05)
+        await _come(lambda: 0 in sent, "the first answer, under way")
         await ask(layer, 1, method)
         go.set()
         await first
@@ -487,8 +495,10 @@ def test_answers_that_nobody_takes_give_up_their_places(full):
 
 
 def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done(monkeypatch):
-    """In the layer: 64 changes that take their time, more that wait, and more than may wait."""
-    monkeypatch.setattr(paced, "WAIT", 0.3)
+    """In the layer: 64 changes that take their time, more that wait, and more than may wait. ITS CLOCK IS MOVED BY THE TEST, so that nobody's time to wait is over
+    before that is looked at: a refused request wakes the first of the line, and with 0.3 s to wait two of them had been refused as well."""
+    ahead = [0.0]
+    monkeypatch.setattr(paced, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
     monkeypatch.setattr(paced, "WAITING", 3)
     go, begun, said = asyncio.Event(), [], []
 
@@ -502,6 +512,9 @@ def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done
     async def run():
         layer = paced.PacedAnswers(app)
 
+        def waits():
+            return len(layer.waiting.get(MEMBER.id, ()))
+
         async def ask(n):
             async def receive():
                 return {"type": "http.request", "body": b"{}", "more_body": False}
@@ -511,14 +524,18 @@ def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done
                     said.append((n, message["status"]))
             await layer({"type": "http", "method": "POST", "path": "/m", "n": n, "headers": [(b"content-length", b"2")], "user": MEMBER}, receive, send)
         tasks = [asyncio.create_task(ask(n)) for n in range(paced.OPEN + 5)]
-        await asyncio.sleep(0.1)
-        assert sorted(said) == [(paced.OPEN + 3, 503), (paced.OPEN + 4, 503)] and len(begun) == paced.OPEN, "no more than may wait"
-        await asyncio.sleep(0.5)
-        assert len(said) == 5 and {code for _, code in said} == {503} and len(begun) == paced.OPEN
-        late = asyncio.create_task(ask("late"))
-        await asyncio.sleep(0.05)
-        go.set()
-        await asyncio.gather(late, *tasks)
+        try:
+            await _come(lambda: len(begun) + len(said) + waits() == paced.OPEN + 5, "each of them begun, refused or waiting")
+            assert len(begun) == paced.OPEN and waits() == 3
+            assert sorted(said) == [(paced.OPEN + 3, 503), (paced.OPEN + 4, 503)], "no more than may wait"
+            ahead[0] = paced.WAIT
+            await _come(lambda: len(said) == 5, "the three that waited in vain are refused")
+            assert {code for _, code in said} == {503} and len(begun) == paced.OPEN
+            late = asyncio.create_task(ask("late"))
+            await _come(waits, "one more that waits")
+        finally:
+            go.set()                            # or a test that is red here ends never on 3.10 and 3.11, where one cancel of the sixty-four may be dropped
+        await asyncio.wait_for(asyncio.gather(late, *tasks), 10)
         assert said[-1][1] == 200 and ("late", 200) in said and layer.open == {} and layer.waiting == {}
     asyncio.run(run())
 
