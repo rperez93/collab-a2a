@@ -88,6 +88,12 @@ class Server(uvicorn.Server):
     def __init__(self, config: Any) -> None:
         super().__init__(config)
         self.stood_still = Watch()
+        #: uvicorn has taken a stop, and gives it on to the hub's own handler when it is done (`hub_main._graceful_stop`).
+        self.asked_to_stop = False
+
+    def handle_exit(self, sig: int, frame: Any) -> None:
+        self.asked_to_stop = True
+        super().handle_exit(sig, frame)
 
     async def on_tick(self, counter: int) -> bool:
         self.stood_still.tick()

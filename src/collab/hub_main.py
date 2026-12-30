@@ -20,7 +20,7 @@ import uvicorn
 
 from . import own_python
 from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
-from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
+from .client.daemon_files import DaemonPaths, capture_logging_into, end_logging, setup_logging
 from .config import follow_agent_enabled, of_a_program
 from .server import whole
 from .server.app import create_app
@@ -586,7 +586,7 @@ def main() -> int:
         # died with a traceback, nothing recorded, the tunnel left running.
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(ValueError, OSError):
-                signal.signal(sig, _graceful_stop)
+                signal.signal(sig, lambda signum, frame: _graceful_stop(signum, cfg))
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
@@ -602,6 +602,7 @@ def main() -> int:
                                                log_level="warning", access_log=False,
                                                log_config=None))
         app.state.connections = crowd
+        _STARTING["server"] = server
         server.run(sockets=[listener])
         if not server.started:
             # A START THAT FAILED IS NO STOP: uvicorn only returns. Recorded as one, nobody brought the hub back.
@@ -660,19 +661,67 @@ def _record_stop(cfg, why: str) -> None:
 
 
 def _stopped_while_starting(cfg) -> None:
-    """A stop that arrived before the server was serving: end what was
-    started, record it, then go."""
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        with contextlib.suppress(ValueError, OSError):
-            signal.signal(sig, signal.SIG_IGN)
-    with contextlib.suppress(Exception):
-        _end_what_was_started(cfg)
-    _record_stop(cfg, "signal")
-    raise SystemExit(0)
+    """A stop that arrived before the server was serving: record it, end what
+    was started, then go.
 
+    IT ENDS THE PROCESS AND RAISES NOTHING. `SystemExit` was thrown into whatever
+    the main thread was doing, and that is mostly imports, some 150 between
+    `save_at_start` and the serving. Python calls the small callback at the end
+    of each from C and drops what it raises: the hub came up and served, on
+    record as stopped, both signals ignored. Or the exception left a lock of the
+    import machinery held, and the hub hung in its start past any second
+    SIGTERM. Of 9,000 stops in the first third of a second after its number was
+    in hub.json 9 were not obeyed, 3 of those by neither (3.10.14, 2026-12-30;
+    2.5.1 as well).
+
+    THE KERNEL ENDS IT WHERE THIS CANNOT. The code that was interrupted may hold
+    a lock that is waited for below (the diagnostics' queue has one that is not
+    let in twice). So the first act is an alarm at its default action, which
+    needs no Python: `STOP_WITHIN` seconds, then the process is gone (-14, and
+    not 0). A second SIGTERM changes nothing meanwhile.
+
+    THE RECORD COMES FIRST, for without it the listener brings the hub back; it
+    is written whole or not at all (`session._update`). Then the tunnel, then the
+    last lines of the log and of the diagnostics, for `FLUSH_WITHIN` at the most.
+    WHAT IS LOST: no `finally` and no `atexit` runs. The kernel lets go of
+    hub.lock and of the ports. The store is left as by a SIGKILL, and SQLite
+    takes back what was not committed: a store that came from 2.5.1, ended at
+    fifty statements of the application's opening of it, was the same each time
+    after the next start as one that was never stopped. THE MIGRATION is over
+    before this handler stands (`host_role.settle` opens the store first): a
+    stop there has the default action, and fifty of those left it whole too."""
+    with contextlib.suppress(Exception):
+        if hasattr(signal, "alarm"):                    # native Windows has none
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            signal.alarm(STOP_WITHIN)
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, signal.SIG_IGN)
+        for act in (lambda: _record_stop(cfg, "signal"), lambda: _end_what_was_started(cfg),
+                    lambda: peers.withdraw(cfg.session_id, os.getpid())):
+            with contextlib.suppress(Exception):
+                act()
+        if hasattr(signal, "alarm"):
+            signal.alarm(FLUSH_WITHIN)
+        for flush in (lambda: diagnostics.flush(0.5), end_logging):         # the second waits 2 s for its writer
+            with contextlib.suppress(Exception):
+                flush()
+    finally:
+        os._exit(0)
+
+
+#: Seconds that a stop in the start window may take in all. The record waits 2 for
+#: its lock, the tunnel gets `_CHILD_GRACE`, 3, and then its supervisor's own stop; a
+#: move to the shared proxy gives up on a hub after 20 (`cli.CUTOVER_WAIT`).
+STOP_WITHIN = 8
+#: And of them for the last lines, once the rest is done.
+FLUSH_WITHIN = 3
 
 #: What the start window has begun, for a stop in that window to end (F11).
-_STARTING: dict = {"supervisor": None, "lock_held": False}
+#: `server`: whose handler takes a stop from the moment it serves.
+_STARTING: dict = {"supervisor": None, "lock_held": False, "server": None}
 
 #: How long a started child is given to go after SIGTERM before SIGKILL.
 #: ngrok exits in well under a second on SIGTERM; the stop as a whole must
@@ -782,7 +831,11 @@ class _GracefulStop(BaseException):
     """The signal uvicorn re-raised after its graceful shutdown."""
 
 
-def _graceful_stop(signum, frame) -> None:
+def _graceful_stop(signum, cfg) -> None:
+    """NOT BEFORE UVICORN HAS HAD IT. Between this handler and uvicorn's lie more
+    imports, and what is raised into those may be dropped as before."""
+    if not getattr(_STARTING["server"], "asked_to_stop", False):
+        _stopped_while_starting(cfg)
     raise _GracefulStop(signum)
 
 
