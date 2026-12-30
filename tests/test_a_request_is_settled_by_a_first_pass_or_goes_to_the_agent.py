@@ -9,6 +9,7 @@ set that goal; a request held back from the agent for good; a turn paid for twic
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -521,17 +522,23 @@ def test_what_a_step_did_is_marked_as_shown_before_its_request_is_let_go(world, 
     assert marked == [True]
 
 
-@pytest.mark.parametrize("where", ["before its claim", "after its claim", "after the answer"])
-def test_the_agent_has_a_request_after_nine_minutes_where_a_step_hangs_and_there_is_a_line(world, where):
+@pytest.mark.parametrize("where", ["before its claim", "after its claim", "after the answer", "after a change"])
+def test_the_agent_is_told_after_six_minutes_of_a_step_where_there_is_a_line(world, where):
     """Begun at the end of its three minutes, a step has six of its own; the turn is counted in the middle and does not begin them anew. Claimed by the pass
     there is no line before the step has ended. WHAT IS LEFT, known: a step that wakes up after all goes on with what the agent was told of."""
     made, looks, told = world.request(), [], []
-    model = Scripted(clarify(), ready()) if where == "after the answer" else Scripted()
+    asked = where in ("after the answer", "after a change")
+    model = Scripted(clarify(), ready()) if asked else Scripted()
     refining = world.refining(model)
-    if where == "after the answer":
+    if asked:
         assert refining.tick().status == "intake.clarify"
+    if where == "after the answer":
         world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1}, "question_id": world.row(made)["questions"][0]["question_id"], "answer": "the API"})
         intake.remember(world.profiles["hal"], made, state="refining")
+    if where == "after a change":
+        world.op("ann", "intake.create", {"text": "please another thing", "supersedes": {"id": made, "revision": 1}})
+        intake_notices.note_event(world.profiles["hal"], {"kind": "intake.create", "body": {"id": made, "supersedes": {"id": made, "revision": 1}}},
+                                  world.people["ann"].id, world.people["hal"].id)
     began, in_time, real = refining._steady(), refining._in_time, refining._lock
     assert refining.holds(made)
     world.now += F.HOLD - 2
@@ -559,12 +566,12 @@ def test_the_agent_has_a_request_after_nine_minutes_where_a_step_hangs_and_there
     if where != "before its claim":
         model.meanwhile = hangs
     assert refining.tick().status == "goal.set" and looks[0] == made
-    assert told == {"before its claim": ["new"], "after its claim": [], "after the answer": ["a"]}[where]
+    assert told == {"before its claim": ["new"], "after its claim": [], "after the answer": ["a"], "after a change": ["changed"]}[where]
     assert len(world.goals()) == 1 and world.show(refining) == []
 
 
-def test_an_agent_waits_for_twelve_minutes_at_the_most(world, monkeypatch):
-    """What `holds` says, and the pages after it, is reckoned from these counts."""
+def test_a_step_makes_no_more_requests_of_the_hub_than_is_said(world, monkeypatch):
+    """The counts that `holds` names: each of them may take as long as an answer may."""
     import httpx
     _, model, calls, send = world.request(), Scripted(), [], httpx.Client.send
 
@@ -579,9 +586,7 @@ def test_an_agent_waits_for_twelve_minutes_at_the_most(world, monkeypatch):
     refining._commit, first = commit, len(calls)
     assert refining.tick().status == "goal.set"
     before, goal = at[0], len(calls) - first
-    from collab.client.hub_client import OP_DEADLINE
     assert before <= 13 and goal <= 10
-    assert F.HOLD + 13 * OP_DEADLINE + F.HOLD + 10 * OP_DEADLINE == 705 < 12 * 60
 
 
 @pytest.mark.parametrize("by", [-2, 3_600], ids=["put back by two seconds", "put forward by an hour"])
@@ -600,19 +605,72 @@ def test_a_clock_that_is_set_in_the_middle_of_a_step_gives_its_request_to_nobody
     assert world.show(refining) == [] and len(world.goals()) == 1
 
 
-def test_a_step_that_begins_while_the_listener_looks_at_the_time_is_seen(world):
-    """It had looked at its own time a moment before the end, and the listener a moment after it: seen as nobody's, the request went to both."""
-    made, refining = world.request(), world.refining(Scripted())
-    assert refining.holds(made)
-    world.now += F.HOLD + 1
-    in_time = refining._in_time
+class Looked(F.Refining):
+    """Something happens between the first and the second thing that the LISTENER looks at, whichever of the two comes first."""
+    between = None
 
-    def begins(intake_id, turns):
-        found = in_time(intake_id, turns)
-        refining._began, refining._at = refining._steady(), made
+    def _seen(self):
+        if self.between is not None and threading.current_thread() is threading.main_thread():
+            happens, self.between = self.between, None
+            happens()
+
+    @property
+    def _at(self):
+        found = self.__dict__.get("at", "")
+        self._seen()
         return found
-    refining._in_time = begins
+
+    @_at.setter
+    def _at(self, intake_id):
+        self.__dict__["at"] = intake_id
+
+    def _in_time(self, intake_id, turns):
+        found = super()._in_time(intake_id, turns)
+        self._seen()
+        return found
+
+
+@pytest.mark.parametrize("does", ["makes the goal", "asks"])
+@pytest.mark.parametrize("step", ["begins", "ends"])
+def test_a_step_that_begins_or_ends_while_the_listener_looks_is_seen(world, step, does):
+    """Each order of the two looks let the line out in one of these: `_at` first where a step began between them, the time first where one had asked ann."""
+    made, refining = world.request(), world.refining(Scripted(ready() if does == "makes the goal" else clarify()))
+    refining.__class__ = Looked
     assert refining.holds(made)
+    entered, on, real = threading.Event(), threading.Event(), refining._lock
+
+    def waits():
+        entered.set()
+        assert on.wait(30)
+        return real()
+    refining._lock = waits
+    at_work = threading.Thread(target=refining.tick)
+
+    def begins():
+        at_work.start()
+        assert entered.wait(30)
+        world.now += 1
+
+    def ends():
+        on.set()
+        at_work.join(30)
+    if step == "begins":
+        world.now += F.HOLD - 0.5
+        refining.between = begins
+    else:
+        begins()
+        world.now += F.HOLD
+        refining.between = ends
+    try:
+        held = refining.holds(made)
+        marked = "new:1" in (intake.known(world.profiles["hal"])[made].get("notified") or [])
+        assert refining.between is None and (held or marked), "the line would be typed"
+        assert held is not (step == "ends" and does == "makes the goal"), "a goal marks its line, a question does not"
+    finally:
+        on.set()
+        at_work.join(30)
+    if does == "asks":
+        assert len(world.row(made)["questions"]) == 1 and world.show(refining) == []
 
 
 @pytest.mark.parametrize("killed", ["before it had written anything down", "in its turn, with the request claimed"])
