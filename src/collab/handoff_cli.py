@@ -66,7 +66,7 @@ def run(args: Any, profile: Any) -> int:
             return 0
         ok(f"{args.name}'s machine hosts the session now, at {done['address']}; this machine is a member of it")
         if stayed := done["files_left_behind"]:
-            say(f"{stayed} shared file{'' if stayed == 1 else 's'} did not come along: the list there no longer has {'it' if stayed == 1 else 'them'}")
+            say(f"{stayed} shared file{'' if stayed == 1 else 's'} did not come along. The list there still has {'it' if stayed == 1 else 'them'}, and whoever fetches {'it' if stayed == 1 else 'one'} is told that it is gone")
         if done["members_who_need_a_fresh_link"]:
             say("these need a fresh link, from `collab url` on that machine: "
                 + ", ".join(done["members_who_need_a_fresh_link"]))

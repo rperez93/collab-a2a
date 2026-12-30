@@ -1814,13 +1814,33 @@ def test_a_handoff_leaves_no_more_behind_than_the_person_said_yes_to(world, caps
     assert json.loads(capsys.readouterr().out)["files_left_behind"] == before + after
     [window] = world.hello.windows[windows:]
     assert f"{before + after} shared file{'' if before + after == 1 else 's'} will not be there" in window["review_text"]
-    # AND THE NEW HOST'S LIST IS TRUE: «available» for good, with each fetch a 410, is what it said.
+    # KNOWN AND LEFT: the new host's list goes on with what did not come. Its record stays as it is, for the way back (the test below).
     listed = {f["id"] for f in world.ask("cal", "GET", "/files", base=world.new).json()["files"]}
-    assert listed == {here}
-    for one in gone:
-        r = world.ask("cal", "GET", f"/files/{one}/content", base=world.new)
-        assert r.status_code == 410 and f"may lie yet on the former host's machine as `files/{one}`" in r.json()["detail"]
+    assert listed == {here, *gone}
+    assert {world.ask("cal", "GET", f"/files/{one}/content", base=world.new).status_code for one in gone} <= {410}
     assert world.ask("cal", "GET", f"/files/{here}/content", base=world.new).content == b"here" * 50
+
+
+def test_a_session_that_comes_back_to_where_its_files_lie_has_them_again(world):
+    """THE WAY TO REPAIR IT DELETED THEM. A disk was away as the session went, and its files stayed behind, approved with their count. The new host then had them as
+    ended; that record came back with the session, and the first `collab file list` unlinked the bytes, the last good ones there were (2026-12-29).
+    The standby here is that former host: its old session file, which may go, and the file whole in its folder."""
+    world.standby()
+    good = b"good" * 50
+    one = _shared(world, "good", good)
+    (world.bob.dir / "files").mkdir(mode=0o700, exist_ok=True)
+    (world.host_dir / "files" / one).rename(world.bob.dir / "files" / one)
+    old, before = sqlite3.connect(world.host_dir / "hub.db"), sqlite3.connect(world.bob.dir / "hub.db")
+    old.backup(before)
+    old.close()
+    before.execute("UPDATE authority SET state='relinquished'")
+    before.commit()
+    before.close()
+    assert world.run("bob", "standby", "sync") == 0 and world.run("alice", "handoff", "bob") == 0
+    for _ in range(2):                                          # each look at the list sweeps the folder
+        assert [(f["id"], f["state"]) for f in world.ask("cal", "GET", "/files", base=world.new).json()["files"]] == [(one, "available")]
+    r = world.ask("cal", "GET", f"/files/{one}/content", base=world.new)
+    assert r.status_code == 200 and r.content == good == (world.bob.dir / "files" / one).read_bytes()
 
 
 def test_a_standby_that_says_too_many_are_gone_ends_no_handoff(world, monkeypatch):

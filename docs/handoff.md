@@ -99,9 +99,9 @@ before anybody says yes, and so does the approval's window. **If nobody took the
 directory on the host first. If all are gone at once, both commands say so: an empty folder in the place of a disk that is away looks the same as files that
 were lost.
 
-The handoff leaves no more behind than you said yes to. Where more have gone since the standby's last sync, the host gives the handoff up and says how many. After a
-handoff the new host no longer lists what did not come along. Whoever fetches such a file by its ID is told that its bytes may still lie on the former host's
-machine.
+The handoff leaves no more behind than you said yes to. Where more have gone since the standby's last sync, the host gives the handoff up and says how many. What
+did not come along is still on the new host's list, and whoever fetches it is told that it is gone. Its bytes may still lie on the former host's machine: if the
+session goes back there, the file is there again.
 
 ## Limits
 
