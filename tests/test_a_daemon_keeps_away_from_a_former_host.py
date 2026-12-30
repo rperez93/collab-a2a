@@ -77,7 +77,7 @@ def test_a_former_host_gets_no_token_and_the_outbox_keeps_its_operation(tmp_path
 
 @pytest.mark.parametrize("moment", ["as it connects", "as it has asked"])
 def test_a_listener_that_is_stopped_there_has_told_a_former_host_nothing_more(tmp_path, host, monkeypatch, moment):
-    """The two moments of a stop, made for certain. The most that such a host has then is one whole question: which session, and by a digest who asks."""
+    """The two moments of a stop, made for certain. The most that such a host has then is one whole question; in `/identity` a random number and a digest of who asks."""
     former, running, at = host(term=2), [], []
     profile = _profile(tmp_path, former.url)
     host_term.remember(profile.dir, proven(3))
