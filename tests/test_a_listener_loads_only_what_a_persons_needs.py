@@ -64,8 +64,8 @@ def test_a_listener_that_is_at_work_has_loaded_none_of_what_it_never_uses(live_s
                 pass
         if Path(f"/proc/{listener.pid}/maps").exists():
             # AND ONE HEAP FOR ITS THREADS (`daemon_main.give_large_blocks_back`).
-            threads = len(list(Path(f"/proc/{listener.pid}/task").iterdir()))
-            assert threads > 4 and not (heaps := _heaps_of_threads(listener.pid)), (threads, heaps)
+            threads, heaps = len(list(Path(f"/proc/{listener.pid}/task").iterdir())), _heaps_of_threads(listener.pid)
+            assert threads > 4 and not heaps, (threads, heaps)
     finally:
         listener.terminate()
         try:
