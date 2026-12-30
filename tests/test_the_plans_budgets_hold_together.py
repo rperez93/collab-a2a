@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import compileall
 import concurrent.futures
+import contextlib
 import fcntl
 import functools
 import json
@@ -770,6 +771,51 @@ def _heard(home: Path, mark: str) -> list[str]:
         db.close()
 
 
+def _heard_by(homes: list[Path], mark: str, seconds: float = 30.0) -> None:
+    """Every message of a talk, once, in each of these inboxes. WAITED FOR, since a talk ends as the hub has answered the last of it, and a listener writes it down
+    some moments later: read at once, one run on GitHub had 237 of 240 and did not say which. Here the last was not there yet in 4 talks of 12
+    under load, and 0.01 to 0.06 s later it was (2026-12-29)."""
+    said = {f"{n}.{k}" for n in range(PARTICIPANTS) for k in range(int(TALK_SECONDS * RATE / PARTICIPANTS))}
+    until = time.monotonic() + seconds
+    while True:
+        heard = {home.name: _heard(home, mark) for home in homes}
+        missing = {name: sorted(said - set(some)) for name, some in heard.items() if said - set(some)}
+        if not missing or time.monotonic() > until:
+            break
+        time.sleep(0.1)
+    twice = {name: sorted({one for one in some if some.count(one) > 1}) for name, some in heard.items() if len(some) > len(set(some))}
+    assert not missing and not twice, f"after {seconds:g} s at the most, by listener: missing {missing}; more than once {twice}"
+
+
+def test_a_talk_is_heard_once_it_is_written_down_and_what_is_not_is_named(tmp_path):
+    """The wait and the words, without the talk: an inbox whose last messages come late, one that lacks some, and one that has one twice."""
+    all_of_it = [f"{n}.{k}" for k in range(int(TALK_SECONDS * RATE / PARTICIPANTS)) for n in range(PARTICIPANTS)]
+
+    def home(name: str, texts: list[str]) -> Path:
+        (tmp_path / name / "sessions" / "s_1").mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(tmp_path / name / "sessions" / "s_1" / "inbox.db")) as db:
+            db.execute("CREATE TABLE inbox (kind TEXT, payload TEXT)")
+            write(db, texts)
+        return tmp_path / name
+
+    def write(db: sqlite3.Connection, texts: list[str]) -> None:
+        db.executemany("INSERT INTO inbox VALUES ('chat', ?)", [(json.dumps({"text": f"zq {one} x"}),) for one in texts])
+        db.commit()
+    late = home("late", all_of_it[:-3])
+
+    def goes_on() -> None:
+        with contextlib.closing(sqlite3.connect(late / "sessions" / "s_1" / "inbox.db")) as db:
+            write(db, all_of_it[-3:])
+    then = threading.Timer(0.5, goes_on)
+    then.start()
+    _heard_by([home("whole", all_of_it), late], "zq")
+    then.join()
+    with pytest.raises(AssertionError, match=r"missing \{'lacks': \['5.29', '6.29', '7.29'\]\}; more than once \{\}"):
+        _heard_by([home("lacks", all_of_it[:-3])], "zq", 0.3)
+    with pytest.raises(AssertionError, match=r"missing \{\}; more than once \{'doubled': \['0.0'\]\}"):
+        _heard_by([home("doubled", [*all_of_it, "0.0"])], "zq", 0.3)
+
+
 class Cost:
     """What a process used from here to `end`."""
 
@@ -793,12 +839,10 @@ def test_the_hub_carries_eight_messages_a_second_to_eight_listeners(session8):
     cost = Cost(hub)
     took = _talk(session8, "", "zqtalk")
     cost.end()
-    session8.world.wait(lambda: all(len(_heard(home, "zqtalk")) >= sent for home in session8.homes), "every message in eight inboxes", 30)
-    heard = [_heard(home, "zqtalk") for home in session8.homes]
+    _heard_by(session8.homes, "zqtalk")
     print(f"\n{sent} messages at {RATE} a second to {PARTICIPANTS} listeners, load {cost.load:.1f}: hub CPU {cost.cpu:.1%} of a core "
           f"({cost.cpu * cost.seconds / sent * 1e3:.1f} ms a message), memory {cost.grew:+.1f} MiB; sent in p50 {statistics.median(took) * 1e3:.0f} ms, p95 {p95(took) * 1e3:.0f} ms; "
           f"one participant's traffic {(session8.relay.bytes - crossed) / sent / 1024:.1f} KiB a message")
-    assert [sorted(h) for h in heard] == [sorted(set(heard[0]))] * PARTICIPANTS and len(set(heard[0])) == sent, "lost, or twice"
     assert cost.cpu < allowed(HUB_CPU, cost) and cost.grew < HUB_GROWS
 
 
@@ -838,7 +882,7 @@ def test_the_proxy_carries_eight_messages_a_second(session8, tmp_path):
     sent = int(TALK_SECONDS * RATE)
     print(f"\nthe proxy, {sent} messages at {RATE} a second, load {cost.load:.1f}: CPU {cost.cpu:.1%} of a core ({cost.cpu * cost.seconds / sent * 1e3:.1f} ms a message), "
           f"{rss:.1f} MiB, {cost.grew:+.1f}; sent in p50 {statistics.median(took) * 1e3:.0f} ms, p95 {p95(took) * 1e3:.0f} ms")
-    assert len(set(_heard(session8.homes[0], "zqproxied"))) == sent
+    _heard_by(session8.homes[:1], "zqproxied")
     assert cost.cpu < allowed(PROXY_CPU, cost) and rss < PROXY_HOLDS
 
 
@@ -952,7 +996,8 @@ def test_every_budget_of_the_plan_is_held_by_a_test_that_exists_or_named_as_unme
     assert {b for b, where in BUDGETS.items() if where is None} == set(NOT_MEASURED)
     mine = {f"{HERE}::{n}" for n in globals() if n.startswith("test_")}
     listed = {e for where in BUDGETS.values() for e in where or () if e.startswith(HERE)}
-    of_no_budget = {sys._getframe().f_code.co_name, "test_a_bound_knows_the_speed_of_the_machine_and_gives_no_more_than_twice_itself"}
+    of_no_budget = {sys._getframe().f_code.co_name, "test_a_bound_knows_the_speed_of_the_machine_and_gives_no_more_than_twice_itself",
+                    "test_a_talk_is_heard_once_it_is_written_down_and_what_is_not_is_named"}
     assert mine - listed == {f"{HERE}::{one}" for one in of_no_budget}, "a budget test the list does not name"
     for budget, (module, name, planned, built) in DIFFERS.items():
         assert budget in BUDGETS and planned != built
