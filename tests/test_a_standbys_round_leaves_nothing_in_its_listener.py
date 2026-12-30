@@ -88,7 +88,7 @@ def test_it_is_given_no_secret_and_nothing_it_has_no_use_for(bob, monkeypatch, t
     assert "canary" not in str((argv, env)) and bob.token not in str((argv, env))
     assert argv[1:] == ["s_test", "600", str(os.getpid())] and env["COLLAB_HOME"] == bob.home
     # What the suite itself puts into every program it starts aside (`conftest`).
-    more = {k for k in env if k not in standby_round.KEPT and not k.startswith(("PYTHONFAULT", "TESTS_"))}
+    more = {k for k in env if k not in standby_round.KEPT and not k.startswith(("PYTHONFAULT", "TESTS_")) and k != "COLLAB_NO_UPDATE_CHECK"}
     assert more <= {"COLLAB_HOME", "PWD", "OLDPWD", "SHLVL", "_", "LC_CTYPE"}
 
 
