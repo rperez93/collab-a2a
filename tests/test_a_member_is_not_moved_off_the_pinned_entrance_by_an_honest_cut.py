@@ -38,7 +38,10 @@ def _answers(monkeypatch, *by_turns):
         if word and says is not None:
             says.append(word if isinstance(word, dict) else {})
         return bool(word)
+    async def opens(address, seconds):
+        return False                            # and nobody of the real network is knocked at
     monkeypatch.setattr(routes, "healthy", healthy)
+    monkeypatch.setattr(routes, "_opens", opens)
     return asked
 
 

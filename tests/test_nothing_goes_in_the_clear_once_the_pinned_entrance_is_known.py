@@ -132,6 +132,33 @@ async def test_no_time_is_spent_on_the_entrance_while_the_host_is_away(holder, m
     assert time.monotonic() - began < 0.5 and [one for one, _, _ in asked] == [SECURE, PLAIN]
 
 
+async def test_an_entrance_is_knocked_at_for_as_long_as_the_plain_address_is_asked_and_no_longer(holder, monkeypatch):
+    """A machine that is off takes no connection and refuses none: what it costs is the time that both have."""
+    left = []
+
+    async def nobody(address, seconds):
+        left.append(seconds)
+        await asyncio.sleep(seconds)
+        return False
+    profile = holder()
+    for plain, found in (([False], ""), ([True], SECURE)):
+        _answers(monkeypatch, (PLAIN, plain), (SECURE, [True]))
+        monkeypatch.setattr(routes, "_opens", nobody)
+        before, began = asyncio.all_tasks(), time.monotonic()
+        assert await routes._entrance(profile, routes.load(profile), 0.8) == found
+        assert time.monotonic() - began < (0.1 if found else 0.35) and set(left) <= {0.2}
+        await asyncio.sleep(0)
+        assert asyncio.all_tasks() <= before, "none is left knocking"
+    assert left
+
+
+async def test_an_entrance_that_was_just_named_is_tried_again_where_it_refused_at_first(holder, monkeypatch):
+    """The host has this moment said, signed, that it is there: nobody has to take a connection first for the search to go on."""
+    asked, profile = _answers(monkeypatch, (SECURE, [False, True])), holder()
+    assert await routes._entrance(profile, routes.load(profile), 0.8, told=True) == SECURE
+    assert [address for address, _, _ in asked] == [SECURE, SECURE], "and the plain address is asked nothing"
+
+
 async def test_a_public_address_stays_a_way_in(holder, monkeypatch):
     _answers(monkeypatch, (PLAIN, [True]), (PUBLIC, [True]))
     assert (await _chosen(holder(public_url=PUBLIC)))[0] == PUBLIC
@@ -207,9 +234,10 @@ def held(at, member, certificates):  # noqa: F811
 
 
 @pytest.mark.parametrize("way", WAYS)
-def test_nothing_is_sent_to_the_plain_address_were_it_the_host_itself(held, way):
+def test_nothing_is_sent_to_the_plain_address_were_it_the_host_itself(held, way, monkeypatch):
     """The listener and the commands alike, whatever address is saved. Not even a question: the answer would change nothing."""
     host, profile = held
+    _answers(monkeypatch)                       # the address it joined by is one that this machine's own network may have
     with pytest.raises((*REFUSED, Exception)) as end:
         way(profile)
     assert host.raw == [] and "protected entrance" in str(end.value) and "collab status" in str(end.value)

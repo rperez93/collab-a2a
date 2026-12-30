@@ -151,6 +151,61 @@ def test_a_host_that_has_just_said_it_is_not_asked_again_whether_it_is_there(as_
     assert _asked(plain).count("health") == (way is _by_the_listeners_choice), "and it is asked no more than before"
 
 
+@pytest.mark.parametrize("late", [0.6, None], ids=["0.6 s", "never"])
+def test_an_entrance_that_something_else_heard_of_lets_the_first_command_in(as_shipped, member, late):  # noqa: F811
+    """A dashboard was open during the update: what reads for it hears of the entrance, writes it down and goes nowhere. Each command asked the plain address first from
+    then on, for half a second, and was refused for as long as the host took longer; without a listener for good."""
+    plain, behind, where = as_shipped(late)
+    profile = member(plain.url)
+    profile.save(make_current=False)
+    with pytest.raises(light_http.LightError):
+        _by_the_status_line(profile)
+    assert host_term.entrance(profile.dir) and _on_disk(profile).url == plain.url
+    plain.raw.clear()
+    _by_a_command(_on_disk(profile))
+    for _ in range(2):
+        now = _on_disk(profile)
+        with H.HubClient(now.url, now.token, session=MINE, state_dir=now.dir, **routes.options(now)) as hub:
+            hub.participants()
+    assert _on_disk(profile).url == where and _carried(plain) == [] and _carried(behind) == ["token"]
+    assert _asked(plain) == ["health"], "the one question, and only of the first command"
+
+
+def test_a_host_that_is_slow_at_its_entrance_too_lets_it_in(as_shipped, member, monkeypatch):  # noqa: F811
+    plain, behind, where = as_shipped(0.6)
+    answer = Signs.answer
+
+    def slow(self, conn, data):
+        if self is behind and b"/health " in data[:200]:
+            time.sleep(0.6)
+        answer(self, conn, data)
+    monkeypatch.setattr(Signs, "answer", slow)
+    profile = member(plain.url)
+    profile.save(make_current=False)
+    host_term.keep_entrance(profile.dir, *plain.named, joined_by=plain.url)
+    _by_a_command(profile)
+    assert _on_disk(profile).url == where
+
+
+@pytest.mark.parametrize("plains,entrances,most", [("off", "off", 0.4), ("silent", "off", 0.9), ("silent", "silent", 2.9)])
+def test_a_host_that_is_away_costs_a_command_no_more_for_an_entrance_that_is_known(network, member, monkeypatch, plains, entrances, most):  # noqa: F811
+    """Measured on 2026-12-30: 0.00, 0.50 and 2.26 s. The third was 0.50 before the entrance was knocked at: somebody takes the connection there, and is waited for."""
+    monkeypatch.setattr(routes, "ENTRANCE_AGAIN", SHIPPED)
+    with socket.socket() as one, socket.socket() as other:
+        for at_port, how in ((one, plains), (other, entrances)):
+            at_port.bind(("127.0.0.1", 0))
+            if how == "silent":
+                at_port.listen(8)
+        profile = member(f"http://127.0.0.1:{one.getsockname()[1]}")
+        profile.save(make_current=False)
+        host_term.keep_entrance(profile.dir, other.getsockname()[1], "A" * 43, joined_by=profile.url)
+        began = time.monotonic()
+        with pytest.raises(REFUSED) as end:
+            _by_a_command(profile)
+        assert time.monotonic() - began < most
+        assert plains == "off" or "run the command once more" in str(end.value)
+
+
 @pytest.mark.parametrize("held", [False, True], ids=["no certificate", "its certificate held"])
 @pytest.mark.parametrize("how", ["nobody there", "never a word", "another certificate", "another session", "no proof of the session"])
 def test_an_entrance_that_proves_nothing_is_not_believed_for_the_hosts_word(as_shipped, member, entrance, certificates, monkeypatch, how, held):  # noqa: F811

@@ -816,12 +816,28 @@ async def _signs_an_entrance(profile, address):
     return holds_a_pin(directory)
 
 
+async def _opens(address, seconds):
+    """Does anybody take a connection there within `seconds`? Not a word is said on it."""
+    import asyncio
+    parsed = urlsplit(address)
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(parsed.hostname, parsed.port or 443), seconds)
+    except (OSError, asyncio.TimeoutError, ValueError):
+        return False
+    writer.close()
+    return True
+
+
 async def _entrance(profile, state, seconds, *addresses, told=False):
     """Where the pinned entrance answers for this session now, "" for nowhere; kept, so that the commands go there too.
 
     A PLAIN ADDRESS IS ASKED FIRST, AND ONLY FOR THE PORT: that it answers says that the network is there, and what it says of the port is tried with our one
     certificate. A host that was started again after an update had its entrance on another port, and its members had nowhere to go; and after a cut the link
     came back while the entrance had just had its 750 ms. Where no plain address answers the host is away, and `seconds` are not spent.
+
+    BUT NOT WHERE THE ENTRANCE THAT IS KNOWN TAKES A CONNECTION: then somebody is there, and it is asked for the rest of the time. It is knocked at beside the plain
+    question and for as long, so that a host that is off costs what it did. A dashboard's reader hears of the entrance too, and from then on each command of a member
+    whose host took 0.6 s to answer was refused.
 
     `told`: THE HOST HAS THIS MOMENT ANSWERED AT ITS PLAIN ADDRESS, and as a rule signed by which port to come. Nothing is asked there again: a second answer that took
     longer than half a second was «the host is away», and a member's first command after an update was refused beside an entrance that nobody had tried."""
@@ -835,12 +851,16 @@ async def _entrance(profile, state, seconds, *addresses, told=False):
         return ""
     plain = [one for one in dict.fromkeys((*addresses, state.get("original_user_url"))) if one and one.startswith("http://") and not is_loopback(one)]
     until, wanted, there, seen = asyncio.get_running_loop().time() + seconds, [], told or not plain, told
+    knocks = [] if there else [asyncio.create_task(_opens(one, seconds / 4)) for one in entrances(state, *addresses)]
     for address in () if told else plain:
         says = []
         if await healthy(address, profile.session_id, timeout=seconds / 4, says=says):
             there, seen, port = True, True, says[0].get("entrance")
             if type(port) is int and 0 < port < 65536:
                 wanted.append(_host_port(address, port))
+    there = there or any(await asyncio.gather(*knocks))
+    for knock in knocks:
+        knock.cancel()                          # none, where nobody had answered at the plain address
     wanted = list(dict.fromkeys((*wanted, *entrances(state, *addresses))))
     while there and wanted and (left := until - asyncio.get_running_loop().time()) > 0:
         for one in wanted:
