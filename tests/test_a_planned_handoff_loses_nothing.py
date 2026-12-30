@@ -1369,7 +1369,12 @@ def test_nothing_of_an_ended_approval_reaches_the_new_host(world):
             r = world.ask("alice", "POST", f"/approval/requests/{made[name]}/{step}", body, base=world.new)
             assert r.status_code >= 400, (name, step, r.text)
         assert secret not in world.ask("alice", "GET", f"/approval/requests/{made[name]}/review", base=world.new).text
-    for path in [p for p in world.bob.dir.rglob("*") if p.is_file()]:
+    # THE TAKEOVER HAS TO BE OVER, or a file goes between the list and its reading: the new host answers, and its last act, some 0.05 s later, is to take the grant away
+    # (`takeover.start`). It was there when listed and gone when read, once on GitHub (2026-12-30). Then EVERY file is read, and one that is gone is a fault.
+    _until(lambda: not (world.here / takeover.PENDING).exists())
+    files = [p for p in world.bob.dir.rglob("*") if p.is_file()]
+    assert {"hub.db", "hub.json", succession.FILE} <= {p.name for p in files}, "or there was nothing to read"
+    for path in files:
         assert secret.encode() not in path.read_bytes(), path
     db = sqlite3.connect(world.bob.dir / "hub.db")
     assert db.execute("SELECT state, used_input FROM turn_reservations").fetchone() == ("settled", None)

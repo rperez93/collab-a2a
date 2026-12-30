@@ -166,6 +166,7 @@ def test_the_kernel_ends_a_hub_whose_own_way_out_hangs(hub, what, recorded, alar
     With the seconds made short: it is the same alarm, and three times eight would go by at each run."""
     from collab import cli, hub_main
     assert hub_main.STOP_WITHIN > hub_main._CHILD_GRACE + 2 and hub_main.STOP_WITHIN + hub_main.FLUSH_WITHIN < cli.CUTOVER_WAIT, "the tunnel and the record have their time in it"
+    assert hub_main.FLUSH_WITHIN > 0.5 + 2, "and the last lines theirs: half a second for the diagnostics, 2 for the log (`end_logging`)"
     one = hub("callback", 5, hangs=f"""
 import threading
 def hang(*args, **more):
