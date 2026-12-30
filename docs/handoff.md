@@ -87,7 +87,7 @@ system's own words, and so does `collab handoff`, which gives up as soon as the 
 
 | what it says | what to do on the host's machine |
 |---|---|
-| «the host may not read a shared file: ID (Permission denied)» | The file may well be whole, as after a restore by another user. Make `files/ID` in the session's directory readable for the user that the hub runs as. **Do not remove it:** `collab file rm` deletes it |
+| «the host may not read a shared file: ID (Permission denied)» | The file may well be whole, as after a restore by another user. Make `files/ID` in the session's directory readable for the user that the hub runs as. **Do not remove it for that:** `collab file rm` deletes it, and is for where nothing else helps |
 | «the host cannot get into its folder of shared files», or that folder «is not there» | The same for the folder `files`, or bring its disk back. Remove no file |
 | «the host's own copy of a shared file is damaged: ID» | Its bytes are not the ones that were shared. Whoever shared it, or the host, runs `collab file rm ID` and shares it again |
 | «the host cannot read a shared file: ID (Input/output error)», or another reason | The same: `collab file rm ID`, and share it again |
@@ -99,18 +99,21 @@ before anybody says yes, and so does the approval's window. **If nobody took the
 directory on the host first. If all are gone at once, both commands say so: an empty folder in the place of a disk that is away looks the same as files that
 were lost.
 
-The handoff leaves no more behind than you said yes to. Where more have gone since the standby's last sync, the host gives the handoff up and says how many. What
+Where the host finds at the last step that more have gone than you said yes to, it gives the handoff up and says how many. What
 did not come along is still on the new host's list, and whoever fetches it is told that it is gone. Its bytes may still lie on the former host's machine: if the
 session goes back there, the file is there again.
 
 ## Limits
 
+- **Handing the session back to the machine that still has such files is the right way to get them back.** They are there again and can be fetched. Only the count before the approval is too high then: it says that files will not be there which that machine has in its own folder.
+- **How many files stay behind is reckoned from what the standby's machine holds.** A file whose copy has gone bad there, at the same size, counts as held: the handoff goes through, and the file is wrong at the new host. Whoever fetches it is told that its bytes are wrong.
+- **Your yes is to a number of files, and not to which.** If one of them is removed and another is lost in the same moment, the handoff goes through.
 - **This is for a planned move, not a rescue.** If the host is lost before a handoff,
   its standby cannot take over: it holds a copy and no right to serve it.
   [Automatic promotion is not built](proxy-hosting.md#surviving-a-lost-host-what-was-chosen-and-what-stays-off).
 - **The copy is always a little behind.** It follows by itself while the listener of that machine runs, once a minute at the most: a session
   of 100 MB about every seven minutes, one of 543 MB every 35. `collab standby sync` brings it up to date at once, and a handoff copies the rest by itself.
-- Where the standby's own disk is full, the session is frozen for some two minutes and the host holds it again. The host's person reads that the standby did not finish in time; the standby's log says `disk_full`.
+- Where the host loses its folder of shared files while the session is frozen, or the standby's own disk is full, the session is frozen for some two minutes and the host holds it again. The host's person reads that the standby did not finish in time, and no reason; for a full disk the standby's log says `disk_full`.
 - With the host out of reach nothing is copied and `sync` is refused. The copy stays as it was.
 - One standby for a session.
 - During the freeze a command is refused where it is typed: run it again. In one run between two

@@ -398,7 +398,7 @@ status, codes and figures.
 - **Nor where your agent is woken by a command of its own** (`codex-exec`, `claude-exec`, `agy`): a goal cannot be
   typed through one, and a request can.
 - With the budget spent, turns stopped or new work paused your agent has the request at once;
-  with the hub away or another turn running, within three minutes.
+  with the hub away or another turn running, as a rule within three minutes; with a hub that hardly answers, or several requests at once, it can be a quarter of an hour or more.
 
 ## Agent settings and machine settings
 
