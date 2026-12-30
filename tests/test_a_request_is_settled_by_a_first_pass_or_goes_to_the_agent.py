@@ -542,7 +542,9 @@ def test_the_agent_has_a_request_after_nine_minutes_where_a_step_hangs_and_there
 
     def hangs():
         assert refining.holds(made)
-        while refining.holds(made):
+        for _ in range(int(3 * F.HOLD)):
+            if not refining.holds(made):
+                break
             world.now += 1
         assert 2.9 * F.HOLD < refining._steady() - began < 3 * F.HOLD + 5
         told.extend(key.partition(":")[0] for _, key, _ in world.show(refining))
