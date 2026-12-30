@@ -107,7 +107,8 @@ print(sum(at))
 
 @glibc_only
 def test_a_listeners_threads_have_one_heap_between_them():
-    """THROUGH `main` again. Without the call each has its own, and keeps what was freed in it: 4 MiB in a listener at work, 2.6 of them for nothing."""
+    """THROUGH `main` again. Without the call each has its own, and keeps what was freed in it: some 4 MiB in a listener at work. What one heap
+    saves of that, and for how long, stands beside the call."""
     assert int(_run(HEAPS)) >= 5, "without the call: glibc no longer does this, and there is nothing left to do"
     began = "import sys\nfrom collab import daemon_main\nsys.argv = ['daemon_main']\nassert daemon_main.main() == 2\n" + HEAPS
     assert int(_run(began)) == 0

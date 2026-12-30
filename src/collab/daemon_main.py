@@ -45,10 +45,20 @@ def give_large_blocks_back() -> bool:
     104 minutes; what else differs between the two is not known.
 
     AND ONE HEAP FOR ALL THREADS. glibc gives a thread that asks for memory while another does a heap of its own, up to eight for each core, and what is freed in
-    one is of use to that one alone. A listener's threads each do a little now and then: ten to thirteen heaps, 4 MiB of them, most of it free. With one heap a
-    listener at work held 2.6 MiB less (38.3 of its own and not 40.9, after 6,000 beats and 3,840 messages, Python 3.13, 2026-12-28), and took no more of the
-    processor. NOBODY WAITS FOR IT that could be seen: of 180 bursts of 500 messages in some 1.5 s three had the listener's loop late by more than 0.06 s (0.13 at the most), as two of 246
-    had without it. Python's own lock lets one thread work at a time as it is, and Python's small objects lie in no heap of glibc's. BEFORE THE FIRST THREAD: a heap that
+    one is of use to that one alone. A listener's threads each do a little now and then: ten to thirteen heaps, 4 MiB of them, most of it free.
+
+    WHAT IT IS: ROOM, ABOUT HALF A DAY OF IT. Two listeners side by side at one hub, the clock 80 times as fast, after some 13,100 beats, which are eleven hours of
+    them: 35.9, 35.9 and 36.0 MiB of its own with one heap, 38.2 to 38.3 without, three runs (2026-12-30, Python 3.13.18). In real time less: two sessions side by
+    side for a day, eight agents at work in each, ONE RUN (2026-12-29 to 30, Python 3.13.18), the median of seven listeners' own memory: 1.4 to 1.5 MiB less in the
+    first ten hours, 1.2 at twelve, 0.4 at twenty-four. All seven kept to their 60 MB for that day, the highest at 56.95 MiB of 57.22, at its end; without it four of seven went over, the
+    first after 13.5 hours.
+
+    WHAT IT IS NOT: AN END TO THE RISE. In the last six hours of that day a listener with the one heap still went up by 0.13 MiB an hour, and one without by 0.08 (medians of seven). At that
+    pace the highest would have been over the bound some two hours later; that is reckoned and was not waited for. What gathers in glibc's heap is not found.
+
+    WHAT IT COSTS: 1 to 3 % more of the processor's time, in each of four pressed runs (2026-12-29 and 30); 1.32 % of a core against 1.31 in the day at work, medians.
+    NOBODY WAITS FOR IT that could be seen: of 180 bursts of 500 messages in some 1.5 s three had the listener's loop late by more than 0.06 s (0.13 at the most), as two of 246
+    had without it (2026-12-28). Python's own lock lets one thread work at a time as it is, and Python's small objects lie in no heap of glibc's. BEFORE THE FIRST THREAD: a heap that
     is there stays. OVER A `MALLOC_ARENA_MAX` OF THE PERSON'S, which is meant for their programs: a listener has a bound of ours to keep.
 
     ITS `True` IS NO PROOF OF THE ONE HEAP. Told once there are heaps the C library does nothing of it, or half – with twelve there two more came – and answers 1 all the
