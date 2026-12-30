@@ -681,7 +681,8 @@ def _stopped_while_starting(cfg) -> None:
     not 0). A second SIGTERM changes nothing meanwhile.
 
     THE RECORD COMES FIRST, for without it the listener brings the hub back; it
-    is written whole or not at all (`session._update`). Then the tunnel, then the
+    is written whole or not at all (`session._update`), and with its reason: the
+    hub may have told itself to stop, its threads run before it serves. Then the tunnel, then the
     last lines of the log and of the diagnostics, for `FLUSH_WITHIN` at the most.
     WHAT IS LOST: no `finally` and no `atexit` runs. The kernel lets go of
     hub.lock and of the ports. The store is left as by a SIGKILL, and SQLite
@@ -699,7 +700,7 @@ def _stopped_while_starting(cfg) -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, signal.SIG_IGN)
-        for act in (lambda: _record_stop(cfg, "signal"), lambda: _end_what_was_started(cfg),
+        for act in (lambda: _record_stop(cfg, _STOP_WHY), lambda: _end_what_was_started(cfg),
                     lambda: peers.withdraw(cfg.session_id, os.getpid())):
             with contextlib.suppress(Exception):
                 act()
