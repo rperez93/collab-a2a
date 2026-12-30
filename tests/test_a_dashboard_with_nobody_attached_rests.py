@@ -425,6 +425,7 @@ def test_the_reports_of_the_focus_are_asked_for_again_after_a_ctrl_z(monkeypatch
     for name in ("def_prog_mode", "endwin", "def_shell_mode", "reset_prog_mode"):
         monkeypatch.setattr(curses, name, lambda name=name: said.append(name))
     monkeypatch.setattr(os, "kill", lambda pid, number: said.append((pid == os.getpid(), number, signal.getsignal(signal.SIGTSTP))))
+    monkeypatch.setattr(os, "tcgetpgrp", lambda fd: os.getpgrp())       # it is in front there
     before = signal.getsignal(signal.SIGTSTP)
     try:
         win = SimpleNamespace(redrawwin=lambda: None, refresh=lambda: None)
