@@ -9,7 +9,8 @@ is REFUSED before anything leaves, noted, and the test that asked fails (`_no_ot
 
 NOT REACHED: programs that are no Python; a Python that is started by itself (`-I`, `-E`, `-S`), or by a shell or with an environment that has no PYTHONPATH; and what
 Python has no event for, a datagram socket that is connected and THEN sends. Nor is the question of a name server for a name seen, and a datagram to all or to a group
-passes for one to this machine, since a socket can be bound to such an address.
+passes for one to this machine, since a socket can be bound to such an address. And who is asked by a NAME, as GitHub is, is not asked at all where no name server
+answers: then nothing is noted either.
 
 NOT MEANT: this machine's own addresses, and a datagram socket that is only «connected», which sends nothing and tells which way out there is (`server/tunnel.py`)."""
 import os
@@ -17,6 +18,8 @@ import sys
 
 #: The file that each refusal is written into, by its name in the environment.
 NOTED = "TESTS_OTHER_MACHINES_ASKED"
+#: And the file of tests that is being read just now, which has no test yet.
+READ = "TESTS_FILE_BEING_READ"
 
 
 def _is_here(kind, family, address):
@@ -50,7 +53,8 @@ def _seen(event, args):
         return
     import errno
     if noted := os.environ.get(NOTED):
-        test = os.environ.get("PYTEST_CURRENT_TEST", "no test").rpartition(" (")[0] or "no test"
+        read = os.environ.get(READ)
+        test = os.environ.get("PYTEST_CURRENT_TEST", "").rpartition(" (")[0] or ("no test, as " + read + " was read," if read else "no test")
         try:
             with open(noted, "a", encoding="utf-8", errors="replace") as out:
                 out.write(f"{address[0]}:{address[1]} by {test} in {' '.join(sys.orig_argv)[:160]!r}\n")

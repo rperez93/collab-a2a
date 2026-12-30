@@ -267,6 +267,18 @@ def _mocks_answer_as_sockets_do():
 _mocks_answer_as_sockets_do()
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """Says which file is being read, for a note that has no test to name."""
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    os.environ[_no_other_machine.READ] = collector.nodeid
+    try:
+        return (yield)
+    finally:
+        os.environ.pop(_no_other_machine.READ, None)
+
+
 def _asked_by_no_test():
     """What was asked outside a test's own time: as a file is read, or by a fixture of a whole module."""
     return [line for n, line in enumerate(_others_asked()) if n >= _OTHERS_BEFORE[0] and n not in _OTHERS_TOLD]
@@ -281,7 +293,8 @@ def pytest_terminal_summary(terminalreporter):
     """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
     if asked := _asked_by_no_test():
         terminalreporter.section("ANOTHER MACHINE WAS ASKED outside a test's own time, and refused: this run has failed")
-        terminalreporter.write("\n".join(dict.fromkeys(asked)) + "\n")
+        for note in dict.fromkeys(asked):       # each begins as an error does: by that GitHub's summary of a shard picks it up (`.github/workflows/tests.yml`)
+            terminalreporter.write_line(f"ERROR another machine was asked outside a test's own time: {note}")
     died = []
     for name in sorted(os.listdir(_CRASHES)) if os.path.isdir(_CRASHES) else ():
         with open(os.path.join(_CRASHES, name), encoding="utf-8", errors="replace") as kept:

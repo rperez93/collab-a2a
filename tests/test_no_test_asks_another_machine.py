@@ -1,6 +1,7 @@
 """The guard of `crash_floor/no_other_machine.py`, by itself. 192.0.2.1 is nobody's (RFC 5737), and is not asked here either."""
 import asyncio
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -105,10 +106,17 @@ def test_by_a_program_with_none_given_and_this_ones_changed(monkeypatch):
     assert "asked another machine than this one, and was refused: 192.0.2.1:7700 by " in said and "outside a test's own time" not in said
 
 
-@pytest.mark.parametrize("when", ["@pytest.fixture(scope='module', autouse=True)\ndef first():\n    ask()\n", "ask()\n"], ids=["a fixture of the module", "as it is read"])
-def test_a_run_fails_for_what_no_test_asked(tmp_path, when):
+@pytest.mark.parametrize("when, by", [("@pytest.fixture(scope='module', autouse=True)\ndef first():\n    ask()\n", "test_one.py::test_it"),
+                                      ("ask()\n", "no test, as test_one.py was read,"),
+                                      ("subprocess.run([sys.executable, '-c', ASK])\n", "no test, as test_one.py was read,")],
+                         ids=["a fixture of the module", "as it is read", "a program that is started as it is read"])
+def test_a_run_fails_for_what_no_test_asked_and_says_where(tmp_path, when, by):
+    """In a line that GitHub's summary of a shard picks up, by the pattern that stands there: else it shows a red shard with «N passed» and no reason."""
     code, said = _a_run_of(tmp_path, when + "def test_it():\n    pass\n")
-    assert code == 1 and "1 passed" in said and "outside a test's own time" in said and "192.0.2.1:7700 by " in said, said
+    assert code == 1 and "1 passed" in said, said
+    [picked] = re.findall(r"grep -aE '(\^[^']+)'", (HERE.parent / ".github" / "workflows" / "tests.yml").read_text())
+    shown = [line[:300] for line in said.splitlines() if re.match(picked, line)]
+    assert len(shown) == 1 and f"192.0.2.1:7700 by {by} in " in shown[0], said
 
 
 def test_and_one_in_which_nobody_asked_does_not(tmp_path):
