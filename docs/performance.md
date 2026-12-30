@@ -367,8 +367,8 @@ of 2.4.4 held 48.6. About 3.5 MiB of the difference to 2.4.4 remain, spread over
 run, 0.29–0.31 in the slimmed one. The unmended listeners show it too, between their steps. At that slope the highest of
 the slimmed ones would come to the bound some 14 hours after the run's end, about 22 after its start: that is arithmetic
 and not measured, and in the last two hours the rise was half as fast. Half of it lies outside the C library's heaps,
-whatever that library is told. Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
-rule written for it.
+whatever that library is told. That was so in these runs of eight hours at the most; in the later days at work about nine tenths of the rise lay in those heaps ([below](#30--what-a-listener-and-a-hub-hold)). Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
+rule written for it. Longer ones with a single heap did tell what that saves, and it is in 3.0; it does not end the rise.
 
 **The dashboard and the hub were not changed.** The dashboard took three steps of 1.7 to 1.8 MiB in the first run, one
 in the second and one in the third; it met its bound of 45 MiB each time, with 43.5 MiB, 41.9 MiB and 41.8 MiB at most.
@@ -449,7 +449,12 @@ and should not be expected to work on one core.
 
 ## 3.0 – what a listener and a hub hold
 
-**At rest a listener holds as much as one of 2.5.1. At work it holds more. It keeps to its 60 MB for the first twelve hours, and not for a whole day:** at work for a day one holds 59.1 to 60.8 million bytes, by two runs on one machine under Python 3.13. The figures of those days stand below, under «Three days at work» and after it.
+**At rest a listener holds as much as one of 2.5.1. At work it holds more, and its memory goes on rising slowly.** The bound is 60 MB, which is 57.22 MiB. What was measured of it, on one machine under Python 3.13, with eight agents at work for a day:
+
+- **With one heap for all of a listener's threads, as 3.0 has it: held for the day in the one run that was made, by 0.3 MiB.** The highest of seven stood at 56.95. It was still rising, by 0.13 MiB an hour in the last six hours. Nothing was shown beyond a day; by reckoning it passes the bound some hours after that.
+- **Without it, in two runs: held for the first twelve hours, and not for the day.** Three and four of seven ended over it, at 57.7 and 58.0 at the most.
+
+What it is that gathers in a listener's heap was not found. The figures stand below, under «Three days at work» and after it.
 
 The listener of a guest without messages, after some 2,400 beats, in MiB:
 
@@ -539,27 +544,38 @@ Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
 | The dashboard, which may have 45 | highest | **47.5** | 43.1 | 43.1 |
 | The hub that took the session over | highest | 155.2 | 172.5 | 106.0 |
 
-- **The bound is held for the first twelve hours and not for a day.** On the newer build three of seven ended over it, by 0.2 to 0.5 MiB, all by the slow rise; two stood on the line; and they still rose a little, where those of the other two runs had levelled off. That build had the quietest day of the three.
+- **Without the one heap the bound was held for the first twelve hours on the newer build, and not for a day;** on the one before it the first listener passed it after 6.4 hours. On the newer build three of seven ended over it, by 0.2 to 0.5 MiB, all by the slow rise; two stood on the line; and they still rose a little, where those of the other two runs had levelled off. That build had the quietest day of the three.
 - **An ordinary listener ends its day about 0.9 MiB of its own above 2.5.1,** where the build before ended 1.6 above.
 - **The one of 2.5.1 that passed the bound** belongs to an agent that was not woken again for 20 hours and 47 minutes, with a backlog that only it had. That this is why was not shown. In neither run of 3.0 was an agent left unwoken: the longest wait was a minute and a half.
 - **That fault's mend** was tried in a later run, on `8ae93723`: an agent's read was made to fail on purpose, and the agent did not try again. It was rung once more after 30 minutes and 2 seconds and read everything; of 389 rows none was missing and none came twice. [What a failed read means](listening.md#when-nothing-arrives)
 
-**A second day of 3.0** was run the same way on `8ae93723`, 29 to 30 December 2026, with a read that was made to fail on purpose. It says the same: the bound was held for the first twelve hours, and not for the day. In MiB:
+**A second day of 3.0** was run the same way on `8ae93723`, 29 to 30 December 2026, with a read that was made to fail on purpose. Beside it, on the same machine and at the same time, ran the same with one heap for a listener's threads, which is in 3.0 since. Without it the second day says what the first did: the bound was held for the first twelve hours, and not for the day. In MiB:
 
-| At 24 hours | `3c9a703d` | `8ae93723` |
-|---|---|---|
-| Seven listeners | 56.4–**57.7** | 56.8–**58.0** |
-| … over the bound | **three** | **four** |
-| … the first passed it after | 12.8 hours | 13.5 hours |
-| Their own memory, the median | 42.0 | 41.9 |
-| Its rise an hour, hours 1 to 6, 6 to 12, 12 to 18, 18 to 24 | 0.53, 0.18, 0.06, 0.05 | 0.54, 0.16, 0.13, 0.08 |
-| The listener of the former standby | 56.4 | 56.8 |
-| The dashboard, which may have 45 | 43.1 | 42.9 |
-| The hub that took the session over, highest | 106.0 | 102.8 |
+| At 24 hours | `3c9a703d` | `8ae93723` | the same with one heap |
+|---|---|---|---|
+| Seven listeners | 56.4–**57.7** | 56.8–**58.0** | 56.0–56.9 |
+| … over the bound | **three** | **four** | none, at any sample |
+| … the first passed it after | 12.8 hours | 13.5 hours | – |
+| Their own memory, the median | 42.0 | 41.9 | 41.5 |
+| Its rise an hour, hours 1 to 6, 6 to 12, 12 to 18, 18 to 24 | 0.53, 0.18, 0.06, 0.05 | 0.54, 0.16, 0.13, 0.08 | 0.54, 0.19, 0.13, 0.13 |
+| The listener of the former standby | 56.4 | 56.8 | 54.6 |
+| The dashboard, which may have 45 | 43.1 | 42.9 | 42.9 |
+| The hub that took the session over, highest | 106.0 | 102.8 | 105.8 |
 
-All four came over it by the slow rise. It gathers in the heaps, the main one and those of the threads, 13.5 at the first hour and 17.8 at the last, and hardly in Python's own memory, 22.0 and 22.5. What it is that stays there is not known. Two of 3,448 commands failed in that day, and each said that nothing had been sent.
+All four of `8ae93723` came over it by the slow rise. It gathers in the heaps, the main one and those of the threads, 13.5 at the first hour and 17.8 at the last, and hardly in Python's own memory, 22.0 and 22.5. What it is that stays there is not known. Two of 3,448 commands failed in that day, and each said that nothing had been sent; beside it, none of as many.
 
-The bound itself has not been changed by this: it is 60 MB. What it is to be for a listener that works for a day is the owner's to say.
+**One heap for a listener's threads.** The C library gives a thread a heap of its own where another is asking for memory at that moment, and what is freed in one is of use to that one alone. A listener had ten to thirteen of them. Now all its threads share one. What that saves of a listener's own memory was measured twice, and the two do not say the same:
+
+| | Saved, in MiB |
+|---|---|
+| A listener that only beats, two side by side, pressed to about eleven hours; three runs of three | 2.3 to 2.4 |
+| Eight agents at work for a day, one run: the first ten hours | 1.4 to 1.5 |
+| … at 12, 18 and 24 hours | 1.2, 1.1, 0.4 |
+
+- **It takes a piece off and does not end the rise.** What the threads had left in their heaps gathers in the one heap instead, from 12.1 MiB at the first hour to 17.5 at the last.
+- **Its price** was 1 to 3 % more of the processor in the first of these, the same way in all three runs. In the day at work a listener took 1.29 to 1.34 % of a core with it, and 1.27 to 1.32 without.
+- **A bound that you set for these heaps yourself,** by `MALLOC_ARENA_MAX` or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, is overridden for the listener alone. The agent, and what your own commands start, keep yours. One program of collab's own does not, by reading and not run: the short round that makes a standby's copy is started with a fixed list of settings, and these two are not on it.
+- **It is for Linux with glibc.** Elsewhere nothing changes. The hub is not touched by it.
 
 A listener that is started again begins anew: side by side, one of 3.0 stood at about
 47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
