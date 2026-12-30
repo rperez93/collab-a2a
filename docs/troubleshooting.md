@@ -939,14 +939,16 @@ all were as a signal. Where Ctrl-Z still does nothing:
 - The program hangs in the middle of a painting. Ctrl-C is a signal as before.
 
 **A stop that another program sends** (`kill -TSTP`) was dropped in the same way before 3.0, and is carried out
-now. What is left, the first two not with the key:
+now. What is left, the first three not with the key:
 
 - **The dashboard stays empty after `fg` and hears no key.** `kill -CONT` with the number of the dashboard's own
   process wakes it. It is rare, and takes a stop sent to the whole group (`kill -TSTP %1`) where another program
-  started the dashboard and waits for it: with `fg` given in the very same instant, 1 of 40, or in a terminal set
-  with `stty tostop`, 3 of 40.
-- **No prompt after such a stop of the whole group.** The shell can write it before the dashboard has left the
-  screen. Press Enter.
+  started the dashboard and waits for it: with `fg` given in the very same instant, none of 80 at the last count and 1 of 40
+  before, or in a terminal set with `stty tostop`, 4 of 80.
+- **No prompt after such a stop of the whole group,** about three times in four; with 2.5.1 it was 11 of 40. The
+  shell writes it before the dashboard has left the screen. Press Enter.
+- **Ctrl-S freezes the screen until Ctrl-Q,** until you start the dashboard again. That takes a stop from another
+  program in one moment of its start, less than a ten-thousandth of a second long. Ctrl-Z and `fg` work as before.
 - **A script that stops the dashboard, wakes it and stops it again** within about a thousandth of a second can find
   its terminal without echo.
 - **An editor that is open from the dashboard runs on beside the shell** where the stop went to the dashboard alone.
