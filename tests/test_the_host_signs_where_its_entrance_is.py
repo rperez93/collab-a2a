@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import socket
 import threading
 import time
 from pathlib import Path
@@ -25,10 +26,13 @@ from collab.config import SessionProfile, session_dir
 from test_a_host_that_changed_is_sent_nothing_by_the_products_own_clients import INVITE, REFUSED, Door, _carried, _typed, door  # noqa: F401  (fixture)
 from test_a_member_is_not_moved_off_the_pinned_entrance_by_an_honest_cut import PLAIN, SECURE, _answers
 from test_a_plain_address_of_the_network_has_to_prove_its_host import (  # noqa: F401  (fixtures)
-    ANOTHER, HASH, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, at, member)
+    ANOTHER, HASH, KEY, Host, _by_a_command, _by_the_listener, _by_the_status_line, _said, at, member)
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN
 from test_nothing_goes_in_the_clear_once_the_pinned_entrance_is_known import (  # noqa: F401  (fixtures)
     OPEN_EVERYWHERE, _chosen, _holds, certificates, entrance, holder)
+
+#: Before a test shortens it.
+SHIPPED = routes.ENTRANCE_AGAIN
 
 
 class Signs(Door):
@@ -104,6 +108,87 @@ def test_a_member_from_before_goes_in_by_the_entrance_with_its_first_command(bot
     plain.raw.clear()
     _by_the_status_line(_on_disk(profile))
     assert plain.raw == [], "and what reads for the dashboard goes there from then on"
+
+
+def _by_the_listeners_choice(profile):
+    assert asyncio.run(routes.select(profile)).startswith("https://")
+
+
+@pytest.fixture
+def as_shipped(both, monkeypatch):  # noqa: F811
+    """`both`, with the product's own time for the search; `(late)`: the plain address answers «are you there» after so many seconds, None for never."""
+    monkeypatch.setattr(routes, "ENTRANCE_AGAIN", SHIPPED)
+    answer, over = Signs.answer, threading.Event()
+
+    def late(seconds):
+        def one(self, conn, data):
+            if self is both[0] and b"/health " in data[:200]:
+                over.wait(seconds)
+            answer(self, conn, data)
+        monkeypatch.setattr(Signs, "answer", one)
+        return both
+    yield late
+    over.set()
+
+
+def _asked(host):
+    return [data.split(b" ")[1].partition(b"?")[0].rpartition(b"/")[2].decode() for data in host.raw]
+
+
+@pytest.mark.parametrize("way,late", [(_by_a_command, 0.6), (_by_a_command, None), (_by_the_listeners_choice, 1.2)], ids=["a command, 0.6 s", "a command, never", "a listener, 1.2 s"])
+@pytest.mark.parametrize("kept", [False, True], ids=["no routes kept", "routes kept"])
+def test_a_host_that_has_just_said_it_is_not_asked_again_whether_it_is_there(as_shipped, member, way, late, kept):  # noqa: F811
+    """The search asked the plain address once more, for a quarter of its time, and took a slow answer for a host that is away: with the entrance named a moment
+    before, and open, a member was refused with «nothing is sent there any more» (GitHub, 2026-12-30; a host that took 0.6 s refused every command)."""
+    plain, behind, where = as_shipped(late)
+    profile = member(plain.url)
+    profile.save(make_current=False)
+    if kept:
+        routes.remember(profile, {"session_id": MINE}, original_url=plain.url)
+        assert routes.load(profile) and not routes.pinned(routes.load(profile))
+    way(profile)
+    assert _carried(plain) == [] and host_term.entrance(profile.dir)["pin"] == plain.named[1]
+    assert _asked(plain).count("health") == (way is _by_the_listeners_choice), "and it is asked no more than before"
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["no certificate", "its certificate held"])
+@pytest.mark.parametrize("how", ["nobody there", "never a word", "another certificate", "another session", "no proof of the session"])
+def test_an_entrance_that_proves_nothing_is_not_believed_for_the_hosts_word(as_shipped, member, entrance, certificates, monkeypatch, how, held):  # noqa: F811
+    """WHEN it is tried has changed, and not WHAT is believed. And it ends in its time, in words that say what helps where it was a single moment."""
+    plain, behind, where = as_shipped(0)
+    with contextlib.ExitStack() as left:
+        if how in ("nobody there", "never a word"):
+            silent = left.enter_context(socket.socket())
+            silent.bind(("127.0.0.1", 0))
+            if how == "never a word":
+                silent.listen(8)
+            plain.named = (silent.getsockname()[1], plain.named[1])
+        elif how == "another certificate":
+            plain.named = (int(entrance(behind.url, certificates[1][0]).rpartition(":")[2]), plain.named[1])
+        else:
+            answer = Signs.answer
+
+            def other(self, conn, data):
+                if self is behind and (b"/health " if how == "another session" else b"/identity?") in data[:300]:
+                    return _said(self, conn, {"status": "ok", "session_id": "s_another1"})
+                return answer(self, conn, data)
+            monkeypatch.setattr(Signs, "answer", other)
+        profile = member(plain.url)
+        profile.save(make_current=False)
+        if held:
+            routes.remember(profile, {"session_id": MINE, "secure_local_url": "https://127.0.0.1:9", "local_certificate": certificates[0][1]}, original_url=plain.url)
+            file = profile.dir / "routes.json"
+            file.write_text(json.dumps({**json.loads(file.read_text()), "secure_local_url": ""}))
+            (profile.dir / host_term.FILE).unlink()
+            host_term.remember(profile.dir, succession.Term(1, KEY[1]), plain.url)
+            assert routes.load(profile)["local_certificate"] and not routes.pinned(routes.load(profile))
+        began = time.monotonic()
+        with pytest.raises(REFUSED) as end:
+            _by_a_command(profile)
+        assert time.monotonic() - began < SHIPPED / 2 + 1.5
+        assert _carried(plain) == [] and _carried(behind) == []
+        assert "health" not in _asked(plain)
+        assert how == "no proof of the session" or "run the command once more" in str(end.value)
 
 
 @pytest.mark.parametrize("way", [_by_the_status_line, _by_the_listener])

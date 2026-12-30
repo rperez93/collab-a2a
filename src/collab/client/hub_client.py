@@ -361,7 +361,7 @@ class HubClient:
             try:
                 self.check_host()
             except WrongSession:
-                if knew or not self._knows_the_entrance() or not self._go_in():     # not twice; but it may have just been told of it (`HostProof`)
+                if knew or not self._knows_the_entrance() or not self._go_in(told=True):     # not twice; but it may have just been told of it (`HostProof`)
                     raise
                 self.check_host()
         return request_headers(self.token if authenticated else None, extra)
@@ -371,11 +371,11 @@ class HubClient:
         from ..routes import holds_a_pin
         return bool(self.state_dir) and in_the_open(self.base_url) and holds_a_pin(self.state_dir)
 
-    def _go_in(self) -> bool:
+    def _go_in(self, told: bool = False) -> bool:
         """From a plain address of the network to the pinned entrance of the host, where that is known and answers. The refusal said that the listener looks for it: a command typed
         after an update, with no listener yet, was refused for want of one."""
         from ..routes import go_in
-        if (found := go_in(Path(self.state_dir))) is None:
+        if (found := go_in(Path(self.state_dir), told)) is None:
             return False
         import httpx
         from . import bounded_answer

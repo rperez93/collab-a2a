@@ -379,13 +379,13 @@ def still_choosing(directory, address):
     return bool(directory) and str(directory) in CHOOSING and in_the_open(address)
 
 
-def go_in(directory):
+def go_in(directory, told=False):
     """(address, what to trust there) of the pinned entrance of the membership in `directory`, for a request about to go to its plain address; None where it does not answer.
-    KEPT IN THE PROFILE, so that the next command goes there at once and whatever reads for the dashboard too: those only ever read where it says."""
+    `told`: as in `_entrance`. KEPT IN THE PROFILE, so that the next command goes there at once and whatever reads for the dashboard too: those only ever read where it says."""
     from .config import SessionProfile
     from .compatibility import in_the_open
     profile = SessionProfile.load_from(directory) or _Folder(directory)
-    if not (found := _synchronous(lambda: _entrance(profile, load(profile), ENTRANCE_AGAIN / 2))):
+    if not (found := _synchronous(lambda: _entrance(profile, load(profile), ENTRANCE_AGAIN / 2, told=told))):
         return None
     if in_the_open(profile.url):
         profile.url = found
@@ -757,7 +757,7 @@ async def select(profile):
         candidate = url(profile.url)
         if candidate and await healthy(candidate, profile.session_id, timeout=PUBLIC_DEADLINE):
             if await _signs_an_entrance(profile, candidate):
-                return await _entrance(profile, load(profile), ENTRANCE_AGAIN)
+                return await _entrance(profile, load(profile), ENTRANCE_AGAIN, told=True)
             return profile.url
         return ""
     fixed = pinned(state)
@@ -790,7 +790,7 @@ async def select(profile):
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
             if await _signs_an_entrance(profile, candidate):
-                return await _entrance(profile, load(profile), ENTRANCE_AGAIN)
+                return await _entrance(profile, load(profile), ENTRANCE_AGAIN, told=True)
             return candidate
     if fixed and (found := await _entrance(profile, state, ENTRANCE_AGAIN)):
         return found
@@ -816,12 +816,15 @@ async def _signs_an_entrance(profile, address):
     return holds_a_pin(directory)
 
 
-async def _entrance(profile, state, seconds, *addresses):
+async def _entrance(profile, state, seconds, *addresses, told=False):
     """Where the pinned entrance answers for this session now, "" for nowhere; kept, so that the commands go there too.
 
     A PLAIN ADDRESS IS ASKED FIRST, AND ONLY FOR THE PORT: that it answers says that the network is there, and what it says of the port is tried with our one
     certificate. A host that was started again after an update had its entrance on another port, and its members had nowhere to go; and after a cut the link
-    came back while the entrance had just had its 750 ms. Where no plain address answers the host is away, and `seconds` are not spent."""
+    came back while the entrance had just had its 750 ms. Where no plain address answers the host is away, and `seconds` are not spent.
+
+    `told`: THE HOST HAS THIS MOMENT ANSWERED AT ITS PLAIN ADDRESS, and as a rule signed by which port to come. Nothing is asked there again: a second answer that took
+    longer than half a second was «the host is away», and a member's first command after an update was refused beside an entrance that nobody had tried."""
     import asyncio
 
     from .peers import is_loopback
@@ -831,8 +834,8 @@ async def _entrance(profile, state, seconds, *addresses):
     except (ValueError, ssl.SSLError):
         return ""
     plain = [one for one in dict.fromkeys((*addresses, state.get("original_user_url"))) if one and one.startswith("http://") and not is_loopback(one)]
-    until, wanted, there, seen = asyncio.get_running_loop().time() + seconds, [], not plain, False
-    for address in plain:
+    until, wanted, there, seen = asyncio.get_running_loop().time() + seconds, [], told or not plain, told
+    for address in () if told else plain:
         says = []
         if await healthy(address, profile.session_id, timeout=seconds / 4, says=says):
             there, seen, port = True, True, says[0].get("entrance")

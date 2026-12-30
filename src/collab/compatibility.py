@@ -146,7 +146,7 @@ BY_A_PROXY = 'the saved address is a plain one on the network and is reached thr
 #: Said at a plain address of the network to a member that holds its host's certificate (`routes.pinned`). NOT «ask for a fresh link» FIRST: whoever can shut the entrance
 #: would have the person come back by a plain link, and that is the one way in that nobody can prove.
 ENTRANCE_ONLY = ('the saved address is a plain one on the network, and this machine holds the certificate of the host\'s protected entrance, so nothing is sent there any '
-                 'more. The listener looks for the entrance by itself; `collab status` says whether it has it. If it stays shut, a firewall in between may let the plain '
+                 'more. The entrance did not answer just now: run the command once more. The listener looks for it by itself too, and `collab status` says whether it has it. If it stays shut, a firewall in between may let the plain '
                  'port through and not that one: its port is in the link that `collab url --pinned` prints on the host\'s machine')
 
 
