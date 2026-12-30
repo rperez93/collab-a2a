@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from typing import Any, Callable, Mapping
 
 from . import intake
@@ -148,8 +149,10 @@ class Refining(Paid):
     FILE = "turns-refine.json"
 
     def __init__(self, profile: Any, *, hub: Callable[[], Any], reasoner: Callable[[Settings], Reasoner] | None = None,
-                 read: Callable[[], Settings] = settings, first: Callable[[], bool] = first_pass, **kw: Any) -> None:
+                 read: Callable[[], Settings] = settings, first: Callable[[], bool] = first_pass,
+                 steady: Callable[[], float] = time.monotonic, **kw: Any) -> None:
         super().__init__(profile, hub=hub, **kw)
+        self._steady = steady
         self._read, self._first = read, first
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
         self._me = str(getattr(profile, "participant_id", "") or "")
@@ -177,31 +180,49 @@ class Refining(Paid):
         return (isinstance(row, dict) and set(row.get("roles") or []) == {"candidate"} and row.get("state") == "received"
                 and f"new:{int(row.get('revision') or 1)}" not in (row.get("notified") or []))
 
-    #: The request that a step is at work on now.
-    _at = ""
+    #: The request that a step is at work on now, and since when. IN THIS PROCESS ALONE, so that neither outlives a listener that is killed.
+    _at, _began = "", 0.0
 
-    def _in_time(self, intake_id: str, turns: int, most: float | None = None) -> bool:
+    def _in_time(self, intake_id: str, turns: int) -> bool:
         now = self._clock()
         if len(self._since) > 4 * REMEMBERED:
             self._since.clear()
-        return 0 <= now - self._since.setdefault((intake_id, turns), now) < (HOLD if most is None else most)
+        return 0 <= now - self._since.setdefault((intake_id, turns), now) < HOLD
 
     def holds(self, intake_id: str) -> bool:
         """Should the agent's line about this request wait? False with the pass off, for every
         request that is not its own, and once `HOLD` has gone by.
 
         NOT IN THE MIDDLE OF A STEP. One that had begun in time, late, went on past it: the agent was told to claim the request, or to settle it, and the
-        same step then asked its question or made the goal. Whoever holds it now ends in time by itself (`_work`), or has it done. A step that
-        hangs keeps the agent from it for as long again, and no longer."""
+        same step then asked its question or made the goal. A STEP HAS TWICE `HOLD`, from its own beginning. It needs
+        some seconds as a rule: one that needs more hangs, or its hub hardly answers. The agent is told then WHERE THERE IS A LINE FOR IT: that a
+        request came, until the step has claimed it, and what was answered. Of one that the pass claimed there is none before the step has ended and
+        hands it over.
+
+        THE LONGEST, twelve minutes from when it was asked, changed or answered: a step begins within `HOLD`, and each request that it makes of the hub
+        ends after 15 seconds (counted: 13 before its turn, 28 in all, 10 in a step that has only the goal to make), the turn after 45. So a turn
+        is counted after 375 seconds at the latest and begins the time anew, a step that starts at the end of that is through 150 later: 705.
+
+        TWO CLOCKS. Until a step may begin the time is the machine's (`_clock`): put forward, the agent has the request early; put back, early as well, or
+        later by what it was put back, less than `HOLD`. A step's own is `_steady`, which nobody can set: put back by two seconds in the middle of a
+        turn, the other said that the time was over. (On Linux it stands while the machine sleeps: a step that slept has its time still.)
+
+        PAST ITS SIX MINUTES THE SAME WORK MAY BE DONE TWICE, known and left: the agent has been told, and a step that wakes up after all asks its question or
+        makes the goal. Never two goals: the hub takes one from a revision. To have the step look again before each write was built and taken out: it could
+        leave a request that nobody was told of, for good, which is worse."""
         if not self._on(self._read()):
             return False
         kept = self._record["requests"].get(intake_id)
         if kept is None and not self._new(intake.known(self.profile).get(intake_id)):
             return False
-        turns = kept["turns"] if kept else 0
-        # `_at` FIRST: read behind the time, a step could end between the two, with its line not yet marked as shown.
-        most = 2 * HOLD if self._at == intake_id else HOLD
-        return (kept is None or kept["with"] == "pass") and self._in_time(intake_id, turns, most)
+        if kept is not None and kept["with"] != "pass":
+            return False
+        # THE TIME FIRST, and `_at` after it: a step that begins between the two finds the time over as well, and one that ended there has marked its
+        # line, which the listener reads again. The other way round it had begun in time, and was not seen.
+        in_time = self._in_time(intake_id, kept["turns"] if kept else 0)
+        if self._at == intake_id:
+            return self._steady() - self._began < 2 * HOLD
+        return in_time
 
     def _put(self, intake_id: str, **changed: Any) -> bool:
         rows = dict(self._record["requests"])
@@ -314,6 +335,7 @@ class Refining(Paid):
         return Result("idle")
 
     def _work(self, intake_id: str, chosen: Settings) -> Result:
+        self._began = self._steady()
         self._at = intake_id                                # before its time is looked at: `holds` asks from another thread
         try:
             return self._work_on(intake_id, chosen)

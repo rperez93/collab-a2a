@@ -61,7 +61,7 @@ def clarify(**more):
 class World(Whole):
     def __init__(self, live, tmp_path):
         self.live, self.store, self.people, self.now, self.away = live, live["store"], {}, 0.0, False
-        self.on, self.first, self.tmp = Settings(on=True), True, tmp_path
+        self.on, self.first, self.tmp, self.wall = Settings(on=True), True, tmp_path, 0.0      # `now` moves the story, `wall` the clock alone
         self.policy()
         self.profiles = {n: self.member(n, tmp_path / n) for n in ("ann", "hal", "bob")}
 
@@ -76,7 +76,8 @@ class World(Whole):
 
     def refining(self, reasoner, **kw):
         return F.Refining(self.profiles["hal"], hub=self.hub, reasoner=lambda chosen: reasoner, read=lambda: self.on,
-                          first=lambda: self.first, clock=lambda: time.time() + self.now, lock=self.tmp / "lock", **kw)
+                          first=lambda: self.first, clock=lambda: time.time() + self.now + self.wall,
+                          steady=lambda: time.monotonic() + self.now, lock=self.tmp / "lock", **kw)
 
     def request(self, text=f"please {WORDS}", who="ann", to="hal"):
         """It is made, and its event reaches hal's daemon."""
@@ -518,6 +519,128 @@ def test_what_a_step_did_is_marked_as_shown_before_its_request_is_let_go(world, 
     monkeypatch.setattr(refining, "_keep", lets_go)
     assert refining.tick().status == "goal.set"
     assert marked == [True]
+
+
+@pytest.mark.parametrize("where", ["before its claim", "after its claim", "after the answer"])
+def test_the_agent_has_a_request_after_nine_minutes_where_a_step_hangs_and_there_is_a_line(world, where):
+    """Begun at the end of its three minutes, a step has six of its own; the turn is counted in the middle and does not begin them anew. Claimed by the pass
+    there is no line before the step has ended. WHAT IS LEFT, known: a step that wakes up after all goes on with what the agent was told of."""
+    made, looks, told = world.request(), [], []
+    model = Scripted(clarify(), ready()) if where == "after the answer" else Scripted()
+    refining = world.refining(model)
+    if where == "after the answer":
+        assert refining.tick().status == "intake.clarify"
+        world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1}, "question_id": world.row(made)["questions"][0]["question_id"], "answer": "the API"})
+        intake.remember(world.profiles["hal"], made, state="refining")
+    began, in_time, real = refining._steady(), refining._in_time, refining._lock
+    assert refining.holds(made)
+    world.now += F.HOLD - 2
+
+    def look(intake_id, turns):
+        looks.append(refining._at)
+        return in_time(intake_id, turns)
+
+    def hangs():
+        assert refining.holds(made)
+        while refining.holds(made):
+            world.now += 1
+        assert 2.9 * F.HOLD < refining._steady() - began < 3 * F.HOLD + 5
+        told.extend(key.partition(":")[0] for _, key, _ in world.show(refining))
+
+    def slow():
+        if where == "before its claim":
+            hangs()
+        else:
+            world.now += 1.6 * F.HOLD                       # so that the turn is counted late in the step
+        return real()
+    refining._in_time, refining._lock = look, slow
+    if where != "before its claim":
+        model.meanwhile = hangs
+    assert refining.tick().status == "goal.set" and looks[0] == made
+    assert told == {"before its claim": ["new"], "after its claim": [], "after the answer": ["a"]}[where]
+    assert len(world.goals()) == 1 and world.show(refining) == []
+
+
+def test_an_agent_waits_for_twelve_minutes_at_the_most(world, monkeypatch):
+    """What `holds` says, and the pages after it, is reckoned from these counts."""
+    import httpx
+    _, model, calls, send = world.request(), Scripted(), [], httpx.Client.send
+
+    def counts(self, request, *a, **kw):
+        calls.append(request.url.path)
+        return send(self, request, *a, **kw)
+    monkeypatch.setattr(httpx.Client, "send", counts)
+    refining, at = world.refining(model), []
+    model.meanwhile, commit = lambda: at.append(len(calls)), refining._commit
+    refining._commit = lambda _: PT.Result("waiting")       # the hub does not answer just then
+    assert refining.tick().did == "waiting"
+    refining._commit, first = commit, len(calls)
+    assert refining.tick().status == "goal.set"
+    before, goal = at[0], len(calls) - first
+    from collab.client.hub_client import OP_DEADLINE
+    assert before <= 13 and goal <= 10
+    assert F.HOLD + 13 * OP_DEADLINE + F.HOLD + 10 * OP_DEADLINE == 705 < 12 * 60
+
+
+@pytest.mark.parametrize("by", [-2, 3_600], ids=["put back by two seconds", "put forward by an hour"])
+def test_a_clock_that_is_set_in_the_middle_of_a_step_gives_its_request_to_nobody(world, by):
+    """Put back, it said at once that the time was over: the agent was told of the request, and the step asked ann or made the goal, well inside its time."""
+    made, model, seen = world.request(), Scripted(), []
+    refining = world.refining(model)
+    assert refining.holds(made)
+
+    def is_set():
+        world.wall += by
+        seen.append((refining._in_time(made, 0), refining.holds(made)))
+    model.meanwhile = is_set
+    assert refining.tick().status == "goal.set"
+    assert seen == [(False, True)], "by the clock on the wall it was over"
+    assert world.show(refining) == [] and len(world.goals()) == 1
+
+
+def test_a_step_that_begins_while_the_listener_looks_at_the_time_is_seen(world):
+    """It had looked at its own time a moment before the end, and the listener a moment after it: seen as nobody's, the request went to both."""
+    made, refining = world.request(), world.refining(Scripted())
+    assert refining.holds(made)
+    world.now += F.HOLD + 1
+    in_time = refining._in_time
+
+    def begins(intake_id, turns):
+        found = in_time(intake_id, turns)
+        refining._began, refining._at = refining._steady(), made
+        return found
+    refining._in_time = begins
+    assert refining.holds(made)
+
+
+@pytest.mark.parametrize("killed", ["before it had written anything down", "in its turn, with the request claimed"])
+def test_a_listener_killed_in_the_middle_of_a_step_keeps_no_request_from_the_agent(world, killed):
+    """What says that a step is at work is in its process and nowhere else: there is no record of it to clear, of this boot or another. The next listener
+    has its own three minutes from its first look, and with no step that ends the agent has the request then."""
+    made, model = world.request(), Scripted()
+    first = world.refining(model)
+
+    def dies(*_):
+        assert first._at == made
+        raise Died
+    if killed.startswith("in its turn"):
+        model.meanwhile = dies
+    else:
+        first._lock = dies
+    with pytest.raises(Died):
+        first.tick()
+    second = world.refining(Scripted())
+    world.now += 5 * F.HOLD                                 # however long nobody was there
+    assert second.holds(made)                               # its first look
+    world.now += F.HOLD - 1
+    assert second.holds(made)
+    world.now += 2
+    assert not second.holds(made)
+    told = [k for _, k, _ in world.show(second)]
+    second.tick()
+    told += [k for _, k, _ in world.show(second)]
+    assert told == (["yours:1"] if killed.startswith("in its turn") else ["new:1"]) and world.goals() == []
+    assert second.tick().did == "idle" and world.show(second) == []
 
 
 @pytest.mark.parametrize("then", ["on", "off", "stopped"])
