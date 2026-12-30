@@ -655,6 +655,8 @@ You are in the session by a plain `http://` link on a network, and your collab
 holds the certificate of the host's protected entrance. It goes there and nowhere else: the host's plain port
 answers, and nothing of yours is sent to it. Your listener goes on trying and comes back by itself.
 
+**A command that is refused so says «The entrance did not answer just now: run the command once more».** Do that first. A command asks the entrance by itself, and a moment later it is often there. `collab status` says whether your listener has it. If the second try is refused as well, look here:
+
 - **A firewall** often lets the plain port through and not the entrance's. Ask the host's person which port
   that is: it is the number before the `#` in what `collab url --pinned` prints there. It stays the same from one start to the next.
 - **A forwarded port** (a virtual machine, WSL, a container, a router) has to be forwarded for the entrance too.
