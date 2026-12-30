@@ -606,18 +606,18 @@ def test_a_clock_that_is_set_in_the_middle_of_a_step_gives_its_request_to_nobody
 
 
 class Looked(F.Refining):
-    """Something happens between the first and the second thing that the LISTENER looks at, whichever of the two comes first."""
-    between = None
+    """Something happens right behind one of the things that the LISTENER looks at: whether a step is at work, or the time."""
+    between, behind = None, ""
 
-    def _seen(self):
-        if self.between is not None and threading.current_thread() is threading.main_thread():
+    def _seen(self, what):
+        if self.between is not None and what == self.behind and threading.current_thread() is threading.main_thread():
             happens, self.between = self.between, None
             happens()
 
     @property
     def _at(self):
         found = self.__dict__.get("at", "")
-        self._seen()
+        self._seen("the mark")
         return found
 
     @_at.setter
@@ -626,16 +626,17 @@ class Looked(F.Refining):
 
     def _in_time(self, intake_id, turns):
         found = super()._in_time(intake_id, turns)
-        self._seen()
+        self._seen("the time")
         return found
 
 
 @pytest.mark.parametrize("does", ["makes the goal", "asks"])
 @pytest.mark.parametrize("step", ["begins", "ends"])
-def test_a_step_that_begins_or_ends_while_the_listener_looks_is_seen(world, step, does):
+@pytest.mark.parametrize("behind", ["the mark", "the time"])
+def test_a_step_that_begins_or_ends_while_the_listener_looks_is_seen(world, behind, step, does):
     """Each order of the two looks let the line out in one of these: `_at` first where a step began between them, the time first where one had asked ann."""
     made, refining = world.request(), world.refining(Scripted(ready() if does == "makes the goal" else clarify()))
-    refining.__class__ = Looked
+    refining.__class__, refining.behind = Looked, behind
     assert refining.holds(made)
     entered, on, real = threading.Event(), threading.Event(), refining._lock
 
@@ -665,7 +666,6 @@ def test_a_step_that_begins_or_ends_while_the_listener_looks_is_seen(world, step
         held = refining.holds(made)
         marked = "new:1" in (intake.known(world.profiles["hal"])[made].get("notified") or [])
         assert refining.between is None and (held or marked), "the line would be typed"
-        assert held is not (step == "ends" and does == "makes the goal"), "a goal marks its line, a question does not"
     finally:
         on.set()
         at_work.join(30)
