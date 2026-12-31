@@ -191,8 +191,12 @@ class Refining(Paid):
         return 0 <= now - self._since.setdefault((intake_id, turns), now) < HOLD
 
     def holds(self, intake_id: str) -> bool:
-        """Should the agent's line about this request wait? False with the pass off, for every
-        request that is not its own, and once `HOLD` has gone by.
+        """Should the agent's line about this request wait? False with the pass off, unless a step is at work on it; for every
+        request that is not its own; and once `HOLD` has gone by.
+
+        SWITCHED OFF IN THE MIDDLE OF A STEP, the line went out at once and the step went on to its end: the agent was told to claim the request, and had the goal
+        of it as well, or the person had the question. So the step is asked for first. IT ENDS THE WAIT BY ITSELF, in its six minutes: whoever switches the pass
+        off because a step hangs has the line then, and not at once.
 
         NOT IN THE MIDDLE OF A STEP. One that had begun in time, late, went on past it: the agent was told to claim the request, or to settle it, and the
         same step then asked its question or made the goal. A STEP HAS TWICE `HOLD`, from its own beginning. It needs
@@ -211,9 +215,9 @@ class Refining(Paid):
         PAST ITS SIX MINUTES THE SAME WORK MAY BE DONE TWICE, known and left: the agent has been told, and a step that wakes up after all asks its question or
         makes the goal. Never two goals: the hub takes one from a revision. To have the step look again before each write was built and taken out: it could
         leave a request that nobody was told of, for good, which is worse."""
-        if not self._on(self._read()):
-            return False
         at_work = self._at == intake_id
+        if not at_work and not self._on(self._read()) and self._at != intake_id:
+            return False                                    # and none has begun on it while the setting was read
         kept = self._record["requests"].get(intake_id)
         if kept is None and not self._new(intake.known(self.profile).get(intake_id)):
             return False
@@ -493,7 +497,9 @@ class Refining(Paid):
                     return Result("unwritten")
                 extra = {k: body[k] for k in ("known", "recommendation") if body.get(k)}
                 self._submit(CLARIFY, {"intake": ref, "question_id": intake.new_question_id(), "question": body["question"], **extra})
-                intake.remember(self.profile, intake_id, state="awaiting_clarification", revision=ref["revision"])
+                # MARKED AS A GOAL MARKS IT: with the pass off nothing holds the listener's list any more, which was made before the step, and «take it with
+                # claim» was typed from it while the person had the question.
+                self._shown(intake_id, row, state="awaiting_clarification", revision=ref["revision"])
                 return Result("asked", CLARIFY)
             if not self._put(intake_id, settled=int(row["revision"]), brief=_digest(body)):
                 return Result("unwritten")
