@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import time
 from typing import Any
 
 #: An id as the schema defines it (`orchestration_schema._ID`). A hub id that
@@ -172,18 +173,61 @@ def _unsent(profile: Any, op_id: Any) -> bool:
     return row is not None and row["state"] not in FINISHED
 
 
+#: How long something that the first pass sent may still arrive with no answer here. The outbox begins no attempt after an operation's own 300 seconds
+#: (`TTL_DEFAULT`), and one that begins just before may need its time: 26 s was the longest measured, and a minute is allowed.
+ARRIVES = 360.0
+
+#: Seconds that the look at the outbox waits for a file that somebody holds.
+LOOKS = 1.0
+
+
+def on_its_way(profile: Any, local: dict[str, Any], unread: list[bool]) -> int:
+    """The revision for which the first pass sent a question, a brief or a goal that may still reach the hub with nobody here knowing (`refine`), or 0.
+
+    ONE LOST CONNECTION GAVE AN AGENT THE SAME WORK TWICE: the step took it for «not recorded» and handed the request over, and seconds later the outbox sent
+    the goal of it. Its line waits for as long as this says so, and THE TIME ALONE ENDS IT, whatever the outbox says or does not say. A time that lies in the
+    future is over too: the clock was put back, and nobody can say for how long.
+
+    ONLY «RECORDED» AND «REFUSED» ARE ANSWERS. «Expired» means that it is sent no more: the outbox lets go of an attempt after 20 s, and one that took 26 landed
+    after that.
+
+    A LOOK OF ITS OWN, FOR READING ONLY. By `Outbox.get` it waited ten seconds for a file that was held, and with one record that hung beside it a monitor's
+    twenty were gone, look after look, before any other request had its line. `unread`: it failed once in this pass, and is not asked again."""
+    import sqlite3
+    from .operations import Outbox
+    try:
+        sent = local["sent"]
+        op_id, at, revision = sent["op"], sent["at"], sent["revision"]
+        if type(op_id) is not str or type(revision) is not int or not 0 <= time.time() - at < ARRIVES:
+            return 0
+    except (KeyError, TypeError):                           # nothing was sent, or the note has another shape
+        return 0
+    if unread:
+        return revision
+    try:
+        path = Outbox(profile.dir).path.absolute()
+        if not path.exists():
+            return 0
+        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=LOOKS)) as db:
+            row = db.execute("SELECT state FROM ops WHERE op_id=?", (op_id,)).fetchone()
+    except Exception:                                       # noqa: BLE001 – damaged, held, not to be opened: no other request waits for it
+        unread.append(True)
+        return revision
+    return revision if row is not None and row[0] in ("queued", "expired") else 0
+
+
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
               deadline: float | None = None) -> list[tuple[str, str, str]]:
     """(intake_id, key, line) for everything due now. Blocking: run on a
     thread. `deadline` (monotonic) ends the pass between reads: each read has
     its own bounds, and this bounds them all together."""
-    import time as clock
     from . import intake
     from .hub_client import HubError, OpRefused
     me = str(getattr(profile, "participant_id", "") or "")
     out: list[tuple[str, str, str]] = []
+    unread: list[bool] = []
     for intake_id, local in list(intake.known(profile).items())[-PASS_MAX:]:
-        if deadline is not None and clock.monotonic() > deadline:
+        if deadline is not None and time.monotonic() > deadline:
             break
         notified = set(local.get("notified") or [])
         roles = set(local.get("roles") or [])
@@ -216,11 +260,13 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             continue                        # nothing left to show from it
         # OURS AND NOT YET THERE. Asked BEFORE the hub is: recorded in between, it would be taken for one that is gone, and
         # the same command typed again after a lost answer would make a second request of it.
-        on_its_way = state == "queued" and _unsent(profile, local.get("op_id"))
+        own = state == "queued" and _unsent(profile, local.get("op_id"))
+        # AND SO WITH WHAT THE FIRST PASS SENT: asked behind the hub, what lands between the two looks leaves a line made from the record before it.
+        waits = on_its_way(profile, local, unread)
         try:
             row = hub.intake(intake_id)
         except HubError as exc:
-            if on_its_way:
+            if own:
                 continue
             if isinstance(exc, OpRefused) and exc.status == 404 and exc.code == "unknown_intake":
                 # NO LONGER OURS TO READ: the net stops asking (review C6). On
@@ -237,7 +283,8 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             intake.remember(profile, intake_id, state=str(row.get("state") or ""),
                             revision=int(row.get("revision") or 0))
         def said(speaker: Any = None, voice: str = "") -> list[tuple[str, str]]:
-            handed = handed_over(row, me, local, names, voice)
+            # LEFT OUT HERE, and the request not passed over before the hub is asked: each look keeps it among those that are remembered (`intake.MAX_KEPT`).
+            handed = handed_over(row, me, local, names, voice) if waits != int(row.get("revision") or 0) else None
             return [*([handed] if handed and handed[0] not in notified else []), *due(row, me, notified, names, speaker, profile)]
         lines = said()
         if lines and row.get("handler_id") == me:

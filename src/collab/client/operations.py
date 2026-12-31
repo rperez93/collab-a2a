@@ -229,13 +229,15 @@ class Outbox:
 
     # -- writing -----------------------------------------------------------------
 
-    def enqueue(self, op: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+    def enqueue(self, op: dict[str, Any], *, now: float | None = None, told: bool = False) -> dict[str, Any]:
         """Put `op` on disk before it is sent. Returns its row.
 
         The same op_id again — `--request <id>` — returns the row already
         there (it is the same request; a different body under that id is the
         hub's to refuse as `op_id_reused`). Raises `Backpressure` when the
-        unanswered ops are at their bound.
+        unanswered ops are at their bound. `told`: nobody is to hear how it
+        ends, since no person asked for it, though others of its kind are a
+        person's (`NOBODY_ASKED` goes by kind).
         """
         now = time.time() if now is None else now
         text = json.dumps(op, separators=(",", ":"), sort_keys=True)
@@ -279,8 +281,8 @@ class Outbox:
                         # withdrawn must not say it never reached the hub.
                         withdrawn.append({"op_id": other_id, "kind": other_kind,
                                           "queued_at": other_at, "attempts": int(tries or 0)})
-            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at) VALUES (?,?,?,?,?)",
-                       (op["op_id"], text, len(text), "queued", now))
+            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at, told) VALUES (?,?,?,?,?,?)",
+                       (op["op_id"], text, len(text), "queued", now, int(told)))
             row = self._row(db, op["op_id"])
             row["withdrawn"] = withdrawn
             return row

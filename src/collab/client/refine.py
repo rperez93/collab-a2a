@@ -40,8 +40,9 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
-from . import intake
+from . import intake, intake_notices
 from .cli_reasoner import CliReasoner, prompt
+from .operations import Backpressure, Outbox
 from .paid_turn import AGAIN, AGAIN_AUTH, AGAIN_RATE, Paid, Result, Settings, settings
 from .reasoner import AUTH, REFUSED, UNAVAILABLE, Reasoner, Turn
 from .turn import CLI_TOKENS, preflight, whole
@@ -406,6 +407,9 @@ class Refining(Paid):
         if row["state"] == "awaiting_clarification":
             intake.remember(self.profile, intake_id, state=row["state"], revision=int(row["revision"]))
             return Result("waiting")
+        if intake_notices.on_its_way(self.profile, intake.known(self.profile).get(intake_id, {}), []) == row["revision"]:
+            # SENT BY A LISTENER THAT WAS KILLED, or before the outbox failed. As the step itself does with no answer: a second one beside it could land too.
+            return self._hand(intake_id, "unanswered", row)
         if row["state"] == "ready":
             return self._commit(intake_id)
         questions = row.get("questions") or []
@@ -544,6 +548,14 @@ class Refining(Paid):
             op = validate({"op_id": new_op_id(), "kind": kind, "session": self.profile.session_id, "body": body, **envelope})
         except Invalid as exc:
             raise intake.IntakeError(f"not sent: {exc}") from None
+        # ON DISK BEFORE IT GOES, with the time and the revision: with no answer the agent has the request at once, and its line waits for as long as this
+        # may still arrive (`intake_notices.on_its_way`). A listener that is killed meanwhile leaves it to the next one.
+        about = op.get("intake") or op["body"]["intake"]
+        intake.remember(self.profile, about["id"], sent={"op": op["op_id"], "at": time.time(), "revision": about["revision"]})
+        try:
+            Outbox(self.profile.dir).enqueue(op, told=True)     # how it ends is no news to the agent, which never asked for it
+        except Backpressure as full:
+            raise intake.IntakeError(str(full)) from None
         return intake._submitted(self.profile, op)
 
 
