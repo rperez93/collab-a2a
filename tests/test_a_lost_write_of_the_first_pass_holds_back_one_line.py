@@ -133,7 +133,10 @@ def test_one_lost_connection_gives_an_agent_no_work_twice(team, monkeypatch, kin
 @pytest.mark.parametrize("kind", SENDS)
 def test_where_the_listeners_sender_had_it_first_the_pass_goes_on_and_the_work_is_done_once(team, monkeypatch, kind, taken):  # noqa: F811
     """The same loss, and nothing was lost for the step: the sender sent it once more, and the step reads that it is recorded. So the request stays the pass's,
-    which takes the person's answer itself. The agent is typed the goal, once, and nothing else."""
+    which takes the person's answer itself. The agent is typed the goal, once, and nothing else.
+
+    GREEN WITHOUT THE LINE BEING HELD BACK TOO: it proves nothing of that. It is here so that this road stays as it is; what the holding mends where the sender
+    goes first is asked by the next one."""
     model, lost = Scripted(*([clarify(), ready()] if kind == "intake.clarify" else [ready()])), _loses(monkeypatch, kind, taken)
     _goes_first(monkeypatch, kind, "the sender", lost)
     wire(monkeypatch, lambda daemon: None if daemon.profile.name != "hal" else F.Refining(
@@ -152,6 +155,37 @@ def test_where_the_listeners_sender_had_it_first_the_pass_goes_on_and_the_work_i
     asked = kind == "intake.clarify"
     assert len(lost) == 1 and [kind for kind, _ in team.typed("hal")] == ["goal"], team.typed("hal")
     assert len(team.rows("SELECT goal_id FROM goals")) == 1 and len(model.turns) == 1 + asked and len(team.lines("ann", QUESTION)) == asked
+
+
+@pytest.mark.parametrize("kind", SENDS)
+def test_where_the_sender_had_it_first_and_hangs_the_agent_is_not_told_before_it_lands(world, monkeypatch, kind):  # noqa: F811
+    """The step waits for as long as the sender may have it in hand, gives up, and hands the request over; then the sender's attempt lands. The agent was told at
+    once, and the goal or the question came all the same."""
+    made, attempt, submit = world.request(), operations._first_attempt, HubClient.submit_op
+    in_hand, lands, sender = threading.Event(), threading.Event(), threading.Thread(target=lambda: _sends_again(world))
+    monkeypatch.setattr(operations, "LEASE", 0.5)
+
+    def sends(self, op, *a, **k):
+        if op["kind"] == kind and threading.current_thread() is sender:
+            in_hand.set()
+            assert lands.wait(30)
+        return submit(self, op, *a, **k)
+
+    def comes_second(profile, box, op, row):
+        if op["kind"] == kind:
+            sender.start()
+            assert in_hand.wait(30)
+        return attempt(profile, box, op, row)
+    monkeypatch.setattr(HubClient, "submit_op", sends)
+    monkeypatch.setattr(operations, "_first_attempt", comes_second)
+    refining = world.refining(Scripted(clarify() if kind == "intake.clarify" else ready()))
+    assert _told(world, refining) == []
+    did, before = refining.tick().did, _told(world, refining)
+    lands.set()
+    sender.join(30)
+    assert (did, before) == ("handed", []), "it may still arrive"
+    assert _told(world, refining) == (["yours:1"] if kind == "intake.ready" else []) and _told(world, refining) == []
+    assert world.row(made)["state"] == {"intake.clarify": "awaiting_clarification", "intake.ready": "ready", "goal.set": "committed"}[kind]
 
 
 @TAKEN
