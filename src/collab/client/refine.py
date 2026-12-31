@@ -257,14 +257,18 @@ class Refining(Paid):
         """It is the agent's. Claimed here, the agent has never heard of it: it gets a line of its own
         (`intake_notices`). Not claimed, it gets the line that every request has."""
         kept = self._record["requests"].get(intake_id)
+        if kept and row is None:
+            # ONE REVISION FOR `handed` AND FOR WHAT IS MARKED AS SAID, the newest that is known here. This record learns of a change only when a step reads
+            # the hub, `intakes.json` by its event or by our own claim. Taken from one each, a request changed before it was handed over had «changed» marked
+            # as said and the line of its own refused for an old revision: its agent was told by neither, for good (28 of 28, 2026-12-31).
+            row = {"revision": max(kept["revision"], int(intake.known(self.profile).get(intake_id, {}).get("revision") or 0))}
         if kept and kept.get("claimed"):
             # THE LINE FIRST: a crash between the two tells the agent twice, and not never.
-            revision = int((row or {}).get("revision") or kept["revision"])
-            self._shown(intake_id, row, handed=revision)
+            self._shown(intake_id, row, handed=int(row["revision"]))
         elif kept:
             # MEANT TO BE CLAIMED, and nobody knows here whether it was. The line of its own is
             # given only where the hub says that it is ours; where it is not, the one for every request.
-            intake.remember(self.profile, intake_id, handed=int(kept["revision"]))
+            intake.remember(self.profile, intake_id, handed=int(row["revision"]))
         self._put(intake_id, **{"with": "agent"})
         self._log("handed", code=why)
         return Result("handed", why)

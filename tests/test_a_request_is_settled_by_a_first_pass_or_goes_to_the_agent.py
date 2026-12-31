@@ -427,6 +427,101 @@ def test_switched_off_with_a_request_claimed_the_agent_is_told_of_it(world):
     assert "yours:1" in [k for _, k, _ in world.show(refining)]
 
 
+def _changes(world, made, revision=1):
+    """Its requester says it anew, and the event of that is here."""
+    ref = {"id": made, "revision": revision}
+    world.op("ann", "intake.create", {"text": f"please another thing {revision}", "supersedes": ref})
+    intake_notices.note_event(world.profiles["hal"], {"kind": "intake.create", "body": {"id": made, "supersedes": ref}},
+                              world.people["ann"].id, world.people["hal"].id)
+
+
+#: What makes a step give a request up before it has read the hub.
+GIVES_UP = {
+    "switched off": lambda world, refining, model, patch: setattr(world, "on", Settings(on=False)),
+    "a monitor armed": lambda world, refining, model, patch: setattr(world, "first", False),
+    "its time is over": lambda world, refining, model, patch: patch.setattr(refining, "_in_time", lambda *a: False),
+    "no CLI": lambda world, refining, model, patch: patch.setattr(model, "own_tokens", lambda: None, raising=False),
+    "the reasoner stopped": lambda world, refining, model, patch: patch.setattr(type(refining), "halted", property(lambda self: "stopped")),
+    "after a refused turn": lambda world, refining, model, patch: setattr(refining, "_not_before", refining._clock() + 1e6),
+    "the session paused": lambda world, refining, model, patch: world.op("ann", "assignments.pause", {"reason": "lunch"}),
+    "": lambda *a: None}
+
+
+@pytest.mark.parametrize("why", GIVES_UP, ids=[why or "it goes on" for why in GIVES_UP])
+@pytest.mark.parametrize("changed", ["with its question asked", "once claimed", "before the claim, and the read after it fails", "before the claim, and killed after it"])
+def test_a_request_that_was_changed_before_it_is_handed_over_is_told_once(world, monkeypatch, changed, why):
+    """NOBODY WAS TOLD, FOR GOOD: 28 of 28, and in 2.5.0 and 2.5.1 as well. The line of its own was refused for the old revision, which the pass still had, and
+    «changed» stood marked as said for the new one, by the hand-over itself or by the pass's own claim. Where the pass goes on there is no line at all."""
+    made, model, claim, read = world.request(), Scripted(*[clarify()] * (changed == "with its question asked")), intake.claim, HubClient.intake
+    refining = world.refining(model)
+    if changed == "with its question asked":
+        assert refining.tick().status == "intake.clarify"
+        _changes(world, made)
+    elif changed == "once claimed":
+        refining._put(made)
+        claim(world.profiles["hal"], made)
+        refining._put(made, claimed=True)
+        _changes(world, made)
+    else:
+        def fails(self, intake_id):
+            monkeypatch.setattr(HubClient, "intake", read)
+            raise HubError("away")
+
+        def claims(*a, **k):
+            done = claim(*a, **k)
+            if changed.endswith("killed after it"):
+                raise Died
+            monkeypatch.setattr(HubClient, "intake", fails)
+            return done
+        _changes(world, made)
+        monkeypatch.setattr(intake, "claim", claims)
+        if changed.endswith("killed after it"):
+            with pytest.raises(Died):
+                refining.tick()
+            refining = world.refining(model)
+        else:
+            assert refining.tick().did == "waiting"
+        monkeypatch.setattr(intake, "claim", claim)
+    assert world.show(refining) == [] and world.row(made)["revision"] == 2
+    GIVES_UP[why](world, refining, model, monkeypatch)
+    told = []
+    for _ in range(4):
+        refining.tick()
+        told += [key for _, key, _ in world.show(refining)]
+        world.now += 3600
+    assert told == (["yours:2"] if why else []) and len(world.goals()) == (0 if why else 1)
+    if why:
+        _changes(world, made, 2)
+        assert [key for _, key, _ in world.show(refining)] == ["changed:3"], "and of the next change as of any"
+
+
+def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(world):
+    """Switched off meanwhile: it is handed over before it is put back into `intakes.json`, and the pass alone knows its revision."""
+    made, refining = world.request(), world.refining(Scripted())
+    _changes(world, made)
+    refining._put(made, revision=2)
+    intake.claim(world.profiles["hal"], made)
+    refining._put(made, claimed=True)
+    for n in range(intake.MAX_KEPT):
+        intake.remember(world.profiles["hal"], f"in_newer{n}", state="cancelled", notified=["cancelled"])
+    assert made not in intake.known(world.profiles["hal"])
+    world.on = Settings(on=False)
+    assert refining.tick().did == "off" and [key for _, key, _ in world.show(refining)] == ["yours:2"]
+
+
+def test_a_request_is_told_of_where_the_hub_is_behind_what_was_known_here(world):
+    """A new host that began from a copy without the last change (stood in for: revision 2 noted here, the hub has 1). And changed again there, that is told."""
+    made, refining = world.request(), world.refining(Scripted())
+    refining._put(made)
+    intake.claim(world.profiles["hal"], made)
+    refining._put(made, claimed=True)
+    intake.remember(world.profiles["hal"], made, revision=2, state="refining")
+    world.on = Settings(on=False)
+    assert refining.tick().did == "off" and [key for _, key, _ in world.show(refining)] == ["yours:1"]
+    _changes(world, made)
+    assert [key for _, key, _ in world.show(refining)] == ["yours:2"] and world.show(refining) == []
+
+
 @pytest.mark.parametrize("status,code", [(429, "rate_limited"), (404, "http_404"), (403, "not_permitted"), (409, "stale_term")])
 def test_a_read_refused_for_the_moment_does_not_lose_a_claimed_request(world, monkeypatch, status, code):
     """Any refusal was «no longer ours»: a hub that said «ask again in a minute» once had the request

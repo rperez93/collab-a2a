@@ -134,9 +134,11 @@ def addressed(row: dict[str, Any], names: dict[str, str], voice: str = "") -> tu
 def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict[str, str],
                 voice: str = "") -> tuple[str, str] | None:
     """A request that the first pass claimed for this agent and did not settle (`refine`): the
-    agent has not heard of it. Nothing of its words, as in the line for a new one."""
-    revision = int(row.get("revision") or 0)
-    if local.get("handed") != revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
+    agent has not heard of it. Nothing of its words, as in the line for a new one.
+
+    A LATER REVISION THAN THE HUB'S COUNTS TOO: a host that began from a copy without the last change is behind what was known here, and nobody was told."""
+    revision, handed = int(row.get("revision") or 0), local.get("handed")
+    if type(handed) is not int or handed < revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
         return None
     intake_id = safe_id(row.get("id"))
     # THE ROSTER as this daemon has it; with none read yet nobody is called gone.
