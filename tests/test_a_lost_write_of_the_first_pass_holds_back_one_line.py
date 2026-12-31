@@ -163,7 +163,9 @@ def test_where_the_sender_had_it_first_and_hangs_the_agent_is_not_told_before_it
     once, and the goal or the question came all the same."""
     made, attempt, submit = world.request(), operations._first_attempt, HubClient.submit_op
     in_hand, lands, sender = threading.Event(), threading.Event(), threading.Thread(target=lambda: _sends_again(world))
-    monkeypatch.setattr(operations, "LEASE", 0.5)
+    # NO RACE WITH A CLOCK: the sender holds it for as long as this test runs, and only the step's own waiting is short. With one half second for both, a step
+    # that came 0.7 s late found it free and sent it itself.
+    monkeypatch.setattr(operations, "LEASE", 600.0)
 
     def sends(self, op, *a, **k):
         if op["kind"] == kind and threading.current_thread() is sender:
@@ -175,6 +177,7 @@ def test_where_the_sender_had_it_first_and_hangs_the_agent_is_not_told_before_it
         if op["kind"] == kind:
             sender.start()
             assert in_hand.wait(30)
+            monkeypatch.setattr(operations, "LEASE", 0.2)
         return attempt(profile, box, op, row)
     monkeypatch.setattr(HubClient, "submit_op", sends)
     monkeypatch.setattr(operations, "_first_attempt", comes_second)
