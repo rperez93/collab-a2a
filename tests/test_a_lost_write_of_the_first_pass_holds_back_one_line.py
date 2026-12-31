@@ -47,6 +47,26 @@ def _loses(monkeypatch, kind, taken=False, times=1, how=HubError):
     return lost
 
 
+def _goes_first(monkeypatch, kind, who, lost):
+    """Two may send what is in the outbox: the step, which has just put it there, and the listener's own sender, which looks every three seconds. `who` has the
+    first attempt at `kind`. LEFT TO CHANCE THE LOSS HIT THE SENDER ONCE IN EIGHT, in a test whose clock runs ahead: it sent once more, the step read
+    «recorded» and went on, and the test waited for a line that is rightly never made."""
+    due, attempt = operations.Outbox.due, operations._first_attempt
+
+    def leaves_it(self, **more):
+        return [one for one in due(self, **more) if lost or self.get(one)["op"].get("kind") != kind]
+
+    def stands_still(profile, box, op, row):
+        began = time.monotonic()
+        while op["kind"] == kind and not lost and time.monotonic() - began < 20:
+            time.sleep(0.01)
+        return attempt(profile, box, op, row)
+    if who == "the step":
+        monkeypatch.setattr(operations.Outbox, "due", leaves_it)
+    else:
+        monkeypatch.setattr(operations, "_first_attempt", stands_still)
+
+
 def _outbox(world):
     return operations.Outbox(world.profiles["hal"].dir)
 
@@ -85,6 +105,7 @@ def test_one_lost_connection_gives_an_agent_no_work_twice(team, monkeypatch, kin
     """Three whole listeners, and nothing sent again by hand. It was `['goal', 'intake', 'goal']`: told that the request is its own, and a second later the
     goal of it. After a question the agent has the request with the answer to it, and nothing before."""
     model, lost = Scripted(clarify() if kind == "intake.clarify" else ready()), _loses(monkeypatch, kind, taken)
+    _goes_first(monkeypatch, kind, "the step", lost)
     wire(monkeypatch, lambda daemon: None if daemon.profile.name != "hal" else F.Refining(
         daemon.profile, hub=lambda: HubClient(team.live["base"], "hal-token"), reasoner=lambda c: model, read=lambda: Settings(on=True),
         first=lambda: True, clock=team.clock.time, lock=team.home / "lock"))
@@ -105,6 +126,32 @@ def test_one_lost_connection_gives_an_agent_no_work_twice(team, monkeypatch, kin
     typed = [kind for kind, _ in team.typed("hal")]
     assert len(lost) == 1 and len(model.turns) == 1
     assert typed == ["goal"] if kind == "goal.set" else set(typed) == {"intake"} and len(team.lines("ann", QUESTION)) == 1, team.typed("hal")
+
+
+@here_only
+@TAKEN
+@pytest.mark.parametrize("kind", SENDS)
+def test_where_the_listeners_sender_had_it_first_the_pass_goes_on_and_the_work_is_done_once(team, monkeypatch, kind, taken):  # noqa: F811
+    """The same loss, and nothing was lost for the step: the sender sent it once more, and the step reads that it is recorded. So the request stays the pass's,
+    which takes the person's answer itself. The agent is typed the goal, once, and nothing else."""
+    model, lost = Scripted(*([clarify(), ready()] if kind == "intake.clarify" else [ready()])), _loses(monkeypatch, kind, taken)
+    _goes_first(monkeypatch, kind, "the sender", lost)
+    wire(monkeypatch, lambda daemon: None if daemon.profile.name != "hal" else F.Refining(
+        daemon.profile, hub=lambda: HubClient(team.live["base"], "hal-token"), reasoner=lambda c: model, read=lambda: Settings(on=True),
+        first=lambda: True, clock=team.clock.time, lock=team.home / "lock"))
+
+    def life(daemons):
+        ann = team.profiles["ann"]
+        made = intake.create(ann, "review the pull requests", to=team.people["hal"].id)["id"]
+        if kind == "intake.clarify":
+            team.until(lambda: team.lines("ann", QUESTION), "the question before the person who asked")
+            intake.answer(ann, made, intake.show(ann, made)["questions"][0]["question_id"], "the API")
+        team.until(lambda: team.handed("hal", OBJECTIVE), "the goal before its holder")
+        team.quiet(daemons)
+    team.live_with(life, 200)
+    asked = kind == "intake.clarify"
+    assert len(lost) == 1 and [kind for kind, _ in team.typed("hal")] == ["goal"], team.typed("hal")
+    assert len(team.rows("SELECT goal_id FROM goals")) == 1 and len(model.turns) == 1 + asked and len(team.lines("ann", QUESTION)) == asked
 
 
 @TAKEN
