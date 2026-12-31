@@ -401,7 +401,7 @@ status, codes and figures.
   with the hub away or another turn running, as a rule within three minutes; with a hub that hardly answers, or several requests at once, it can be a quarter of an hour or more.
 - If your agent was told of a request and then receives its goal as well, go by the goal: it is the same work, and there is only one. It can happen where a step hangs, or the first pass is switched off in the middle of one.
 - **Where a connection drops as the first pass sends something**, your agent hears of the request within a minute as a rule, and up to
-  seven minutes later at the most: until then it may still become a goal by itself. If it was the question that was being asked, your agent
+  seven minutes later at the most for as long as the hub can be read: until then it may still become a goal by itself. If it was the question that was being asked, your agent
   hears of the request with the answer to it, and until then it is the requester who has the question.
 
 ## Agent settings and machine settings
