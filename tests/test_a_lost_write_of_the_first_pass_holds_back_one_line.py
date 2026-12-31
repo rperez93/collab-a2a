@@ -242,6 +242,21 @@ def test_with_no_room_in_the_outbox_the_agent_has_it_at_once(world, monkeypatch)
     assert refining.tick().status == "not_recorded" and _told(world, refining) == ["yours:1"]
 
 
+@pytest.mark.parametrize("kind", SENDS)
+def test_what_is_sent_is_noted_before_the_outbox_has_it(world, monkeypatch, kind):  # noqa: F811
+    """From then on the listener's sender may send it. Killed between the two the other way round, the listener left a write that nobody knew to be on its way."""
+    made, enqueue, noted = world.request(), operations.Outbox.enqueue, []
+
+    def queues(self, op, **more):
+        if op["kind"] == kind:
+            sent = intake.known(world.profiles["hal"])[made].get("sent") or {}
+            noted.append((sent.get("op") == op["op_id"], sent.get("revision")))
+        return enqueue(self, op, **more)
+    monkeypatch.setattr(operations.Outbox, "enqueue", queues)
+    assert world.refining(Scripted(clarify() if kind == "intake.clarify" else ready())).tick().did == "asked"
+    assert noted and set(noted) == {(True, 1)}
+
+
 def test_nothing_goes_out_that_could_not_be_noted(world, monkeypatch):  # noqa: F811
     """A disk that takes no writing: sent all the same, nobody would know that it is on its way."""
     made, sent, remember, submit = world.request(), [], intake.remember, HubClient.submit_op
