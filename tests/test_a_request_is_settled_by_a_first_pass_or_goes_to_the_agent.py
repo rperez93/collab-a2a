@@ -435,7 +435,8 @@ def _changes(world, made, revision=1):
                               world.people["ann"].id, world.people["hal"].id)
 
 
-#: What makes a step give a request up before it has read the hub.
+#: What makes a step give a request up before it has read the hub. FOUR OF THE SEVEN ARE SET BY HAND and do not come about as in life: the time that is over,
+#: the CLI that is missing, the reasoner that stopped, and the wait after a refused turn.
 GIVES_UP = {
     "switched off": lambda world, refining, model, patch: setattr(world, "on", Settings(on=False)),
     "a monitor armed": lambda world, refining, model, patch: setattr(world, "first", False),
@@ -495,6 +496,32 @@ def test_a_request_that_was_changed_before_it_is_handed_over_is_told_once(world,
     if why:
         _changes(world, made, revision)
         assert [key for _, key, _ in world.show(refining)] == [f"changed:{revision + 1}"], "and of the next change as of any"
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["to be settled", "settled"])
+@pytest.mark.parametrize("why", ["the hub says that it has a goal", "switched off"])
+def test_an_agent_that_is_given_a_request_with_a_goal_reads_which_it_is(world, monkeypatch, why, settled):
+    """A listener killed between making the goal and noting it; then its requester changes the request. The agent was told of a request, and nothing of the goal
+    that runs; and of one that is settled, that it «has no goal yet». The words are those of «changed», from one place."""
+    made, refining, over = world.request(), world.refining(Scripted()), F.Refining._over
+    monkeypatch.setattr(F.Refining, "_over", lambda *a, **k: (_ for _ in ()).throw(Died()))
+    with pytest.raises(Died):
+        refining.tick()
+    monkeypatch.setattr(F.Refining, "_over", over)
+    goal = world.row(made)["goal_id"]
+    _changes(world, made)
+    refining = world.refining(Scripted())
+    if why == "switched off":
+        world.on = Settings(on=False)
+    assert refining.tick() == (PT.Result("off") if why == "switched off" else PT.Result("handed", "has_a_goal"))
+    if settled:
+        world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 2}, "objective": "mine", "acceptance": ["c"]})
+    [(_, key, line)] = world.show(refining)
+    words = f" It has become goal {goal}, which stays as it is until `collab goal set --intake {made}` changes it."
+    assert goal and key == "yours:2" and line.endswith(words) and "no goal yet" not in line and ("It is settled." in line) is settled
+    _changes(world, made, 2)
+    [(_, key, line)] = world.show(refining)
+    assert key == "changed:3" and line.endswith(words)
 
 
 def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(world):

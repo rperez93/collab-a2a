@@ -57,6 +57,13 @@ def _name(names: dict[str, str], participant_id: Any) -> str:
     return quoted(names.get(str(participant_id or ""), ""))
 
 
+def _its_goal(row: dict[str, Any]) -> str:
+    """What stands from before a request was changed, for every line that has its handler settle it anew; nothing where there is none."""
+    if not row.get("goal_id"):
+        return ""
+    return (f" It has become goal {safe_id(row['goal_id'])}, which stays as it is until `collab goal set --intake {safe_id(row.get('id'))}` changes it.")
+
+
 def due(row: dict[str, Any], me: str, notified: set[str],
         names: dict[str, str], speaker: Any = None, profile: Any = None) -> list[tuple[str, str]]:
     """(key, line) for what in this intake this agent has not been shown yet.
@@ -96,13 +103,10 @@ def due(row: dict[str, Any], me: str, notified: set[str],
             # A CHANGED REQUEST WAITED FOR EVER: the hub took the change, and nobody told the
             # one who has to settle it again. Said until it is dealt with – asked about or
             # settled – so a change noticed late is not news of something already done.
-            goal = safe_id(row.get("goal_id")) if row.get("goal_id") else ""
-            then = (f" It has become goal {goal}, which stays as it is until you do; `collab goal set --intake {intake_id}` "
-                    "then changes that goal." if goal else "")
             out.append((key, f"{head}: {_name(names, requester)} changed the request you handle; what was settled or asked "
                              f"before is over. `collab intake show {intake_id}` has its words now: ask with `collab intake ask "
                              f"{intake_id} \"…\"`, or settle it with `collab intake ready {intake_id} --objective \"…\" "
-                             f"--check \"…\"`.{then}"))
+                             f"--check \"…\"`.{_its_goal(row)}"))
         for question in row.get("questions") or []:
             qid = safe_id(question.get("question_id"))
             key = f"a:{revision}:{qid}"
@@ -144,12 +148,14 @@ def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict
     intake_id = safe_id(row.get("id"))
     # THE ROSTER as this daemon has it; with none read yet nobody is called gone.
     here = not names or row.get("requester_id") in names
-    then = (f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
+    goal = _its_goal(row)                                   # «has no goal yet» was said without a look, of one that had been changed since
+    then = (f"It is settled.{goal}" if row["state"] == "ready" and here and goal else
+            f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
             if row["state"] == "ready" and here else
             f"Whoever asked has left the session, so no goal comes from it: if the work is still wanted, somebody here asks "
             f"again with `collab intake new`; `collab intake cancel {intake_id}` closes this one."
             if not here else f"Ask with `collab intake ask {intake_id} \"…\"`, or settle it with "
-            f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.")
+            f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.{goal}")
     return (f"yours:{revision}", f"Collab intake {intake_id} (revision {revision}): {voice or _name(names, row.get('requester_id'))} "
                                  f"asks you to handle a request, and it is claimed for you. `collab intake show {intake_id}` "
                                  f"has its words and what was answered. {then}")
