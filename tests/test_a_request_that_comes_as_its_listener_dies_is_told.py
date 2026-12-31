@@ -184,8 +184,9 @@ def test_an_event_that_cannot_be_noted_does_not_hold_up_the_feed(live_server, tm
 
 def test_a_request_that_a_repair_recorded_first_is_told_by_a_listener_that_runs(live_server, tmp_path, monkeypatch):
     """The listener finds the event in its inbox already, as it did where `collab recv --repair` was quicker than the feed. NOTED ALL THE SAME. Asked only of an
-    event that the inbox does not have yet, the request was told to nobody. (A repair takes nothing past the listener's place any more, so the event is
-    recorded here as one did before: `test_a_repair_stops_at_the_listeners_place.py`.)"""
+    event that the inbox does not have yet, the request was told to nobody. THE EVENT IS RECORDED HERE BY HAND, as the repair of an older collab
+    did it, 2.5 or an early 3.0: this one's takes nothing past the listener's place (`test_a_repair_stops_at_the_listeners_place.py`), and one that ran before
+    the update may have left this state behind."""
     world = Whole.__new__(Whole)
     world.live, world.store, world.people = live_server, live_server["store"], {}
     world.store.set_policy("shared", set_by="test")

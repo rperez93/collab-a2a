@@ -204,12 +204,26 @@ def test_a_request_that_was_cancelled_meanwhile_is_not_told_as_open(road, how):
         road.says("a word more")
         with contextlib.closing(Inbox(road.hal.dir)) as box, HubClient(road.live["base"], "hal-token") as hub:
             box.record(Envelope.from_dict(hub.replay_page(0)["events"][-1]))
-        assert "2 event(s) (1 request, 1 request step)" in road.runs("recv", "--repair")[1]
+        assert "1 request, 1 request step)" in road.runs("recv", "--repair")[1]         # and it may be a status line of hal's own
     road.starts()
     stands = intake.create(road.ann, "please", to=road.people["hal"].id)["id"]
     until(lambda: road.lines(stands), "the one that stands told", 60)
     time.sleep(6)
     assert road.lines(over) == [] and intake.known(road.hal)[over]["state"] == "cancelled"
+
+
+def test_whoever_had_claimed_a_request_hears_that_it_was_cancelled_while_no_listener_ran(road):
+    """It is over for this agent too, which may be at work on it."""
+    road.starts()
+    made = intake.create(road.ann, "please", to=road.people["hal"].id)["id"]
+    until(lambda: road.lines(made), "the request told", 60)
+    intake.claim(road.hal, made)
+    road.ends()
+    intake.cancel(road.ann, made)
+    road.starts()
+    until(lambda: len(road.lines(made)) == 2, "its end told", 60)
+    time.sleep(6)
+    assert ["Take it with" in line for line in road.lines(made)] == [True, False] and "was cancelled" in road.lines(made)[1]
 
 
 # --- holes, against a real hub and with no listener ----------------------------------------------------------------------------------------------------------
@@ -290,6 +304,33 @@ def test_a_request_in_a_hole_is_told_once_where_it_is_open(world, what):
     told = {"still open": [(made, "new:1")], "changed since, and that was heard": [(made, "new:2")]}.get(what, [])
     assert _looks(world) == told
     assert _looks(world) == [] and _repairs(world)["recovered"] == 0 and _looks(world) == []
+
+
+@pytest.mark.parametrize("heard", ["nothing since", "a change since"])
+def test_a_request_of_this_agents_own_is_not_offered_to_it_out_of_a_hole(world, heard):
+    """Claimed long since, and the record of requests was lost with its file. The hub is asked whose it is."""
+    made = intake.create(world.ann, "please", to=world.people["hal"].id)["id"]
+    intake.claim(world.hal, made)
+    if heard != "nothing since":
+        intake.change(world.ann, made, "please, another thing")
+    _say(world, "a later word", to="hal")
+    (world.hal.dir / "intakes.json").unlink()
+    first = []
+    _hears(world, but=lambda env: _op(env, "intake.create") and not first and not first.append(env))
+    assert _repairs(world)["recovered"] == 1
+    told = _looks(world)
+    assert told and all(intake_id == made and not key.startswith("new:") for intake_id, key in told), told
+
+
+def test_a_request_that_a_first_pass_had_claimed_is_told_as_cancelled(world):
+    """The pass died before it could say that the request is this agent's. Here it is one that nobody took, and only the hub knows better."""
+    made = intake.create(world.ann, "please", to=world.people["hal"].id)["id"]
+    _hears(world)
+    world.op("hal", "intake.claim", {"intake": {"id": made, "revision": 1}})
+    intake.remember(world.hal, made, handed=1)
+    intake.cancel(world.ann, made)
+    _hears(world)
+    assert intake.known(world.hal)[made]["roles"] == ["candidate"] and _looks(world) == [(made, "cancelled")]
 
 
 def test_an_inbox_that_cannot_be_searched_keeps_no_request_back(world, monkeypatch):
@@ -471,7 +512,7 @@ def test_the_command_says_who_brings_the_rest_by_what_the_listener_does(profile,
         "There may be more after event 7; it was not fetched. The listener brings it, but not as it is now. `collab check` says: the daemon is connecting – it retries"]
     filled = cli._repair_said(profile, _result(recovered=3, recovered_kinds={"request": 1, "message": 2}))
     assert filled == ["Recovered 3 event(s) (1 request, 2 messages); cursor 7; complete=True",
-                      "The listener tells you of a request among them. Do not wait for a bell for the rest: run a plain `collab recv`, which shows what was filled "
+                      "The listener tells you of a request among them that is still open. Do not wait for a bell for the rest: run a plain `collab recv`, which shows what was filled "
                       "in. `collab recv --notice` can pass it over."]
 
 

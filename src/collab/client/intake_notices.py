@@ -334,8 +334,10 @@ def note_event(profile: Any, op: Any, issuer: str, to_id: str, *, old: bool = Fa
         # What was heard may have been its end. Looked up only then: a scan of the inbox for each new request would stand in the feed's way.
         if (old or row is not None) and _was_cancelled(profile, intake_id):
             return False
-        intake.remember(profile, intake_id, role="candidate", requester_id=issuer,
-                        revision=max(1, int((row or {}).get("revision") or 1)), state="received")
+        revision = max(1, int((row or {}).get("revision") or 1))
+        # AND IT MAY BE THIS AGENT'S OWN, claimed long since, in a home whose record was lost: `handed` has the pass ask the hub before it says «Take it».
+        intake.remember(profile, intake_id, role="candidate", requester_id=issuer, revision=revision, state="received",
+                        **({"handed": revision} if old or row is not None else {}))
     elif op.get("kind") == "intake.cancel" and set((row or {}).get("roles") or []) == {"candidate"}:
         # OVER BEFORE ANYBODY TOOK IT. Left as it was, a request made and cancelled while no listener ran was told as open at the start, and claiming it was
         # refused.

@@ -2929,7 +2929,7 @@ def _repair_said(profile: SessionProfile, result: dict[str, Any]) -> list[str]:
     if kinds:
         # NO BELL IS PROMISED, AND NONE DENIED: the listener's rings for none of these, and a monitor's may, where this agent has not read yet. And not
         # `--notice`, which begins at the last bell: what was filled lies before it.
-        request = "The listener tells you of a request among them. " if "request" in kinds else ""
+        request = "The listener tells you of a request among them that is still open. " if "request" in kinds else ""
         out.append(f"{request}Do not wait for a bell for {'the rest' if request else 'them'}: run a plain `collab recv`, which shows what was filled in. "
                    "`collab recv --notice` can pass it over.")
     if left == 0:
