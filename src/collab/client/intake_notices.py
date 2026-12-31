@@ -58,10 +58,14 @@ def _name(names: dict[str, str], participant_id: Any) -> str:
 
 
 def _its_goal(row: dict[str, Any]) -> str:
-    """What stands from before a request was changed, for every line that has its handler settle it anew; nothing where there is none."""
+    """What stands from before a request was changed, for every line that has its handler settle it anew; nothing where there is none.
+
+    A CANCELLED GOAL IS NOT CHANGED: the hub takes a new one for it, and without `--to` that was nobody's. The request's record names the goal and not how it stands,
+    so the words hold for both."""
     if not row.get("goal_id"):
         return ""
-    return (f" It has become goal {safe_id(row['goal_id'])}, which stays as it is until `collab goal set --intake {safe_id(row.get('id'))}` changes it.")
+    return (f" It has become goal {safe_id(row['goal_id'])}: `collab goal set --intake {safe_id(row.get('id'))}` changes that goal, or, if it was cancelled, "
+            "makes a new one (then with `--to NAME`).")
 
 
 def due(row: dict[str, Any], me: str, notified: set[str],

@@ -517,11 +517,35 @@ def test_an_agent_that_is_given_a_request_with_a_goal_reads_which_it_is(world, m
     if settled:
         world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 2}, "objective": "mine", "acceptance": ["c"]})
     [(_, key, line)] = world.show(refining)
-    words = f" It has become goal {goal}, which stays as it is until `collab goal set --intake {made}` changes it."
+    words = f" It has become goal {goal}: `collab goal set --intake {made}` changes that goal, or, if it was cancelled, makes a new one (then with `--to NAME`)."
     assert goal and key == "yours:2" and line.endswith(words) and "no goal yet" not in line and ("It is settled." in line) is settled
     _changes(world, made, 2)
     [(_, key, line)] = world.show(refining)
     assert key == "changed:3" and line.endswith(words)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_what_the_line_says_of_its_goal_is_so_whether_it_stands_or_was_cancelled(world, cancelled):
+    """Followed as it was written, «changes it» made a new goal beside a cancelled one, with nobody to do it."""
+    from collab import goal_cli
+    made, refining, hal = world.request(), world.refining(Scripted()), world.people["hal"].id
+    assert refining.tick().status == "goal.set"
+    goal = world.row(made)["goal_id"]
+    if cancelled:
+        world.op("ann", "goal.cancel", {"goal_id": goal, "reason": "no longer"}, expected_revision=1)
+    _changes(world, made)
+    [(_, key, line)] = world.show(refining)
+    assert key == "changed:2" and f"It has become goal {goal}: `collab goal set --intake {made}` changes that goal, or, if it was cancelled, makes a new one" in line
+    world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 2}, "objective": "mine", "acceptance": ["c"]})
+    now = {row["goal_id"]: row["revision"] for row in world.goals()}
+    said = goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to="hal" if cancelled else None, json=False), world.profiles["hal"])
+    after = {row["goal_id"]: (row["revision"], (row.get("target") or {}).get("participant")) for row in world.goals()}
+    assert said == 0 and list(now) == [goal]
+    if cancelled:
+        [new] = set(after) - {goal}
+        assert after[goal][0] == now[goal] and after[new] == (1, hal)
+    else:
+        assert after == {goal: (2, hal)}
 
 
 def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(world):
