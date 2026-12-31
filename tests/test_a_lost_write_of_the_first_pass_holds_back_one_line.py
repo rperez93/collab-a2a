@@ -452,6 +452,25 @@ def test_a_listener_killed_as_it_sends_leaves_neither_two_works_nor_none(world, 
     assert bool(heard) != (row["state"] in ("committed", "awaiting_clarification")), (heard, row["state"])
 
 
+@pytest.mark.parametrize("kind", SENDS)
+def test_the_next_listener_sends_no_second_write_beside_one_that_may_still_arrive(world, monkeypatch, kind):  # noqa: F811
+    """ONE AT A TIME, for the note has room for one. It set the goal a second time while the first still waited in the outbox: the hub takes one of the two, but of
+    the first nobody would have known any more that it is on its way. It asks no model again either."""
+    made, refining = world.request(), world.refining(Scripted(clarify() if kind == "intake.clarify" else ready()))
+    with monkeypatch.context() as patch:
+        _loses(patch, kind, how=Died)
+        with pytest.raises(Died):
+            refining.tick()
+    noted, model = intake.known(world.profiles["hal"])[made]["sent"], Scripted()
+    refining = world.refining(model)
+    did = refining.tick()
+    assert (did.did, did.status) == ("handed", "unanswered")
+    with _outbox(world)._db() as db:
+        waits = [op_id for op_id, op in db.execute("SELECT op_id, op FROM ops WHERE state='queued'") if '"%s"' % kind in op]
+    assert waits == [noted["op"]] and intake.known(world.profiles["hal"])[made]["sent"] == noted and model.turns == []
+    assert _told(world, refining) == [] and _sends_again(world) == ["recorded"]
+
+
 @pytest.mark.parametrize("after", ["the pass on", "the pass off"])
 def test_a_request_changed_after_the_kill_does_not_wait_for_the_write_of_its_old_revision(world, monkeypatch, clock, after):  # noqa: F811
     """Taken for one that is on its way, the changed request was taken from the pass and told after six minutes."""
