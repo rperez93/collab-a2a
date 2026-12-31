@@ -2921,6 +2921,30 @@ def cmd_recv(args: argparse.Namespace) -> int:
     return 1
 
 
+def _repair_said(profile: SessionProfile, result: dict[str, Any]) -> list[str]:
+    """What `collab recv --repair` prints. `complete` IS OF THE HOLES ALONE, and read as «nothing is missing»: so what is left to the listener is said beside it."""
+    kinds, place, left = result["recovered_kinds"], result["place"], result["left_to_the_listener"]
+    what = f" ({', '.join(plural(n, kind) for kind, n in kinds.items())})" if kinds else ""
+    out = [f"Recovered {result['recovered']} event(s){what}; cursor {result['cursor']}; complete={result['complete']}"]
+    if kinds:
+        # NO BELL IS PROMISED, AND NONE DENIED: the listener's rings for none of these, and a monitor's may, where this agent has not read yet. And not
+        # `--notice`, which begins at the last bell: what was filled lies before it.
+        request = "The listener tells you of a request among them. " if "request" in kinds else ""
+        out.append(f"{request}Do not wait for a bell for {'the rest' if request else 'them'}: run a plain `collab recv`, which shows what was filled in. "
+                   "`collab recv --notice` can pass it over.")
+    if left == 0:
+        return out
+    more = f"{plural(left, 'event')} after event {place} {'was' if left == 1 else 'were'} not fetched" if left else \
+        f"There may be more after event {place}; it was not fetched"
+    them = "them" if left and left > 1 else "it"
+    if is_running(profile) is None:
+        return [*out, f"{more}. The listener brings {them}, and is not running: `collab daemon start`"]
+    # FROM WHAT `collab check` SAYS OF IT: a listener that runs and has no connection brings nothing by itself.
+    wrong = next((row for row in _checks(profile) if row["check"] == "listener" and row["verdict"] != CHECK_OK), None)
+    return [*out, f"{more}. The listener brings {them} by itself" if wrong is None else
+            f"{more}. The listener brings {them}, but not as it is now. `collab check` says: {wrong['detail']} – {wrong['fix']}"]
+
+
 def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) -> int:
     from .attention import answered, told
     if getattr(args, "repair", False):
@@ -2928,8 +2952,11 @@ def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) ->
         try:
             with _client(profile) as client:
                 result = repair_inbox(profile, client, after=max(0, args.repair_after))
-            print(json.dumps(result) if args.json else
-                  f"Recovered {result['recovered']} event(s); cursor {result['cursor']}; complete={result['complete']}")
+            if args.json:
+                print(json.dumps(result))
+            else:
+                for line in _repair_said(profile, result):
+                    print(line)
             return 0 if result["complete"] else 2
         except HubError as exc:
             fail(str(exc))
@@ -6142,13 +6169,15 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
     #    question nobody can see it was asked. Nothing else here can catch it:
     #    the listener is live, the feed is live, the unread count is a count of
     #    what arrived. Only the sequence numbers know.
-    missing = _missing_events(profile)
+    #    NOT WHILE THE LISTENER IS DOWN: there is one thing to do then, and it is
+    #    said above. A repair fetches nothing that the listener is owed.
+    missing = _missing_events(profile) if pid is not None else []
     if missing:
         add("messages", CHECK_WARN,
             f"{len(missing)} unverified global sequence jump(s), sampled (seq"
             f" {', '.join(str(n) for n in missing[:6])}"
             + (" …" if len(missing) > 6 else "") + ")",
-            f"{exe} recv --repair checks authenticated history; gaps may be other participants’ private messages")
+            f"{exe} recv --repair fills holes from authenticated history; gaps may be other participants’ private messages")
     return out
 
 
@@ -9719,8 +9748,11 @@ def cmd_logs(args: argparse.Namespace) -> int:
         warn(f"{len(missing)} unverified global sequence jump(s), sampled: seq"
              f" {', '.join(str(n) for n in missing[:12])}"
              + (" …" if len(missing) > 12 else ""))
-        print(dim("  Other participants’ private messages also create gaps. Run"
-                  " `collab recv --repair` to recover only missing visible events."))
+        # DOWN, IT IS STARTED FIRST: the command fetches nothing that the listener is owed.
+        print(dim("  Other participants’ private messages also create gaps. `collab daemon start` first: the listener is not running."
+                  if is_running(profile) is None else
+                  "  Other participants’ private messages also create gaps. Run"
+                  " `collab recv --repair` to fill in the visible ones; it does not fetch what is new."))
         print()
 
     if not diag.enabled():
@@ -11108,7 +11140,7 @@ def build_parser() -> argparse.ArgumentParser:
     l.set_defaults(func=cmd_listen)
 
     r = sub.add_parser("recv", help="drain unread messages, optionally waiting")
-    r.add_argument("--repair", action="store_true", help="recover missing visible events from authenticated hub history")
+    r.add_argument("--repair", action="store_true", help="fill holes in the inbox from authenticated hub history; what is new comes by the listener")
     r.add_argument("--repair-after", type=int, default=0, help="resume a bounded repair after this sequence")
     r.add_argument("--wait", type=float, default=0.0, help="seconds to wait for a message")
     r.add_argument("--limit", type=int, default=100)

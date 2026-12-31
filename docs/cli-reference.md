@@ -367,8 +367,8 @@ usage: collab recv [-h] [--repair] [--repair-after REPAIR_AFTER] [--wait WAIT]
 
 options:
   -h, --help            show this help message and exit
-  --repair              recover missing visible events from authenticated hub
-                        history
+  --repair              fill holes in the inbox from authenticated hub
+                        history; what is new comes by the listener
   --repair-after REPAIR_AFTER
                         resume a bounded repair after this sequence
   --wait WAIT           seconds to wait for a message

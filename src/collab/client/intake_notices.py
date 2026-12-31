@@ -246,7 +246,8 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             # Addressed to us and not claimed yet: the hub shows its words
             # only to its parties, so the line names who asked and how to
             # take it — from the event that addressed it, not the words.
-            if f"new:{int(local.get('revision') or 1)}" not in notified:
+            # Cancelled before anybody took it: there is nothing to take (`note_event`).
+            if local.get("state") != "cancelled" and f"new:{int(local.get('revision') or 1)}" not in notified:
                 key, line = addressed({"id": intake_id, "revision": local.get("revision") or 1,
                                        "requester_id": local.get("requester_id")}, names,
                                       _voice(profile, local.get("requester_id"), intake_id)[1])
@@ -295,10 +296,26 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
     return out
 
 
-def note_event(profile: Any, op: Any, issuer: str, to_id: str) -> bool:
+def _was_cancelled(profile: Any, intake_id: str) -> bool:
+    """Does the inbox hold the cancellation of this request? NOT KNOWN IS NO: a line too many can be looked up, and a request that nobody is told of cannot."""
+    import sqlite3
+    from .inbox import Inbox
+    try:
+        with contextlib.closing(Inbox(profile.dir, readonly=True)) as box:
+            for env in box.holding((intake_id,), 1_000_000):
+                op = env.body.get("op") if isinstance(env.body, dict) else None
+                if isinstance(op, dict) and op.get("kind") == "intake.cancel" and ((op.get("body") or {}).get("intake") or {}).get("id") == intake_id:
+                    return True
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+        pass
+    return False
+
+
+def note_event(profile: Any, op: Any, issuer: str, to_id: str, *, old: bool = False) -> bool:
     """An intake op addressed to this participant arrived on the feed: keep its
     id (never its words) so the next pass looks at it. True when there is
-    something to look at."""
+    something to look at. `old`: it comes out of a hole, and what came after it
+    may be here already."""
     from . import intake
     if not isinstance(op, dict) or not str(op.get("kind") or "").startswith("intake."):
         return False
@@ -310,9 +327,19 @@ def note_event(profile: Any, op: Any, issuer: str, to_id: str) -> bool:
     intake_id = str(ref.get("id") or body.get("id") or "")
     if not intake_id:
         return False
-    if op.get("kind") == "intake.create" and not body.get("supersedes") and intake_id not in intake.known(profile):
+    row = intake.known(profile).get(intake_id)
+    # A ROW WITHOUT A ROLE IS NO KNOWLEDGE OF THE REQUEST: something was heard of it before its creation was, and the hub, which shows a request that nobody
+    # has taken to nobody, had it marked «gone». Its creation, come late, was passed over, and the agent told never.
+    if op.get("kind") == "intake.create" and not body.get("supersedes") and not (row or {}).get("roles"):
+        # What was heard may have been its end. Looked up only then: a scan of the inbox for each new request would stand in the feed's way.
+        if (old or row is not None) and _was_cancelled(profile, intake_id):
+            return False
         intake.remember(profile, intake_id, role="candidate", requester_id=issuer,
-                        revision=1, state="received")
+                        revision=max(1, int((row or {}).get("revision") or 1)), state="received")
+    elif op.get("kind") == "intake.cancel" and set((row or {}).get("roles") or []) == {"candidate"}:
+        # OVER BEFORE ANYBODY TOOK IT. Left as it was, a request made and cancelled while no listener ran was told as open at the start, and claiming it was
+        # refused.
+        intake.remember(profile, intake_id, state="cancelled")
     elif op.get("kind") == "intake.create" and isinstance(body.get("supersedes"), dict):
         # CHANGED BY WHO ASKED. Over here it may be «committed», which the pass never reads
         # again. Not yet claimed, it is still only a request that waits: said once already.

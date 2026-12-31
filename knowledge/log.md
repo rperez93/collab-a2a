@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-31 (3.0: a repair takes nothing from the listener)
+* **Not yet in the bundle, later than the pin**: `collab recv --repair` fills holes up to the listener's own place (`recovery.repair_inbox`), notes a request that lay in one before it records it, and counts what waits past the place without fetching it. Up to 2.5 it fetched that too, and the listener never got it. A request cancelled before anybody took it is no longer told as open (`intake_notices.note_event`). The page on [the command line](operating/cli-surface.md) names the bound.
+
 ## 2026-12-28 (3.0: a hub that stood still says so)
 * **Not yet in the bundle, later than the pin**: where the hub's loop was late by more than a second, `hub.log` has one line with how long, how long the process computed meanwhile and how many pages of its memory came from disk, at most once a minute with the longest and the number (`server/stood_still.py`). It looks at the time in uvicorn's own tick and has no clock of its own.
 

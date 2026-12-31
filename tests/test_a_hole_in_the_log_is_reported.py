@@ -79,6 +79,7 @@ def test_check_warns_about_it_and_does_not_fail(profile, monkeypatch):
     box = _log(profile.dir, [1, 2, 4])
     box.close()
     monkeypatch.setattr(cli, "_stats_health", lambda p: None)
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)     # down, it is started first
 
     found = [row for row in cli._checks(profile) if row["check"] == "messages"]
 
@@ -100,6 +101,7 @@ def test_logs_reports_it(profile, monkeypatch, capsys):
     box = _log(profile.dir, [1, 2, 4, 5])
     box.close()
     monkeypatch.setattr(cli, "_optional_profile", lambda a: profile)
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
     monkeypatch.setattr("collab.config.diagnostics_enabled", lambda: False)
     monkeypatch.setenv("COLLAB_CONFIG", str(profile.dir / "cfg" / "config.json"))
 

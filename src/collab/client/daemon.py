@@ -624,8 +624,8 @@ class Daemon:
         side = await asyncio.to_thread(wake_on.side, self.profile.dir, self.profile.session_id) if Daemon._a_stations(self) else None
         while at < len(self._intake_due):
             intake_id, key, line = self._intake_due[at]
-            shown = set((known_intakes(self.profile).get(intake_id) or {}).get("notified") or [])
-            if key in shown:
+            here = known_intakes(self.profile).get(intake_id) or {}
+            if key in (here.get("notified") or []) or key.startswith("new:") and here.get("state") == "cancelled":     # or cancelled since the pass
                 self._intake_due.pop(at)
             elif side is not None and (known_intakes(self.profile).get(intake_id) or {}).get("requester_id") not in side:
                 at += 1

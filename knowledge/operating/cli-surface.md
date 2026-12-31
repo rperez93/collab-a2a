@@ -236,7 +236,8 @@ reload at operation boundaries. Explicit worker model selections remain pinned.
 `collab skills publish|shared|show|withdraw` exchanges selected skill entrypoints
 as untrusted data, with no automatic installation. `collab capacity` exposes
 conditional delegation estimates. `collab recv --repair` performs bounded,
-authenticated visible-history repair. `listen --kind` and `--no-activity` filter
+authenticated visible-history repair of holes, up to the listener's own place.
+`listen --kind` and `--no-activity` filter
 full transcript consumers; compact notices remain the default.
 
 Later than the pin (2026-11-14): each participant's skill list — names and

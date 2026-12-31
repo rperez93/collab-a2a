@@ -70,6 +70,9 @@ def host(live_server, tmp_path):
 def _repaired(host):
     store, hub, profile = host
     seqs = _said(store, 200)
+    box = Inbox(profile.dir)
+    box.record(store.append(Envelope(kind="system", text="what the listener has")))         # and the 200 are a hole before it
+    box.close()
     result = repair_inbox(profile, hub)
     box = Inbox(profile.dir)
     have = [e.seq for e in box.after(0, 1000) if e.kind == KIND_CHAT]

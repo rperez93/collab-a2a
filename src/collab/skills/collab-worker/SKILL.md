@@ -141,7 +141,9 @@ restarts; use the actual configured retry/budget window, not guessed quotas.
 If `collab check` identifies a stopped listener, `collab daemon start` resumes
 this participant's listener. An explicitly requested listener stop uses
 `collab daemon stop --disarm`; it is different from closing the host's session.
-Use `collab recv --repair` only when recovery is needed; follow any reported
+Use `collab recv --repair` only to fill holes. It does not fetch what is new: that
+is the listener's (`collab daemon start`). Read what it filled in with a plain
+`collab recv`, since no bell need ring for it; follow any reported
 continuation cursor and inspect recovered older-message decisions before replying.
 
 ```bash

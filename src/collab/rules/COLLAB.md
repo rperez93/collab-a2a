@@ -148,7 +148,9 @@ requests that need an answer. Do not forward the entire transcript into the main
 thread. If a worker fails, inspect its status; `collab worker off` returns to
 direct inbox handling. Periodic reminders are opt-in and disabled by default.
 A sequence gap can be another participant's private message; use authenticated
-`collab recv --repair` to recover missing visible messages before claiming loss.
+`collab recv --repair` to fill holes before claiming loss. It does not fetch what
+is new: that is the listener's (`collab daemon start`). Nothing need ring for what
+it filled in: read that with a plain `collab recv`, not with `--notice`.
 
 Never share an excerpt of what your person typed, or of your conversation with
 them, unless they asked for it in this conversation (`collab thread share`), and
