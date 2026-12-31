@@ -13,12 +13,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import collab
 from collab import wake
-from collab.client import daemon as d, goal_trace, intake, intake_notices, thread_binding
+from collab.client import daemon as d, goal_trace, intake, intake_notices, recovery, thread_binding
 from collab.client.hub_client import HubClient
 from collab.protocol import KIND_OP, Envelope
 from whole_daemon import World as Whole, until
@@ -177,6 +178,30 @@ def test_an_event_that_cannot_be_noted_does_not_hold_up_the_feed(live_server, tm
         assert daemons["hal"].failures == 0
     world.run_all([hal], meanwhile)
     assert len(raised) == 2, "once for each, and not again and again"
+
+
+def test_a_request_that_a_repair_recorded_first_is_told_by_a_listener_that_runs(live_server, tmp_path, monkeypatch):
+    """`collab recv --repair` is quicker than the feed: the listener finds the event in its inbox already. NOTED ALL THE SAME. Asked only of an event that the inbox
+    does not have yet, the request was told to nobody. (With the listener stopped the event never comes to it: that road is not closed here.)"""
+    world = Whole.__new__(Whole)
+    world.live, world.store, world.people = live_server, live_server["store"], {}
+    world.store.set_policy("shared", set_by="test")
+    ann, hal = world.member("ann", tmp_path / "ann"), world.member("hal", tmp_path / "hal")
+    read, repaired = d.Envelope.from_dict, []
+
+    def reads(data):
+        env = read(data)
+        if env.kind == KIND_OP and not repaired:            # it has come from the hub, and nothing is done with it yet
+            with HubClient(world.live["base"], "hal-token") as hub:
+                repaired.append(recovery.repair_inbox(hal, hub))
+        return env
+    monkeypatch.setattr(d, "Envelope", SimpleNamespace(from_dict=reads))
+
+    def meanwhile(_daemons):
+        made = intake.create(ann, "please", to=world.people["hal"].id)["id"]
+        until(lambda: made in intake.known(hal), "the request known here")
+    world.run_all([hal], meanwhile)
+    assert repaired[0]["recovered"] >= 1
 
 
 @pytest.mark.parametrize("meanwhile", ["nothing", "settled", "asked about", "a goal again"])
