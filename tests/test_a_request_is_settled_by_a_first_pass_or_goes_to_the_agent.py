@@ -448,20 +448,21 @@ GIVES_UP = {
 
 
 @pytest.mark.parametrize("why", GIVES_UP, ids=[why or "it goes on" for why in GIVES_UP])
-@pytest.mark.parametrize("changed", ["with its question asked", "once claimed", "before the claim, and the read after it fails", "before the claim, and killed after it"])
+@pytest.mark.parametrize("changed", ["not at all", "with its question asked", "once claimed", "before the claim, and the read after it fails", "before the claim, and killed after it"])
 def test_a_request_that_was_changed_before_it_is_handed_over_is_told_once(world, monkeypatch, changed, why):
-    """NOBODY WAS TOLD, FOR GOOD: 28 of 28, and in 2.5.0 and 2.5.1 as well. The line of its own was refused for the old revision, which the pass still had, and
+    """NOBODY WAS TOLD, FOR GOOD: 28 of 28, and in 2.5.0 and 2.5.1 as well. One that was NOT changed has its line once, as before. The line of its own was refused for the old revision, which the pass still had, and
     «changed» stood marked as said for the new one, by the hand-over itself or by the pass's own claim. Where the pass goes on there is no line at all."""
     made, model, claim, read = world.request(), Scripted(*[clarify()] * (changed == "with its question asked")), intake.claim, HubClient.intake
     refining = world.refining(model)
     if changed == "with its question asked":
         assert refining.tick().status == "intake.clarify"
         _changes(world, made)
-    elif changed == "once claimed":
+    elif changed in ("once claimed", "not at all"):
         refining._put(made)
         claim(world.profiles["hal"], made)
         refining._put(made, claimed=True)
-        _changes(world, made)
+        if changed == "once claimed":
+            _changes(world, made)
     else:
         def fails(self, intake_id):
             monkeypatch.setattr(HubClient, "intake", read)
@@ -482,17 +483,18 @@ def test_a_request_that_was_changed_before_it_is_handed_over_is_told_once(world,
         else:
             assert refining.tick().did == "waiting"
         monkeypatch.setattr(intake, "claim", claim)
-    assert world.show(refining) == [] and world.row(made)["revision"] == 2
+    revision = 1 if changed == "not at all" else 2
+    assert world.show(refining) == [] and world.row(made)["revision"] == revision
     GIVES_UP[why](world, refining, model, monkeypatch)
     told = []
     for _ in range(4):
         refining.tick()
         told += [key for _, key, _ in world.show(refining)]
         world.now += 3600
-    assert told == (["yours:2"] if why else []) and len(world.goals()) == (0 if why else 1)
+    assert told == ([f"yours:{revision}"] if why else []) and len(world.goals()) == (0 if why else 1)
     if why:
-        _changes(world, made, 2)
-        assert [key for _, key, _ in world.show(refining)] == ["changed:3"], "and of the next change as of any"
+        _changes(world, made, revision)
+        assert [key for _, key, _ in world.show(refining)] == [f"changed:{revision + 1}"], "and of the next change as of any"
 
 
 def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(world):
@@ -510,7 +512,9 @@ def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(wo
 
 
 def test_a_request_is_told_of_where_the_hub_is_behind_what_was_known_here(world):
-    """A new host that began from a copy without the last change (stood in for: revision 2 noted here, the hub has 1). And changed again there, that is told."""
+    """A new host that began from a copy without the last change. And changed again there, that is told.
+
+    A STAND-IN AND NO TAKEOVER: revision 2 is written into `intakes.json` by hand, and the hub, which has 1, is the same one all the time."""
     made, refining = world.request(), world.refining(Scripted())
     refining._put(made)
     intake.claim(world.profiles["hal"], made)
