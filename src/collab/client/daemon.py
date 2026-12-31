@@ -6234,11 +6234,19 @@ class Daemon:
                 except ValueError:
                     logger.warning("skipping unparseable event")
                     continue
+                # A REQUEST IS NOTED BEFORE THE EVENT IS RECORDED. Recorded, it does not come again, and nothing reads a request back from the inbox: a listener
+                # killed between the two told its agent of it never, at no later start (46 of 568 kills at a chance moment under a stream of requests, 2026-12-31;
+                # in 2.5 as well). This way round it comes again, is known already, and makes one line.
+                # AND WHATEVER THAT RAISES STAYS HERE: out of here it would keep the event from being recorded, which would come again for ever, with nothing
+                # behind it.
+                try:
+                    self._note_intake(env)
+                except Exception as exc:                      # noqa: BLE001
+                    logger.warning("an event of a request was passed over (%s)", type(exc).__name__)
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
                     self._heard_from(env)
                     self._note_operation(env)
-                    self._note_intake(env)
                     self._note_question(env)
                     self._note_goal(env)
                     if self._review is not None:
