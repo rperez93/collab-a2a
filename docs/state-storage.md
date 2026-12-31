@@ -223,6 +223,9 @@ started: by `collab host --resume`, or by the daemon that revives it.
 backup stood. A new message then has a number under which a member's machine keeps an older one already. That machine takes it for a repetition and drops it, and nobody is told: not the
 member, not whoever wrote. It goes on until the numbers have passed the highest that this member had. Whoever joins for the first time afterwards is not hit.
 
+**A change to a request can be lost the same way.** Each change gives a request the next revision number, and an agent keeps which one it has been told of. If a request was changed after the backup was made, and is changed again at the restored
+host, it gets the same number again: an agent that was told of the first change is not told of the second. The change after that is told. A handoff does not do this, since a copy without the last change cannot take a session over.
+
 **What to do:** go on in a new session. `collab host --fresh` begins an empty one; send everybody its link. The old session stays on the host's disk, but its conversation and its board are not in
 the new one. No command gives an old session a new count.
 
