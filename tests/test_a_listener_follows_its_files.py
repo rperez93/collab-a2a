@@ -33,6 +33,7 @@ from collab.compatibility import PROTOCOL_MAJOR
 from collab.config import SessionProfile
 from majors import Person, port, trees, until  # noqa: F401 – a fixture
 from test_a_goals_report_outlives_a_cut import cut  # noqa: F401 – a fixture
+from whole_lines import written
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="a process's own start is read from /proc here")
 
@@ -139,7 +140,7 @@ def two(trees, tmp_path):  # noqa: F811
             finally:
                 db.close()
         yield SimpleNamespace(tree=tree, alice=alice, bob=bob, site=site, listener=Listening(folder), session=folder.name, at_the_host=at_the_host,
-                              hub=lambda: json.loads(hub.read_text()), inbox=lambda: [json.loads(r) for r in (folder / "inbox.jsonl").read_text().splitlines()])
+                              hub=lambda: json.loads(hub.read_text()), inbox=lambda: [json.loads(r) for r in written(folder / "inbox.jsonl").splitlines()])
     finally:
         bob.run(tree, "daemon", "stop")
         alice.run(tree, "kill")                 # her listener with it

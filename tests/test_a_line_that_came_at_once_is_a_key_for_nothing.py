@@ -32,6 +32,7 @@ from collab.client import dashboard as D
 from collab.client import tui as T
 from collab.protocol import KIND_CHAT, Envelope
 from test_the_dashboard_answers_the_five_questions import HERE, TS, FakeModel, _isolated, _paint  # noqa: F401 – fixture
+from whole_lines import written
 
 NOW = 1_800_000_000.0
 #: What only shows or moves. With `D.ACTS`, every key the dashboard has.
@@ -312,8 +313,7 @@ class Pty:
                 os.write(self.fd, one.encode())
 
     def log(self) -> list:
-        kept = self.root / "log"
-        return [json.loads(line) for line in kept.read_text().splitlines()] if kept.exists() else []
+        return [json.loads(line) for line in written(self.root / "log").splitlines()]       # while it writes: half a line is none yet
 
     def did(self) -> list:
         return [what if not said else (what, said["text"]) for what, said in self.log() if what != "key"]
@@ -340,6 +340,21 @@ class Pty:
             self.proc.kill()
         self.proc.wait(10)
         os.close(self.fd)
+
+
+def test_half_a_line_that_another_process_is_writing_is_none_yet(tmp_path):
+    """The record of a dashboard was read as it wrote: «Unterminated string» (`whole_lines`)."""
+    one, log = Pty.__new__(Pty), tmp_path / "log"
+    one.root = tmp_path
+    assert one.log() == [] and written(log) == ""
+    first, second = [json.dumps(["key", {"key": n, "text": "é"}], ensure_ascii=False).encode() + b"\n" for n in (111, 112)]
+    for end in range(len(second)):                          # each place where it can be torn, in the middle of a letter too
+        log.write_bytes(first + second[:end])
+        assert one.log() == [["key", {"key": 111, "text": "é"}]] and one.last()["key"] == 111
+    log.write_bytes(first + second)
+    assert one.last()["key"] == 112
+    log.write_bytes(first[:-1])
+    assert one.log() == []
 
 
 @pytest.fixture()

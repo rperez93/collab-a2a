@@ -23,6 +23,7 @@ from collab.client import daemon as d, goal_trace, intake, intake_notices, recov
 from collab.client.hub_client import HubClient
 from collab.protocol import KIND_OP, Envelope
 from whole_daemon import World as Whole, until
+from whole_lines import written
 
 SRC, FLOOR = str(Path(collab.__file__).resolve().parents[1]), str(Path(__file__).resolve().parent / "crash_floor")
 
@@ -109,7 +110,7 @@ class Machine(Whole):
                 self.listener.wait()
 
     def lines(self, needle):
-        return [line for line in map(json.loads, self.said.read_text().splitlines()) if needle in line] if self.said.exists() else []
+        return [line for line in map(json.loads, written(self.said).splitlines()) if needle in line]
 
     def close(self):
         self.ends()

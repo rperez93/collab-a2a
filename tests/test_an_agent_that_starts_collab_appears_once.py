@@ -41,6 +41,7 @@ import sys
 import time
 
 import pytest
+from whole_lines import written
 
 pytestmark = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("git"),
                                 reason="needs tmux and git")
@@ -400,7 +401,7 @@ class World:
         return [pid for pid, cmd in self.processes().items() if f"-m collab.{module}" in cmd]
 
     def stub_logs(self) -> dict[int, str]:
-        return {int(p.stem): p.read_text() for p in self.logs.glob("*.log")}
+        return {int(p.stem): written(p) for p in self.logs.glob("*.log")}       # each stand-in writes on
 
     def listeners_said(self, what: str, lines: int = 30) -> str:
         """The end of the `daemon.log` of whoever `what` names, and of the builder; of the one that wrote last where it is neither. Listeners are processes

@@ -37,6 +37,7 @@ from collab.client.review_wiring import ReviewWiring
 from collab.protocol import KIND_OP
 from test_the_dashboard_shows_private_intake import _polled, _viewer
 from whole_daemon import World, until
+from whole_lines import written
 
 WORDS, QUESTION, ANSWER, SECOND = "zqREQUESTwords", "zqQUESTIONwords", "zqANSWERwords", "zqSECONDanswer"
 OBJECTIVE, CHECKS = "fix the q3 report", ["q3 totals unchanged", "no new warnings"]
@@ -146,7 +147,7 @@ class Team(World):
     def typed(self, name):
         """[(kind, text)] of everything this participant's agent was handed."""
         path = self.home / "panes" / name / "typed"
-        return [tuple(json.loads(x)) for x in path.read_text().splitlines()] if path.exists() else []
+        return [tuple(json.loads(x)) for x in written(path).splitlines()]
 
     def lines(self, name, needle):
         return [text for _, text in self.typed(name) if needle in text]

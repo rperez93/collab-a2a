@@ -28,6 +28,7 @@ from collab.client import pane_front
 from collab.client import pane_typing as T
 from collab.client.exclusive import stamp_for
 from collab.wake import SHELLS
+from whole_lines import written
 
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("ps"), reason="needs tmux and ps")
 PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", name="ann", participant_id="p_a", token="")
@@ -119,7 +120,7 @@ class Room:
             self.record()
 
     def read(self, log=None):
-        return b"".join(ast.literal_eval(line) for line in (log or self.log).read_text().splitlines() if line.startswith("b"))
+        return b"".join(ast.literal_eval(line) for line in written(log or self.log).splitlines() if line.startswith("b"))
 
     @staticmethod
     def until(ready, seconds=8.0):

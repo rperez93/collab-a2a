@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 import collab
+from whole_lines import written
 
 SRC = str(Path(collab.__file__).resolve().parent.parent)
 CLI = "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))"
@@ -113,7 +114,7 @@ def moved(tmp_path):
         seen.unlink(missing_ok=True)
 
         def heard():
-            return [json.loads(line) for line in seen.read_text().splitlines()] if seen.exists() else []
+            return [json.loads(line) for line in written(seen).splitlines()]
         yield {"alice": alice, "cal": cal, "session": first["session_id"], "heard": heard, "link": f"{url}/#{first['invite']}",
                "olga": olga, "url": url, "joins": tmp_path / "seen.joins"}
     finally:
@@ -204,7 +205,7 @@ def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):
         while alice.record("hub.json")["port"] == first["port"] and time.monotonic() < deadline:
             time.sleep(0.2)
         time.sleep(4)
-        heard = [json.loads(line) for line in seen.read_text().splitlines()]
+        heard = [json.loads(line) for line in written(seen).splitlines()]
         assert heard, "it asked nobody: this tries nothing"
         assert not any(authorization for _, authorization in heard), heard
         assert alice.record("hub.json")["port"] != first["port"] and alice("send", "here again").returncode == 0

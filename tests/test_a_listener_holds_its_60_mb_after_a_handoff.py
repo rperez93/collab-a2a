@@ -18,6 +18,7 @@ import collab
 from collab import ed25519_check, routes
 from collab.client import host_term
 from test_a_planned_handoff_loses_nothing import _until, no_real_prompt, world  # noqa: F401 – two are fixtures
+from whole_lines import written
 
 #: What following its session to another host may cost a listener. The library made it 8.2 MiB; without it it was 0.6 and 0.7.
 STEP = 3.0
@@ -52,7 +53,7 @@ def test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_libra
 
     def imported() -> set[str]:
         """The packages Python has imported there, by its own account in the log."""
-        return {line.rsplit("|", 1)[1].strip().split(".")[0] for line in log.read_text(errors="replace").splitlines()
+        return {line.rsplit("|", 1)[1].strip().split(".")[0] for line in written(log).splitlines()
                 if line.startswith("import time:")}
 
     def whole() -> float:
