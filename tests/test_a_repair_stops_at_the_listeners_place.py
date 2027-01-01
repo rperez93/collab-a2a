@@ -146,7 +146,7 @@ def test_what_came_while_the_listener_was_away_is_told_once_after_a_repair(road,
         road.teaches("what a port is for")
         if how != "stopped, and no repair":
             code, said = road.runs("recv", "--repair")
-            assert code == 0 and "Recovered 0 event(s); cursor" in said and "4 events after event" in said, said
+            assert code == 0 and "Recovered 0 event(s); no holes left up to event" in said and "4 events after event" in said, said
             if how == "stopped":
                 assert "The listener brings them, and is not running: `collab daemon start`" in said
             elif between:
@@ -322,6 +322,17 @@ def test_a_request_of_this_agents_own_is_not_offered_to_it_out_of_a_hole(world, 
     assert told and all(intake_id == made and not key.startswith("new:") for intake_id, key in told), told
 
 
+def test_a_creation_that_comes_again_changes_nothing_of_a_request_that_has_a_role_here(world):
+    """After a kill between the note and the record it does, and by then the agent may have claimed it: it is not one that waits any more."""
+    made = intake.create(world.ann, "please", to=world.people["hal"].id)["id"]
+    _hears(world)
+    intake.claim(world.hal, made)
+    before = intake.known(world.hal)[made]
+    assert before["roles"] == ["handler"]
+    intake_notices.note_event(world.hal, {"kind": "intake.create", "body": {"id": made}}, world.people["ann"].id, world.people["hal"].id)
+    assert intake.known(world.hal)[made] == before
+
+
 def test_a_request_that_a_first_pass_had_claimed_is_told_as_cancelled(world):
     """The pass died before it could say that the request is this agent's. Here it is one that nobody took, and only the hub knows better."""
     made = intake.create(world.ann, "please", to=world.people["hal"].id)["id"]
@@ -352,14 +363,15 @@ def test_a_goal_in_a_hole_is_named_and_not_taken_up(world):
     world.op("cal", "intake.claim", {"intake": ref})
     world.op("cal", "intake.ready", {"intake": ref, **brief})
     goal = world.op("cal", "goal.set", brief, intake=ref, target={"participant": world.people["hal"].id})["goal_id"]
-    _say(world, "a word", to="hal")
+    for _ in range(2):
+        _say(world, "a word", to="hal")
     _say(world, "a later word", to="hal")
     _hears(world, but=lambda env: _op(env, "goal.set") or env.text == "a word")
     world.profile = world.hal
     result = _repairs(world)
-    assert result["recovered_kinds"] == {"goal": 1, "message": 1} and world.noted(goal) is None
+    assert result["recovered_kinds"] == {"goal": 1, "message": 2} and world.noted(goal) is None
     said = cli._repair_said(world.hal, result)
-    assert said[0].startswith("Recovered 2 event(s) (1 goal, 1 message); ") and "The listener tells you" not in said[1] and len(said) == 2
+    assert said[0].startswith("Recovered 3 event(s) (1 goal, 2 messages); ") and "The listener tells you" not in said[1] and len(said) == 2
 
 
 def test_a_request_that_cannot_be_kept_leaves_its_hole(world, monkeypatch):
@@ -501,7 +513,7 @@ def test_the_command_says_who_brings_the_rest_by_what_the_listener_does(profile,
     rows = []
     monkeypatch.setattr(cli, "_checks", lambda _profile: rows)
     monkeypatch.setattr(cli, "is_running", lambda _profile: None)
-    assert cli._repair_said(profile, _result()) == ["Recovered 0 event(s); cursor 7; complete=True"]
+    assert cli._repair_said(profile, _result()) == ["Recovered 0 event(s); no holes left up to event 7."]
     assert cli._repair_said(profile, _result(left_to_the_listener=2))[1:] == [
         "2 events after event 7 were not fetched. The listener brings them, and is not running: `collab daemon start`"]
     monkeypatch.setattr(cli, "is_running", lambda _profile: 1)
@@ -511,9 +523,15 @@ def test_the_command_says_who_brings_the_rest_by_what_the_listener_does(profile,
     assert cli._repair_said(profile, _result(left_to_the_listener=None))[1:] == [
         "There may be more after event 7; it was not fetched. The listener brings it, but not as it is now. `collab check` says: the daemon is connecting – it retries"]
     filled = cli._repair_said(profile, _result(recovered=3, recovered_kinds={"request": 1, "message": 2}))
-    assert filled == ["Recovered 3 event(s) (1 request, 2 messages); cursor 7; complete=True",
+    assert filled == ["Recovered 3 event(s) (1 request, 2 messages); no holes left up to event 7.",
                       "The listener tells you of a request among them that is still open. Do not wait for a bell for the rest: run a plain `collab recv`, which shows what was filled "
                       "in. `collab recv --notice` can pass it over."]
+
+
+def test_a_repair_that_did_not_reach_the_end_says_how_to_go_on(profile):
+    assert cli._repair_said(profile, _result(complete=False, cursor=412, place=900, through=900))[0] == (
+        "Recovered 0 event(s); looked through up to event 412, holes may be left behind it: `collab recv --repair --repair-after 412`.")
+    assert cli._repair_said(profile, _result(cursor=1_000))[0].endswith("no holes left up to event 7."), "begun past the place, it looked at nothing there"
 
 
 def test_json_keeps_its_fields_and_says_what_is_left(world, capsys, monkeypatch):

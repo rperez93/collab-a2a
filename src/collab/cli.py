@@ -2922,10 +2922,13 @@ def cmd_recv(args: argparse.Namespace) -> int:
 
 
 def _repair_said(profile: SessionProfile, result: dict[str, Any]) -> list[str]:
-    """What `collab recv --repair` prints. `complete` IS OF THE HOLES ALONE, and read as «nothing is missing»: so what is left to the listener is said beside it."""
+    """What `collab recv --repair` prints. OF THE HOLES, and up to which event: «complete=True» was read as «nothing is missing», beside two events that were
+    not fetched. `--json` keeps the word."""
     kinds, place, left = result["recovered_kinds"], result["place"], result["left_to_the_listener"]
     what = f" ({', '.join(plural(n, kind) for kind, n in kinds.items())})" if kinds else ""
-    out = [f"Recovered {result['recovered']} event(s){what}; cursor {result['cursor']}; complete={result['complete']}"]
+    out = [f"Recovered {result['recovered']} event(s){what}; " + (
+        f"no holes left up to event {min(result['cursor'], place)}." if result["complete"] else
+        f"looked through up to event {result['cursor']}, holes may be left behind it: `collab recv --repair --repair-after {result['cursor']}`.")]
     if kinds:
         # NO BELL IS PROMISED, AND NONE DENIED: the listener's rings for none of these, and a monitor's may, where this agent has not read yet. And not
         # `--notice`, which begins at the last bell: what was filled lies before it.

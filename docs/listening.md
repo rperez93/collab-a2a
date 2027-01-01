@@ -594,7 +594,8 @@ listener is not running, `collab check` leaves this line out: start it first.
 Do not wait for a bell for what a repair filled in: read it with a plain `collab recv`. `collab recv --notice` can pass it over, since it
 begins at the last bell. The listener tells you of a request that lay in a hole and is still open. It does nothing by itself with a goal, a reviewer's
 question, a launch from another machine, an offer of remote work or a learning that lay in one, so the command names what it filled in by
-its kind: «Recovered 2 event(s) (1 goal, 1 message)».
+its kind: «Recovered 2 event(s) (1 goal, 1 message); no holes left up to event 7.» Where it says instead that holes may be left, it names the
+command that goes on.
 
 Whichever it is, it has to be **a monitor that does not die**: one that outlives
 the turn and the shell that started it, kept armed to the end of the session.
