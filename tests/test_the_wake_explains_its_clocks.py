@@ -93,7 +93,7 @@ def test_the_attempt_and_the_arrival_are_kept_apart(tmp_path):
 def test_the_reason_a_turn_is_not_due_comes_back_with_the_clocks(tmp_path):
     told = _waker(tmp_path, [1000.0]).explain()
     assert told["due"] is False
-    assert told["why"] == "nothing unread"
+    assert told["why"] == "nothing new to ring for"
 
 
 # --- and asking must not change anything ---------------------------------------

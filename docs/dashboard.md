@@ -280,8 +280,8 @@ and does not reassure you.
   after it; `collab intake show` has all of it;
 - «your answer to hal waits for the hub: “…” · collab status» – it goes out by itself;
 - «bob has 41 messages waiting and has not read since 10:34; rung twice · look at its
-  window, and tell it to run collab recv --notice» – from the second ring on, half an hour
-  after the first. By time it is not rung again. The line goes when the agent has read
+  window, and tell it to run collab recv --notice, or a plain collab recv» – from the second
+  ring on, half an hour after the first. By time it is not rung again. The line goes when the agent has read
   ([how often it is rung](listening.md));
 - «team request in_… from ann · unclaimed» – somebody asked the team for
   something and nobody has taken it up. Only its id and who asked are shown,

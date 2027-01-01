@@ -2664,7 +2664,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 if attention.all_read(root, [*digest.seqs, digest.seq]) or not digest.main and 0 < digest.seq <= attention.told_to(root):
                     digest.sent(now)
                 elif attention.claim(root, digest.seq, digest.seqs):
-                    message = attention.notice(profile.session_id, digest.count, digest.seq)
+                    message = attention.notice(profile.session_id, digest.count, digest.seq, attention.owed(root, digest.seq))
                     try:
                         print(json.dumps({"kind": "notice", "local": True, "text": message})
                               if args.json else message, flush=True)
@@ -2949,7 +2949,7 @@ def _repair_said(profile: SessionProfile, result: dict[str, Any]) -> list[str]:
 
 
 def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) -> int:
-    from .attention import answered, told
+    from .attention import answered, named, told
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
         try:
@@ -2983,8 +2983,7 @@ def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) ->
         # handed it the oldest hundred of thousands instead of the news.
         seqs: list[int] = []
         with contextlib.suppress(OSError, ValueError, TypeError):
-            drop = json.loads((DaemonPaths(profile.dir).root / "attention.json").read_text())
-            seqs = [int(s) for s in (drop.get("seqs") or [drop.get("seq")]) if s]
+            seqs = named(root)
         with _one_reader(profile, args.peek) as turn:
             while True:
                 events = inbox.notice_batch(seqs, limit=args.limit, mark=False, **own)
@@ -6009,7 +6008,7 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         times = "twice" if rung["times"] == 2 else f"{rung['times']} times"
         add("wake", CHECK_WARN, f"{profile.name} has {status.get('unread_messages') or 0} message(s) waiting and has not read since "
             f"{time.strftime('%H:%M', time.localtime(rung['since']))}; rung {times}. It is not rung again before something new comes",
-            f"look at its window (it may stand at a question), then tell it to run: {exe} recv --notice")
+            f"look at its window (it may stand at a question), then tell it to run: {exe} recv --notice, or a plain {exe} recv")
     elif woken.get("armed") and not armed:
         # SAYS WHAT IT KNOWS, which is not «delivering». That word was derived
         # from «armed, and not yet declared broken» — so a wake that had fired

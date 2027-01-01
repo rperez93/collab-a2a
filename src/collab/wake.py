@@ -1759,7 +1759,7 @@ class Waker:
             # turned the reminder off.
             if self.reminder_due(start=start_clock):
                 return True, "a reminder is due"
-            return False, "nothing unread"
+            return False, "nothing new to ring for"         # something may stand unread that was rung for
         # CHECKED FOR THE RETRY TOO, which it was not. The gate sat below the
         # «a batch is waiting» shortcut, so a delivery that failed once while
         # the agent was busy would fire regardless two minutes later — even
@@ -2231,8 +2231,8 @@ class Waker:
                                             for e in events):
                 return "\n\n".join(([attention.offer_line(offers)] if offers else [])
                                    + ([attention.outcome_notice(outcomes)] if outcomes else []))
-            text = attention.notice(self.session_id, len(events),
-                                    max((e.get("seq") or 0 for e in events), default=0))
+            newest = max((e.get("seq") or 0 for e in events), default=0)
+            text = attention.notice(self.session_id, len(events), newest, attention.owed(self.root, newest))
             text += f" {theirs}" if (theirs := self._from_the_user(events)) else ""
             return (text + (" " + attention.outcome_line(outcomes) if outcomes else "")
                     + (" " + attention.offer_line(offers) if offers else ""))

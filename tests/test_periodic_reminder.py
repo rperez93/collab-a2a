@@ -87,7 +87,7 @@ def test_the_clock_starts_at_the_first_ask_not_at_zero(tmp_path):
     """
     w, clock = waker(tmp_path)
     due, why = w.due()
-    assert not due and why == "nothing unread"
+    assert not due and why == "nothing new to ring for"
     clock[0] += 9 * MINUTE
     assert w.due()[0] is False, "fired inside its own interval"
 
@@ -133,7 +133,7 @@ def test_zero_turns_it_off_entirely(tmp_path, isolated):
     clock[0] += 10 * 60 * MINUTE              # ten hours
     assert w.reminder_due() is False
     due, why = w.due()
-    assert not due and why == "nothing unread"
+    assert not due and why == "nothing new to ring for"
 
 
 def test_a_disarmed_wake_carries_no_reminder_of_its_own(tmp_path):
@@ -325,7 +325,7 @@ def test_remind_every_zero_still_means_off(tmp_path, isolated):
     clock[0] += 60 * MINUTE
     assert w.reminder_due() is False
     due, why = w.due()
-    assert not due and why == "nothing unread"
+    assert not due and why == "nothing new to ring for"
     assert w.last_message_attempt == 0.0
 
 

@@ -4748,19 +4748,24 @@ class Daemon:
         if now - getattr(self, "_aged_at", 0.0) < 60.0:
             return
         self._aged_at = now
+        from .. import attention
         try:
             notice = 0
             with contextlib.suppress(OSError, ValueError, TypeError):
                 drop = json.loads((self.paths.root / "attention.json").read_text())
                 if not drop.get("expires_at"):          # committed, not a lease
                     notice = int(drop.get("seq") or 0)
-            cursor, protected = 0, []
+            # RUNG FOR AND NOT READ IS NOT COVERED YET: by its number alone one went, unread, behind 500 comings and goings.
+            rung = []
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                rung = attention.named(self.paths.root)
+            cursor, protected = 0, rung
             from .. import worker_notices
             if worker_notices.enabled(self.profile.dir):
                 from ..worker import Store
                 store = Store(self.profile.dir)
                 cursor = int(store.status().get("cursor") or 0)
-                protected = store.protected_seqs()
+                protected = [*store.protected_seqs(), *rung]
             self.inbox.age(notice_seq=notice, worker_cursor=cursor, protected=tuple(protected),
                            self_id=self.profile.participant_id or "", self_name=self.profile.name or "")
         except Exception as exc:                        # bookkeeping must never stop the beat

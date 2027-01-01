@@ -133,7 +133,7 @@ def test_nothing_unread_wakes_nobody(tmp_path):
     w, _ = waker(tmp_path)
     wake.write_config(tmp_path, wake.WakeConfig(command=["true"]))
     due, why = w.due()
-    assert not due and why == "nothing unread"
+    assert not due and why == "nothing new to ring for"
 
 
 def test_a_burst_is_one_turn_not_five(tmp_path):

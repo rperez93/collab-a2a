@@ -403,7 +403,7 @@ def unread(ctx: Context) -> list[str]:
     waiting = whole(status.get("unread_messages")) or 0
     name = " ".join(scrub(str(status.get("name") or ctx.me_name or "your agent")).split())[:40]
     return [f"{name} has {_plural(waiting, 'message')} waiting and has not read since {time.strftime('%H:%M', time.localtime(rung['since']))}; "
-            f"rung {'twice' if times == 2 else f'{times} times'} · look at its window, and tell it to run collab recv --notice"]
+            f"rung {'twice' if times == 2 else f'{times} times'} · look at its window, and tell it to run collab recv --notice, or a plain collab recv"]
 
 
 def items(ctx: Context) -> list[str]:
