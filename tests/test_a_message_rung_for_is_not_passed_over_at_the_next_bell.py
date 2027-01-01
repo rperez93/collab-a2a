@@ -17,6 +17,7 @@ import pytest
 
 from collab import attention, cli, wake, worker
 from collab.client import daemon as d
+from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from collab.protocol import Envelope
 from collab.remote_requests import RECEIVER_TARGET, make_offer, wire_text
@@ -230,11 +231,17 @@ def _an_offer(bells):
     bells.inbox.record(_said(1, text=wire_text(offer), to_id=bells.profile.participant_id))
 
 
+def _answers_up_to(store, seq):
+    """A turn of the worker over these, as it ends."""
+    state = store.snapshot()
+    assert store.commit_turn(expected_cursor=state["cursor"], cursor=seq, summary="", replies=[], escalations=[], expected_generation=state["generation"])
+
+
 def _one_a_worker_answered(bells):
     bells.come(1)
     store = worker.Store(bells.root)
     store.configure({"agent": "codex", "scope": "Coordinate"})
-    assert store.agent_read(1, decided=True)
+    _answers_up_to(store, 1)
     store.off()
 
 
@@ -253,17 +260,70 @@ def test_the_alarm_rings_at_once_whatever_stands_from_before(bells, kind):
 
 
 @pytest.mark.parametrize("config", ["it has the inbox", "it let go", "it is off and has answered none"])
-def test_with_a_worker_only_what_it_leaves_to_the_agent_is_counted(bells, monkeypatch, config):
+def test_with_a_worker_only_what_it_leaves_to_the_agent_is_counted(bells, config):
     bells.come(1, 2, 3)
     store = worker.Store(bells.root)
     store.configure({"agent": "codex", "scope": "Coordinate"})
     bells.rings(1)
     if config == "it let go":
-        monkeypatch.setattr(worker.Store, "released", lambda self, **k: True)
+        for _ in range(worker.RELEASE_AFTER):
+            store.turn_failed(final=False)
     elif config.startswith("it is off"):
         store.off()
     bells.rings(3)
     assert attention.owed(bells.root, 3) == (0 if config == "it has the inbox" else 2)
+
+
+@pytest.mark.parametrize("then", ["it has still let go", "it has recovered and answered what came", "it is off"])
+def test_what_the_agent_was_rung_for_in_a_workers_place_stays_the_agents(bells, then):
+    """The bell that arrives moves the worker past its message, so that it does not answer that too. Nobody else will: taken for answered, it was passed over, and
+    by everybody once the worker had recovered."""
+    store = worker.Store(bells.root)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    bells.come(1, 2, 3)
+    _answers_up_to(store, 2)
+    for _ in range(worker.RELEASE_AFTER):
+        store.turn_failed(final=False)
+    bells.rings(3)
+    assert store.agent_read(3, decided=True)
+    bells.come(4, 5)
+    if then.startswith("it has recovered"):
+        _answers_up_to(store, 4)
+        bells.inbox.record(_alarm(6))
+        bells.rings(6)
+    else:
+        store.off() if then == "it is off" else None
+        bells.rings(5)
+    assert attention.owed(bells.root, 5 if "recovered" not in then else 6) == (1 if "recovered" in then else 2) and attention.named(bells.root)[0] == 3
+
+
+def test_after_one_failure_it_leaves_what_is_addressed_to_the_agent(bells):
+    """Room chat waits for it until the third. And what the listener answered in its place is nobody's any more."""
+    store = worker.Store(bells.root)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    store.turn_failed(final=False)
+    with store._db() as db:
+        store._save(db, {**store._state(db), "answered_here": [4]})
+    bells.inbox.record(_said(1, to_id="p_me"))
+    bells.inbox.record(_said(2, to="me"))
+    bells.come(3)
+    bells.inbox.record(_said(4, to_id="p_me"))
+    bells.come(5)
+    bells.rings(1)
+    bells.rings(5)
+    assert attention.owed(bells.root, 5) == 2
+
+
+def test_the_stretches_are_bounded_and_the_oldest_is_not_given_up(bells):
+    store = worker.Store(bells.root)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    for seq in range(1, 201, 2):
+        assert store.agent_read(seq, decided=True)
+        _answers_up_to(store, seq + 1)
+    asks = store.leaves_to_the_agent()
+    assert len(store.snapshot()["agents"]) == worker.MAX_SPANS and all(asks(seq, False) for seq in range(1, 201, 2)) and not asks(200, False)
+    assert store.agent_read(201, decided=True) and store.agent_read(203, decided=True)
+    assert store.snapshot()["agents"][-1] == [201, 203], "one stretch, where no turn of the worker lies between"
 
 
 def test_ones_own_words_and_outcomes_are_not_counted_and_an_alarm_is(bells):
@@ -460,3 +520,44 @@ def test_a_listener_whose_agent_is_busy_for_more_than_half_an_hour(table, monkey
     team.run_all(list(team.profiles.values()), life, 300)
     assert kept["rung"] == 1 and "the FIRST" in kept["shown"] and "the SECOND" in kept["shown"], kept
     assert "and 1 from before that you have not read" in str(kept["bell"]), kept["bell"]
+
+
+@pytest.mark.parametrize("failures, direct", [(worker.RELEASE_AFTER, False), (1, True)], ids=["let go of all", "let go of what is addressed to the agent"])
+def test_a_listener_beside_a_worker_that_has_let_go(table, monkeypatch, failures, direct):  # noqa: F811
+    """The same, with a worker that fails: the agent is rung for messages in its place. The listener itself moves the worker's cursor as its bell arrives."""
+    team, kept = table("ann", "bob"), {}
+    bob = team.profiles["bob"]
+    monkeypatch.setattr(cli, "is_running", lambda p: 1)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: bob)
+    store = worker.Store(bob.dir)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    for _ in range(failures):
+        store.turn_failed(final=False)
+
+    async def no_turn(self):
+        """Its model is not asked here: it has failed, and waits."""
+    monkeypatch.setattr(d.Daemon, "_tick_conversation", no_turn)
+
+    def says(text):
+        with HubClient(team.live["base"], "ann-token") as hub:
+            hub.send(Envelope(kind="chat", sender="ann", sender_id=team.people["ann"].id, text=text, room="general",
+                              **({"to": "bob", "to_id": team.people["bob"].id} if direct else {})))
+
+    def bells_():
+        return [text for _, text in team.typed("bob") if "new event(s)" in text]
+
+    def life(daemons):
+        waker = daemons["bob"].waker
+        says("the FIRST")
+        until(lambda: bells_() and waker.last_delivery, "rung for", 60)
+        until(lambda: store.cursor() > 0, "the worker moved past it", 20)
+        _passes(team, "bob", 600)
+        says("the SECOND")
+        for _ in range(80):
+            team.clock.ahead += 30
+            time.sleep(0.05)
+        until(lambda: len(bells_()) == 2, "the second bell", 30)
+        kept["bell"], kept["shown"] = bells_()[1], _command("--notice")[1]
+    team.run_all(list(team.profiles.values()), life, 300)
+    assert "the FIRST" in kept["shown"] and "the SECOND" in kept["shown"], kept
+    assert "and 1 from before that you have not read" in kept["bell"], kept["bell"]

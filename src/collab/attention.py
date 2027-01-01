@@ -278,41 +278,31 @@ def _newest(root: Path) -> int:
     return 0
 
 
-def _workers(root: Path) -> tuple[int, frozenset[int]]:
-    """Up to which message, and which beside those, the conversation worker has handled: nobody rings the agent for them. All, while it has the inbox."""
-    if not (root / "worker.db").exists():
-        return 0, frozenset()
-    from . import worker
-    try:
-        store = worker.Store(root)
-        kept = store.snapshot()
-        has_it = bool((kept.get("config") or {}).get("enabled")) and not store.released()
-        return 2**62 if has_it else int(kept["cursor"]), frozenset(kept.get("answered_here") or ())
-    except Exception:                                         # noqa: BLE001 – then one more is named, and none is passed over
-        return 0, frozenset()
-
-
 def _earlier(root: Path, first: int, until: int) -> list[int] | None:
     """What was said to this agent from `first` on and before `until`, and nobody has read. None where the inbox does not answer.
 
     NOT what it said itself, by its id where there is one; not an offer of remote work, which its person settles and no `recv` marks; not an outcome, which is
-    read by its own command; not what a worker has answered. Each of them would be named again at every bell."""
+    read by its own command; not what a worker has answered or is about to. Each of them would be named again at every bell."""
     from .remote_requests import OFFER_PREFIX
     me: dict = {}
     with contextlib.suppress(OSError, ValueError):
         me = json.loads((root / "profile.json").read_text(encoding="utf-8"))
     me = me if isinstance(me, dict) else {}
-    upto, answered = _workers(root)
+    ours = None
+    if (root / "worker.db").exists():
+        from . import worker
+        with contextlib.suppress(Exception):                # then one more is named, and none is passed over
+            ours = worker.Store(root).leaves_to_the_agent()
     try:
         with contextlib.closing(sqlite3.connect((root / "inbox.db").resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
             rows = db.execute(
-                "SELECT seq, kind FROM inbox WHERE read=0 AND seq >= ? AND seq < ? AND (kind='system' AND json_extract(payload, '$.body.event')='approval-security' "
+                "SELECT seq, kind, coalesce(json_extract(payload, '$.toId'), '') || coalesce(json_extract(payload, '$.to'), '') <> '' FROM inbox WHERE read=0 AND seq >= ? AND seq < ? AND (kind='system' AND json_extract(payload, '$.body.event')='approval-security' "
                 f"OR kind IN ({','.join('?' * len(KINDS))}) AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ? ELSE sender = ? END) "
                 "AND substr(coalesce(json_extract(payload, '$.text'), ''), 1, ?) <> ?) ORDER BY seq",
                 (first, until, *KINDS, str(me.get("participant_id") or ""), str(me.get("name") or ""), len(OFFER_PREFIX), OFFER_PREFIX)).fetchall()
     except sqlite3.Error:
         return None
-    return [seq for seq, kind in rows if kind == KIND_SYSTEM or not (seq <= upto or seq in answered)]
+    return [seq for seq, kind, direct in rows if ours is None or kind == KIND_SYSTEM or ours(seq, bool(direct))]
 
 
 def owed(root: Path, seq: int) -> int:

@@ -14,7 +14,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .atomic import to_read
 from .held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
@@ -44,6 +44,8 @@ DEFAULT_SCOPE = (
 #: it is still read, so a configuration an older collab wrote is recognised and
 #: held, but a new one is refused.
 SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor", "command")
+#: So many stretches are remembered in which the coding agent had the inbox in a worker's place (`Store.agent_read`).
+MAX_SPANS = 32
 # The coding agent running collab (hosttool.detect) and the worker provider of
 # the same family. R3: the worker runs on the SAME agent, so there is no
 # cross-provider fallback; an unrecognised host gets no automatic worker.
@@ -1427,9 +1429,36 @@ class Store:
                 return False
             if seq <= state["cursor"]:
                 return False
+            # WHAT THE WORKER WAS MOVED PAST, and did not answer: it will not, and the agent may have been rung for it without reading it yet.
+            spans = state.get("agents") or []
+            if spans and spans[-1][1] >= state["cursor"]:
+                spans[-1][1] = seq
+            else:
+                spans.append([state["cursor"] + 1, seq])
+            if len(spans) > MAX_SPANS:                      # what lies between the two oldest was answered: shown once more, and nothing passed over
+                spans[:2] = [[spans[0][0], spans[1][1]]]
+            state["agents"] = spans
             state["cursor"] = seq
             self._save(db, state)
             return True
+
+    def leaves_to_the_agent(self) -> Callable[[int, bool], bool]:
+        """Asked of a message, and whether it is addressed to the agent: is it the agent's, and not one that this worker answered or is about to?
+
+        ITS CURSOR ALONE DOES NOT SAY THAT. A bell that arrives while the worker has let go moves it past the bell's messages, so that a worker that recovers
+        does not answer them as well; read as «answered», each message that the agent was rung for counted as the worker's as soon as the bell was there."""
+        with self._db() as db:
+            state = self._state(db)
+        enabled, here = bool((state.get("config") or {}).get("enabled")), frozenset(state.get("answered_here") or ())
+        spans, free = state.get("agents") or [], [_released(state, direct_pending=direct) for direct in (False, True)]
+
+        def asks(seq: int, direct: bool) -> bool:
+            if seq in here:
+                return False
+            if seq <= state["cursor"]:
+                return any(first <= seq <= last for first, last in spans)
+            return not enabled or free[bool(direct)]
+        return asks
 
     def cursor(self) -> int:
         with self._db() as db:
