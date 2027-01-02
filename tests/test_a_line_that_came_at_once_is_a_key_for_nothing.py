@@ -250,7 +250,8 @@ def drawn(self, win):
     draw(self, win); time.sleep(frame)
     if typed and os.path.exists("hold"):                    # one frame, right behind a key
         os.rename("hold", "held"); time.sleep(.4)
-    typed.clear()
+    if typed:
+        typed.clear(); note("painted", at=time.monotonic())
 tui.Tui.draw = drawn
 hand, inside, dropped = tui.Tui.handle, [], answering.drop
 def drops(dash):                                            # a line that begins with Esc: the loop drops it, and `handle` never hears of it
@@ -329,7 +330,7 @@ class Pty:
         return [json.loads(line) for line in written(self.root / "log").splitlines()]       # while it writes: half a line is none yet
 
     def did(self) -> list:
-        return [what if "text" not in said else (what, said["text"]) for what, said in self.log() if what != "key"]
+        return [what if "text" not in said else (what, said["text"]) for what, said in self.log() if what not in ("key", "painted")]
 
     def last(self) -> dict:
         return next((said for what, said in reversed(self.log()) if what == "key"), {})
@@ -362,6 +363,13 @@ class Pty:
         began, much = time.monotonic(), sum(one in letter for one in map(ord, last))
         self.type(last)
         self.until(lambda: sum(what == "key" and said["key"] in letter and said["at"] >= began for what, said in self.log()) >= much)
+
+    def paints(self, since: float = 0.0) -> int:
+        """Until the frame behind the last key is done: what is typed before that waits behind it, and is the line's. How many there were since."""
+        def frames() -> list:
+            return [said["at"] for what, said in self.log() if what == "painted"]
+        self.until(lambda: max(frames(), default=0.0) >= self.last()["at"])
+        return sum(at >= since for at in frames())
 
     def shuts(self) -> None:
         """Esc until nothing is open: one that is read together with what is behind it shuts nothing."""
@@ -466,6 +474,7 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
         assert typed(line, held=True)[0], (line, "by a viewer that stood still meanwhile", one.did(), one.last())
     one.held_up()
     assert typed(["quit it"])[0], ("by a viewer that stood still before it", one.did(), one.last())
+    one.paints()
     assert one.key("j")["notice"] == ""
 
 
@@ -493,14 +502,21 @@ def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
     was a person's text, and sent (review, M4). A paste of theirs is kept once a frame has shown nothing behind the key."""
     one = screen()
     for line in (["m", .025, "y words\rgo on\r"], [":", .1, "preview it\r"], ["?", .06, "who did it\r"]):
-        (one.root / "hold").touch()
-        one.typed(*line)
-        one.until((one.root / "held").exists)
-        assert one.did() == [] and one.last()["text"] is None and one.last()["notice"] == SAID, (line, one.did(), one.last())
-        (one.root / "held").unlink()
-        one.type(.1)
-        assert one.key("j")["notice"] == ""
-        one.type(.3)
+        for _ in range(5):
+            (one.root / "hold").touch()
+            began = time.monotonic()
+            one.typed(*line)
+            one.until((one.root / "held").exists)
+            assert one.did() == [] and one.last()["text"] is None and one.last()["notice"] == SAID, (line, one.did(), one.last())
+            # THE SLOW FRAME COMES BEHIND THE WHOLE LINE where the machine was 5 ms late and both parts were read as one. 0.1 s was waited here,
+            # and the `j` was behind that frame, and the line's (2027-01-02, at a load of 8; with 1 ms for the 25, each time).
+            frames = one.paints(began)
+            (one.root / "held").unlink()
+            one.type(.1)
+            assert one.key("j")["notice"] == ""
+            one.type(.3)
+            if frames > 1:
+                break                       # one behind the first letter, one behind the rest: it was cut, and else it is asked again
     one.key(":")
     one.type(.4)
     one.held_up()
