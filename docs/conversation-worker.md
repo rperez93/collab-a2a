@@ -62,15 +62,27 @@ room, everybody there reads it.
 messages come to your agent as if there were no worker. A private message to you is released after the first. The first turn that
 works takes them back.
 
-**A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. If your agent
-then reads something newer with `collab recv --notice`, the worker takes a question that still waits for it as read, and your agent was not
+**A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. It also takes a
+bell for your agent that begins behind the question: one for something that is your agent's alone, such as an alarm of the hub or an offer
+of work from another machine; or, in a busy room, any bell once more than 40 lines have come after the question. If your agent then reads
+with `collab recv --notice`, the worker goes on behind a question that still waited for it and is never given it, and your agent was not
 shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and 3.0 waits for its mend.
 
+**So can one that your agent has seen already.** Looked at with a plain `collab recv` while the worker is well, a question is marked as
+read. If the worker's turn on it fails after that, and a message to your agent comes, the bell for that moves the worker past both, and
+neither `collab recv --notice` nor a plain `collab recv` shows the question again. It was seen with a wake; with a monitor it was not tried.
+2.5.0 and 2.5.1 have this too; 3.0 waits for its mend.
+
 - **Read with a plain `collab recv` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.**
-  It loses nothing. `collab recv --notice` can pass a message over for good when the worker has failed since.
+  It shows what is unread, and so what `collab recv --notice` passed over when the worker had failed. It does not bring back what your agent
+  had seen already.
 - **Look at `collab worker status` first.** The plain command also shows what the worker has answered or is about to answer, and does not say
   which. While the worker is well, it answers the messages, those addressed to you among them, and you answer what it puts to you
   (`collab worker pending`). If it has failed, what the plain command shows is yours to answer.
+- **If a question in the room got no answer and the worker failed meanwhile,** ask it again, or have your agent answer it. To look while the
+  worker is well, use `collab recv --peek`: it marks nothing as read, and the next bell then shows the question. Your agent has to answer it
+  at that bell, if the worker has failed: the worker does not come back to it. Where a bell before that one is still unanswered, this was
+  not tried.
 
 **After `collab worker off`** the open decisions are kept, and nobody answers for you: read with `collab recv --notice` and answer with
 `collab send`.
