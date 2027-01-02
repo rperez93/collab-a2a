@@ -206,9 +206,20 @@ WORLD = """
 import json, os, sys, time
 from collab import demo, goal_cli, intake_cli
 from collab.client import answering, ask_record, composer, dashboard as D, tui
+import threading
+stood = [0.0]                                               # all the time over 5 ms that this process was late with something, added up
+def late(began, due=0.0):
+    over = time.monotonic() - began - due
+    stood[0] += over if over > .005 else 0
+def watched():
+    while True:
+        began = time.monotonic(); time.sleep(.002); late(began, .002)
+threading.Thread(target=watched, daemon=True).start()
 def note(what, **k):
+    began = time.monotonic()
     with open("log", "a") as log:
-        log.write(json.dumps([what, k]) + chr(10))
+        log.write(json.dumps([what, {**k, "stood": stood[0]}]) + chr(10))
+    late(began)
 real = composer.Composer.__init__
 def init(self, profile, **k):
     real(self, profile, **{**k, "send": lambda *a, **kw: note("sent", text=kw.get("text")) or composer.Receipt(True, "stored")})
@@ -293,7 +304,9 @@ class Pty:
     def until(self, true, seconds=30.0) -> None:
         end = time.monotonic() + seconds
         while not true():
-            assert time.monotonic() < end and self.proc.poll() is None, (self.log()[-5:], self.seen[-600:])
+            assert time.monotonic() < end and self.proc.poll() is None, (
+                f"it did not come in {seconds:.0f} s, and the program " + ("runs" if self.proc.poll() is None else f"has ended with {self.proc.returncode}"),
+                self.log()[-5:], self.seen[-600:])
             time.sleep(.01)
 
     def size(self, rows: int, columns: int) -> None:
@@ -316,7 +329,7 @@ class Pty:
         return [json.loads(line) for line in written(self.root / "log").splitlines()]       # while it writes: half a line is none yet
 
     def did(self) -> list:
-        return [what if not said else (what, said["text"]) for what, said in self.log() if what != "key"]
+        return [what if "text" not in said else (what, said["text"]) for what, said in self.log() if what != "key"]
 
     def last(self) -> dict:
         return next((said for what, said in reversed(self.log()) if what == "key"), {})
@@ -328,6 +341,35 @@ class Pty:
             if (said := self.last()).get("at", 0) >= since and (not keys or said["key"] in keys):
                 return
             time.sleep(.01)
+
+    def key(self, key: str) -> dict:
+        """One key, and what the dashboard had behind it: ITS OWN entry. The last one in the record may be that of a key before, which came to the disk late."""
+        had = sum(what == "key" and said["key"] in self.codes(key) for what, said in self.log())
+        sent = time.monotonic()
+        self.type(key)
+        self.until(lambda: sum(what == "key" and said["key"] in self.codes(key) for what, said in self.log()) > had)
+        return {**next(said for what, said in reversed(self.log()) if what == "key" and said["key"] in self.codes(key)), "sent": sent}
+
+    @staticmethod
+    def codes(key: str) -> tuple:
+        return (10, 13) if key == "\r" else (ord(key),)
+
+    def typed(self, *what) -> None:
+        """Typed, and then waited for until its last letter is in the record: what did not come of it is asked behind that."""
+        *before, last = what
+        self.type(*before)
+        letter = self.codes(last[-1])
+        began, much = time.monotonic(), sum(one in letter for one in map(ord, last))
+        self.type(last)
+        self.until(lambda: sum(what == "key" and said["key"] in letter and said["at"] >= began for what, said in self.log()) >= much)
+
+    def shuts(self) -> None:
+        """Esc until nothing is open: one that is read together with what is behind it shuts nothing."""
+        for _ in range(20):
+            if self.last().get("text") is None:
+                return
+            self.type("\x1b", .3)
+        self.until(lambda: self.last().get("text") is None, 1)
 
     def held_up(self) -> None:
         """The loop stands still from now, for 0.6 s."""
@@ -395,16 +437,20 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
             one.until(lambda: one.last().get("notice") == "", 5)
         if held:
             one.held_up()
-        began = time.monotonic()
-        one.type(*line)
+        began, stood = time.monotonic(), one.last().get("stood", 0)
+        if any("\x1b" in part for part in line if isinstance(part, str)):
+            one.type(*line)
+            one.reads(began)                                # what is dropped as one has one entry
+        else:
+            one.typed(*(line if isinstance(line[-1], str) else line[:-1]))
         late = one.late
-        one.reads(began)
         one.type(.2)
-        began = time.monotonic()
-        one.type("\r")
-        one.reads(began, (10, 13))
+        if one.proc.poll() is None:
+            one.key("\r")
         one.type(.3)
-        return one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID, late
+        # OR THE PROGRAM ITSELF STOOD STILL, which its record says: by its clock the letters were a hand's then (2027-01-02, at a load of 15).
+        return (one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID,
+                max(late, one.last().get("stood", 0) - stood))
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
                  ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], ["p", .005, "lease stop"],
@@ -414,14 +460,13 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
             nothing, late = typed(line)
             if nothing or late < .005:
                 break
-            one = screen(frame)             # THIS MACHINE WAS LATE WITH A KEY, and 25 ms apart they are a hand's: asked again
+            one = screen(frame)             # THIS MACHINE WAS LATE, and 25 ms apart they are a hand's: asked again, five times at the most
         assert nothing, (line, late, one.did(), one.last(), "and the Enter behind it leaves the notice standing")
     for line in (["\x1bmy hello\rgo on\r"], ["quit it"]):
         assert typed(line, held=True)[0], (line, "by a viewer that stood still meanwhile", one.did(), one.last())
     one.held_up()
     assert typed(["quit it"])[0], ("by a viewer that stood still before it", one.did(), one.last())
-    one.type("j", .3)
-    assert one.last()["notice"] == ""
+    assert one.key("j")["notice"] == ""
 
 
 @pytest.mark.parametrize("frame", [0.0, 0.03], ids=["as it paints", "each frame 30 ms longer"])
@@ -431,10 +476,14 @@ def test_a_paste_right_into_what_a_person_opened_is_whole_whatever_its_first_let
     one = screen(frame)
     for key, paste in ((":", "preview team-map"), (":", "hide health"), ("?", "please say who"), ("!", "slow it felt"),
                        ("p", "release freeze"), ("a", "quite so, merge it"), ("a", "all of it: stop, ask? no!")):
-        one.type(key, .5, paste, .4)
+        assert one.key(key)["text"] == "", key              # IT IS OPEN, and then half a second: counted from the typing, a screen that stood still had none of it
+        one.typed(.5, paste)
         assert one.last()["text"] == paste, (key, paste, one.last())
-        one.type("\x1b", .3)
-    one.type("m", .5, "\t", .1, "quite many words, stop", .4)
+        one.shuts()
+    one.key("m")
+    one.type(.5)
+    one.key("\t")
+    one.typed(.1, "quite many words, stop")
     assert one.last()["text"] == "quite many words, stop"
     assert one.did() == [] and one.proc.poll() is None
 
@@ -445,13 +494,17 @@ def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
     one = screen()
     for line in (["m", .025, "y words\rgo on\r"], [":", .1, "preview it\r"], ["?", .06, "who did it\r"]):
         (one.root / "hold").touch()
-        one.type(*line, .9)
-        assert (one.root / "held").exists() and one.did() == [] and one.last()["text"] is None and one.last()["notice"] == SAID, line
+        one.typed(*line)
+        one.until((one.root / "held").exists)
+        assert one.did() == [] and one.last()["text"] is None and one.last()["notice"] == SAID, (line, one.did(), one.last())
         (one.root / "held").unlink()
-        one.type("j", .3)
-    one.type(":", .4)
+        one.type(.1)
+        assert one.key("j")["notice"] == ""
+        one.type(.3)
+    one.key(":")
+    one.type(.4)
     one.held_up()
-    one.type("preview team-map", 1.0)
+    one.typed("preview team-map")
     assert one.last()["text"] == "preview team-map", "it waited behind a slow screen, long after the key"
 
 
@@ -459,13 +512,23 @@ def test_a_pause_is_asked_shown_back_and_given_on_a_real_terminal(screen):
     """The whole way of key `p`, by hand: the reason, Enter, a second Enter that is no yes, and Ctrl-X. And `u` undoes. A line that BEGINS
     with the yes is none: with `y` for it, a pasted «yes do it» was one by its first letter (review, M2)."""
     one = screen()
-    one.type("p", .3, *slowly("release freeze", .06), "\r", .3, "\r", .3)
+    one.key("p")
+    one.typed(.3, *slowly("release freeze", .06)[:-1])
+    for _ in range(2):
+        one.type(.3)
+        one.key("\r")
     assert one.did() == [] and one.last()["text"] == "release freeze"
-    one.type("\x18yes do it", .4, "yes do it", .3, *slowly("yes, now", .06), "\r", .3)
+    one.typed(.3, "\x18yes do it")
+    one.typed(.4, "yes do it")
+    one.typed(.3, *slowly("yes, now", .06)[:-1])
+    one.type(.1)
+    one.key("\r")
     assert one.did() == [] and one.last()["text"].startswith("release freeze"), one.last()
-    one.type("\x18", .4)
+    one.type(.3, "\x18")
+    one.until(one.did, 20)
     assert [what[0] for what in one.did()] == ["pause"]
-    one.type("u", .3)
+    one.type(.3, "u")
+    one.until(lambda: len(one.did()) > 1, 20)
     assert one.did()[1:] == [("layout", "undo")]
 
 
@@ -479,11 +542,15 @@ def test_no_words_typed_or_pasted_pause_or_lift_anything_on_a_real_terminal(scre
     for text in [*MESSAGES, "p" + every + "\n" + "y" + every + "\n", ("pyYpY" * 30 + "\n") * 20]:
         by_hand = slowly(text.replace("\n", "\r"), .03) if len(text) < 60 else [text.replace("\n", "\r")]
         for what in (by_hand, [text.replace("\n", "\r")]):
-            one.type(*what, .3, "\x1b", .1, "\x1b", .2)
+            one.typed(*(what if isinstance(what[-1], str) else what[:-1]))
+            one.type(.3)
+            one.shuts()
             assert one.proc.poll() is None and not [did for did in one.did() if did[0] == "pause"], (text, one.did()[-3:])
     if paused:
-        one.type("\x1bOB", .3, "p", .3, "\x18", .4)
-        assert ("pause", "resume ") in one.did()
+        one.type("\x1bOB", .3)
+        one.key("p")
+        one.type(.3, "\x18")
+        one.until(lambda: ("pause", "resume ") in one.did(), 20)
 
 
 def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):
@@ -491,24 +558,29 @@ def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):
     click beside it makes no line of it: each of them came at once with the key, and the key was dropped."""
     one, took = screen(), []
     for _ in range(10):
-        before = len(one.log())
-        one.type(":")
-        sent = time.monotonic()
-        one.until(lambda: len(one.log()) > before)
-        took.append(one.last()["at"] - sent)
-        one.type(.3, "\x1b", .1)
+        said = one.key(":")
+        took.append(said["at"] - said["sent"])
+        one.type(.3)
+        one.shuts()
+        one.type(.1)
     print(f"\nkey to act: {min(took) * 1e3:.1f} to {max(took) * 1e3:.1f} ms, median {statistics.median(took) * 1e3:.1f}")
-    assert min(took) >= answering.APART_S * .9 and statistics.median(took) < .15
+    # NEVER SOONER, and as soon as that where the machine is not late itself: the quickest of ten says what the rule takes, and the slowest what the machine did.
+    assert answering.APART_S * .9 <= min(took) < .15, took
     wheel, click = "\x1b[<64;10;10M", "\x1b[<0;10;10M\x1b[<0;10;10m"
     acts = 0
     for beside in (["c", (39, 119)], [(40, 120), "c"], ["c", wheel], [click, .1, "c"], ["c", "\x1b[I"]):
         one.held_up()
-        one.type(*beside, 1.0)
+        one.type(*beside)
         acts += 1
+        one.until(lambda: len(one.did()) >= acts, 15)       # a key that was dropped does nothing, however long it is waited for
+        one.type(.3)
         assert one.did() == ["window"] * acts, (beside, one.last())
     one.held_up()
     one.type("q", .1, wheel, (39, 119))
-    one.proc.wait(10)
+    try:
+        one.proc.wait(30)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(("the «q» was dropped: it runs on 30 s after", one.last())) from None
     assert one.did()[-1] == "ended"
 
 
@@ -520,8 +592,14 @@ def test_in_a_real_terminal_a_line_opens_nothing_and_a_held_arrow_moves(tmp_path
     OPEN = "Esc: keep draft"
     script, sent, slow = tmp_path / "world.py", tmp_path / "sent", tmp_path / "slow"
     script.write_text(f"""
+import faulthandler
+faulthandler.dump_traceback_later(55, file=open({str(tmp_path / "where")!r}, "w"))     # where it is, if it has drawn nothing by then
 from collab import demo
 from collab.client import composer, tui
+drawn = tui.Tui.draw
+def draw(self, win):
+    drawn(self, win); faulthandler.cancel_dump_traceback_later()
+tui.Tui.draw = draw
 real = composer.Composer.__init__
 def init(self, profile, **k):
     def send(*a, **kw):
@@ -548,10 +626,11 @@ time.sleep(60)     # tmux goes with its last pane, and nobody could have read th
         return subprocess.run(["tmux", "-L", name, "-f", "/dev/null", *args], env=env, check=True, capture_output=True,
                               text=True, timeout=10).stdout
 
-    def see(what, there=True):
-        until = time.monotonic() + 20
+    def see(what, there=True, seconds=20):
+        until = time.monotonic() + seconds
         while (what in (screen := call("capture-pane", "-p"))) != there:
-            assert time.monotonic() < until, (what, there, screen)
+            where = tmp_path / "where"
+            assert time.monotonic() < until, (f"{what!r} did not {'come' if there else 'go'} in {seconds} s", screen.strip() or "an empty screen", where.read_text() if where.exists() else "")
             time.sleep(.05)
         return screen
 
@@ -562,7 +641,7 @@ time.sleep(60)     # tmux goes with its last pane, and nobody could have read th
         call("send-keys", *keys)
     try:
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
-        see("NEEDS YOU")
+        see("NEEDS YOU", seconds=60)                        # Python's start and all its modules: 20 s were not enough once, at a load of some 16 (2027-01-01)
         for line in ("my message for the other window", "quit what you are doing", ":hide health", "please ask him, quickly"):
             time.sleep(.1)          # away from the key before it, or the clock tells the line and the loop need not: «q» is
             call("send-keys", "-l", line)                   # the letter that cannot be taken back once it was handled
@@ -576,8 +655,10 @@ time.sleep(60)     # tmux goes with its last pane, and nobody could have read th
             see("a line came all at once", there=False)
         before = next(row for row in see("▸").splitlines() if "▸" in row)
         call("send-keys", *["Down"] * 41)
-        time.sleep(.5)
-        assert next(row for row in see("▸").splitlines() if "▸" in row) != before, "forty-one steps, and none was taken"
+        until = time.monotonic() + 20
+        while next(row for row in see("▸").splitlines() if "▸" in row) == before:
+            assert time.monotonic() < until, "forty-one steps, and none was taken in 20 s"
+            time.sleep(.05)
         # ONE KEY OF THE PERSON'S, while the screen is slow and the window gets a new size: that is read first, and the «m»
         # behind it was taken for the rest of a line.
         slow.touch()
@@ -594,7 +675,8 @@ time.sleep(60)     # tmux goes with its last pane, and nobody could have read th
         by_hand("Escape")
         see(OPEN, there=False)
         by_hand("q")
-        by_hand("q")                                        # twice: a draft is kept behind the first
+        see("press q again")                                # a draft is kept behind the first
+        by_hand("q")
         see("ENDED")
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], env=env, capture_output=True, timeout=10)
