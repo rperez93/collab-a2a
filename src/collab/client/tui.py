@@ -956,11 +956,8 @@ class Model:
         tail of the JSONL is read from. Left behind, everything between would
         arrive a second time.
         """
-        path = self.paths.root / "inbox.jsonl"
-        try:
-            self._seen = path.stat().st_size
-        except OSError:
-            self._seen = 0
+        from .whole_records import last_line_end
+        self._seen = last_line_end(self.paths.root / "inbox.jsonl")
 
     # -- the window ----------------------------------------------------------
     #
@@ -1151,16 +1148,9 @@ class Model:
             return 0
         added = 0
         try:
-            with path.open("r", encoding="utf-8") as fh:
-                fh.seek(self._seen)
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        env = Envelope.from_dict(json.loads(line))
-                    except ValueError:
-                        continue
+            from .whole_records import Records
+            with Records(path, self._seen) as records:
+                while (env := records.take()) is not None:
                     # The tail is read from the log FILE rather than through
                     # the queries above, so it needs the same rule applied by
                     # hand: without it a `collab working` landing while you
@@ -1170,7 +1160,7 @@ class Model:
                         continue
                     self.events.append(env)
                     added += 1
-                self._seen = fh.tell()
+                self._seen = records.at             # before half a line, if one stands there
         except OSError:
             return 0
         if added:

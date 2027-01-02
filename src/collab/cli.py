@@ -2570,8 +2570,9 @@ def cmd_listen(args: argparse.Namespace) -> int:
     # dropped —a restart, a compaction, a closed shell— is indistinguishable
     # from a quiet conversation until something can be asked; `collab status`
     # asks this.
-    with watching(profile), path.open("r", encoding="utf-8") as fh:
-        fh.seek(0, os.SEEK_END)
+    from .client.whole_records import Records
+    with watching(profile), Records(path) as records:
+        too_long = 0
         while True:
             now = time.monotonic()
             from .runtime_settings import get as runtime_setting
@@ -2690,15 +2691,15 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 if fresh is not None and fresh["at"] > reminded_at:
                     reminded_at = fresh["at"]
                     print(_format_reminder(fresh, args.json), flush=True)
-            line = fh.readline()
-            if not line:
+            env = records.take()                    # one a turn: what is looked at above waits for no flood
+            if records.dropped > too_long:
+                too_long = records.dropped
+                from .client.watch import TOO_LONG
+                print(json.dumps({"kind": "notice", "local": True, "text": TOO_LONG}) if args.json else f"collab: {TOO_LONG}", flush=True)
+            if env is None:
                 if args.exit_when_idle and is_running(profile) is None:
                     return 0
                 time.sleep(0.25)
-                continue
-            try:
-                env = Envelope.from_dict(json.loads(line))
-            except ValueError:
                 continue
             if not selected(env):
                 continue

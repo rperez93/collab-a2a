@@ -7,7 +7,6 @@ person can leave open in a pane and follow while two agents work.
 
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import shutil
@@ -175,6 +174,10 @@ def header(profile: SessionProfile, width: int) -> str:
     return _paint(f"┌{title}{bar}┐", DIM)
 
 
+#: Of a line past `whole_records.LINE_MOST`, once each.
+TOO_LONG = "a line of this session's record was too long to be shown here: `collab recv` has every message"
+
+
 def watch(profile: SessionProfile, *, follow: bool = True, limit: int = 200) -> int:
     """Print the transcript so far, then keep printing as it grows."""
     inbox = Inbox(profile.dir)
@@ -190,18 +193,17 @@ def watch(profile: SessionProfile, *, follow: bool = True, limit: int = 200) -> 
     print(_paint("─" * width, DIM))
     print(_paint("  watching for new messages — Ctrl-C to stop", DIM))
 
-    path = inbox.jsonl
-    private_touch(path)
-    with path.open("r", encoding="utf-8") as fh:
-        fh.seek(0, os.SEEK_END)
+    from .whole_records import Records
+    private_touch(inbox.jsonl)
+    with Records(inbox.jsonl) as records:
+        told = 0
         while True:
-            line = fh.readline()
-            if not line:
+            env = records.take()
+            if records.dropped > told:
+                told = records.dropped
+                print(_paint("  " + TOO_LONG, DIM), flush=True)
+            if env is None:
                 time.sleep(0.3)
-                continue
-            try:
-                env = Envelope.from_dict(json.loads(line))
-            except ValueError:
                 continue
             print(format_event(env, me=profile.name, width=width), flush=True)
 
