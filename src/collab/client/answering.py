@@ -78,12 +78,15 @@ WRITING = ("Enter: show it once more, and Ctrl-X sends it · Esc: send nothing",
 NOT_TAKEN = ("not taken, it came with the key before it · ", "not taken · ")
 
 
-def not_taken(question: Any, width: int) -> str:
+def not_taken(question: Any, width: int, whole: bool = False) -> str:
     """The question once more, and why: a slow connection hands over an Enter and the Ctrl-X half a second behind it as one, which is
-    no yes, and nothing said so. `question(width)` is the foot of an answer or of a pause. Where there is no room this goes, and never the keys."""
+    no yes, and nothing said so. `question(width)` is the foot of an answer or of a pause. Where there is no room this goes, and never the keys.
+    `whole`: the long word only where it takes nothing from the question. A pause's reason stands nowhere else on the screen."""
     from ..columns import width as columns
     from .pausing import ANSWERS
     for why in NOT_TAKEN:
+        if whole and why != NOT_TAKEN[-1] and question(width - columns(why)) != question(width):
+            continue
         if (line := why + question(width - columns(why))).endswith(ANSWERS) and columns(line) <= width - 2:
             return line
     return ANSWERS

@@ -203,6 +203,16 @@ def test_a_yes_that_came_with_the_key_before_it_is_said_not_to_be_taken(desk, no
     assert len(desk.asked) == 1
 
 
+@pytest.mark.parametrize("width, begins", [(24, "Ctrl-X: yes"), (82, "not taken · pause"), (113, "not taken · pause"), (114, "not taken, it came with"), (120, "not taken, it came with")])
+def test_the_long_word_takes_nothing_from_the_reason_which_stands_nowhere_else(desk, width, begins):
+    desk.press("pthe release is on fire\n")
+    desk.press("\x18", apart=0)
+    from collab.client import pausing
+    foot = pausing.foot(desk, width)
+    assert foot.startswith(begins) and foot.endswith("Ctrl-X: yes · Esc: no") and len(foot) <= width - 2, foot
+    assert width == 24 or "“the release is on fire”" in foot, foot
+
+
 def test_where_a_word_stands_in_place_of_the_yes_that_is_what_is_said(desk):
     desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     desk.press("pno")

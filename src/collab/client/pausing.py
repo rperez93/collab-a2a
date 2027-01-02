@@ -124,7 +124,7 @@ def foot(tui: Any, width: int) -> str:
         return dash.notice
     if dash.pausing != "pause":
         if dash.yes_missed:
-            return answering.not_taken(lambda room: _asked(tui, room), width)
+            return answering.not_taken(lambda room: _asked(tui, room), width, whole=True)
         return "that was no answer · Enter or Esc: nothing changes" if dash.prompt and dash.pausing != "sure" else _asked(tui, width)
     before, after = "pause new goals, launches and wakes for everybody – why? ", "▏ · Enter · Esc"
     if width < 100:                                         # room for the reason; what it stops is in the answer
