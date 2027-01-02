@@ -195,6 +195,31 @@ def test_a_ctrl_x_where_nothing_was_asked_says_nothing(world):
     assert "not taken" not in _foot(world) and "Ctrl-X sends it" in _foot(world)
 
 
+class Window:
+    """A screen of that size, which keeps nothing."""
+    def __init__(self, width, height): self.width, self.height = width, height
+    def getmaxyx(self): return self.height, self.width
+    def __getattr__(self, _name): return lambda *_: None
+
+
+@pytest.mark.parametrize("width, height, room", [(23, 24, False), (80, 3, False), (23, 3, False), (24, 24, True), (80, 4, True)])
+def test_in_a_window_that_has_no_room_for_the_question_a_ctrl_x_is_no_yes(world, width, height, room):
+    """It said «window too small» and nothing else, and the answer went. Made large again the question stands, and then it goes."""
+    world.ask((QUESTION, "Delete the archive?"))
+    world.press("ano")
+    world.draw(Window(width, height))
+    world.press([10] * 5)
+    world.press([YES])
+    world.settled()
+    assert bool(world.sent) is room
+    if not room:
+        world.draw(Window(120, 40))
+        assert _foot(world) == f"to claude-1: “no”? {WHOLE}"
+        world.press([YES])
+        world.settled()
+    assert world.sent == [(INTAKE, QUESTION, "no")]
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 def test_in_tmux_a_message_whose_m_was_lost_in_an_esc_sends_no_answer_and_a_meant_one_goes(tmp_path):
     """By execution, tmux as it ships, THE KEYS WRITTEN TO THE TERMINAL OF A CLIENT: `send-keys` goes round its half second."""

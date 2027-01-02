@@ -220,6 +220,20 @@ def test_where_a_word_stands_in_place_of_the_yes_that_is_what_is_said(desk):
     assert not desk.asked and "that was no answer" in desk.foot(), desk.foot()
 
 
+def test_in_a_window_that_has_no_room_for_the_question_a_ctrl_x_pauses_nothing(desk):
+    """As with an answer (`test_no_answer_goes_without_ctrl_x.py`). Made large again the question stands, and then it does."""
+    from test_no_answer_goes_without_ctrl_x import Window
+    desk.press("prelease freeze\n")
+    desk.draw(Window(80, 3))
+    desk.press("\x18")
+    assert not desk.asked
+    desk.draw(Window(120, 40))
+    assert "Ctrl-X: yes" in desk.foot()
+    desk.press("\x18")
+    desk.settled()
+    assert len(desk.asked) == 1
+
+
 def test_the_reason_is_shown_back_as_ones_words_and_cut_to_the_screen(desk):
     from collab.client.panels import needs_you
     desk.press("psay ”yes” " + "and so on " * 20 + "\n")

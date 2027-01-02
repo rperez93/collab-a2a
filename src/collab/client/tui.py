@@ -2541,11 +2541,14 @@ class Tui:
             room = max(width - 1, 0)
             if room:
                 win.addnstr(0, 0, "window too small"[:room], room)
+            if self.dash is not None:
+                self.dash.in_sight = False
             win.refresh()
             return
 
         if self.view == "dashboard":
             from . import dashboard
+            self.dash.in_sight = True
             dashboard.draw(self, win, height, width)
             self._present(win)
             return

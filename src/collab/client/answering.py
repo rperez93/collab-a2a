@@ -141,7 +141,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
         elif (dash.prompt or "").strip():
             dash.answer_asked = True
     elif key == YES:
-        if by_itself and not covered and dash.answer_asked:
+        if by_itself and not covered and dash.in_sight and dash.answer_asked:
             send(tui, dict(dash.answer), " ".join(dash.prompt.split()))
     else:
         dash.answer_asked = False                           # other words than those that were shown

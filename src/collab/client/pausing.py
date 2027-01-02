@@ -157,7 +157,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
         else:
             dash.notice = "say why: every dashboard shows it beside your name · Esc: do not pause"
     elif key == YES:
-        if by_itself and not covered and asks:
+        if by_itself and not covered and dash.in_sight and asks:
             _yes(tui)
     else:
         if dash.pausing == "sure":
