@@ -1699,6 +1699,17 @@ class Daemon:
         say_stopped(self.profile, row["goal_id"], int(row["revision"]),
                     f"{state}: {why}" if why else state)
 
+    def _take_up_the_last(self) -> None:
+        """What the listener before this one was killed over, for the bell (`Waker.begin`). Blocking."""
+        from .. import worker
+        handled: tuple[int, Any] = (0, ())
+        if (Path(self.profile.dir) / "worker.db").exists():
+            kept = worker.Store(self.profile.dir).snapshot()
+            handled = int(kept["cursor"]), frozenset(kept.get("answered_here") or ())
+        newest, unread = self.inbox.newest_to_ring_for(own_id=self.profile.participant_id or "", own_name=self.profile.name)
+        if self.waker.begin(newest, unread=unread, handled=handled):
+            logger.info("a message that came as the last listener ended is rung for now")
+
     def _note_intake(self, env: Envelope) -> None:
         """An intake op addressed to this participant: look at the hub's record."""
         if env.kind != KIND_OP or not isinstance(env.body, dict):
@@ -5898,6 +5909,10 @@ class Daemon:
             from .goal_delivery import Deliveries
             await asyncio.to_thread(Deliveries(self.profile.dir).recover)
         await self._resume_goal_notes()
+        try:
+            await asyncio.to_thread(self._take_up_the_last)
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("whether the last listener left a message unrung is not known (%s)", type(exc).__name__)
         await self._start_review()
         with contextlib.suppress(OSError, sqlite3.Error):
             from .followup_notices import begin
@@ -6250,6 +6265,13 @@ class Daemon:
                     logger.warning("an event of a request was passed over (%s)", type(exc).__name__)
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
+                    # THE BELL BEFORE ALL THAT MAY RAISE: behind nine other notes, a message one of them raised at was rung for by nobody, though the listener
+                    # lived on, and the start that looks for one (`Waker.begin`) finds only the newest. Behind the offer's store, which it asks.
+                    # AND WHAT THE BELL RAISES ITSELF costs none of those: a goal's, a question's or a learning's note stands behind it now.
+                    try:
+                        self.waker.arrived(env, own_name=self.profile.name)
+                    except Exception as exc:                  # noqa: BLE001
+                        logger.warning("a message could not be noted for the bell (%s)", type(exc).__name__)
                     self._heard_from(env)
                     self._note_operation(env)
                     self._note_question(env)
@@ -6275,7 +6297,6 @@ class Daemon:
                     self._note_our_task(env)
                     self._note_fresh_session(env)
                     self._heed_a_late_decline(env)
-                    self.waker.note(env, own_name=self.profile.name)
                     delivery = asyncio.create_task(self.bridge.broadcast(env))
                     try:
                         # record() already advanced the replay cursor. Finish

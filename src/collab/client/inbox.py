@@ -569,6 +569,17 @@ class Inbox:
             self.mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
 
+    def newest_to_ring_for(self, *, own_id: str = "", own_name: str = "") -> tuple[Envelope | None, bool]:
+        """The newest that a bell rings for, and whether nobody has read it. WHATEVER STANDS BEHIND IT: of the last row alone it was asked before, and a status
+        line of the listener's own hid a message, or hid that an alarm was rung for twice. Not this member's own words, by its id, or by its name where a row
+        has none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT payload, read FROM inbox WHERE (kind IN ('chat','task','project','excerpt','request','response') "
+                "AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ? ELSE sender = ? END) OR kind='system' AND "
+                "json_extract(payload, '$.body.event') IN ('approval-security','remote-outcome')) ORDER BY seq DESC LIMIT 1", (own_id, own_name)).fetchone()
+        return (Envelope.from_dict(json.loads(row["payload"])), not row["read"]) if row else (None, False)
+
     def aged_count(self) -> int:
         with self._lock:
             row = self._db.execute("SELECT value FROM meta WHERE key='aged'").fetchone()

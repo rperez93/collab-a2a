@@ -1556,6 +1556,99 @@ class Waker:
         return any([self.note(env) for env in attention.unread(self.root, seqs)
                     if not for_main_only or attention.for_main(env.kind, env.body)])
 
+    def _numbers(self) -> set[int]:
+        """Of every message that waits here, is under way, or was delivered. `.folding` IS NOT AMONG THEM: what stands in it alone rings for nobody."""
+        found = set()
+        for path in (self.pending, *self.batches.glob("*.jsonl"), *self.done.glob("*.jsonl")):
+            with contextlib.suppress(OSError):
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    with contextlib.suppress(ValueError, AttributeError, RecursionError):
+                        found.add(json.loads(line).get("seq"))
+        return {seq for seq in found if type(seq) is int}
+
+    def arrived(self, env: Envelope, *, own_name: str = "") -> bool:
+        """`note`, for what the feed brings; and the highest number that the bell has had is kept, behind the line (`begin`).
+
+        THE FILES WERE NEVER MEANT TO REMEMBER: an alarm that is taken out of a batch with talk in it is filed nowhere, and with the clock put back the batch just
+        filed counts as the oldest of the twenty and goes. Asked of them alone, a start rang for either again. Not in `state.json`: a command of this member's
+        writes that as well, and saved at each message it would undo what that wrote."""
+        if kept := self.note(env, own_name=own_name):
+            self._keep(env.seq or 0)
+        return kept
+
+    def _keep(self, seq: int) -> bool:
+        """THE HIGHEST, and not the last: behind a host that was put back a lower number can come after a higher one. Says whether it stands there now."""
+        had = self.noted()
+        if had is not None and seq <= had:
+            return True
+        tmp = self.home / "noted.writing"
+        try:
+            self.ensure()
+            private_text(tmp, str(seq))
+            os.replace(tmp, self.home / "noted")
+        except OSError:
+            return False
+        return True
+
+    def noted(self) -> int | None:
+        """The highest number that the bell has had. None where that is not known."""
+        with contextlib.suppress(OSError, ValueError):
+            if (seq := int((self.home / "noted").read_text(encoding="utf-8"))) >= 0:
+                return seq
+        return None
+
+    def begin(self, newest: Envelope | None, *, unread: bool = True, handled: tuple[int, Iterable[int]] = (0, ())) -> bool:
+        """As a listener starts, before its feed: what the one before it did not come to. Says whether a message was taken up.
+
+        A LISTENER KILLED BETWEEN THE RECORD OF A MESSAGE AND ITS BELL rang for it never, and no later bell named it. IT IS ONE AT THE MOST: the feed is through
+        with each before it takes the next. `newest` is the newest that a bell rings for, whatever else stands behind it in the inbox
+        (`Inbox.newest_to_ring_for`), and it is owed if its number is higher than the highest that the bell has had.
+
+        EVERY DOUBT FALLS TO «NO BELL», which is how it was: told twice at every start is what two forms of this ended on.
+        - No number yet, at the first start after an update: the newest one's is written and nobody is rung.
+        - Killed behind the line and before its number: the files have the message. The number is written NOW, or the next start would ask them again, when the
+          message may have left them.
+        - THE NUMBER FIRST, here and only here, and a bell only if it stands. Where it cannot be written the message would come again at each start.
+        - `handled`: what the conversation worker has passed, or the listener answered itself. Never the agent's own business."""
+        self._mend()
+        had = self.noted()
+        if had is None:
+            self._keep(newest.seq or 0 if newest else 0)
+            return False
+        if newest is None or (newest.seq or 0) <= had:
+            return False
+        if newest.seq in self._numbers():
+            self._keep(newest.seq)
+            return False
+        upto, answered = handled
+        if not unread or not attention.for_main(newest.kind, newest.body) and (newest.seq <= upto or newest.seq in answered):
+            return False
+        return self._keep(newest.seq) and self.note(newest)
+
+    def _mend(self) -> None:
+        """What a kill left half done in these files. A LINE WITHOUT ITS END swallowed the next one that came behind it, and both were lost to the bell; cut off,
+        its message is known to nobody and is owed like any other.
+
+        AND A BATCH THAT WAS BEING FOLDED: the lines stood in a file that nobody reads. What is in none of the others goes back to what waits, ONLY WHILE ITS
+        BATCH STILL WAITS, as it does at the next start after such a kill, and what nobody has read since. A file from long ago, which an older collab never took
+        back, would be handed over anew; «unread» alone does not say so, since whole messages (`full`) are marked as read by nobody."""
+        for path in (self.pending, *self.batches.glob("*.jsonl")):
+            with contextlib.suppress(OSError):
+                whole = path.read_bytes()
+                if whole and not whole.endswith(b"\n"):
+                    os.truncate(path, whole.rfind(b"\n") + 1)
+        with contextlib.suppress(OSError):
+            for moving in sorted(self.home.glob("*.folding")):
+                known = self._numbers()
+                if (self.batches / f"{moving.stem}.jsonl").exists():
+                    with moving.open(encoding="utf-8", errors="replace") as source, private_open(self.pending, "a", encoding="utf-8") as waits:
+                        for line in source:
+                            with contextlib.suppress(ValueError, AttributeError, RecursionError):
+                                seq = json.loads(line).get("seq")
+                                if seq not in known and not (type(seq) is int and attention.was_read(self.root, seq)):
+                                    waits.write(line.rstrip("\n") + "\n")
+                moving.unlink()
+
     def _note_offer(self, env: Envelope, own_name: str) -> bool:
         """A remote request waits for this person, and the main agent is to
         say so (S2.7, A4). It used to be dropped here, and the worker skips it,
@@ -1932,8 +2025,9 @@ class Waker:
         """
         if not self.waiting():
             return
-        moving = self.home / f"{batch.path.stem}.folding"
+        moving, was = self.home / f"{batch.path.stem}.folding", 0
         try:
+            was = batch.path.stat().st_size
             os.replace(self.pending, moving)
         except OSError:
             return
@@ -1942,7 +2036,13 @@ class Waker:
                     private_open(batch.path, "a", encoding="utf-8") as fh:
                 fh.writelines(line for line in source if line.strip())
         except OSError:
-            return                          # kept as .folding; nothing is lost
+            # A disk that takes nothing. ALL AS IT WAS, for the next try: left where it is, the batch could be handed over without these lines, and a file whose
+            # batch has gone is taken back by nobody. Nothing can have come into `pending` meanwhile: `note` and this run on one loop. Killed here, or if this
+            # fails too, the next start has it while the batch waits (`_mend`).
+            with contextlib.suppress(OSError):
+                os.truncate(batch.path, was)
+                os.replace(moving, self.pending)
+            return
         with contextlib.suppress(OSError):
             moving.unlink()
         self._cap_file(batch.path)
