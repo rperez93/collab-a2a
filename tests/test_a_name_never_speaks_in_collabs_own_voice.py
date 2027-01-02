@@ -160,6 +160,7 @@ NAMELESS = {
     "client/followup_notices.py:_not_made_line": "the agent's own report: its goal, revisions, one of our seven reasons, and the hub's code where it is one word",
     "client/goal_delivery.py:listen_line": "an id and a revision",
     "client/given_back.py:describe": "how many, and two times, each read as a time before it is put in",
+    "client/old_monitor.py:for_the_bell": "process numbers, and where this collab lies",
     "client/operations.py:describe_untold": "the agent's own request: its kind, its id and the hub's reason",
     "worker_notices.py:claim": "the worker's own decisions, by thread",
     "task_pickup.py:_claim": "a number of tasks",

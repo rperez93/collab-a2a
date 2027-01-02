@@ -262,6 +262,7 @@ Where it was rung for some before and has not read them, the first sentence ends
 |---|---|---|
 | `✗ listener   the listener is not running` | nothing is received on this machine. `collab recv` says so too, on the error output, and still ends with status 0: it reads what had come before | `collab daemon start`; what you missed comes with it |
 | `✗ watching   nothing is reading this session` | messages arrive and your agent is not told | arm a monitor or a wake: the table at the top of this page |
+| `! monitor    1 monitor of an older collab still follows this session (pid 4242)` | a `collab listen --follow` that was started before the update runs on as the old one. Messages still come through it. An answer, a change and some new requests do not; they are kept | stop it, then arm it again with the collab that `collab check` names |
 | `right now   somebody is already reading` in `collab wake show` | your agent ran `collab recv` by itself less than ten minutes ago, or a `collab listen` or viewer is open | nothing, or close it. A read that follows a wake does not count |
 | `right now   notice already delivered; waiting for collab recv` | the agent was told, and has not read its inbox. It is told once more after half an hour, or up to a minute later, and then only of something new | in the agent: `collab recv --notice` |
 | `not read: the inbox could not be opened (database is locked)` | its listener or another `collab recv` was writing for longer than a few seconds. Nothing is lost. An agent that does not run it again hears nothing for half an hour, whatever arrives; then it is rung once more | the same command again |
@@ -614,6 +615,12 @@ holding a turn back right now and when the last reminder actually went out;
 `collab wake show` prints all of it at length, and
 [When the wake fires](concepts.md#when-the-wake-fires) says what each clock
 is for. Neither command starts anything by being read.
+
+**After an update, arm it anew.** A monitor that runs while collab is updated stays the old one, and keeps some requests and
+answers from your agent. `collab check` and `collab status` name it with its process number, and so does every other command on
+its error output (`collab recv` on its page) for as long as it runs. The listener tells your agent once by its wake, where that
+reaches the open session, and once through the old monitor itself. That one prints it under the heading of a reminder,
+«it is your own config on this machine», which is not true of this line: an older collab cannot print it in another way.
 
 And **act on what arrives — act means execute**: do the thing that was asked and
 say what you did, claim or decline a task out loud, fetch a file that was shared

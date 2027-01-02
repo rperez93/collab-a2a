@@ -49,7 +49,7 @@ from .daemon_files import open_log
 from .daemon_files import (DEAD_AFTER, POLL_FILE, STALE_AFTER,  # noqa: F401
                            DaemonPaths, _alive, _started_at,
                            effective_state, is_running, last_poll, polled,
-                           read_status, watchers, watchers_dir, watching)
+                           old_watchers, read_status, watchers, watchers_dir, watching)
 from .bridge import Bridge
 from .inbox import Inbox
 from ..private_dirs import close_session_files, private_folder, private_text, private_text_whole
@@ -713,6 +713,61 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    async def _maybe_old_monitor_notice(self) -> bool:
+        """Ring once for each monitor that an older collab started (`old_monitor`). True if begun.
+
+        THOUGH A MONITOR IS ARMED, which is the whole point: the lines beside this one are left to it, and it does not tell them. MARKED BEFORE IT RINGS and given back
+        where it did not arrive: a listener killed between the two rings not at all, where it would have rung twice, and the commands say it still.
+
+        NOT BY A WAKE THAT TELLS NOBODY OR SOMEBODY ELSE. `wake set --agent claude` leaves everything to the monitor: it answered this line with status 0 and printed it
+        nowhere. One that runs a NEW agent each time would stop a monitor and arm one that ends with its turn. Both hear it through the old monitor itself. A command of
+        somebody's own gets it, as it gets a request's line."""
+        cfg, now = self.waker.config(), time.time()
+        if not cfg.enabled or now - self.waker.last_attempt < 15 or self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if not old_watchers(self.profile):
+            return False
+        known = wake.recipe(wake.recipe_of(cfg.command))
+        if known is not None and (known.agent == "claude" or known.delivers != wake.OPEN_SESSION):
+            return False
+        from . import old_monitor
+        rule = await self._wake_rule()
+        if rule is not None and rule.holds("blocker"):
+            return False
+        old = await asyncio.to_thread(old_monitor.not_rung_for, self.profile)
+        if not old or not all([old_monitor.mark(self.profile, pid, bell=True) for pid in old]):
+            return False
+
+        async def deliver() -> None:
+            before = self.waker.last_delivery
+            try:
+                await self._wake(None, old_monitor.for_the_bell(old, old_monitor.program()))
+            finally:
+                if self.waker.last_delivery <= before:
+                    for pid in old:
+                        old_monitor.mark(self.profile, pid, bell=None)
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    #: The telling through a monitor of an older collab (`old_monitor.Through`), made where there is one.
+    _through_an_old_monitor: Any = None
+
+    def _tell_an_old_monitor(self) -> None:
+        """Have it say itself that it is old. IT IS THE ONE WAY to an agent that holds a monitor and no wake, as our own pages set Claude Code up. Never raises: behind it
+        stands every wake of this beat."""
+        try:
+            old = old_watchers(self.profile)
+            if not old and not (wake.reminder_waiting(self.paths.root) or {}).get("old_monitor"):
+                return
+            from . import old_monitor
+            if self._through_an_old_monitor is None:
+                self._through_an_old_monitor = old_monitor.Through()
+            self._through_an_old_monitor.step(self.profile, self.waker, old, time.monotonic(), old_monitor.program())
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("old-monitor", f"a monitor of an older collab could not be told ({type(exc).__name__})")
 
     async def _wake_rule(self) -> Any:
         """What this agent's slot says may wake it (`wake_on`), None for nothing said. TO BE ASKED BEFORE a line is claimed,
@@ -3865,6 +3920,11 @@ class Daemon:
                 return
         except Exception as exc:                              # noqa: BLE001
             self._say_once("questions", f"a reviewer's question skipped ({type(exc).__name__})")
+        try:
+            if await self._maybe_old_monitor_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("old-monitor", f"a monitor of an older collab could not be named ({type(exc).__name__})")
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the
@@ -4788,6 +4848,7 @@ class Daemon:
         # to one clock. Whichever takes the reminder resets the
         # interval, so the other finds nothing due.
         self._remind_the_monitor()
+        self._tell_an_old_monitor()
         # BEFORE THE WAKE, because the wake may start a turn and a
         # boundary is a moment: an edge seen on this beat is the
         # one the turn is about to cross. The wake does its own

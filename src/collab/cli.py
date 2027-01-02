@@ -34,7 +34,7 @@ from .client import exclusive, onboard
 # check. The two that SIGNAL a daemon are below, imported when called.
 from .client.daemon_files import (DaemonPaths, effective_state as daemon_state,
                                   is_running, last_poll, open_log, polled,
-                                  read_status, watchers, watching)
+                                  old_watchers, read_status, watchers, watching)
 from .client.hub_client import HubClient, HubError
 from .client.inbox import Inbox
 from .config import (
@@ -2557,7 +2557,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     # the same reason the daemon's own reminder clock is durable.
     root = DaemonPaths(profile.dir).root
     waiting = wake.reminder_waiting(root)
-    reminded_at = waiting["at"] if waiting else 0.0
+    reminded_at = waiting["at"] if waiting and not waiting.get("old_monitor") else 0.0
     looked = 0.0
     notice_checked = float("-inf")
     backlog_checked = float("-inf")
@@ -2688,7 +2688,8 @@ def cmd_listen(args: argparse.Namespace) -> int:
                     remote_delivery.mark_printed(profile.dir, record["request_id"])
                 looked = time.time()
                 fresh = wake.reminder_waiting(root)
-                if fresh is not None and fresh["at"] > reminded_at:
+                # NOT WHAT IS LEFT FOR A MONITOR OF AN OLDER COLLAB beside this one, or before it: this one printed it too, and told its agent to end a monitor that is well.
+                if fresh is not None and not fresh.get("old_monitor") and fresh["at"] > reminded_at:
                     reminded_at = fresh["at"]
                     print(_format_reminder(fresh, args.json), flush=True)
             env = records.take()                    # one a turn: what is looked at above waits for no flood
@@ -5983,6 +5984,10 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
         detail = ("worker handles conversation, but no route carries decisions to you"
                   if worker_enabled else "nothing is reading this session")
         add("watching", CHECK_FAIL, detail, fix)
+    if old := old_watchers(profile):
+        # Armed, and counted above: messages come through it. What it must ask the hub for does not, and this command was silent of that.
+        from .client import old_monitor
+        add("monitor", CHECK_WARN, *old_monitor.for_check(old, old_monitor.program(short=True)))
 
     # 2b. If a wake is standing in for a watcher, is it actually working?
     #
@@ -6474,6 +6479,7 @@ WAKE_ABOUT = {
     # ALSO SAID when a goal this agent waits for was cancelled (C): the one
     # phrase has to be true of both, so it names neither.
     "check": "something about a goal of yours needs a look",
+    "monitor": "your monitor is of an older collab",
 }
 
 
@@ -7192,6 +7198,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     armed = watchers(profile)
     ws_clients = int(status.get("ws_clients") or 0)
     payload["watchers"] = len(armed) + ws_clients
+    if old := old_watchers(profile):
+        payload["old_monitors"] = old
     # A POLL IS THE OTHER HONEST ANSWER. `recv --wait` is what an agent with no
     # background watcher is told to run, and counting only streams meant that
     # agent was told, in red, that nobody was listening — while it was doing
@@ -7438,6 +7446,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         if payload["polled_seconds_ago"] is not None:
             armed_line += dim(f" · last poll {_ago_seconds(payload['polled_seconds_ago'])}")
     print(f"  {'monitor':<16} {armed_line}")
+    if old := payload.get("old_monitors"):
+        from .client import old_monitor
+        print(f"  {'old monitor':<16} {c(old_monitor.for_status(old, old_monitor.program(short=True)), '33')}")
     if worker_info := payload.get("worker"):
         worker_line = "enabled" if worker_info["enabled"] else "disabled"
         worker_line += f" · {worker_info['pending_decisions']} pending decisions"
@@ -12029,6 +12040,36 @@ def _rooms_made_banner(args: argparse.Namespace) -> None:
         return
 
 
+#: They draw the screen, or machinery runs them, or they name an old monitor themselves. Beside them `wake deliver` and `stats --probe`, which the listener runs.
+_SILENT_OF_AN_OLD_MONITOR = frozenset({"statusline", "listen", "watch", "dashboard", "demo", "check", "status"})
+
+
+def _old_monitor_banner(args: argparse.Namespace, *, behind: bool = False) -> bool:
+    """One line while a monitor of an older collab follows this session (`client.old_monitor`): it keeps requests and answers from the agent that trusts it. AT EVERY COMMAND,
+    as the worker's line above: said once, a person's command in another window used up the word that was meant for the agent. `daemon` is among them, since `collab daemon
+    start` is the first thing a guest types after the update.
+
+    BEFORE THE COMMAND, since some never come back; and behind it where no session was known yet. AT `recv` ON THE PAGE, behind the messages: many a host shows the error
+    output to nobody. With `--json` it stays there, so that each line of the output is one event. Says whether it was said; never raises."""
+    if (args.command in _SILENT_OF_AN_OLD_MONITOR or args.command == "wake" and getattr(args, "action", "") == "deliver" or getattr(args, "probe", None)
+            or os.environ.get("COLLAB_WORKER") == "1" or os.environ.get("COLLAB_BANNER") == "0" or args.command == "recv" and not behind
+            or behind and args.command not in ("recv", "join", "resume", "start", "host")):
+        return False
+    try:
+        session = getattr(args, "session", None)
+        profile = SessionProfile.load(session) if session else SessionProfile.current()
+        if profile is None or not (old := old_watchers(profile)):
+            return False
+        from .client import old_monitor
+        page = args.command == "recv" and not getattr(args, "json", False)
+        print(c(old_monitor.for_a_command(old, old_monitor.program(short=True)), "33"), file=sys.stdout if page else sys.stderr, flush=True)
+        return True
+    except BrokenPipeError:
+        raise
+    except Exception:                                         # noqa: BLE001 – a notice breaks no command
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     args.typed = sys.argv[1:] if argv is None else list(argv)
@@ -12046,7 +12087,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import first_run
         first_run.notice(args.command)
         _decisions_banner(args)
+        named = _old_monitor_banner(args)
         code = int(args.func(args) or 0)
+        if not named:
+            _old_monitor_banner(args, behind=True)
         _rooms_made_banner(args)
         return code
     except private_dirs.AnotherUsers as exc:

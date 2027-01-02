@@ -60,6 +60,11 @@ from .config import reminder_settings
 from .protocol import KIND_EXCERPT, Envelope, excerpt_line, scrub, scrub_block
 from .private_dirs import private_folder, private_open, private_text
 
+try:
+    import fcntl
+except ImportError:                     # pragma: no cover – no flock here
+    fcntl = None                        # type: ignore[assignment]
+
 #: Kinds worth a turn. Presence, hello and the roster churn behind them are
 #: bookkeeping — waking an agent to be told that somebody's name is now shown in
 #: a different colour is exactly the noise that gets a feature turned off.
@@ -673,7 +678,8 @@ SHORT = 64
 
 #: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
 _ABOUT = frozenset({"messagesarrived", "afreshsessionisdue", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
-                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
+                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook",
+                    "yourmonitorisofanoldercollab"})
 _POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 
 
@@ -1240,7 +1246,30 @@ def reminder_waiting(root: Path) -> dict[str, Any] | None:
         # rather than `scrub` because a reminder is several lines and the line
         # breaks are the shape of it.
         "text": scrub_block(text)[:MAX_REMINDER_TEXT],
+        # Left for a monitor of an OLDER collab to print (`tell_an_old_monitor`). That one takes the four above and never sees this.
+        **({"old_monitor": True} if stored.get("old_monitor") is True else {}),
     }
+
+
+@contextlib.contextmanager
+def _one_reminder_at_a_time(root: Path):
+    """Yields whether the place is ours alone. THERE IS ROOM FOR ONE REMINDER: whoever looks at what lies there and then writes has to do both before another writes.
+    A lock that is held does not hold the listener up: half a second, and then the caller says what that means for it."""
+    if fcntl is None:
+        yield True
+        return
+    private_folder(_wake_home(root))
+    with private_open(_wake_home(root) / "reminder.lock", "a") as guard:
+        alone, until = False, time.monotonic() + 0.5
+        while not alone:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                alone = True
+            except OSError:
+                if time.monotonic() >= until:
+                    break
+                time.sleep(0.01)
+        yield alone
 
 
 #: A ceiling on what a monitor prints, for the reason `MAX_PROMPT_BYTES` exists
@@ -1273,12 +1302,12 @@ FRESH_NOTICE = "Collab fresh session: "
 #: over as it is. Wrapped as the reminder, an intake line told the agent
 #: «nothing arrived and nobody typed this», the opposite of what happened.
 NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ", "Collab request: ",
-                   "Collab question ", "Collab check: ", FRESH_NOTICE)
+                   "Collab question ", "Collab check: ", FRESH_NOTICE, "Collab monitor: ")
 
 
 def notice_kind(text: str) -> str:
-    """'worker', 'intake', 'goal', 'request', 'question', 'check', 'fresh' for a notice line; '' for the reminder."""
-    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check", "fresh")):
+    """'worker', 'intake', 'goal', 'request', 'question', 'check', 'fresh', 'monitor' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check", "fresh", "monitor")):
         if text.startswith(prefix):
             return kind
     return ""
@@ -2195,6 +2224,32 @@ class Waker:
         one to read — the same reasoning that gives the wake's reminder prompt
         one fixed filename where a batch needs a name of its own.
         """
+        try:
+            with _one_reminder_at_a_time(self.root):        # held by somebody for half a second: written all the same, as it always was
+                return self._leave_a_reminder(text)
+        except OSError:
+            return self._leave_a_reminder(text)
+
+    def tell_an_old_monitor(self, text: str, *, over: float | None) -> bool:
+        """Leave this for a monitor that an older collab started (`client.old_monitor`), in the place of the reminder stamped `over`, which has been printed, or of none.
+        NOTHING IS WRITTEN where another lies there by now: it would be lost, and somebody had asked for it.
+
+        STAMPED BEHIND THE ONE THAT LIES THERE, also where the clock was set back: such a monitor prints only what is stamped later than the last one that it printed.
+        `every` is 0, whatever the setting: its heading would say that this comes every ten minutes."""
+        with contextlib.suppress(OSError), _one_reminder_at_a_time(self.root) as alone:
+            lies = reminder_waiting(self.root)
+            if alone and (lies["at"] if lies else None) == over:
+                return self._leave_a_reminder(text, at=max(self.now(), (over or 0.0) + 0.001), every=0, old_monitor=True)
+        return False
+
+    def take_from_an_old_monitor(self, at: float) -> None:
+        """What `tell_an_old_monitor` left, if it is that which lies there."""
+        with contextlib.suppress(OSError), _one_reminder_at_a_time(self.root) as alone:
+            lies = reminder_waiting(self.root)
+            if alone and lies and lies.get("old_monitor") and lies["at"] == at:
+                self.reminder_drop.unlink(missing_ok=True)
+
+    def _leave_a_reminder(self, text: str, **more: Any) -> bool:
         self.ensure()
         path = self.reminder_drop
         tmp = path.with_suffix(f".writing.{os.getpid()}.{next(_WRITES)}")
@@ -2203,6 +2258,7 @@ class Waker:
             "every": int(self.reminder()["every"] or 0),
             "role": "host" if self.is_host else "guest",
             "text": text,
+            **more,
         }
         try:
             private_text(tmp, json.dumps(payload), encoding="utf-8")
