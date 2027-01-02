@@ -337,7 +337,7 @@ def test_after_one_failure_it_leaves_what_is_addressed_to_the_agent(bells):
     bells.come(5)
     bells.rings(1)
     bells.rings(5)
-    assert attention.owed(bells.root, 5) == 2
+    assert attention.owed(bells.root, 5) == 2 and bells.recv() == [1, 2, 5], "addressed by its name alone is addressed, for the command as for the count"
 
 
 def test_the_command_shows_nothing_that_the_worker_answered_meanwhile(bells):
@@ -386,6 +386,16 @@ def test_what_the_listener_answered_is_not_the_agents_though_its_bell_went_past(
     assert store.snapshot()["agents"] == [[2, 2], [5, 5]] and [seq for seq in range(1, 7) if asks(seq, True)] == [2, 5]
 
 
+def test_an_answer_from_before_the_workers_place_opens_no_stretch_behind_it(bells):
+    """Such a number stays on the list until the next look takes it off. Followed from there, all that the worker had answered since counted as the agent's."""
+    store = worker.Store(bells.root)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    _answers_up_to(store, 5)
+    with store._db() as db:
+        store._save(db, {**store._state(db), "answered_here": [2, 6]})
+    assert store.agent_read(8, decided=True) and store.snapshot()["agents"] == [[7, 8]]
+
+
 def test_the_stretches_are_bounded_and_the_oldest_is_not_given_up(bells):
     store = worker.Store(bells.root)
     store.configure({"agent": "codex", "scope": "Coordinate"})
@@ -396,6 +406,17 @@ def test_the_stretches_are_bounded_and_the_oldest_is_not_given_up(bells):
     assert len(store.snapshot()["agents"]) == worker.MAX_SPANS and all(asks(seq, False) for seq in range(1, 201, 2)) and not asks(200, False)
     assert store.agent_read(201, decided=True) and store.agent_read(203, decided=True)
     assert store.snapshot()["agents"][-1] == [201, 203], "one stretch, where no turn of the worker lies between"
+
+
+def test_one_read_that_leaves_many_stretches_is_bounded_too(bells):
+    """The listener had answered every second one of a hundred, and the agent's bell went past them all at once."""
+    store = worker.Store(bells.root)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    with store._db() as db:
+        store._save(db, {**store._state(db), "answered_here": list(range(2, 101, 2))})
+    assert store.agent_read(100, decided=True)
+    asks = store.leaves_to_the_agent()
+    assert len(store.snapshot()["agents"]) == worker.MAX_SPANS and all(asks(seq, False) for seq in range(1, 101, 2))
 
 
 def test_ones_own_words_and_outcomes_are_not_counted_and_an_alarm_is(bells):
@@ -577,15 +598,16 @@ def _bells(team, name):
     return [text for _, text in team.typed(name) if "new event(s)" in text]
 
 
-def _rings(team, daemon, count, what, step=1):
+def _rings(team, daemon, count, what, step=1, within=3_600):
     """Until so many bells have rung, WITH THEIR CLOCK MOVING: 15 seconds of theirs in one of ours. Standing still, the burst's 20 seconds were waited for in
     real time, and one delivery that failed on a busy machine was the end: its next try comes after two minutes, «no rung for within 60 s». Where none comes it
-    says what the listener is waiting for."""
-    name, end = daemon.profile.name, time.monotonic() + 60
+    says what the listener is waiting for. AND HOW LATE BY THEIR CLOCK: one that came hours after its time passed here."""
+    name, end, began = daemon.profile.name, time.monotonic() + 60, team.clock.ahead
     while len(_bells(team, name)) < count or not daemon.waker.last_delivery or daemon._waking is not None:
         assert time.monotonic() < end, (f"no {what}", daemon._wake_note, f"{daemon.waker.failures} deliveries failed", f"{daemon.waker.waiting()} wait", team.typed(name))
         team.clock.ahead += step
         time.sleep(0.07)
+    assert team.clock.ahead - began < within, f"{what}: {(team.clock.ahead - began) / 60:.0f} minutes of theirs"
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["delivered", "the second delivery fails first"])
