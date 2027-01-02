@@ -17,7 +17,8 @@ import sys
 
 import pytest
 
-from majors import ROOT, Person, lost, port, shape, trees, unreadable_by_250, until  # noqa: F401
+import majors
+from majors import ROOT, Person, given_to_others, lost, port, shape, trees, unreadable_by_250, until  # noqa: F401
 from older import Older
 
 TEAM = [{"slot": "reviewer", "agent": "codex", "launch": "on_demand", "wake_on": []}]
@@ -82,6 +83,13 @@ def _fill(old, alice, bob, at):
     (alice.home / "work" / "plan.txt").write_text("the plan")
     alice.ok(old, "file", "send", str(alice.home / "work" / "plan.txt"), "--keep")
     alice.ok(old, "wake", "set", "/bin/true", "--yes")   # in this order: 2.5.0 loses a word after an option on Python 3.12.3
+
+
+def test_the_port_of_a_session_is_none_that_somebody_else_is_given(monkeypatch):
+    if len(set(range(20_000, 49_152)) - set(given_to_others())) > 1_000:        # with hardly any left all may be taken, and any will do
+        assert not {port() for _ in range(20)} & {*given_to_others(), *range(49_152, 65_536)}
+    monkeypatch.setattr(majors, "given_to_others", lambda: range(1024, 65_536))
+    assert port() > 1023, "where all of them are given, one of those"
 
 
 def test_everything_that_250_kept_is_there_under_3x_and_under_250_again(two):

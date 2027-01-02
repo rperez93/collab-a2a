@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import shutil
 import socket
 import sqlite3
@@ -31,10 +32,35 @@ if sys.version_info < (3, 12):
 THREE = "3.0.0"
 
 
+def given_to_others() -> range:
+    """The ports of which the system gives one to whoever asks for any, as most tests do, and to each connection that goes out."""
+    try:
+        low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    except (OSError, ValueError):                            # macOS: 49152 and up; others begin at 32768
+        low, high = 32768, 65535
+    return range(low, high + 1)
+
+
 def port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free one for a session, AND STILL FREE WHEN IT COMES BACK. A session is ended here and brought back at its port, and for a second or two nobody holds it.
+
+    NOT ONE OF THE RANGE THE SYSTEM HANDS OUT, which the kernel is asked for. Taken by then, 3.x goes on at another port and says so, as it
+    should, and a shared file has another address: «files» was not what it had been (Python 3.10, 2027-01-02). Settled by
+    others made to take such ports all the while: 6 of 8 runs were red before, and 0 of 8 with ports from outside that range,
+    when they still went up to 59999.
+
+    AND NONE FROM 49152 UP, the range set aside for handing out (IANA): other systems do so there, and one of them may share
+    the network that the tests run on."""
+    others = given_to_others()
+    mine = [n for n in range(20_000, 49_152) if n not in others]
+    for at in [*random.sample(mine, min(50, len(mine))), 0]:
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", at))
+            except OSError:
+                continue
+            return s.getsockname()[1]
+    raise AssertionError("no port is free")
 
 
 class Trees:
