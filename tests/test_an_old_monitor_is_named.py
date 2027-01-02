@@ -355,6 +355,46 @@ def test_recv_says_it_on_the_page_behind_the_messages_and_with_json_beside_it(pr
     assert [json.loads(line)["text"] for line in out.splitlines()] == ["word 1", "word 2"] and f"S{CURE}" in err
 
 
+def test_an_empty_page_of_recv_stays_empty_and_the_line_stands_beside_it(profile, old, typed):
+    """What is asked for with «until it prints nothing more» has to come to nothing. A repair's report is no message either."""
+    old()
+    for words in (("recv",), ("recv", "--notice"), ("recv", "--json")):
+        _, out, err = typed(*words)
+        assert out == "" and f"S{CURE}" in err, words
+
+
+#: As the worker's page has it: «run a plain `collab recv`, and again until it prints nothing more».
+UNTIL_NOTHING = """
+pages=0
+while said=$("$PYTHON" -m collab.cli recv 2>>"$BESIDE"); [ -n "$said" ]; do
+    printf '%s\\n' "$said"
+    pages=$((pages + 1))
+    [ "$pages" -lt 20 ] || exit 9
+done
+"""
+
+
+def test_a_loop_until_it_prints_nothing_ends_while_an_old_monitor_runs(tmp_path):
+    """RUN AS A SHELL RUNS IT, by the command itself. With the line on an empty page too it never ended."""
+    hal = Person(tmp_path / "hal")
+    env = {**hal.env, "PYTHONPATH": str(ROOT / "src"), "PYTHON": sys.executable, "BESIDE": str(tmp_path / "beside")}
+    made = ("from collab.config import SessionProfile as P; from collab.client.inbox import Inbox; from collab.protocol import Envelope as E\n"
+            "p = P(session_id='s_abcd1234', url='http://127.0.0.1:9', name='hal', host_name='ann', token='t', home=%r, participant_id='p_hal'); p.save(); box = Inbox(p.dir)\n"
+            "[box.record(E(kind='chat', sender='ann', sender_id='p_ann', text=f'word {n}', room='general', seq=n)) for n in range(1, 151)]; print(p.dir)" % hal.env["COLLAB_HOME"])
+    where = Path(subprocess.run([sys.executable, "-c", made], env=env, capture_output=True, text=True, check=True).stdout.strip())
+    monitor = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    try:
+        _registers(SessionProfile.load_from(where), monitor.pid)
+        done = subprocess.run(["sh", "-c", UNTIL_NOTHING], env=env, cwd=hal.home / "work", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    finally:
+        monitor.kill()
+        monitor.wait()
+    assert done.returncode == 0, "twenty pages, and none of them empty"
+    assert [f"word {n}" in done.stdout for n in (1, 100, 101, 150)] == [True] * 4
+    # Two pages with messages have it behind them, and the empty one beside it: nobody has lost the word.
+    assert done.stdout.count("of an older collab") == 2 and (tmp_path / "beside").read_text().count("of an older collab") == 1
+
+
 @pytest.mark.parametrize("args", [{"command": "wake", "action": "deliver"}, {"command": "stats", "probe": "codex"}, {"command": "statusline"}, {"command": "listen"}])
 def test_what_machinery_runs_stays_silent(profile, old, monkeypatch, capsys, args):
     """The listener runs `collab stats --probe codex` for its figures, and `wake deliver` for each bell."""

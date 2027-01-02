@@ -3064,6 +3064,7 @@ def _hand_over(args: argparse.Namespace, profile: SessionProfile, inbox: Inbox, 
             for env in events:
                 print(_format(env, args.json), flush=True)
                 out += 1
+                args.a_page = True                  # a message went out: what is to be said of more than these goes behind it (`_old_monitor_banner`)
         finally:
             if out and not args.peek:
                 mine = {} if args.mine_too else {"own": profile.name, "own_id": profile.participant_id or ""}
@@ -12050,7 +12051,8 @@ def _old_monitor_banner(args: argparse.Namespace, *, behind: bool = False) -> bo
     start` is the first thing a guest types after the update.
 
     BEFORE THE COMMAND, since some never come back; and behind it where no session was known yet. AT `recv` ON THE PAGE, behind the messages: many a host shows the error
-    output to nobody. With `--json` it stays there, so that each line of the output is one event. Says whether it was said; never raises."""
+    output to nobody. ON AN EMPTY PAGE IT STAYS THERE: our own page has an agent run `recv` again until it prints nothing more, and a loop that does so never ended while an old
+    monitor ran. So it does with `--json`, where each line of the output is one event. Says whether it was said; never raises."""
     if (args.command in _SILENT_OF_AN_OLD_MONITOR or args.command == "wake" and getattr(args, "action", "") == "deliver" or getattr(args, "probe", None)
             or os.environ.get("COLLAB_WORKER") == "1" or os.environ.get("COLLAB_BANNER") == "0" or args.command == "recv" and not behind
             or behind and args.command not in ("recv", "join", "resume", "start", "host")):
@@ -12061,7 +12063,7 @@ def _old_monitor_banner(args: argparse.Namespace, *, behind: bool = False) -> bo
         if profile is None or not (old := old_watchers(profile)):
             return False
         from .client import old_monitor
-        page = args.command == "recv" and not getattr(args, "json", False)
+        page = getattr(args, "a_page", False) and not getattr(args, "json", False)
         print(c(old_monitor.for_a_command(old, old_monitor.program(short=True)), "33"), file=sys.stdout if page else sys.stderr, flush=True)
         return True
     except BrokenPipeError:
