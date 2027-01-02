@@ -27,7 +27,7 @@ import pytest
 from collab.client import dashboard as D
 from collab.client.pausing import YES
 from test_a_answers_the_question_on_the_dashboard import INTAKE, NOW, QUESTION, world  # noqa: F401 – fixture
-from test_what_a_person_types_goes_where_they_opened_it import WORLD, slowly
+from test_what_a_person_types_goes_where_they_opened_it import WORLD, screen, slowly  # noqa: F401 – fixture
 from test_the_dashboard_answers_the_five_questions import _isolated, _paint  # noqa: F401 – fixture
 from whole_lines import written
 
@@ -133,6 +133,23 @@ def test_which_key_sends_can_be_read_at_any_width(world, width, name, words):
     assert width < 60 or foot.startswith(f"to {name}"), foot
 
 
+def test_in_a_real_terminal_an_enter_and_a_ctrl_x_in_one_write_send_nothing_and_the_next_ctrl_x_does(screen):
+    """A slow connection hands them over together, though they were pressed apart. The question had not been in sight: it stands, and is answered then."""
+    one = screen()
+    one.key("a")
+    one.typed(.4, *slowly("keep it", .06)[:-1])
+    one.type(.3)
+    assert b"Ctrl-X: yes" not in one.seen
+    one.type("\r\x18")
+    one.until(lambda: one.last()["key"] == 24 and b"Ctrl-X: yes" in one.seen)
+    one.type(.3)
+    assert one.did() == [] and one.last()["text"] == "keep it", one.did()
+    one.type("\x18")
+    one.until(one.did, 20)
+    one.type(.3)
+    assert one.did() == [("answered", "keep it")]
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 def test_in_tmux_a_message_whose_m_was_lost_in_an_esc_sends_no_answer_and_a_meant_one_goes(tmp_path):
     """By execution, tmux as it ships, THE KEYS WRITTEN TO THE TERMINAL OF A CLIENT: `send-keys` goes round its half second."""
@@ -170,7 +187,8 @@ def test_in_tmux_a_message_whose_m_was_lost_in_an_esc_sends_no_answer_and_a_mean
         return [said["text"] for what, said in map(json.loads, written(tmp_path / "log").splitlines()) if what == "answered"]
     try:
         see("NEEDS YOU")
-        types(.5, "\x1b", .25, *slowly("mall of it can go", .06), .3, "\r", .6, "\r", .2, "\r")
+        # 0.1 s of the half second that tmux waits: with more, a machine that is late is over it, and the `m` opens what it should.
+        types(.5, "\x1b", .1, *slowly("mall of it can go", .06), .3, "\r", .6, "\r", .2, "\r")
         see(f"“ll of it can go”? {WHOLE}")
         assert sent() == []
         types("\x1b", .7)
