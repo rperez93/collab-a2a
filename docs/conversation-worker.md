@@ -58,9 +58,19 @@ room, everybody there reads it.
 | `no pending worker decision …` | it is answered already, or the id is not whole | `collab worker pending` |
 | `✗ watching   worker handles conversation, but no route carries decisions to you` | it works, and your agent does not hear its questions | arm a [monitor or a wake](listening.md) |
 
-**While it fails, messages are not lost.** After three failed turns in a row, `"released": true` stands in the status and the
-messages come to your agent as if there were no worker: `collab recv --notice` reads them. A private message to you is released after
-the first. The first turn that works takes them back.
+**While it fails, messages come to your agent.** After three failed turns in a row, `"released": true` stands in the status and the
+messages come to your agent as if there were no worker. A private message to you is released after the first. The first turn that
+works takes them back.
+
+**A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. If your agent
+then reads something newer with `collab recv --notice`, the worker takes a question that still waits for it as read, and your agent was not
+shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and 3.0 waits for its mend.
+
+- **Read with a plain `collab recv` after a long turn, and after your listener died.** It loses nothing. `collab recv --notice` can pass a message
+  over for good when the worker has failed since.
+- **Look at `collab worker status` first.** The plain command also shows what the worker has answered or is about to answer, and does not say
+  which. While the worker is well, it answers the messages, those addressed to you among them, and you answer what it puts to you
+  (`collab worker pending`). If it has failed, what the plain command shows is yours to answer.
 
 **After `collab worker off`** the open decisions are kept, and nobody answers for you: read with `collab recv --notice` and answer with
 `collab send`.
