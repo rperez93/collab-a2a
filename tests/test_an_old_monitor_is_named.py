@@ -146,6 +146,65 @@ def test_one_that_ends_and_arms_again_between_two_steps_of_the_look_is_not_named
             left.__exit__(None, None, None)
 
 
+def _left_by_a_dead_one(profile, pid):
+    """A monitor of this number was killed: its registration stands, with the moment another process began."""
+    where = d.watchers_dir(profile)
+    (where / ".left").write_text("1")
+    os.replace(where / ".left", where / str(pid))
+
+
+def test_one_that_gets_the_number_of_a_dead_one_and_arms_under_a_look_is_not_named(profile, monkeypatch):
+    """THE MOMENT IS HELD HERE. Both looks fell on what the dead one left, which has no version and is the same at each; then this one armed, and its number lives."""
+    living, mine = daemon_files.watchers, d.watching(profile)
+    d.watchers_dir(profile).mkdir(parents=True)
+    _left_by_a_dead_one(profile, os.getpid())
+
+    def asked(profile):
+        mine.__enter__()
+        return living(profile)
+    monkeypatch.setattr(daemon_files, "watchers", asked)
+    assert d.old_watchers(profile) == []
+    monkeypatch.undo()
+    assert d.watchers(profile) == [os.getpid()] and d.old_watchers(profile) == []
+    mine.__exit__(None, None, None)
+
+
+ARMS_OVER_A_DEAD_ONE = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from collab.client.daemon_files import watchers_dir, watching
+profile = SimpleNamespace(dir=Path(sys.argv[1]))
+where = watchers_dir(profile)
+where.mkdir(parents=True, exist_ok=True)
+for _ in range(int(sys.argv[2])):
+    (where / ".left").write_text("1")
+    os.replace(where / ".left", where / str(os.getpid()))
+    with watching(profile):
+        pass
+"""
+
+
+def test_nor_by_chance_in_ten_thousand_armings(profile):
+    """270 and 346 times, and 397 and 415 on another day, before the registration was asked for once more behind the question who lives."""
+    asked, named = 0, []
+    child = subprocess.Popen([sys.executable, "-c", ARMS_OVER_A_DEAD_ONE, str(profile.dir), "10000"], env=ENV)
+    while child.poll() is None:
+        asked, named = asked + 1, named + d.old_watchers(profile)
+    assert child.returncode == 0 and named == [] and asked > 1_000, (asked, len(named))
+
+
+def test_an_old_one_is_named_at_every_look_whatever_arms_beside_it(profile, old):
+    """What asking for the same registration once more could lose is an old one that goes unnamed."""
+    pid = old()
+    child = subprocess.Popen([sys.executable, "-c", ARMS_OVER_A_DEAD_ONE, str(profile.dir), "2000"], env=ENV)
+    looks = 0
+    while child.poll() is None:
+        looks += 1
+        assert d.old_watchers(profile) == [pid]
+    assert child.returncode == 0 and looks > 200, looks
+
+
 def test_a_number_that_came_round_again_is_judged_by_its_own_process(profile, old):
     """A monitor of this collab was killed, and one of 2.5.1 has its number: the version that was left is another's. And what was said of that one was not said of this."""
     pid = old()

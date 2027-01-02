@@ -608,7 +608,10 @@ def old_watchers(profile: SessionProfile) -> list[int]:
     """Those of `watchers` that an older collab started: they write no version. A MONITOR OF THIS ONE IS NEVER AMONG THEM, whenever it arms or ends.
 
     ONE LOOK IS NOT ENOUGH: one that ends takes its registration away and then its version, and whoever had seen the first and not the second named it, 198 times in 60,000. So
-    the registration is looked at once more, and it has to be THE SAME ONE, by its file and not by its words: between the two looks a version of ours would have stood."""
+    the registration is looked at once more, and it has to be THE SAME ONE, by its file and not by its words: between the two looks a version of ours would have stood.
+
+    AND ONCE MORE BEHIND THE QUESTION WHO LIVES. Where a monitor was killed and one of ours gets its number, both looks can fall on what the dead one left; then ours arms, and
+    the number lives: named 270 and 346 times in 10,000 armings. The same registration from the first look until then is the living one's own."""
     directory, doubtful = watchers_dir(profile), {}
     try:
         names = [entry.name for entry in directory.iterdir() if entry.name.isdecimal()]
@@ -623,7 +626,7 @@ def old_watchers(profile: SessionProfile) -> list[int]:
         if began != found[1] and _registered(directory, name) == found:
             doubtful[int(name)] = found
     # THE LIVING ARE ASKED ONLY WHERE THERE IS ONE: without `/proc` that is a `ps` for each, at every command.
-    return [pid for pid in watchers(profile) if pid in doubtful] if doubtful else []
+    return [pid for pid in watchers(profile) if pid in doubtful and _registered(directory, str(pid)) == doubtful[pid]] if doubtful else []
 
 
 def read_status(profile: SessionProfile) -> dict[str, Any]:
