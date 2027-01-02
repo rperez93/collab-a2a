@@ -127,6 +127,16 @@ sends, pauses and closes nothing, and the foot says so: «a line came all at onc
 nothing sent». What you paste into the composer or a line that you opened yourself is text. A program that types one key at a time, as
 slowly as a hand, cannot be told from you.
 
+**If the screen stands still while you type, or a connection delays your keys,** they can arrive together and be taken for such a line. What you type after that acts
+as keys again: an `a` can open the answer to a waiting question, and the next Enter sends it; `q` closes the dashboard; and `s` gives the
+go-ahead for a goal that waits, where you have [switched on](settings.md#an-agent-started-by-itself) that an agent is started by itself and
+everybody in the session is yours. So press `m`, wait until the composer stands on the screen, press Tab, and write. If the foot says that a
+line came, stop, press no other key but `m` again, and go on so. That notice is gone after a tenth of a second if you type on. 3.0 waits for the mend.
+
+**In tmux up to 3.4, wait a second after Esc before you press `m`.** As it ships, it hands a key that comes within half a second of an Esc over together
+with it. The `m` is lost then, with no notice, and the letters after it act as keys. `set -s escape-time 10` in tmux ends that. From 3.5 on tmux ships
+with 10; it was not played on 3.5 itself. 3.0 waits for the mend.
+
 ### Pause, and lift it
 
 ![The foot of the dashboard asks back before a pause: the reason in quotes, and only Ctrl-X says yes](media/pause-asked.png)

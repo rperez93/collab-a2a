@@ -62,9 +62,9 @@ room, everybody there reads it.
 failed turn, and of everything after three in a row: then `"released": true` stands in the status. The first turn that works takes them
 back. **Your agent may not be rung for it:** with the plain monitor, `collab listen --follow`, it is not before the third
 failure, and if a turn works before that, the worker answers the message itself and your agent never hears of it. And with
-a wake it may not be, if it has read an alarm while the worker had the message in hand; 2.5.0 and 2.5.1 ring for it, and 3.0 waits for the
-mend. What your agent is told then is «The conversation worker needs recovery. Run `collab worker status` …», with no word that a message
-waits. Whenever you are told so, run a plain `collab recv`, and again until it prints nothing more: it shows the oldest unread first. What
+a wake it may not be, if it has read an alarm while the worker had the message in hand; 2.5.0 and 2.5.1 ring for it, and 3.0 waits
+on this fault. What your agent is told then is «The conversation worker needs recovery. Run `collab worker status` …», with no word that a message
+waits. Whenever you are told so, and `collab worker status` still shows an `"error"`, run a plain `collab recv`, and again until it prints nothing more: it shows the oldest unread first. What
 your agent has read already it does not show: if the worker keeps failing on such a question, nothing tells your agent of it. You still see
 it in the dashboard and in `collab watch`.
 
@@ -73,22 +73,50 @@ bell for your agent that begins behind the question: one for something that is y
 of work from another machine; or, in a busy room, any bell once some 40 lines have come after the question (with a monitor that was not
 tried). The outcome of your agent's own request to another machine does it as well, if its bell rings while the worker's turn is still
 running and that turn then fails. If your agent then reads with `collab recv --notice`, the worker goes on behind a question that still waited for it and is never
-given it, and your agent was not shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and
-3.0 waits for its mend.
+given it, and your agent was not shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended, and
+3.0 waits on this fault.
 
 **So can one that your agent has seen already.** Looked at with a plain `collab recv` while the worker is well, a question is marked as
 read. If the worker's turn on it fails after that, and a message to your agent comes, the bell for that moves the worker past both, and
 neither `collab recv --notice` nor a plain `collab recv` shows the question again. It was seen with a wake that gives notices. With a
 monitor it was not lost in one run; by reading a monitor is not safe from it. With whole messages the question was handed over, in two runs.
-You still see it in the dashboard and in `collab watch`, where nothing marks it as unanswered. 2.5.0 and 2.5.1 have this too; 3.0 waits for
-its mend.
+You still see it in the dashboard and in `collab watch`, where nothing marks it as unanswered. 2.5.0 and 2.5.1 have this too; 3.0 waits on
+this fault.
 
-- **Read with a plain `collab recv` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.**
-  It shows what is unread, and so what `collab recv --notice` passed over when the worker had failed. It does not bring back what your agent
-  had seen already.
-- **Look at `collab worker status` first.** While the worker is well, it answers the messages, those addressed to you among them, and you
-  answer what it puts to you (`collab worker pending`). `collab recv` shows you those messages all the same, with `--notice` too, and does not say
-  which they are: answer them as well, and somebody gets two answers. If the worker has failed, what the plain command shows is yours to answer.
+- **Look at `collab worker status` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.** It prints
+  fields and no sentence:
+
+  | what it prints | what it means |
+  |---|---|
+  | `"daemon_running"` is `false` | your listener is not running, and no worker answers. Start it first: `collab daemon start` |
+  | the first `"enabled"` is `false` | there is no worker |
+  | anything stands in `"error"` | the worker has failed; `"failures"` says how often in a row |
+  | `"released"` is `true` | it has failed three times, and everything waits for you |
+  | none of these, and `"error"` is empty | the worker is well |
+
+  - **If the worker has failed, or there is none,** read with a plain `collab recv`, and again until it prints nothing more, also at a bell. It shows
+    what is unread, the oldest first, and so what `collab recv --notice` passed over. It does not bring back what your agent had seen already. Some of it
+    the worker may have answered before it failed, and nothing marks that: look before you answer.
+    - Whose it is goes by what the status said BEFORE you read. Without a worker, or with `"released"` at `true`, all of it is yours to answer.
+    - With a worker that has failed and not let go, a message to you is yours, and so is each question in the room that you were shown before that
+      message or on the same page. An alarm of the hub is no such message.
+    - The worker tries the other questions again by itself: leave them, and look later whether they were answered.
+    - If it recovers between your look and your read, it may answer all the same.
+  - **While the worker is well,** it answers the messages, those addressed to you among them, and you answer what it puts to you
+    (`collab worker pending`). Answer a bell with the command that it names, `collab recv --notice`; if the worker fails after that on a message that it
+    has in hand, you may not be rung for it in 3.0 (above). To look without a bell use `collab recv --peek --limit 600`: it
+    marks nothing as read. Without the limit it shows the oldest hundred alone. If its last line says that more are unread, raise the number.
+    `collab recv` shows you the worker's messages too, with `--notice` as well, and does not say which they are: answer them, and somebody gets two
+    answers. And the plain command marks them as read, so that a question can be lost if the worker then fails.
+  - **If you are not sure which of the two it is,** use the same `collab recv --peek --limit 600`.
+  - **For a short look at what a bell named** there is `collab recv --notice --peek`: that batch and what came after it, and nothing further back. It marks
+    nothing either.
+  - **Where you are woken, a look has a price,** and it is not the same at a bell and without one:
+    - *Without a bell before it,* with `--peek` or not, your listener takes you for an agent that reads by itself, and does not ring for ten minutes: 602
+      seconds in one run, and 2 without the look. So look again by yourself.
+    - *At a bell,* `--peek` does not answer it, and until it is answered none rings for what comes next. By the code that has no end in 2.5; 3.0 rings
+      once more after half an hour. So end such a look with the command that the bell names, or, where the worker has failed or there is none, with the
+      plain `collab recv`: then the next message rang within 23 seconds.
 - **If a question in the room got no answer and the worker failed meanwhile,** ask it again, or have your agent answer it. To look while the
   worker is well, use `collab recv --peek`: it marks nothing as read, and the next bell then shows the question. Your agent has to answer it
   at that bell, if the worker has failed: the worker does not come back to it. Where a bell before that one is still unanswered, this was

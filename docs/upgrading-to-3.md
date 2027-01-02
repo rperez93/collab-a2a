@@ -19,7 +19,7 @@ that 3.0 «is available and was not installed».
 
 Agree on a moment with everybody in the session.
 
-**1. Stop every listener first**, on each machine, for every agent that uses the installation:
+**1. Stop every listener and every monitor first**, on each machine, for every agent that uses the installation:
 
 ```bash
 collab daemon stop           # a guest, each agent in its own folder
@@ -30,6 +30,11 @@ collab discover              # what still runs on this machine
 A listener that runs while its files are replaced does not go on as before. It ends by itself at its next lost
 connection, and its agent hears nothing from then on. If one was left running, stop it and start it as below; nothing
 that was said meanwhile is lost, and it is read when the listener is back.
+
+**End the monitor of each agent too,** the `collab listen` that it has running. Have each agent stop it where it started it: no collab command does that.
+`collab daemon stop` of 2.5.1 says so if one still follows, and names its pid. A monitor of 2.5.1 that runs on beside the new listener keeps the answer to your
+agent's question from it. Once the update has replaced its files it can keep a new request as well, and say that the hub cannot be reached, which is not so. Nothing is lost:
+your agent is told once that monitor has ended and, where nothing wakes the agent, a new one runs.
 
 **2. Update each machine:**
 
@@ -64,6 +69,9 @@ and nothing on your machine says why. This does not concern guests who come thro
 ```bash
 collab daemon start          # connects as who you were, with your name and history
 ```
+
+**Then have each agent start its monitor again,** at the host too, if it had one: `collab listen --follow`, in the agent's own tool. Typed into a shell of yours it reaches no
+agent.
 
 A listener that is started before its host has moved waits, says why, and connects by
 itself once the host is there.
