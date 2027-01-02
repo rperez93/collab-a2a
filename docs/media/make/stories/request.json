@@ -77,7 +77,7 @@
    "key": "a"
   },
   {
-   "see": "Enter: send your answer"
+   "see": "Enter: show it once more"
   },
   {
    "type": "The sum once."
@@ -87,6 +87,15 @@
   },
   {
    "key": "Enter"
+  },
+  {
+   "see": "Ctrl-X: yes"
+  },
+  {
+   "pause": 2
+  },
+  {
+   "key": "C-x"
   },
   {
    "see": "GOAL g_\\w+ r1 · working"

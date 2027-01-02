@@ -25,13 +25,25 @@ From the top:
 
 Each line says what it is and ends with the command that answers it. Here an agent
 that took up your request has a question. **Press `a`**: a line opens under the whole
-question and the name of whoever the answer goes to. Enter sends it, Esc sends nothing, and the foot then says
-«answered bob: “The sum once.”». `collab intake answer "The sum once."` does the same from the shell. If several questions
+question and the name of whoever the answer goes to. Enter does not send it yet: the foot shows once more what goes and to whom,
+«to claude-1: “The sum once.”? Ctrl-X: yes · Esc: no». Only **Ctrl-X** sends it, and no Enter does, however often you press it. In a narrow window the foot has the two keys alone. The name and the last three rows of your answer stand above it then, as far as the window has room, so the beginning of a longer answer is not on the screen, before the Enter or after it: make the window wider to read it, or send it with `collab intake answer "…"`. Write on
+instead, and the next Enter asks again. Esc sends nothing. Once it is sent the foot says
+«answered claude-1: “The sum once.”». `collab intake answer "The sum once."` does the same from the shell. If several questions
 wait, each command names the one it answers, and `a` takes the first.
 
-`a` answers a question about your own request. It approves nothing, and a pasted text is never sent
-by an Enter inside it. If the hub does not take the answer yet, it is queued and goes out by itself, and NEEDS YOU says so
+`a` answers a question about your own request. It approves nothing, and no answer is sent by an Enter, typed or pasted.
+**If the question still stands, the key was not taken: press Ctrl-X again.** The foot says so, «not taken, it came with the key before it», where a slow
+connection handed the two over together. If you look away you may believe that it went. In a window too small for the dashboard Ctrl-X
+sends nothing either, since the question was not to be seen: make the window larger, and press it again. A pause is different in a window that is narrow and not too small: [there it goes, though its keys are not all on the screen](#pause-and-lift-it). Where
+Ctrl-X is taken before it reaches the dashboard, in a terminal inside emacs for example, answer with `collab intake answer "…"`. If the hub does not take the answer yet, it is queued and goes out by itself, and NEEDS YOU says so
 until it has. [All the lines there can be](#every-line-of-needs-you) are listed below.
+
+**If `a` says «this screen is too small …», type nothing, not even «yes»: no field has opened.** What you type then is not an answer, and its letters [act as keys](#keys). An `s` gives the go-ahead for a goal that waits, where you have [switched that on](settings.md#an-agent-started-by-itself). A `p` opens the line for a pause, and the Enter and Ctrl-X
+of an answer then **pause everybody,** with the rest of the word as the reason; where work is paused already, an answer that ends with a `p` lifts that pause. The line «this screen is too small …» goes at the first letter you type, and at 24 columns it is cut, «this screen is too sm…».
+Make the window larger and press `a` again, or answer with `collab intake answer "…"`. How large goes by the question. A short one needs 13 rows at 24 columns and 9 at 80; by reckoning one of 400 letters needs 25 at 40 columns, which a pane of 40 by 24 has not.
+If the last line begins with «pause» or «lift», press Esc and not Ctrl-X, and wait a second before the next key. If everybody was paused by it, `collab unpause` lifts the pause, or `p` and Ctrl-X. 3.0 waits for the cure.
+
+Whether the last line shows the keys or not, Ctrl-X sends the answer and Esc sends nothing. If you make the window very low after you have typed, your words may stand on no line, and Ctrl-X sends them all the same.
 
 ![The answer being typed under NEEDS YOU, with the question and what the agent would do](media/answer.png)
 
@@ -122,23 +134,45 @@ your screen yet, and behind a layout «for this session», yours is refused: `:r
 
 While you are typing a message every key is text, `q` too. What a key did stands at the foot for ten seconds.
 
-**A line that arrives all at once is a key for nothing.** Pasted into the wrong window, or typed there by a program, it opens,
-sends, pauses and closes nothing, and the foot says so: «a line came all at once, typed or pasted: nothing was opened by it, and
-nothing sent». What you paste into the composer or a line that you opened yourself is text. A program that types one key at a time, as
-slowly as a hand, cannot be told from you.
+**A line pasted into the wrong window acts by its letters,** as if you had pressed them one after another, until one of them opens something that takes the rest:
 
-**If the screen stands still while you type, or a connection delays your keys,** they can arrive together and be taken for such a line. What you type after that acts
-as keys again: an `a` can open the answer to a waiting question, and the next Enter sends it; `q` closes the dashboard; and `s` gives the
-go-ahead for a goal that waits, where you have [switched on](settings.md#an-agent-started-by-itself) that an agent is started by itself and
-everybody in the session is yours. So press `m`, wait until the composer stands on the screen, press Tab, and write. If the foot says that a
-line came, stop, press no other key but `m` again, and go on so. That notice is gone after a tenth of a second if you type on. 3.0 waits until that guard is taken out.
+| The letter | What it does then |
+|---|---|
+| `m` | opens the field for a message. **The letters of the first line choose whom it goes to:** a room, one person, the tmux window of one of your agents on this machine, or the team as a request for work. What stands behind goes there, with no question in between, if the paste ends with Enter; else it stays as a draft. Where the letters choose an agent's window, what stands behind is typed and entered there. Only a paste that arrives in one piece at the very first `m` of this dashboard as a rule misses the window: its lines go to whomever the letters choose without it. If you have written to somebody since the dashboard opened, the field keeps that one, and the first line goes too |
+| `s` | gives the go-ahead for a goal that waits, where you have [switched that on](settings.md#an-agent-started-by-itself); «answer» has an `s` in it |
+| `c` | asks for the window of the agent you chose |
+| `q` | closes the dashboard |
+| `a` | opens the answer's form if it is the first character of the paste; further in it does nothing |
+| `p` | opens the line for a pause |
+| `:`, `!`, `?` | open the line for the layout, for a note and for a question. An Enter in the paste carries out what stands behind them, and the next line acts by its letters again |
+| `u` | takes the last layout change back |
 
-**While the screen stands still, leave the mouse wheel alone.** A key such as `q` or `m` and a good many turns of the wheel behind it, more than some 136, can stop the
-dashboard for good: no key is answered any more. Ctrl-C ends it; start it again. Nothing is sent or done by it. 2.5.1 did not do this.
+**So do not paste into the dashboard, except into the text of a message that you opened yourself.** Press `m`, then Tab if the row below «from … to …» does not begin with «›», and look above it for whom the message goes to. As long as no «›» stands there, the letters of the paste choose, as above. If a field for a message stands open that you did not open, press Esc: what has not been sent yet stays there as a draft. 2.5.1 sends such a paste
+as well, to a room, to one person, to the team or into an agent's window.
+
+**No answer and no pause goes that way,** with one exception: a paste whose first character is Ctrl-X, while the question of an answer or of a pause stands, is your yes to it, and what stands behind it acts too.
+It can only send what you had written yourself and been asked about.
+
+Keys that wait while the screen stands still, or on a slow connection, are your keys when they arrive: `m` opens the composer, and what you type behind it goes there and nowhere else.
+As long as the row below «from … to …» does not begin with «›», you choose whom the message goes to; press Tab then, before you write. An `a` that
+arrives right behind another key, both read at once, opens no answer, and what you type after it acts as keys. Press `a` again, and write once the question stands.
 
 **In tmux up to 3.4, wait a second after Esc before you press `m`.** As it ships, it hands a key that comes within half a second of an Esc over together
-with it. The `m` is lost then, with no notice, and the letters after it act as keys. `set -s escape-time 10` in tmux ends that. From 3.5 on tmux ships
-with 10; it was not played on 3.5 itself. 3.0 waits for the mend.
+with it. The `m` is lost then, with no notice, and the letters after it act as keys. No answer and no pause goes by it. `set -s escape-time 10` in tmux ends that. From 3.5 on tmux ships
+with 10; it was not played on 3.5 itself.
+
+**In a terminal with a light ground** the dashboard can hardly be read: the theme that ships writes light grey on whatever ground the terminal has. Two others
+that ship paint a dark ground of their own: `collab config theme cyberpunk` and `collab config theme matrix`. To keep your light ground, make a theme of your own:
+
+```bash
+collab theme --new light --from classic      # says where the file is
+# in that file set foreground, system and divider to black
+collab theme --check
+collab config theme light
+```
+
+The ordinary text, the foot and the lines between the panels are black then. The yellow of NEEDS YOU, the cyan of the title and of the
+heading of the panel you are in, and the green stay as pale as they were. `collab config theme --unset` goes back to the one that ships.
 
 ### Pause, and lift it
 
@@ -149,10 +183,16 @@ does it: no letter and no Enter is ever a yes. No new goal, launch or wake then 
 name and the reason, and work under way goes on. Whoever asks for something new is refused with the same: «new work is paused –
 `collab unpause` lifts it, or `p` on the dashboard; what is under way goes on · by ann: “release freeze”».
 
+**In a window narrower than 46 columns that question does not show its two keys whole, and Ctrl-X by itself pauses everybody all the same.** At 30 columns «pause for everybody: ? Ctrl…» is left of it, and at 24 only «pause for everybody: …». From 46 on
+both keys are there for a reason in plain Latin letters, and the reason where there is room for it. With letters whose marks are kept apart from them, as in some Vietnamese and in Thai, the line can be cut in wide windows too: with a long
+Vietnamese reason at 120 columns it ended «? Ctr». The line of an answer can be cut in the same way: with a long one in such letters neither key was whole at 120 columns, and Ctrl-X sent it all the same.
+**Lifting a pause goes the same way:** `p` and Ctrl-X lift it, somebody else's too, though the keys are not all on the screen. Its question is longer: by reckoning it needs 49 columns for a pause of your own from today, and more than 80 for one of somebody with a long name and from an older day.
+Use `collab pause "release freeze"` and `collab unpause` there, or a wider window. With such letters the commands are the sure way, for an answer `collab intake answer "…"`. 3.0 waits for the mend.
+
 ![The same dashboard while work is paused: NEEDS YOU says by whom, why and since when](media/paused.png)
 
-While the session is paused the key asks to lift that pause, with whose it is, since when and why, and Ctrl-X lifts that one and no
-other. With the host away it says «queued: pauses once the hub is back, within 5 min»; `p` again takes it back.
+While the session is paused the key asks to lift that pause, with whose it is, since when and why, and one press of Ctrl-X lifts that one and no
+other. Do not hold the key down: if somebody has paused anew meanwhile, the question about that pause comes up, and a held Ctrl-X answers it too. With the host away it says «queued: pauses once the hub is back, within 5 min»; `p` again takes it back.
 
 ## The panels
 

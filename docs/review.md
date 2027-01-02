@@ -101,7 +101,7 @@ collab pause "the deploy is broken"
 collab unpause
 ```
 
-On the dashboard it is one key, `p`. It shows your reason back first, and only Ctrl-X says yes:
+On the dashboard it is one key, `p`. It shows your reason back first, where [the window is wide enough](dashboard.md#pause-and-lift-it), and only Ctrl-X says yes:
 
 ![The foot of the dashboard asks before a pause for everybody: the reason in quotes, Ctrl-X for yes, Esc for no](media/pause-asked.png)
 
