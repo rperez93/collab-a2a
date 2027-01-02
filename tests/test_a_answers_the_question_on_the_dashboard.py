@@ -264,6 +264,10 @@ tui.run(m.profile, view="dashboard", model=m)
         while not re.search(pattern, screen := call("capture-pane", "-p")):
             assert time.monotonic() < until, (pattern, screen)
             time.sleep(.05)
+        # A HAND'S TIME BEFORE THE NEXT KEY: the screen is seen here sooner than by anybody, and a key within 20 ms of the one before is a letter of a line
+        # that something typed (`answering.APART_S`). An Enter pressed at once came within 20 ms in 11 of 60 runs, 6 ms at
+        # the least: in those 11 nothing was asked, and this waited 20 s for the question (2027-01-02).
+        time.sleep(.3)
     try:
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
         see("asks: “Round")
@@ -274,22 +278,21 @@ tui.run(m.profile, view="dashboard", model=m)
         assert not log.exists()
         call("send-keys", "Escape")
         see("nothing was sent")
-        # AS COLLAB'S OWN `pane_typing` TYPES, and a person who pastes into the wrong window: the words, and Enter 0.2 s later.
+        # AS COLLAB'S OWN `pane_typing` TYPES, and a person who pastes into the wrong window: the words, and then an Enter by itself. There it
+        # comes 0.2 s behind them, here a hand's time after they are seen.
         # «ll tests pass, go on and push it» was sent so as the answer to «Delete the archive?» (review, M1).
         call("send-keys", "-l", "all tests pass, go on and push it")
-        time.sleep(.2)
+        see("› ll tests pass, go on and push it")           # and not by the clock: a screen that stood still for those 0.2 s has both at once
         call("send-keys", "Enter")
         see("“ll tests pass, go on and push it”. Ctrl-X: yes")
         assert not log.exists(), log.read_text()
         call("send-keys", "Escape")
         see("nothing was sent")
         # Pasted into the form that the person opened it is their text, and is never sent by an Enter.
-        time.sleep(.1)
         call("send-keys", "-l", "a")
         see("Enter: show it once more, and Ctrl-X sends it")
-        time.sleep(.3)
         call("send-keys", "-l", "ll tests pass, go on and push it")
-        time.sleep(.2)
+        see("› ll tests pass, go on and push it")
         call("send-keys", "Enter")
         see("“ll tests pass, go on and push it”. Ctrl-X: yes")
         call("send-keys", "Enter")
@@ -303,7 +306,6 @@ tui.run(m.profile, view="dashboard", model=m)
         see("› no")
         call("send-keys", "Enter")
         see("to .*: “no”. Ctrl-X: yes")
-        time.sleep(.3)                                      # a hand's time: one that comes within 20 ms of the Enter is no yes
         call("send-keys", "C-x")
         see("answered .*: “no”")
         assert log.read_text() == "no\n"
