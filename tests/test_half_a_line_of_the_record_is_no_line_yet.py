@@ -5,7 +5,6 @@ for a line: the message was shown to nobody, and the wake stayed silent, since s
 screen too. Counted on 2.5.0, 2.5.1 and 3.0 (2027-01-01). THE WRITE IS SPLIT HERE ON PURPOSE, and each follower is the real command."""
 from __future__ import annotations
 
-import gc
 import json
 import os
 import resource
@@ -26,6 +25,7 @@ from collab.client import whole_records as W
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
 from collab.protocol import KIND_CHAT, Envelope
+from processor_time import least
 from test_a_dashboard_without_keys_costs_no_core import DASHBOARD, Screen, own
 from test_a_dashboard_without_keys_costs_no_core import until as true_within
 from test_a_dashboard_without_keys_costs_no_core import world as home_of
@@ -351,22 +351,6 @@ def test_a_line_past_the_bound_holds_nothing_back_and_grows_in_no_memory(tmp_pat
 def test_a_half_without_an_end_costs_a_follower_nothing(tmp_path):
     """TWO MEASURES. One read of the file for each look, which no machine moves. And the time, 1 to 3 ms for 2,000 looks on 3.10, 3.11 and 3.13: decoding the half again with
     each is over the twenty allowed, and the half second that was allowed let it through."""
-    def least(call):
-        """The least of five calls in seconds, and what the last gave back. THIS THREAD'S TIME ALONE, WITH THE COLLECTOR HELD OFF: a full collection looks at every object
-        that the process holds, after some thousand tests too, and falls into whichever call makes the one that is too many; and a process's time is that of all its
-        threads. The same word for word in `test_no_bell_counts_what_the_worker_has_answered`: no module of their own yet, so that two files change and no other."""
-        spent, answer, collects = [], None, gc.isenabled()
-        gc.disable()
-        try:
-            for _ in range(5):
-                began = time.thread_time()
-                answer = call()
-                spent.append(time.thread_time() - began)
-        finally:
-            if collects:
-                gc.enable()
-        return min(spent), answer
-
     path = tmp_path / "r"
     path.write_bytes(line(1, "one") + line(2, "y" * 20_000)[:-5])
     with W.Records(path) as records:

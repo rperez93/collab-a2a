@@ -10,7 +10,6 @@ nothing answered is shown; from its first one on the command shows all that is u
 """
 from __future__ import annotations
 
-import gc
 import json
 import time
 
@@ -21,6 +20,7 @@ from collab.client import daemon as d
 from collab.client.inbox import Inbox
 from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
+from processor_time import least
 from test_an_agent_that_has_read_is_rung_for_again import _command
 
 
@@ -209,22 +209,6 @@ def test_a_list_that_nothing_shortens_is_looked_up_in_a_moment_and_printed_nowhe
     THE LOOK IS HELD AGAINST DECODING THE SAME RECORD, measured beside it, so that no machine and no Python moves the bound: a look is that and little more, 0.8 to
     2.0 times of it on 3.10, 3.11 and 3.13 (on 3.10, the slowest, 7 to 10 ms at 50,000). Four are allowed, and a look five times as dear is red. The record's own size
     is held beside it. 501 messages asked about took 0.2 to 0.5 ms; the list walked from its beginning for each of them is over the ten allowed at 5,000 already."""
-    def least(call):
-        """The least of five calls in seconds, and what the last gave back. THIS THREAD'S TIME ALONE, WITH THE COLLECTOR HELD OFF: a full collection looks at every object
-        that the process holds, after some thousand tests too, and falls into whichever call makes the one that is too many; and a process's time is that of all its
-        threads. The same word for word in `test_half_a_line_of_the_record_is_no_line_yet`: no module of their own yet, so that two files change and no other."""
-        spent, answer, collects = [], None, gc.isenabled()
-        gc.disable()
-        try:
-            for _ in range(5):
-                began = time.thread_time()
-                answer = call()
-                spent.append(time.thread_time() - began)
-        finally:
-            if collects:
-                gc.enable()
-        return min(spent), answer
-
     store, end = session.store, 2 * stretches
     plain = len(json.dumps(store.status(), indent=2).splitlines())
     with store._db() as db:
