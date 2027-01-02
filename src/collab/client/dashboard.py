@@ -105,7 +105,7 @@ class State:
         self.answer_asked = False
         #: The Ctrl-X just pressed came together with the key before it: the question of an answer or of a pause says so, where it stands.
         self.yes_missed = False
-        #: The last frame had room for the dashboard, and so for a question and its two keys (`Tui.draw`). Without it a Ctrl-X is no yes.
+        #: The last frame had room for the dashboard (`Tui.draw`). Without it a Ctrl-X is no yes.
         self.in_sight = True
         #: The last key came by itself (`answering.alone`, asked by `Tui.handle`).
         self.alone = True

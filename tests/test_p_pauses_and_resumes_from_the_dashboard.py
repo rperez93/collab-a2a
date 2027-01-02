@@ -220,7 +220,7 @@ def test_where_a_word_stands_in_place_of_the_yes_that_is_what_is_said(desk):
     assert not desk.asked and "that was no answer" in desk.foot(), desk.foot()
 
 
-def test_in_a_window_that_has_no_room_for_the_question_a_ctrl_x_pauses_nothing(desk):
+def test_in_a_window_too_small_to_draw_the_dashboard_a_ctrl_x_pauses_nothing(desk):
     """As with an answer (`test_no_answer_goes_without_ctrl_x.py`). Made large again the question stands, and then it does."""
     from test_no_answer_goes_without_ctrl_x import Window
     desk.press("prelease freeze\n")
