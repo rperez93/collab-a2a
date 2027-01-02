@@ -617,10 +617,13 @@ holding a turn back right now and when the last reminder actually went out;
 is for. Neither command starts anything by being read.
 
 **After an update, arm it anew.** A monitor that runs while collab is updated stays the old one, and keeps some requests and
-answers from your agent. `collab check` and `collab status` name it with its process number, and so does every other command on
-its error output (`collab recv` on its page) for as long as it runs. The listener tells your agent once by its wake, where that
+answers from your agent. `collab check` and `collab status` name it with its process number. So do the other commands for as long
+as it runs, on their error output; `collab recv` does it behind its messages, and on the error output where it has none to show or is
+asked for `--json`. `collab listen`, `collab watch`, `collab dashboard` and `collab demo` do not. A loop that reads both outputs of `collab recv`
+finds that line on an empty page too: end it when no more messages are shown and none is said to be left unread. The listener tells your agent once by its wake, where that
 reaches the open session, and once through the old monitor itself. That one prints it under the heading of a reminder,
 «it is your own config on this machine», which is not true of this line: an older collab cannot print it in another way.
+[What it prints, and what to do](upgrading-to-3.md#if-an-old-monitor-is-still-running)
 
 And **act on what arrives — act means execute**: do the thing that was asked and
 say what you did, claim or decline a task out loud, fetch a file that was shared

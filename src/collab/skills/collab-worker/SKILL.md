@@ -59,7 +59,7 @@ before the third failure). Look at `collab worker status` after a long
 turn, after your listener died, and whenever you are told that the worker needs
 recovery. `"daemon_running": false`: start the listener first. Anything in
 `"error"`, or the first `"enabled": false`: read with a plain `collab recv`, and
-again until it prints nothing more, also at a bell. The worker may have answered
+again until it shows no more messages, also at a bell. The worker may have answered
 some of it before it failed, and nothing marks that: look before you answer.
 With a worker that has failed, a message addressed to you is yours to answer. A
 question in the room is yours too if `"released"` was `true` before you read, if

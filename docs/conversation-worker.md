@@ -64,7 +64,7 @@ back. **Your agent may not be rung for it:** with the plain monitor, `collab lis
 failure, and if a turn works before that, the worker answers the message itself and your agent never hears of it. And with
 a wake it may not be, if it has read an alarm while the worker had the message in hand; 2.5.0 and 2.5.1 ring for it, and 3.0 waits
 on this fault. What your agent is told then is «The conversation worker needs recovery. Run `collab worker status` …», with no word that a message
-waits. Whenever you are told so, and `collab worker status` still shows an `"error"`, run a plain `collab recv`, and again until it prints nothing more: it shows the oldest unread first. What
+waits. Whenever you are told so, and `collab worker status` still shows an `"error"`, run a plain `collab recv`, and again until it shows no more messages: it shows the oldest unread first. What
 your agent has read already it does not show: if the worker keeps failing on such a question, nothing tells your agent of it. You still see
 it in the dashboard and in `collab watch`.
 
@@ -94,7 +94,7 @@ this fault.
   | `"released"` is `true` | it has failed three times, and everything waits for you |
   | none of these, and `"error"` is empty | the worker is well |
 
-  - **If the worker has failed, or there is none,** read with a plain `collab recv`, and again until it prints nothing more, also at a bell. It shows
+  - **If the worker has failed, or there is none,** read with a plain `collab recv`, and again until it shows no more messages, also at a bell. It shows
     what is unread, the oldest first, and so what `collab recv --notice` passed over. It does not bring back what your agent had seen already. Some of it
     the worker may have answered before it failed, and nothing marks that: look before you answer.
     - Whose it is goes by what the status said BEFORE you read. Without a worker, or with `"released"` at `true`, all of it is yours to answer.

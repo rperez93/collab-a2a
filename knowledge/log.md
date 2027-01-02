@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2027-01-02 (3.0: a monitor of an older collab is named)
+* **Not yet in the bundle, later than the pin**: a `collab listen` writes its version beside its registration, and one that stands there without it was started by an older collab (`daemon_files.old_watchers`). `collab check`, `collab status` and nearly every other command name it, the listener rings for it once, and it prints a line about itself once, as a reminder that lies in the session's folder (`client/old_monitor.py`). The page on [waking an agent](collaboration/wake.md) describes a monitor as one live process of its owner's, which it still is. The pin and verification stamps are unchanged.
+
 ## 2026-12-31 (3.0: a repair takes nothing from the listener)
 * **Not yet in the bundle, later than the pin**: `collab recv --repair` fills holes up to the listener's own place (`recovery.repair_inbox`), notes a request that lay in one before it records it, and counts what waits past the place without fetching it. Up to 2.5 it fetched that too, and the listener never got it. A request cancelled before anybody took it is no longer told as open (`intake_notices.note_event`). The page on [the command line](operating/cli-surface.md) names the bound.
 

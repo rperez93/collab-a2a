@@ -34,7 +34,8 @@ that was said meanwhile is lost, and it is read when the listener is back.
 **End the monitor of each agent too,** the `collab listen` that it has running. Have each agent stop it where it started it: no collab command does that.
 `collab daemon stop` of 2.5.1 says so if one still follows, and names its pid. A monitor of 2.5.1 that runs on beside the new listener keeps the answer to your
 agent's question from it. Once the update has replaced its files it can keep a new request as well, and say that the hub cannot be reached, which is not so. Nothing is lost:
-your agent is told once that monitor has ended and, where nothing wakes the agent, a new one runs.
+your agent is told once that monitor has ended and, where nothing wakes the agent, a new one runs. 3.0 names such a monitor:
+[If an old monitor is still running](#if-an-old-monitor-is-still-running).
 
 **2. Update each machine:**
 
@@ -90,6 +91,35 @@ was not run across this step.
 
 The first command on 3.x that looks at a session says all this once, with the way back to the version that was on this machine. It asks the hosts of up to five kept
 sessions, for two seconds, names each that still runs 2.x, and says how many it did not hear. `COLLAB_FIRST_RUN=0` turns that off.
+
+### If an old monitor is still running
+
+A `collab listen --follow` that was started before the update runs on as the old version. Messages and goals still come through it. An answer to your
+agent's question and a request that was changed or cancelled do not, and neither does a new request once the update has replaced its files. They are
+kept, and nothing is lost. 3.0 says so at nearly every command, on the error output, for as long as that monitor runs:
+
+```text
+collab: 1 monitor of an older collab still follows this session (pid 4242) and does not tell you of everything. Stop it, then arm it again with this collab: `collab listen --follow`
+```
+
+`collab check` and `collab status` name it as well. The listener tells your agent once by its wake, where that reaches the open session, and once through the old monitor itself, which prints this (one of 2.4.4 says «every 0m» in place of «asked for once»):
+
+```text
+[reminder] asked for once, as the guest — nobody sent this, it is your own config on this machine. `collab config remind_every 0` stops it
+  collab 3.0.0 runs here now. This monitor (`collab listen --follow`) was started by an older collab, and still runs that older version.
+  It does not tell you of every request, answer or change any more. They are kept, and nothing is lost.
+  This is not one of your reminders, and `remind_every` does not affect it.
+  The cure: stop this monitor, then arm it again with the new collab: `/home/bob/.local/bin/collab listen --follow`.
+  `/home/bob/.local/bin/collab check`, as 3.0.0, says the same and names the process.
+```
+
+**What to do:** have the agent stop that monitor in its own tool and start it again with the command that the line names. If nobody knows where it runs, end
+the process whose number `collab check` gives. What was kept comes then.
+
+**The first line is not true of this text.** An older collab prints that heading above everything that reaches it this way. The command in it does not stop the line;
+it switches off the reminders of the agent that types it, and nobody else's. `collab config remind_every` shows whether that has happened: it prints `0` and
+«from: this agent». `collab config remind_every --unset` undoes it, and that agent follows the shared value again. If you had set reminders for that one agent, set them
+again, for example `collab config remind_every 10`. Reminders are off as shipped, so this concerns you only if you had turned them on.
 
 ## What each side says
 
