@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,7 @@ from collab import cli, wake
 from collab.client import daemon as d, daemon_files, exclusive, old_monitor
 from collab.config import SessionProfile
 from majors import ROOT, Person, Trees
+from whole_daemon import World
 from test_reminder_on_the_monitor import _drop, _listen, _wait, a_daemon, arm, isolated  # noqa: F401 – the last is a fixture
 
 ENV = {**os.environ, "PYTHONPATH": str(Path(collab.__file__).resolve().parents[1])}
@@ -570,14 +572,14 @@ from pathlib import Path
 from collab import wake
 waker = wake.Waker(Path(sys.argv[1]), "s", attended=lambda: False)
 for n in range(int(sys.argv[2])):
-    assert waker.offer_reminder(f"own {n}")
+    assert waker.offer_reminder(f"own {n}", waits=True)           # as `collab remind now` does
     with open(sys.argv[3], "a") as out:
         out.write(f"{n}\\n")
 """
 
 
 def test_a_reminder_that_another_process_leaves_is_never_written_over(profile, tmp_path):
-    """`collab remind now` beside the listener, without a pause between the two: between the look at what lies there and the write another stood, and was lost."""
+    """`collab remind now` beside the listener, which writes once in three seconds at the most, and here every few milliseconds: between the look at what lies there and the write another stood, and was lost."""
     waker = wake.Waker(profile.dir, "s", attended=lambda: False)
     waker.ensure()
     lost, ours, seen = 0, 0, None
@@ -596,9 +598,92 @@ def test_a_reminder_that_another_process_leaves_is_never_written_over(profile, t
             lies = wake.reminder_waiting(profile.dir)
             seen = lies["at"] if lies else None
             ours += waker.tell_an_old_monitor("ours", over=seen)
+            time.sleep(0.002)                               # 13,000 in a row let the other wait its half second in vain, once in some 2,000: then it writes all the same
     finally:
         wake.Waker._leave_a_reminder = real
     assert other.returncode == 0 and lost == 0 and ours > 10, (lost, ours)
+
+
+#: Somebody who holds the lock for good: a `collab remind now` that was stopped in the middle.
+HOLDS = """
+import fcntl, sys, time
+guard = open(sys.argv[1], "a")
+fcntl.flock(guard, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(600)
+"""
+
+
+@pytest.fixture
+def held():
+    """Holds `wake/reminder.lock` of a profile from another process, until `.kill()`."""
+    begun = []
+
+    def holds(root):
+        (root / "wake").mkdir(parents=True, exist_ok=True)
+        begun.append(subprocess.Popen([sys.executable, "-c", HOLDS, str(root / "wake" / "reminder.lock")], stdout=subprocess.PIPE, text=True))
+        assert begun[-1].stdout.readline() == "held\n"
+        return begun[-1]
+    yield holds
+    for one in begun:
+        one.kill()
+        one.wait()
+        one.stdout.close()
+
+
+@pytest.mark.skipif(wake.fcntl is None, reason="no lock to hold")
+def test_a_lock_that_somebody_holds_for_good_stops_no_beat_of_the_listener(live_server, tmp_path, old, held):
+    """A WHOLE LISTENER, its loop asked all the while how long it takes to answer: the feed, the bells and the local port stand behind it. It stood 545 ms at each beat, ten times in
+    thirty seconds, where the longest with the lock free was 28 ms. Asked for once: 14 to 24 ms with the lock held, and the block 1.2 to 1.5 s after its end."""
+    world = World(live_server, tmp_path / "cal")
+    root, longest = d.DaemonPaths(world.profile.dir).root, []
+    other = held(root)
+    running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    _registers(world.profile, running.pid)
+
+    async def answers():
+        return None
+
+    def asked(seconds):
+        ends = time.monotonic() + seconds
+        while time.monotonic() < ends:
+            began = time.monotonic()
+            world.start(SimpleNamespace(run=answers)).result(30)
+            longest.append(time.monotonic() - began)
+            time.sleep(0.01)
+
+    def meanwhile(daemons):
+        asked(13)                                           # four beats
+        assert not (root / "wake" / wake.REMINDER_DROP).exists()
+        other.kill()
+        began = time.monotonic()
+        _wait(lambda: _text(world.profile), timeout=30, what="the block")
+        assert time.monotonic() - began < 8
+    try:
+        world.run_all([world.profile], meanwhile, 120)
+    finally:
+        running.kill()
+        running.wait()
+    # NOT ONE LIMIT FOR A SINGLE ANSWER: a busy machine holds one up by itself. Half a second AT EACH BEAT is what stood here.
+    stood = [round(one, 3) for one in longest if one > 0.4]
+    assert len(stood) < 3 and len(longest) > 200, (stood, max(longest))
+
+
+@pytest.mark.skipif(wake.fcntl is None, reason="no lock to hold")
+def test_the_listener_asks_for_the_lock_once_and_the_standing_reminder_is_left_all_the_same(profile, held):
+    """Whoever holds it leaves a reminder as this does: the newest is the one to read, as it always was. A command of a person's waits for the listener to be through."""
+    other, waker = held(profile.dir), wake.Waker(profile.dir, "s", attended=lambda: False)
+    took = []
+    for does in (lambda: waker.tell_an_old_monitor("ours", over=None), lambda: waker.take_from_an_old_monitor(1.0), lambda: waker.offer_reminder("the standing one")):
+        began = time.monotonic()
+        does()
+        took.append(time.monotonic() - began)
+        assert _text(profile) == ("the standing one" if len(took) == 3 else "")
+    assert sorted(took)[1] < 0.2, took
+    threading.Timer(0.2, other.kill).start()
+    began = time.monotonic()
+    assert waker.offer_reminder("a person's", waits=True) and time.monotonic() - began > 0.15
+    assert _text(profile) == "a person's"
 
 
 def test_it_is_gone_once_there_is_no_old_monitor_and_somebodys_own_stays(profile, old):

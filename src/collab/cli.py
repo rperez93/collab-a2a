@@ -7035,7 +7035,7 @@ def _remind_now(args: argparse.Namespace) -> int:
             fail("the listener is not running, so nothing can start a turn")
             print(dim(f"  {exe} daemon start"))
             return 1
-        if not waker.offer_reminder(remind["text"]):
+        if not waker.offer_reminder(remind["text"], waits=True):
             fail("could not leave the reminder for the monitor")
             return 1
         waker.reminded("monitor")

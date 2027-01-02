@@ -1252,15 +1252,17 @@ def reminder_waiting(root: Path) -> dict[str, Any] | None:
 
 
 @contextlib.contextmanager
-def _one_reminder_at_a_time(root: Path):
+def _one_reminder_at_a_time(root: Path, waits: bool = False):
     """Yields whether the place is ours alone. THERE IS ROOM FOR ONE REMINDER: whoever looks at what lies there and then writes has to do both before another writes.
-    A lock that is held does not hold the listener up: half a second, and then the caller says what that means for it."""
+
+    ASKED FOR ONCE: the listener asks on its own loop, and comes again at its next beat. It waited half a second here, and with the lock held for good by a command that was
+    stopped in the middle its whole loop, feed and bells and local port, stood 545 ms at every beat. `waits`, for a person's command, is that half second."""
     if fcntl is None:
         yield True
         return
     private_folder(_wake_home(root))
     with private_open(_wake_home(root) / "reminder.lock", "a") as guard:
-        alone, until = False, time.monotonic() + 0.5
+        alone, until = False, time.monotonic() + (0.5 if waits else 0.0)
         while not alone:
             try:
                 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2211,7 +2213,7 @@ class Waker:
     def reminder_drop(self) -> Path:
         return reminder_drop_path(self.root)
 
-    def offer_reminder(self, text: str) -> bool:
+    def offer_reminder(self, text: str, *, waits: bool = False) -> bool:
         """Leave the reminder where a followed stream will pick it up.
 
         THE DAEMON STILL DECIDES. This writes; it never asks whether anything
@@ -2225,7 +2227,7 @@ class Waker:
         one fixed filename where a batch needs a name of its own.
         """
         try:
-            with _one_reminder_at_a_time(self.root):        # held by somebody for half a second: written all the same, as it always was
+            with _one_reminder_at_a_time(self.root, waits):  # held by somebody: written all the same, as it always was
                 return self._leave_a_reminder(text)
         except OSError:
             return self._leave_a_reminder(text)
