@@ -66,7 +66,7 @@ def test_an_answer_that_waits_for_the_hub_is_called_queued_until_the_hub_has_it(
     """«NOT sent», then after Esc «nothing was sent», of an answer that was on the disk and went out by itself."""
     viewer, limiter = asked.viewer, live_server["app"].state.operation_budgets["request"]
     limiter.allow = lambda key: False
-    said = asked.press(b"ayes\n")
+    said = asked.press(b"ayes\n\x18")
     assert said == "queued, not lost: your answer goes to hal when the hub takes it" and viewer.dash.prompt is None
     strip = " ".join(t for t, _ in needs_you.strip(D.context(viewer), 200, 5))
     assert "your answer to hal waits for the hub: “yes”" in strip and "hal asks" not in strip, "asked for a second time"
@@ -88,7 +88,7 @@ def test_an_answer_that_came_second_is_not_called_answered(asked):
     """The hub had «yes» and the foot said «answered hal: “no”». The command said as much, and now says the same as the key."""
     asked.press(b"ano")
     asked.send("ann", "intake.respond", {"intake": asked.ref, "question_id": "q1", "answer": "yes"})
-    said = asked.press([10])
+    said = asked.press([10, 24])
     assert said == 'NOT sent: it was answered already: "yes"; yours was not taken' and asked.answers() == ["yes"], said
     assert asked.viewer.dash.prompt is None and asked.viewer.dash.intakes_at == float("-inf"), "the old question is asked for anew"
     from collab.intake_cli import answered

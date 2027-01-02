@@ -101,9 +101,9 @@ class State:
         self.prompt_kind = ":"
         #: The question that `a` answers, as it was when its line opened (`answering.waiting`); None while none is open.
         self.answer: dict[str, str] | None = None
-        #: Its text came all at once, in whole or in part; what closes again what the last key opened; and that the rest of
-        #: a line is being dropped (`answering.opened_by_a_line`).
-        self.pasted = False
+        #: The answer was shown once more, in the words it has now, and waits for its yes; what closes again what the last key
+        #: opened; and that the rest of a line is being dropped (`answering.opened_by_a_line`).
+        self.answer_asked = False
         self.undo_open: Any = None
         self.dropping = False
         #: The last key came by itself (`taken`).
@@ -844,7 +844,8 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     if needs_you.questions(ctx):
         keys = "a answer" + keys.removeprefix("Tab").replace(" · c agent", "") if wide else "a answer · " + keys.replace(" · Tab panel", "")
     if dash.prompt is not None and dash.prompt_kind == "a":
-        foot = dash.notice or "Enter: send your answer · Esc: send nothing"
+        from .answering import foot as of_the_answer
+        foot = of_the_answer(dash, width)
     elif dash.prompt is not None and dash.prompt_kind == "p":
         from . import pausing
         foot = pausing.foot(tui, width)
@@ -992,7 +993,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _Same(dash.standing), repr(config.get("team_remote")), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), _Same(dash.queued_answers),
+            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), dash.answer_asked, _Same(dash.queued_answers),
             # WHICH OF ITS TWO QUESTIONS `p` ASKS: without it the foot went on asking the one while Enter meant the other.
             dash.pausing, pausing.paused(tui), _Same(dash.pause_asked), dash.pause_anew,
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
@@ -1110,7 +1111,7 @@ def doubtful(tui, key: int, waited: bool = False) -> bool:
     right after the one that opened something. AND NEVER ONE THAT GOES INTO WHAT IS OPEN SINCE LONGER: a paste into it is text,
     and one that began with «p» or «s» closed the line that a person had just opened for it (2026-12-27, in a real terminal)."""
     from . import answering, pausing
-    if tui.dash.prompt is not None and tui.dash.prompt_kind == "p" and key == pausing.YES:
+    if tui.dash.prompt is not None and tui.dash.prompt_kind in ("p", "a") and key == pausing.YES:
         return True                                         # the yes, too, counts only by itself
     return answering.just_opened(tui.dash, waited) if writing(tui) else key in ACTS
 

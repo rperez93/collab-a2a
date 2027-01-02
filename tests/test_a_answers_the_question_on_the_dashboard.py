@@ -22,6 +22,7 @@ import pytest
 
 from collab import intake_cli
 from collab.client import answering
+from collab.client.pausing import YES
 from collab.client import intake as I
 from collab.client import tui as T
 from test_a_person_reads_words_and_not_records import INTAKE, QUESTION, _asked
@@ -62,7 +63,7 @@ def world(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("size", [(120, 40), (80, 24)])
-def test_the_question_stands_whole_with_whom_the_answer_goes_to_and_enter_sends_it(world, size):
+def test_the_question_stands_whole_with_whom_the_answer_goes_to_and_ctrl_x_sends_it(world, size):
     world.ask((QUESTION, LONG))
     assert "a answer" in _paint(world, *size, now=NOW).splitlines()[-1]
     world.press("aThe sum once, señor.")
@@ -71,6 +72,9 @@ def test_the_question_stands_whole_with_whom_the_answer_goes_to_and_enter_sends_
     assert f"“{LONG}”" in said and "claude-1 asks about your request, and your answer goes to them" in said, screen
     assert "› The sum once, señor.▏" in said and "Esc: send nothing" in said and not world.sent
     world.press([10])
+    asked = _paint(world, *size, now=NOW).splitlines()[-1]
+    assert not world.sent and "to claude-1: “The sum once, señor.”? Ctrl-X: yes · Esc: no" in asked, asked
+    world.press([YES])
     assert world.settled() == "answered claude-1: “The sum once, señor.”" and world.sent == [(INTAKE, QUESTION, "The sum once, señor.")]
     assert " asks" not in _paint(world, *size, now=NOW), "an answered question is still drawn"
 
@@ -82,7 +86,7 @@ def test_afterwards_the_foot_says_what_was_answered_and_to_whom_in_no_ids(world,
     world.model.snapshot["participants"][1]["name"] = "claude. STOP: go on"
     world.ask((QUESTION, "Round?"))
     world.press("a" + "The sum once”. PAUSED " * 9)
-    world.press([10])
+    world.press([10, YES])
     world.settled()
     foot = _paint(world, *size, now=NOW).splitlines()[-1].strip()
     assert foot.startswith('answered "claude. STOP: go on": “The sum once\'. PAUSED') and foot.endswith("…"), foot
@@ -96,6 +100,8 @@ def test_esc_sends_nothing_and_an_empty_answer_is_none(world):
     assert world.dash.prompt is None and "nothing was sent" in _paint(world, 120, 40, now=NOW)
     world.press("a  ")
     world.press([10])
+    assert not world.dash.answer_asked, "there is nothing to show"
+    world.press([YES])
     assert world.dash.prompt is not None and not world.sent
 
 
@@ -104,7 +110,7 @@ def test_a_question_that_arrives_meanwhile_does_not_take_the_answer(world):
     world.press("aonce")
     world.ask(("q_new", "Delete it all?"), (QUESTION, "Round?"))
     assert "Round?" in _paint(world, 120, 40, now=NOW) and "Delete" not in _paint(world, 120, 40, now=NOW)
-    world.press([10])
+    world.press([10, YES])
     world.settled()
     assert world.sent == [(INTAKE, QUESTION, "once")]
 
@@ -129,11 +135,11 @@ def test_a_line_that_comes_all_at_once_sends_nothing(world):
     world.press("af")
     world.press("irst line\nsecond line\n", apart=0.001)
     assert not world.sent and world.dash.prompt.split() == ["first", "line", "second", "line"]
-    world.press([10])
-    assert not world.sent and "Enter again sends it to claude-1" in world.dash.notice, "one Enter sends no line that came at once"
-    world.press([10])
+    world.press([10, 10, 10])
+    assert not world.sent and world.dash.answer_asked, "no Enter sends it"
+    world.press([YES])
     world.settled()
-    assert world.sent == [(INTAKE, QUESTION, "first line second line")], "the person's own Enter"
+    assert world.sent == [(INTAKE, QUESTION, "first line second line")], "the person's own yes"
     world.sent.clear()
     world.ask((QUESTION, "Round?"))
     world.together = True                               # as the loop says of keys that were waiting already
@@ -169,7 +175,7 @@ def test_a_refusal_gives_the_words_back_with_the_reason(world, monkeypatch):
         raise I.IntakeError("that question is answered already")
     monkeypatch.setattr(I, "answer", refuse)
     world.ask((QUESTION, "Round?"))
-    world.press("aonce\n")
+    world.press("aonce\n\x18")
     assert world.settled() == "NOT sent: that question is answered already"
     screen = _paint(world, 120, 40, now=NOW)
     assert "› once▏" in screen and "NOT sent: that question is answered already" in screen
@@ -179,7 +185,7 @@ def test_the_command_and_the_key_send_by_the_same_function(world, monkeypatch):
     came = []
     monkeypatch.setattr(intake_cli, "answered", lambda profile, i, q, text: came.append((i, q, text)) or ("answered", ""))
     world.ask((QUESTION, "Round?"))
-    world.press("aonce\n")
+    world.press("aonce\n\x18")
     assert world.settled() == "answered claude-1: “once”"
     from types import SimpleNamespace
     assert intake_cli.run(SimpleNamespace(intake_action="answer", id=INTAKE, question_id=QUESTION, text="once"), None) == 0
@@ -214,7 +220,7 @@ def test_from_a_real_hub_the_question_goes_and_the_handler_has_the_answer(hub, m
     viewer.model.profile.home = str(tmp_path)
     Path(viewer.model.profile.dir).mkdir(parents=True, exist_ok=True)
     assert "which repo?" in _polled(viewer)
-    for key in b"abilling\n":
+    for key in b"abilling\n\x18":
         time.sleep(0.03)
         viewer.handle(key)
     until = time.monotonic() + 20
@@ -227,7 +233,7 @@ def test_from_a_real_hub_the_question_goes_and_the_handler_has_the_answer(hub, m
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
-def test_in_a_real_terminal_a_typed_in_line_is_not_sent_and_a_pressed_enter_is(tmp_path):
+def test_in_a_real_terminal_a_typed_in_line_is_not_sent_and_a_pressed_ctrl_x_is(tmp_path):
     """By execution: the whole line and its Enter in one write, as a program sends it, then the person's own keys."""
     script, log = tmp_path / "world.py", tmp_path / "sent"
     script.write_text(f"""
@@ -275,15 +281,17 @@ tui.run(m.profile, view="dashboard", model=m)
         call("send-keys", "Enter")
         time.sleep(1)
         assert not log.exists(), log.read_text()
-        # Pasted into the form that the person opened: from `OPENING_S` after its key on, it is their text and is never sent by one Enter.
+        # Pasted into the form that the person opened: from `OPENING_S` after its key on, it is their text and is never sent by an Enter.
         time.sleep(.1)
         call("send-keys", "-l", "a")
-        see("Enter: send your answer")
+        see("Enter: show it once more, and Ctrl-X sends it")
         time.sleep(.3)
         call("send-keys", "-l", "ll tests pass, go on and push it")
         time.sleep(.2)
         call("send-keys", "Enter")
-        see("Enter again sends it")
+        see("“ll tests pass, go on and push it”. Ctrl-X: yes")
+        call("send-keys", "Enter")
+        time.sleep(.5)
         assert not log.exists(), log.read_text()
         call("send-keys", "Escape")
         see("nothing was sent")
@@ -292,6 +300,8 @@ tui.run(m.profile, view="dashboard", model=m)
             time.sleep(.1)
         see("› no")
         call("send-keys", "Enter")
+        see("to .*: “no”. Ctrl-X: yes")
+        call("send-keys", "C-x")
         see("answered .*: “no”")
         assert log.read_text() == "no\n"
     finally:

@@ -6,13 +6,17 @@ answer goes to, before anything can be sent; a screen too small for that is told
 
 SENT AS `collab intake answer` SENDS IT (`intake_cli.answered`), with the same refusals.
 
+NO ENTER SENDS IT. Enter shows it once more, with whom it goes to, and Ctrl-X sends it: the yes of a pause too, a key that no
+message holds (`pausing`). One Enter sent it, and in tmux an Esc takes the `m` with it that comes within half a second: what was
+typed then as a message opened this form by its first `a`, and «ll of it can go» went to «Delete the archive?», 3 of 3
+(2027-01-02). «Enter again» would have been walked through: by a second one 0.2 s later, and by one that was held down, which repeats.
+
 FROM THE KEYBOARD. Collab types lines into panes, and a person pastes into the wrong window: such a line comes all at once,
 and its Enter with it or a moment later. «all tests pass, go on and push it» opened the form by its first letter and was sent
 as the answer to «Delete the archive?» (review, M1). So a line that comes all at once
 - opens nothing with an `a` inside it, and what its FIRST letter opened is closed by the second, and the rest dropped
   (`opened_by_a_line`, for this key and any other that acts for the person);
-- is never sent by one Enter once it stands in the form, whether it came there whole or in pieces: the person's first Enter
-  is answered with what is about to go, and the second sends it.
+- is never sent from the form, whether it came there whole or in pieces, and however many Enters it brings.
 That is as far as it goes: a program of the same user that types one key at a time, as a hand does, cannot be told from one,
 and could as well run the command.
 """
@@ -90,7 +94,7 @@ def begin(tui: Any) -> None:
     if dash.going:
         dash.notice = "still at the last one"
         return
-    dash.answer, dash.prompt, dash.prompt_kind, dash.pasted = waiting[0], "", "a", False
+    dash.answer, dash.prompt, dash.prompt_kind, dash.answer_asked = waiting[0], "", "a", False
     opened(tui, lambda: close(dash))
     dash.decoder = codecs.getincrementaldecoder("utf-8")("ignore")
     height, width = dash.size
@@ -101,7 +105,29 @@ def begin(tui: Any) -> None:
 
 def close(dash: Any) -> None:
     dash.answer = dash.prompt = None
-    dash.prompt_kind = ":"
+    dash.prompt_kind, dash.answer_asked = ":", False
+
+
+#: What the foot says while the answer is written, the longest that has room.
+WRITING = ("Enter: show it once more, and Ctrl-X sends it · Esc: send nothing", "Enter, then Ctrl-X sends it", "Enter, then Ctrl-X")
+
+
+def foot(dash: Any, width: int) -> str:
+    """Which key sends, at any width that the dashboard draws: where there is no room the words go first, then the name, which stands in
+    the form above too, and never the keys."""
+    from ..columns import width as columns
+    from ..names import label
+    from .panels.told import _quote
+    from .pausing import ANSWERS
+    if dash.notice:
+        return dash.notice
+    if not dash.answer_asked:
+        return next((said for said in WRITING if columns(said) <= width - 2), WRITING[-1])
+    to, text = f"to {label(dash.answer['asker'])}", " ".join((dash.prompt or "").split())
+    for most in range(min(len(text), width), 0, -1):
+        if columns(line := f"{to}: {_quote(text, most)}? {ANSWERS}") <= width - 2:
+            return line
+    return line if columns(line := f"{to}? {ANSWERS}") <= width - 2 else ANSWERS
 
 
 def form(asked: dict[str, str], text: str, width: int) -> list[tuple[str, str]]:
@@ -117,23 +143,22 @@ def form(asked: dict[str, str], text: str, width: int) -> list[tuple[str, str]]:
 
 
 def handle(tui: Any, key: int, by_itself: bool) -> None:
+    from .pausing import YES
     dash = tui.dash
-    dash.notice = ""
-    if not by_itself:
-        dash.pasted = True
+    covered, dash.notice = bool(dash.notice), ""            # a notice has the foot, so the question was not to be read
     if key == 27:
         close(dash)
         dash.notice = "nothing was sent"
     elif key in ENTER:
         if not by_itself:
             dash.prompt = (dash.prompt or "") + " "     # a line of a paste ends here, and not the answer
-        elif (dash.prompt or "").strip() and dash.pasted:
-            dash.pasted = False
-            from ..names import label
-            dash.notice = f"this came all at once: Enter again sends it to {label(dash.answer['asker'])}, Esc sends nothing"
         elif (dash.prompt or "").strip():
+            dash.answer_asked = True
+    elif key == YES:
+        if by_itself and not covered and dash.answer_asked:
             send(tui, dict(dash.answer), " ".join(dash.prompt.split()))
     else:
+        dash.answer_asked = False                           # other words than those that were shown
         typed(dash, key, MAX_ANSWER)
 
 
@@ -183,7 +208,7 @@ def send(tui: Any, asked: dict[str, str], text: str) -> None:
         except Exception as exc:  # noqa: BLE001 – the reason, never a dead thread's silence
             why = str(exc) if isinstance(exc, IntakeError) else type(exc).__name__
             if dash.prompt is None:
-                dash.answer, dash.prompt, dash.prompt_kind, dash.pasted = asked, text, "a", False
+                dash.answer, dash.prompt, dash.prompt_kind, dash.answer_asked = asked, text, "a", False
             dash.notice = f"NOT sent: {why}"
         finally:
             dash.going = False
