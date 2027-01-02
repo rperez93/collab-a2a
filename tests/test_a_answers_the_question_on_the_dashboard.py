@@ -303,6 +303,7 @@ tui.run(m.profile, view="dashboard", model=m)
         see("› no")
         call("send-keys", "Enter")
         see("to .*: “no”. Ctrl-X: yes")
+        time.sleep(.3)                                      # a hand's time: one that comes within 20 ms of the Enter is no yes
         call("send-keys", "C-x")
         see("answered .*: “no”")
         assert log.read_text() == "no\n"

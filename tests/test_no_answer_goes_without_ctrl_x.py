@@ -177,8 +177,7 @@ def test_in_tmux_a_message_whose_m_was_lost_in_an_esc_sends_no_answer_and_a_mean
         see("nothing was sent")
         types("a", .4, *slowly("keep it", .06), .2, "\r")
         see(f"“keep it”? {WHOLE}")
-        types("\x18")
-        see("“keep it”")
+        types(.3, "\x18")                                   # A HAND'S TIME: one that comes within 20 ms of the Enter is no yes, and the screen was seen sooner
         until = time.monotonic() + 10
         while not sent() and time.monotonic() < until:
             time.sleep(.05)
