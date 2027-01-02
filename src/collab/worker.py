@@ -12,6 +12,7 @@ import math
 import sqlite3
 import time
 import uuid
+from bisect import bisect_right
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
@@ -44,8 +45,6 @@ DEFAULT_SCOPE = (
 #: it is still read, so a configuration an older collab wrote is recognised and
 #: held, but a new one is refused.
 SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor", "command")
-#: So many stretches are remembered in which the coding agent had the inbox in a worker's place (`Store.agent_read`).
-MAX_SPANS = 32
 # The coding agent running collab (hosttool.detect) and the worker provider of
 # the same family. R3: the worker runs on the SAME agent, so there is no
 # cross-provider fallback; an unrecognised host gets no automatic worker.
@@ -714,6 +713,7 @@ class Store:
         with self._db() as db:
             state = self._state(db)
             outbox = self._records(db, "outbox")
+            state.pop("agents", None)                       # bare numbers, four lines each, of use to nobody who reads this: 20,031 lines at 5,000 of them, now 29
             return {**state, "enabled": bool((state["config"] or {}).get("enabled")),
                     "released": _released(state),
                     "pending": self._pending(db),
@@ -1439,8 +1439,9 @@ class Store:
                     else:
                         spans.append([first, answered - 1])
                 first = answered + 1
-            while len(spans) > MAX_SPANS:                   # what lies between the two oldest was answered: shown once more, and nothing passed over
-                spans[:2] = [[spans[0][0], spans[1][1]]]
+            # NEVER JOINED OVER WHAT LIES BETWEEN TWO OF THEM: that is what the worker or the listener has dealt with. Past 32 the two oldest were, and at the 40th
+            # bell with no read it said «46 from before that you have not read» where 39 were, and `collab recv --notice` showed eight that the worker had answered.
+            # ONE bell was enough past 32 answers of the listener's own. SO THE LIST HAS NO BOUND, and nothing here shortens it: 5,000 are 96 KiB in the record.
             state["agents"] = spans
             state["cursor"] = seq
             self._save(db, state)
@@ -1460,7 +1461,9 @@ class Store:
             if seq in here:
                 return False
             if seq <= state["cursor"]:
-                return any(first <= seq <= last for first, last in spans)
+                # BY HALVING: they are in order and no two overlap. One after the other the bell's count over 500 unread took 1.1 s at 50,000 of them, now 20 ms.
+                at = bisect_right(spans, [seq, math.inf]) - 1
+                return at >= 0 and seq <= spans[at][1]
             return not enabled or free[bool(direct)]
         return asks
 

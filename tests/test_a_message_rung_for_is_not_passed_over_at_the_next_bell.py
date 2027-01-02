@@ -19,6 +19,7 @@ from collab import attention, cli, wake, worker
 from collab.client import daemon as d
 from collab.client.hub_client import HubClient
 from collab.client.inbox import Inbox
+from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
 from collab.remote_requests import RECEIVER_TARGET, make_offer, wire_text
 from test_a_debate_that_goes_round_is_put_to_somebody_once import ladder, say, table  # noqa: F401 – fixtures
@@ -396,27 +397,33 @@ def test_an_answer_from_before_the_workers_place_opens_no_stretch_behind_it(bell
     assert store.agent_read(8, decided=True) and store.snapshot()["agents"] == [[7, 8]]
 
 
-def test_the_stretches_are_bounded_and_the_oldest_is_not_given_up(bells):
+def test_each_stretch_stands_for_itself_however_many_there_are(bells):
+    """Bounded to 32 by joining the two oldest, they covered what the worker had answered in between. Asked of its newest answer alone this test did not see it."""
     store = worker.Store(bells.root)
     store.configure({"agent": "codex", "scope": "Coordinate"})
     for seq in range(1, 201, 2):
         assert store.agent_read(seq, decided=True)
         _answers_up_to(store, seq + 1)
     asks = store.leaves_to_the_agent()
-    assert len(store.snapshot()["agents"]) == worker.MAX_SPANS and all(asks(seq, False) for seq in range(1, 201, 2)) and not asks(200, False)
+    assert store.snapshot()["agents"] == [[seq, seq] for seq in range(1, 201, 2)], "in order, which the lookup leans on"
+    assert [seq for seq in range(0, 202) if asks(seq, False)] == list(range(1, 201, 2))
     assert store.agent_read(201, decided=True) and store.agent_read(203, decided=True)
     assert store.snapshot()["agents"][-1] == [201, 203], "one stretch, where no turn of the worker lies between"
 
 
-def test_one_read_that_leaves_many_stretches_is_bounded_too(bells):
-    """The listener had answered every second one of a hundred, and the agent's bell went past them all at once."""
+def test_one_bell_past_many_answers_of_the_listeners_takes_none_of_them(bells):
+    """The listener had answered every second one of a hundred, and the agent's bell went past them all at once. ITS NEXT LOOK FORGETS THOSE NUMBERS, which the
+    worker's place is past; until then they hide what is wrong with the stretches."""
     store = worker.Store(bells.root)
     store.configure({"agent": "codex", "scope": "Coordinate"})
     with store._db() as db:
         store._save(db, {**store._state(db), "answered_here": list(range(2, 101, 2))})
     assert store.agent_read(100, decided=True)
+    now = store.snapshot()
+    assert Conversation._mark(store, now["generation"], now.get("recognised_to"), 100, answering=True) and not store.snapshot().get("answered_here")
     asks = store.leaves_to_the_agent()
-    assert len(store.snapshot()["agents"]) == worker.MAX_SPANS and all(asks(seq, False) for seq in range(1, 101, 2))
+    assert store.snapshot()["agents"] == [[seq, seq] for seq in range(1, 101, 2)]
+    assert [seq for seq in range(0, 102) if asks(seq, False)] == list(range(1, 101, 2))
 
 
 def test_ones_own_words_and_outcomes_are_not_counted_and_an_alarm_is(bells):
