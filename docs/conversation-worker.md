@@ -58,20 +58,24 @@ room, everybody there reads it.
 | `no pending worker decision …` | it is answered already, or the id is not whole | `collab worker pending` |
 | `✗ watching   worker handles conversation, but no route carries decisions to you` | it works, and your agent does not hear its questions | arm a [monitor or a wake](listening.md) |
 
-**While it fails, messages come to your agent.** After three failed turns in a row, `"released": true` stands in the status and the
-messages come to your agent as if there were no worker. A private message to you is released after the first. The first turn that
-works takes them back.
+**While it fails, the worker lets go of messages, and they wait for your agent.** It lets go of a private message to you after the first
+failed turn, and of everything after three in a row: then `"released": true` stands in the status. The first turn that works takes them
+back. **Your agent may not be rung for it:** with the plain monitor, `collab listen --follow`, it is not before the third failure. Whenever
+you are told that the worker needs recovery, run a plain `collab recv`.
 
 **A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. It also takes a
 bell for your agent that begins behind the question: one for something that is your agent's alone, such as an alarm of the hub or an offer
-of work from another machine; or, in a busy room, any bell once more than 40 lines have come after the question. If your agent then reads
-with `collab recv --notice`, the worker goes on behind a question that still waited for it and is never given it, and your agent was not
-shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and 3.0 waits for its mend.
+of work from another machine; or, in a busy room, any bell once some 40 lines have come after the question (with a monitor that was not
+tried). If your agent then reads with `collab recv --notice`, the worker goes on behind a question that still waited for it and is never
+given it, and your agent was not shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and
+3.0 waits for its mend.
 
 **So can one that your agent has seen already.** Looked at with a plain `collab recv` while the worker is well, a question is marked as
 read. If the worker's turn on it fails after that, and a message to your agent comes, the bell for that moves the worker past both, and
-neither `collab recv --notice` nor a plain `collab recv` shows the question again. It was seen with a wake; with a monitor it was not tried.
-2.5.0 and 2.5.1 have this too; 3.0 waits for its mend.
+neither `collab recv --notice` nor a plain `collab recv` shows the question again. It was seen with a wake that gives notices. With a
+monitor it was not lost in one run; by reading a monitor is not safe from it. With whole messages the question was handed over, in two runs.
+You still see it in the dashboard and in `collab watch`, where nothing marks it as unanswered. 2.5.0 and 2.5.1 have this too; 3.0 waits for
+its mend.
 
 - **Read with a plain `collab recv` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.**
   It shows what is unread, and so what `collab recv --notice` passed over when the worker had failed. It does not bring back what your agent
@@ -198,7 +202,8 @@ double with each failed turn in a row, up to 15 minutes; a wait stated in their
 output is ignored, since provider output can echo peer text.
 
 A message addressed to the coding agent itself is released after one failed
-turn: a person is waiting on it. A worker that fails three turns in a row – or
+turn: a person is waiting on it. It then stands unread for the agent, which may
+not be rung for it (see «While it fails» above). A worker that fails three turns in a row – or
 once, when retrying cannot mend it: no provider CLI to start, an
 authentication or model error – **releases the inbox** for everything. Peer messages then reach the coding agent by the ordinary wake,
 with the one recovery notice («Until it recovers, peer messages come to you
