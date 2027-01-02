@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from this_version import OUR_HEADERS, OUR_JOIN
 
+import gc
+import threading
 import time
 
 import pytest
@@ -155,17 +157,55 @@ def test_a_place_the_hub_did_not_give_is_refused(world, at):
 
 
 def test_two_hundred_goals_are_a_read_a_review_pass_can_afford(world):
-    """Measured 2026-12-21: 20 ms of CPU for 200 goals, taken a goal at a time
-    under the store's lock."""
+    """Taken a goal at a time under the store's lock. THREE MEASURES, since none sees all of it. The first two are the listing's own statements and
+    steps, counted on this thread alone: the hub's other threads share the connection, and what they ask is left out. So no load and no collector
+    moves them. Figures of 2027-01-02.
+
+    STATEMENTS: 37 a goal, and 40 allowed. THE BOUND IS TODAY'S COST AND NOT AN APPROVED BUDGET: whether 37 a goal are wanted is an open question. It
+    was 18 when this was written on 2026-12-21; 69a0775e made the first large step the next day, and it came to 37 by 2026-12-24, so the released
+    2.5.0 and 2.5.1 have it. Two more for each goal pass and a third is red, as are the 42 that it was for an hour on 2026-12-22. Whoever needs the
+    third says so here.
+
+    STEPS of the database's own machine: 760 a goal, 844 on Python 3.10, and 1,500 allowed. One statement for each goal that reads every goal is only
+    one statement more, and grows with the square all the same: the listing had one on 2026-12-22, and its steps a goal went from 1,272 at 50 goals to
+    3,821 at 200 while its statements stayed at 24. Today they are level from 25 goals to 200.
+
+    AND THE PROCESSOR'S TIME, for what is dear without asking the database. Median of a hundred calls on Python 3.13, 3.11 and 3.10: 20, 19 and 62 ms
+    at 6543e230 of 2026-12-21, and 38, 50 and 125 at 4bfc8707 of 2027-01-02. 250 ms is over the dearest single one of the hundred on 3.10, the slowest
+    we support (211 ms), and under ten times the least on 3.13 (28 ms). WITH THE COLLECTOR OFF: in a process that has run a part of this suite one
+    full collection took up to 569 ms, and it falls where it falls; the one call that was measured here was once 232 ms, over its 200. AND THE LEAST
+    OF FIVE, against whatever else disturbs a call."""
     for n in range(goals.MAX_LISTED):
         world.goal("bob", f"goal {n}")
-    goals.listed(world.store, world.id("cal"))              # the timeline catches up once
-    began = time.thread_time()
-    answer = goals.listed(world.store, world.id("cal"))
-    spent = time.thread_time() - began
+    cal, db, here = world.id("cal"), world.store._db, threading.get_ident()
+    goals.listed(world.store, cal)              # the timeline catches up once
+    asked, steps = [], []
+    # ON AND OFF UNDER THE STORE'S LOCK. A thread of the hub's inside a statement has SQLite's lock and waits for Python's, to call these; whoever
+    # takes them off has Python's and waits for SQLite's. Without the store's lock between the two, neither goes on.
+    with world.store._lock:
+        db.set_trace_callback(lambda sql: asked.append(sql) if threading.get_ident() == here else None)
+        db.set_progress_handler(lambda: steps.append(1) if threading.get_ident() == here else None, 1)      # a wider stride starts again with each statement
+    try:
+        answer = goals.listed(world.store, cal)
+    finally:
+        with world.store._lock:
+            db.set_trace_callback(None)
+            db.set_progress_handler(None, 0)
     assert len(answer["goals"]) == goals.MAX_LISTED and answer["more"] is False
-    print(f"\n{spent * 1000:.0f} ms for {goals.MAX_LISTED} goals")
-    assert spent < 0.2
+    spent, collects = [], gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(5):
+            began = time.thread_time()
+            goals.listed(world.store, cal)
+            spent.append(time.thread_time() - began)
+    finally:
+        if collects:
+            gc.enable()
+    print(f"\n{min(spent) * 1000:.0f} ms at the least of {len(spent)}, {len(steps)} steps and {len(asked)} statements for {goals.MAX_LISTED} goals")
+    assert len(asked) < 40 * goals.MAX_LISTED
+    assert 0 < len(steps) < 1500 * goals.MAX_LISTED
+    assert min(spent) < 0.25, [round(each, 3) for each in spent]
 
 
 def _present(world, who="ann"):
