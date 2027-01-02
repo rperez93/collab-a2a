@@ -150,6 +150,51 @@ def test_in_a_real_terminal_an_enter_and_a_ctrl_x_in_one_write_send_nothing_and_
     assert one.did() == [("answered", "keep it")]
 
 
+@pytest.mark.parametrize("apart", [0.0, 0.019])
+def test_a_yes_that_came_with_the_enter_is_said_not_to_be_taken_and_the_next_one_goes(world, apart):
+    """A slow connection hands over both at once, though they were pressed half a second apart. Nothing went, and nothing said so."""
+    world.ask((QUESTION, "Delete the archive?"))
+    world.press("ano")
+    assert "not taken" not in _foot(world)
+    world.press([10])
+    assert _foot(world).startswith("to claude-1")           # painted in between, and then anew
+    world.press([YES], apart=apart)
+    assert not world.sent and _foot(world) == f"not taken, it came with the key before it · to claude-1: “no”? {WHOLE}"
+    world.press([YES])
+    world.settled()
+    assert world.sent == [(INTAKE, QUESTION, "no")] and "not taken" not in _foot(world)
+
+
+@pytest.mark.parametrize("next_key", [10, ord("t"), 127, curses.KEY_UP])
+def test_the_word_goes_with_the_next_key(world, next_key):
+    world.ask((QUESTION, "Delete the archive?"))
+    world.press("ano")
+    world.press([10])
+    world.press([YES], apart=0)
+    world.press([next_key])
+    assert "not taken" not in _foot(world)
+    world.press([10])
+    assert _foot(world).startswith("to claude-1: “n") and _foot(world).endswith(WHOLE)
+
+
+@pytest.mark.parametrize("width", [24, 30, 46, 60, 80, 120])
+def test_at_any_width_the_keys_stay_and_the_word_goes_first(world, width):
+    world.model.snapshot["participants"][1]["name"] = "a-name-of-two-and-thirty-letters"
+    world.ask((QUESTION, "Delete the archive?"))
+    world.press("a" + "word " * 30)
+    world.press([10])
+    world.press([YES], apart=0)
+    foot = _foot(world, width)
+    assert foot.endswith(WHOLE) and (width < 46 or foot.startswith("not taken")), foot
+
+
+def test_a_ctrl_x_where_nothing_was_asked_says_nothing(world):
+    world.ask((QUESTION, "Delete the archive?"))
+    world.press("ano")
+    world.press([YES], apart=0)
+    assert "not taken" not in _foot(world) and "Ctrl-X sends it" in _foot(world)
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux is not installed")
 def test_in_tmux_a_message_whose_m_was_lost_in_an_esc_sends_no_answer_and_a_meant_one_goes(tmp_path):
     """By execution, tmux as it ships, THE KEYS WRITTEN TO THE TERMINAL OF A CLIENT: `send-keys` goes round its half second."""

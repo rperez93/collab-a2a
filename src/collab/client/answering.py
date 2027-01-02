@@ -74,17 +74,37 @@ def close(dash: Any) -> None:
 WRITING = ("Enter: show it once more, and Ctrl-X sends it · Esc: send nothing", "Enter, then Ctrl-X sends it", "Enter, then Ctrl-X")
 
 
+#: Before a question whose Ctrl-X came together with the key before it, the longest that has room.
+NOT_TAKEN = ("not taken, it came with the key before it · ", "not taken · ")
+
+
+def not_taken(question: Any, width: int) -> str:
+    """The question once more, and why: a slow connection hands over an Enter and the Ctrl-X half a second behind it as one, which is
+    no yes, and nothing said so. `question(width)` is the foot of an answer or of a pause. Where there is no room this goes, and never the keys."""
+    from ..columns import width as columns
+    from .pausing import ANSWERS
+    for why in NOT_TAKEN:
+        if (line := why + question(width - columns(why))).endswith(ANSWERS) and columns(line) <= width - 2:
+            return line
+    return ANSWERS
+
+
 def foot(dash: Any, width: int) -> str:
     """Which key sends, at any width that the dashboard draws: where there is no room the words go first, then the name, which stands in
     the form above too, and never the keys."""
     from ..columns import width as columns
-    from ..names import label
-    from .panels.told import _quote
-    from .pausing import ANSWERS
     if dash.notice:
         return dash.notice
     if not dash.answer_asked:
         return next((said for said in WRITING if columns(said) <= width - 2), WRITING[-1])
+    return not_taken(lambda room: _asked(dash, room), width) if dash.yes_missed else _asked(dash, width)
+
+
+def _asked(dash: Any, width: int) -> str:
+    from ..columns import width as columns
+    from ..names import label
+    from .panels.told import _quote
+    from .pausing import ANSWERS
     to, text = f"to {label(dash.answer['asker'])}", " ".join((dash.prompt or "").split())
     for most in range(min(len(text), width), 0, -1):
         if columns(line := f"{to}: {_quote(text, most)}? {ANSWERS}") <= width - 2:
@@ -108,6 +128,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
     from .pausing import YES
     dash = tui.dash
     covered, dash.notice = bool(dash.notice), ""            # a notice has the foot, so the question was not to be read
+    dash.yes_missed = key == YES and not by_itself
     if key == 27:
         close(dash)
         dash.notice = "nothing was sent"

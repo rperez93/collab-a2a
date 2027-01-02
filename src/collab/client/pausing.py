@@ -123,6 +123,8 @@ def foot(tui: Any, width: int) -> str:
     if dash.notice:
         return dash.notice
     if dash.pausing != "pause":
+        if dash.yes_missed:
+            return answering.not_taken(lambda room: _asked(tui, room), width)
         return "that was no answer · Enter or Esc: nothing changes" if dash.prompt and dash.pausing != "sure" else _asked(tui, width)
     before, after = "pause new goals, launches and wakes for everybody – why? ", "▏ · Enter · Esc"
     if width < 100:                                         # room for the reason; what it stops is in the answer
@@ -137,6 +139,7 @@ def handle(tui: Any, key: int, by_itself: bool) -> None:
     dash = tui.dash
     covered, dash.notice = bool(dash.notice), ""            # a notice has the foot, so the question was not to be read
     asks = dash.pausing == "sure" or dash.pausing != "pause" and not dash.prompt
+    dash.yes_missed = key == YES and not by_itself and asks
     unchanged = "it still waits, and goes when the hub is back" if dash.pausing == "withdraw" else "nothing was changed"
     if key == 27:
         close(dash)

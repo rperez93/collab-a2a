@@ -103,6 +103,8 @@ class State:
         self.answer: dict[str, str] | None = None
         #: The answer was shown once more, in the words it has now, and waits for its yes.
         self.answer_asked = False
+        #: The Ctrl-X just pressed came together with the key before it: the question of an answer or of a pause says so, where it stands.
+        self.yes_missed = False
         #: The last key came by itself (`answering.alone`, asked by `Tui.handle`).
         self.alone = True
         #: Answers on their way: (request, question) → (to whom, the words, the operation).
@@ -990,7 +992,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _Same(dash.standing), repr(config.get("team_remote")), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), dash.answer_asked, _Same(dash.queued_answers),
+            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), dash.answer_asked, dash.yes_missed, _Same(dash.queued_answers),
             # WHICH OF ITS TWO QUESTIONS `p` ASKS: without it the foot went on asking the one while Enter meant the other.
             dash.pausing, pausing.paused(tui), _Same(dash.pause_asked), dash.pause_anew,
             _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,

@@ -189,6 +189,27 @@ def test_a_yes_counts_only_as_the_first_key_after_the_question_and_only_where_th
     assert not desk.asked, "said yes to a question that something else covered"
 
 
+@pytest.mark.parametrize("now", [None, {"by": "friday", "reason": "freeze"}])
+def test_a_yes_that_came_with_the_key_before_it_is_said_not_to_be_taken(desk, now):
+    """The question of a pause, and of its lifting, as that of an answer: the next Ctrl-X by itself does it."""
+    desk.model.snapshot["paused"] = now
+    desk.press("p")
+    if now is None:
+        desk.press("release freeze\n")
+    desk.press("\x18", apart=0)
+    assert not desk.asked and desk.foot().strip().startswith("not taken") and desk.foot().strip().endswith("Ctrl-X: yes · Esc: no"), desk.foot()
+    desk.press("\x18")
+    desk.settled()
+    assert len(desk.asked) == 1
+
+
+def test_where_a_word_stands_in_place_of_the_yes_that_is_what_is_said(desk):
+    desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
+    desk.press("pno")
+    desk.press("\x18", apart=0)
+    assert not desk.asked and "that was no answer" in desk.foot(), desk.foot()
+
+
 def test_the_reason_is_shown_back_as_ones_words_and_cut_to_the_screen(desk):
     from collab.client.panels import needs_you
     desk.press("psay ”yes” " + "and so on " * 20 + "\n")
