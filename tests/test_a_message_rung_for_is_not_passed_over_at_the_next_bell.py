@@ -101,14 +101,21 @@ def test_one_that_was_rung_for_twice_and_seven_bells_that_nobody_read(bells):
     assert attention.owed(bells.root, 7) == 6 and bells.recv() == [1, 2, 3, 4, 5, 6, 7] and not attention.pending(bells.root)
 
 
-def test_an_alarm_behind_an_unread_message_rings_no_later_than_before(bells):
+@pytest.mark.parametrize("beside", ["no worker", "a worker that has let go"])
+def test_an_alarm_behind_an_unread_message_rings_no_later_than_before(bells, beside):
     """Not within the half hour of the bell before it, as ever since there is one; and at once behind that, with a word of the older message."""
     wake.write_config(bells.root, wake.WakeConfig(command=["true"], delivery="notice", settle=0, min_gap=0))
     waker = wake.Waker(bells.root, "s", attended=lambda: False)
     bells.come(1)
     bells.rings(1)
+    if beside != "no worker":
+        store = worker.Store(bells.root)
+        store.configure({"agent": "codex", "scope": "Coordinate"})
+        for _ in range(worker.RELEASE_AFTER):
+            store.turn_failed(final=False)
+        assert store.agent_read(1, decided=True)            # as the listener does once its bell is there
     rang = time.time()
-    bells.inbox.record(_alarm(2))
+    bells.inbox.record(Envelope(kind="system", sender="collab", seq=2, text="message 2", room="general", body={"event": "approval-security"}))
     waker.note(_alarm(2))
     for minutes, due in ((1, False), (29, False), (30.1, True)):
         bells.ahead += rang + 60 * minutes - time.time()
@@ -117,7 +124,7 @@ def test_an_alarm_behind_an_unread_message_rings_no_later_than_before(bells):
     assert bells.claims(2)
     assert waker.prompt(batch).startswith("Collab: 1 new event(s), through sequence 2, and 1 from before that you have not read.")
     waker.succeeded(batch)
-    assert attention.named(bells.root) == [1, 2]
+    assert bells.recv() == [1, 2]
 
 
 def test_the_second_ring_with_nothing_new_still_begins_at_the_oldest(bells):
