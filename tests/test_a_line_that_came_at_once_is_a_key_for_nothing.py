@@ -388,7 +388,11 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
     def typed(line, held=False):
         one.type("\x1b", .1, "\x1bOB", .3)                      # the notice of the one before goes
         if line[0][0] != "\x1b":
-            one.until(lambda: one.last().get("notice") == "")
+            for _ in range(20):                                 # AGAIN, while it stays: a viewer that stood still takes the Esc and the key behind it for one
+                if one.last().get("notice") == "":              # sequence, and neither takes the notice away. Waited for, it was red here on 2027-01-01, at a load of ten.
+                    break
+                one.type("\x1bOB", .3)
+            one.until(lambda: one.last().get("notice") == "", 5)
         if held:
             one.held_up()
         began = time.monotonic()
@@ -414,6 +418,8 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
         assert nothing, (line, late, one.did(), one.last(), "and the Enter behind it leaves the notice standing")
     for line in (["\x1bmy hello\rgo on\r"], ["quit it"]):
         assert typed(line, held=True)[0], (line, "by a viewer that stood still meanwhile", one.did(), one.last())
+    one.held_up()
+    assert typed(["quit it"])[0], ("by a viewer that stood still before it", one.did(), one.last())
     one.type("j", .3)
     assert one.last()["notice"] == ""
 
