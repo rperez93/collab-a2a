@@ -101,12 +101,9 @@ class State:
         self.prompt_kind = ":"
         #: The question that `a` answers, as it was when its line opened (`answering.waiting`); None while none is open.
         self.answer: dict[str, str] | None = None
-        #: The answer was shown once more, in the words it has now, and waits for its yes; what closes again what the last key
-        #: opened; and that the rest of a line is being dropped (`answering.opened_by_a_line`).
+        #: The answer was shown once more, in the words it has now, and waits for its yes.
         self.answer_asked = False
-        self.undo_open: Any = None
-        self.dropping = False
-        #: The last key came by itself (`taken`).
+        #: The last key came by itself (`answering.alone`, asked by `Tui.handle`).
         self.alone = True
         #: Answers on their way: (request, question) → (to whom, the words, the operation).
         self.queued_answers: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -1079,64 +1076,14 @@ def feedback(tui, text: str) -> str:
     return f"recorded {kind} on seq {tui.dash.feedback_seq} ({entry['id']}) – `collab feedback draft` shows it"
 
 
-#: THE KEYS THAT OPEN SOMETHING OR ACT, which none of the letters of a line that came all at once may be. A line of a
-#: program's, or a paste into the wrong window, acted by its letters: its «m» opened the composer, the rest of it was a message
-#: there, and an Enter a moment later sent it to the room.
-#:
-#: | opens or acts: never by a line    | only shows or moves: always            |
-#: |-----------------------------------|----------------------------------------|
-#: | `m` composer · `a` answer         | arrows, `j` `k`, page keys             |
-#: | `:` layout · `!` feedback · `?` ask | Tab, `1`–`5`, `z`, `b`               |
-#: | `s` starts an agent · `c` goes to its window | Esc, the wheel              |
-#: | `r` runs a script · `p` pause · `u` undo |                                 |
-#: | `q` ends the viewer               |                                        |
-#:
-#: EACH WAITS `answering.APART_S`, 20 ms, for another behind it before it does what it does (`doubtful`, `tui.more_behind`): «q»
-#: and, 5 ms later, «uit what you do» ended the viewer, and a program that types a key every 12 ms started an agent by the «s» of
-#: «stop it». None of that can be taken back, and what `m` or `:` opens stood open behind a slow frame.
-#: A HELD ARROW repeats every 30 ms, and when the screen is slow several wait at once: so what only moves is never asked.
 #: `u` that comes sooner after the last `u` is the same press.
 UNDO_APART_S = 0.7
-ACTS = frozenset(map(ord, "ma:!?scrpuqQ"))
 
 
-def writing(tui) -> bool:
-    """Is a composer or a line open? Then what comes is text for it."""
-    composer = getattr(tui, "composer", None)
-    return tui.dash.prompt is not None or composer is not None and composer.is_open
-
-
-def doubtful(tui, key: int, waited: bool = False) -> bool:
-    """Is it to be looked at what comes behind this key, before it is anybody's? A key that acts, while nothing is open; any key
-    right after the one that opened something. AND NEVER ONE THAT GOES INTO WHAT IS OPEN SINCE LONGER: a paste into it is text,
-    and one that began with «p» or «s» closed the line that a person had just opened for it (2026-12-27, in a real terminal)."""
-    from . import answering, pausing
-    if tui.dash.prompt is not None and tui.dash.prompt_kind in ("p", "a") and key == pausing.YES:
-        return True                                         # the yes, too, counts only by itself
-    return answering.just_opened(tui.dash, waited) if writing(tui) else key in ACTS
-
-
-def taken(tui, key: int) -> bool:
-    """Is this key one of a line that came all at once, and not the person's? Then nothing else has it. Asked of every key,
-    before the composer and before anything here (`Tui.handle`). WHERE SOMETHING IS OPEN, a composer or a line, everything
-    that comes is text for it, a paste above all."""
-    from . import answering
-    dash = tui.dash
-    dash.alone = alone = answering.alone(tui)
-    if answering.opened_by_a_line(tui, alone):
-        return True
-    if alone or key not in ACTS or writing(tui):
-        return False
-    answering.drop(dash)
-    return True
-
-
-def handle(tui, key: int, *, asked: bool = False) -> bool:
-    """Dashboard keys. True when the key was the dashboard's. `asked`: `taken` was, by whoever calls."""
+def handle(tui, key: int) -> bool:
+    """Dashboard keys. True when the key was the dashboard's."""
     dash = tui.dash
     from . import answering
-    if not asked and taken(tui, key):
-        return True
     alone = dash.alone
     if dash.prompt is not None and dash.prompt_kind == "a":
         answering.handle(tui, key, alone)
@@ -1148,14 +1095,9 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
     if dash.prompt is not None:
         handle_prompt(tui, key)
         return True
-    if key not in answering.ENTER:
-        dash.notice = ""        # AN ENTER IS A KEY FOR NOTHING HERE, and comes 0.2 s after a line: with it went what was said of that
-
-    def shut() -> None:
-        dash.prompt = None
+    dash.notice = ""
     if key == ord("?"):
         dash.prompt, dash.prompt_kind = "", "?"
-        answering.opened(tui, shut)
         return True
     if dash.asked is not None:
         from . import ask_record
@@ -1163,7 +1105,6 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
             return True
     if key == ord(":"):
         dash.prompt, dash.prompt_kind = "", ":"
-        answering.opened(tui, shut)
         return True
     if key == ord("a"):
         if alone:                                       # and not a letter of a line that something typed in here
@@ -1183,7 +1124,6 @@ def handle(tui, key: int, *, asked: bool = False) -> bool:
             dash.notice = "no event to give feedback on yet – `collab feedback --missing \"…\"` marks a gap"
             return True
         dash.prompt, dash.prompt_kind, dash.feedback_seq = "", "!", shown[-1].seq
-        answering.opened(tui, shut)
         return True
     if dash.over is not None:
         step = {curses.KEY_UP: 1, ord("k"): 1, curses.KEY_DOWN: -1, ord("j"): -1, curses.KEY_PPAGE: 10, curses.KEY_NPAGE: -10}.get(key)

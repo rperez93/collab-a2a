@@ -149,25 +149,23 @@ def test_a_line_that_comes_all_at_once_sends_nothing(world):
 
 @pytest.mark.parametrize("line", ["all tests pass, go on and push it", "am quitting: my message is above, q", "a", "aa"])
 @pytest.mark.parametrize("seen_by", ["the clock", "the loop"])
-def test_what_the_first_letter_of_a_line_opened_is_closed_and_the_rest_dropped(world, line, seen_by):
+def test_what_the_first_letter_of_a_line_opened_takes_the_rest_and_sends_nothing(world, line, seen_by):
     """The words, then Enter 0.2 s later, twice: as a program types them, and a person who pastes into the wrong window. In a
     real terminal too, below; this one needs no tmux, so that a machine without one holds the rule as well. That the letters
-    came at once is seen by the time between them, or by the loop that found them waiting. None of them is a key: «m» opened
-    the composer for the rest of the line, and «q» ended the viewer."""
+    came at once is seen by the time between them, or by the loop that found them waiting. Behind the `a` none of them is a key."""
     world.ask((QUESTION, "Delete the archive?"))
     stays = world.press(line[0])
     assert world.dash.prompt == "", "by itself, it opens the line"
     world.together = seen_by == "the loop"
     stays += world.press(line[1:], apart=0.1 if world.together else 0.001)
     world.together = False
-    if len(line) > 1:
-        assert world.dash.prompt is None and "nothing was opened by it" in world.dash.notice
+    assert world.dash.prompt == line[1:]
     stays += world.press([10, 10], apart=0.2)
     assert not world.sent and all(stays), "sent, or the viewer ended"
     assert world.composer is None or not world.composer.is_open
-    if len(line) > 1:
-        world.press("m")
-        assert world.composer is not None and world.composer.is_open, "the person's own key, afterwards, is one again"
+    world.press([27])
+    world.press("m")
+    assert world.composer is not None and world.composer.is_open
 
 
 def test_a_refusal_gives_the_words_back_with_the_reason(world, monkeypatch):
@@ -270,18 +268,22 @@ tui.run(m.profile, view="dashboard", model=m)
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
         see("asks: “Round")
         call("send-keys", "-l", "answer this at once\r")
-        see("nothing was opened by it")
+        see("› nswer this at once")
         call("send-keys", "Enter")
-        time.sleep(.5)
-        assert not log.exists() and "› " not in call("capture-pane", "-p")
+        see("“nswer this at once”. Ctrl-X: yes")
+        assert not log.exists()
+        call("send-keys", "Escape")
+        see("nothing was sent")
         # AS COLLAB'S OWN `pane_typing` TYPES, and a person who pastes into the wrong window: the words, and Enter 0.2 s later.
         # «ll tests pass, go on and push it» was sent so as the answer to «Delete the archive?» (review, M1).
         call("send-keys", "-l", "all tests pass, go on and push it")
         time.sleep(.2)
         call("send-keys", "Enter")
-        time.sleep(1)
+        see("“ll tests pass, go on and push it”. Ctrl-X: yes")
         assert not log.exists(), log.read_text()
-        # Pasted into the form that the person opened: from `OPENING_S` after its key on, it is their text and is never sent by an Enter.
+        call("send-keys", "Escape")
+        see("nothing was sent")
+        # Pasted into the form that the person opened it is their text, and is never sent by an Enter.
         time.sleep(.1)
         call("send-keys", "-l", "a")
         see("Enter: show it once more, and Ctrl-X sends it")

@@ -24,11 +24,10 @@ from pathlib import Path
 
 import pytest
 
-from collab.client import answering
 from collab.client import dashboard as D
 from collab.client.pausing import YES
 from test_a_answers_the_question_on_the_dashboard import INTAKE, NOW, QUESTION, world  # noqa: F401 – fixture
-from test_a_line_that_came_at_once_is_a_key_for_nothing import WORLD, screen, slowly  # noqa: F401 – fixture
+from test_what_a_person_types_goes_where_they_opened_it import WORLD, slowly
 from test_the_dashboard_answers_the_five_questions import _isolated, _paint  # noqa: F401 – fixture
 from whole_lines import written
 
@@ -96,20 +95,6 @@ def test_ctrl_x_counts_only_by_itself_and_where_the_question_can_be_read(world):
     world.press([YES])
     world.settled()
     assert world.sent == [(INTAKE, QUESTION, "yes")]
-
-
-@pytest.mark.parametrize("behind, goes", [([], True), ([ord("s")], False), ([10], False)])
-def test_what_comes_behind_a_ctrl_x_is_looked_at_as_for_a_pause(world, behind, goes):
-    """A paste that begins with one is no yes: the loop is told to look (`doubtful`), and has found something."""
-    world.ask((QUESTION, "Delete the archive?"))
-    world.press("ayes")
-    world.press([10])
-    assert D.doubtful(world, YES)
-    world.together = bool(behind)
-    world.press([YES, *behind])
-    world.together = False
-    world.settled()
-    assert bool(world.sent) is goes
 
 
 def test_an_enter_inside_a_paste_is_a_space_and_asks_nothing(world):

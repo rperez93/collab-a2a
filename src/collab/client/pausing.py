@@ -80,7 +80,6 @@ def begin(tui: Any) -> None:
     dash.pause_anew = False
     dash.prompt, dash.prompt_kind = "", "p"
     dash.decoder = codecs.getincrementaldecoder("utf-8")("ignore")
-    answering.opened(tui, lambda: close(dash))              # by a letter of a line that comes all at once: closed again
 
 
 def close(dash: Any) -> None:

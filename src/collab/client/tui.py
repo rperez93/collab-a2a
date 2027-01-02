@@ -25,7 +25,6 @@ from ..config import (HEADER_SEPARATOR, default_color, fold_override,
 import datetime as _dt
 import re
 import json
-import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -3399,10 +3398,9 @@ class Tui:
             self.focus = "chat"
             if key == curses.KEY_MOUSE:
                 return True     # the dashboard has no mouse targets yet
-            # BEFORE THE COMPOSER AND BEFORE «q»: a letter of a line that came all at once is a key for nothing.
-            from . import dashboard
-            if dashboard.taken(self, key):
-                return True
+            # OF EVERY KEY, and so before the composer has it: it is measured from the one before.
+            from . import answering, dashboard
+            self.dash.alone = answering.alone(self)
         elif self.view != "both":
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
@@ -3426,14 +3424,11 @@ class Tui:
             return True
         if key == ord("m") and not (self.dash is not None and self.dash.prompt is not None):
             self.open_composer()
-            if self.dash is not None:
-                from . import answering
-                answering.opened(self, self.composer.close)     # where the next key shows that a line had opened it
             return True
         if self.view == "dashboard":
             if key in (ord("q"), ord("Q")) and self.dash.prompt is None:
                 return False
-            dashboard.handle(self, key, asked=True)
+            dashboard.handle(self, key)
             return True
         pane = self.roster if self.focus == "roster" else self.chat
         # Deliberately not ESC: terminals send a bare ESC as the first byte of
@@ -4195,44 +4190,6 @@ def put_back(fd: int = 0) -> None:
         path.unlink(missing_ok=True)
 
 
-#: The longest that a terminal sends for one key begins with Esc and has some ten more. Behind an Esc that nothing could
-#: read, more than this is somebody's words, and so is anything with an Enter in it.
-A_KEYS_TAIL = 16
-
-
-def more_behind(win, focus: FocusReports, wait: float = 0.0, stop: tuple[int, ...] = ()) -> bool:
-    """Is another key behind the one just read, or does one come within `wait` seconds? What was read to see it is given back, in
-    its order.
-
-    THE TERMINAL'S OWN WORDS ARE NO KEYS, AND ARE LOOKED PAST: a new size, a report of the focus, the wheel and a click; and so is
-    the key that stops the program and those nobody acts on (`stop`), which were the terminal's and no keys until one was lost now and then. One of
-    them behind a person's own «q» on a slow screen made a line of it, and the key was dropped. And a line may stand behind them:
-    «q», a report, «uit what you do» ended the viewer, when an Esc alone was taken for the end of it. So an Esc by itself is the
-    person's, and one with anything behind it, as in text with colours, is more."""
-    seen: list[int] = []
-    until = time.monotonic() + wait
-
-    def following() -> int:
-        # ONE DEADLINE FOR ALL OF THEM: a wheel that turns on would have held the key back for as long as it turned.
-        win.timeout(max(0, math.ceil((until - time.monotonic()) * 1000)))
-        if (key := win.getch()) != -1:
-            seen.append(key)
-        return key
-    try:
-        while (key := following()) != -1:
-            if key in (curses.KEY_RESIZE, curses.KEY_MOUSE, *stop):
-                continue
-            if (told := focus.read(key)) is not None:
-                seen += [91, 73 if told else 79] if key == 27 else []
-                continue
-            return key != 27 or following() != -1
-        return False
-    finally:
-        win.timeout(0)
-        for one in reversed(seen):
-            curses.ungetch(one)
-
-
 #: What a loop answers when it ends because its terminal has gone, and not by a key. It is the exit too.
 GONE = 1
 
@@ -4350,8 +4307,6 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         # answers a keystroke the moment it arrives.
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
-        from .answering import APART_S, drop, just_opened
-        from .dashboard import doubtful, writing
         tui.timed = True
         last_side = 0.0
         keys = KeyWait(POLL_SECONDS)
@@ -4391,19 +4346,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             # travelling after it stopped. Drained in one go, a spin moves the
             # pane once, by the whole distance.
             keys.ask()
-            key, waited = -1, False
-            if tui.dash is not None and (tui.dash.dropping or tui.dash.undo_open is not None):
-                # WAS IT THERE ALREADY WHEN THE FRAME WAS DONE? Then the clock says nothing of when it came. Behind a key that
-                # opened something it may be the rest of that key's line (`just_opened`). And a line that is dropped goes on with
-                # it: each key of a program that types every 12 ms stood alone behind a frame of 30, by the clock, and took away
-                # what the person was told of the line.
-                win.timeout(0)
-                waited = (key := win.getch()) != -1
-                win.timeout(int(POLL_SECONDS * 1000))
-                if not waited and not just_opened(tui.dash):
-                    tui.dash.undo_open = None               # nothing came: from now on it is the person's, whatever a frame takes
-            if key == -1:
-                key = win.getch()
+            key = win.getch()
             if key == -1:
                 if keys.none_came():
                     return GONE
@@ -4411,7 +4354,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             keys.came()
             win.timeout(0)                      # and so «what is waiting» below is asked, and not waited for
             somebody = False
-            tui.together = waited and tui.dash.dropping
+            tui.together = False
             try:
                 while key != -1:
                     if focus.on and (told := focus.read(key)) is not None:
@@ -4439,18 +4382,12 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                         if not tail and (tui.composer is not None and tui.composer.is_open
                                          or tui.dash is not None and tui.dash.has_open()):
                             tui.handle(27)
-                        elif (len(tail) > A_KEYS_TAIL or 13 in tail or 10 in tail) and tui.dash is not None and not writing(tui):
-                            drop(tui.dash)                  # a line that begins with Esc goes with it, and is told as any other
                         break
                     if key == curses.KEY_RESIZE or key == curses.KEY_MOUSE and tui.dash is not None:
                         if key == curses.KEY_RESIZE:
                             _on_resize(win)
                         key = win.getch()                   # what waited behind a new size or a click waited behind no key
                         continue
-                    if tui.dash is not None and not tui.together and doubtful(tui, key, waited):
-                        # MORE BEHIND A KEY THAT ACTS: the first letter of a line, and «q» cannot be taken back. Whatever only
-                        # moves is not looked behind, nor is what goes into an open line.
-                        tui.together = more_behind(win, focus, APART_S, (stop.key, *stop.flow))
                     if not tui.handle(key):
                         return 0
                     key, tui.together = win.getch(), True       # it was waiting already: typed for somebody, or pasted

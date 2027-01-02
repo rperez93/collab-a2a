@@ -44,8 +44,7 @@ def test_esc_closes_each_line_and_an_answer_and_an_arrow_closes_none(tmp_path):
             time.sleep(.05)
 
     def by_hand(*keys):
-        """A tenth of a second after the last: a key sent as soon as the screen had shown the one before came within 20 ms of
-        it, and two so close are a line that something typed in, not a person's (`answering.APART_S`)."""
+        """A tenth of a second after the last, as a hand's."""
         time.sleep(.1)
         call("send-keys", *keys)
     try:

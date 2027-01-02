@@ -136,20 +136,18 @@ def test_what_it_asks_is_fixed_as_the_line_opens(desk):
 
 def test_a_line_that_comes_all_at_once_pauses_nothing(desk):
     desk.press("stop, please pause it\n", apart=0.001)
-    assert desk.dash.prompt is None and not desk.asked, "a letter inside it is no key"
     desk.settled()                                              # its `s` and `c` may have been
-    desk.press("h")
-    desk.press("elp", apart=0.001)
-    assert desk.dash.prompt is None, "its last letter opened the question, and no key came after it to close it"
-    desk.press("p")                                             # the first letter of a line comes long after the key before it
-    assert desk.dash.prompt is not None
-    desk.press("lease pause it\n", apart=0.001)
-    assert not desk.asked and desk.dash.prompt is None, "what its first letter opened stays open for the person's own next keys"
-    assert "came all at once" in desk.foot()
+    desk.press([10, 10], apart=0.2)
+    assert not desk.asked and "Ctrl-X: yes" in desk.foot(), "its first `p` opens the line, the rest is the reason, and no Enter pauses"
+    desk.press("\x1b")
+    desk.press("please pause it\n\x18", apart=0.001)
+    assert not desk.asked, "nor a Ctrl-X at its end"
+    desk.press("\x1b")
     desk.model.snapshot["paused"] = {"by": "friday", "reason": "freeze"}
     desk.press("p")
     desk.press("\x18", apart=0.001)
-    assert not desk.asked and desk.dash.prompt is None, "nor does one lift a pause"
+    assert not desk.asked, "nor does one lift a pause"
+    desk.press("\x1b")
     desk.model.snapshot["paused"] = None
     desk.press("pa")
     desk.press("ll of it\nat once\n", apart=0.001)

@@ -11,14 +11,12 @@ message holds (`pausing`). One Enter sent it, and in tmux an Esc takes the `m` w
 typed then as a message opened this form by its first `a`, and «ll of it can go» went to «Delete the archive?», 3 of 3
 (2027-01-02). «Enter again» would have been walked through: by a second one 0.2 s later, and by one that was held down, which repeats.
 
-FROM THE KEYBOARD. Collab types lines into panes, and a person pastes into the wrong window: such a line comes all at once,
-and its Enter with it or a moment later. «all tests pass, go on and push it» opened the form by its first letter and was sent
-as the answer to «Delete the archive?» (review, M1). So a line that comes all at once
-- opens nothing with an `a` inside it, and what its FIRST letter opened is closed by the second, and the rest dropped
-  (`opened_by_a_line`, for this key and any other that acts for the person);
-- is never sent from the form, whether it came there whole or in pieces, and however many Enters it brings.
-That is as far as it goes: a program of the same user that types one key at a time, as a hand does, cannot be told from one,
-and could as well run the command.
+FROM THE KEYBOARD. Collab types lines into panes, and a person pastes into the wrong window: such a line comes all at once. Its first
+`a` opens the form and the rest is written there, and none of it is sent, whether it came whole or in pieces, and however many
+Enters it brings. An `a` inside such a line opens nothing. Nothing more is kept from it: what guarded every key of the dashboard from
+a line took a person's letters for one where the screen had stood still, and was taken out.
+WHAT IS LEFT: a paste that begins with Ctrl-X while the question stands is a yes. And a program of the same user that types one key at
+a time, as a hand does, cannot be told from one, and could as well run the command.
 """
 from __future__ import annotations
 
@@ -32,10 +30,6 @@ from typing import Any
 MAX_ANSWER = 2000
 #: Two keys closer than this were not two presses. A fast typist is at some 60 ms between keys, a held key at 30 or more.
 APART_S = 0.02
-#: What a key opened is not yet the person's for this long: until then a key with another right behind it closes it again
-#: (`just_opened`). Above it, since a line that comes in pieces was sent to the room with 25 ms after its first letter; below
-#: it, since nobody has a paste ready that soon after the key that opens the place for it.
-OPENING_S = 0.2
 #: More than a question or a recommendation can hold: they stand here whole.
 WHOLE = 4000
 ENTER = (10, 13, curses.KEY_ENTER)
@@ -52,37 +46,6 @@ def alone(tui: Any) -> bool:
     return not getattr(tui, "together", False) and (now - before >= APART_S or not getattr(tui, "timed", False))
 
 
-def opened(tui: Any, undo: Any) -> None:
-    """The key just pressed has opened something that acts for the person; `undo()` closes it again. Every such key says so."""
-    tui.dash.undo_open = undo
-
-
-def just_opened(dash: Any, waited: bool = False) -> bool:
-    """Is what stands open that of the last key, moments ago? `waited`: the key that comes now was there already when the frame
-    behind that one was done. By the time alone a line cut in two was sent where that one frame took 0.3 s (review, M4)."""
-    return dash.undo_open is not None and (waited or time.monotonic() - dash.key_at < OPENING_S)
-
-
-def opened_by_a_line(tui: Any, by_itself: bool) -> bool:
-    """True where this key is not the person's: the rest of a line whose first letter opened something, which is closed.
-    Asked by `dashboard.handle` of every key, before anything else has it."""
-    dash = tui.dash
-    undo, dash.undo_open = dash.undo_open, None
-    if by_itself:
-        dash.dropping = False
-        return False
-    if undo is not None:
-        undo()
-        drop(dash)
-    return dash.dropping
-
-
-def drop(dash: Any) -> None:
-    """The rest of the line goes too, whatever its letters are keys for, and the person is told once."""
-    dash.dropping = True
-    dash.notice = "a line came all at once, typed or pasted: nothing was opened by it, and nothing sent"
-
-
 def begin(tui: Any) -> None:
     from .dashboard import context
     from .panels import needs_you
@@ -95,7 +58,6 @@ def begin(tui: Any) -> None:
         dash.notice = "still at the last one"
         return
     dash.answer, dash.prompt, dash.prompt_kind, dash.answer_asked = waiting[0], "", "a", False
-    opened(tui, lambda: close(dash))
     dash.decoder = codecs.getincrementaldecoder("utf-8")("ignore")
     height, width = dash.size
     if len(form(dash.answer, "", width - 2)) + ROWS + 3 > height:
