@@ -99,7 +99,7 @@ this fault.
     the worker may have answered before it failed, and nothing marks that: look before you answer.
     - Whose it is goes by what the status said BEFORE you read. Without a worker, or with `"released"` at `true`, all of it is yours to answer.
     - With a worker that has failed and not let go, a message to you is yours, and so is each question in the room that you were shown before that
-      message or on the same page. An alarm of the hub is no such message.
+      message or on the same page, or that the same bell was for. An alarm of the hub is no such message.
     - The worker tries the other questions again by itself: leave them, and look later whether they were answered.
     - If it recovers between your look and your read, it may answer all the same.
   - **While the worker is well,** it answers the messages, those addressed to you among them, and you answer what it puts to you
@@ -116,9 +116,9 @@ this fault.
       seconds in one run, and 2 without the look. So look again by yourself.
     - *At a bell,* `--peek` does not answer it, and until it is answered none rings for what comes next. By the code that has no end in 2.5; 3.0 rings
       once more after half an hour. So end such a look with the command that the bell names, or, where the worker has failed or there is none, with the
-      plain `collab recv`: then the next message rang within 23 seconds.
+      plain `collab recv`: then the next message rang within 23 seconds in 3.0.
 - **If a question in the room got no answer and the worker failed meanwhile,** ask it again, or have your agent answer it. To look while the
-  worker is well, use `collab recv --peek`: it marks nothing as read, and the next bell then shows the question. Your agent has to answer it
+  worker is well, use `collab recv --peek --limit 600`: it marks nothing as read, and the next bell then shows the question. Your agent has to answer it
   at that bell, if the worker has failed: the worker does not come back to it. Where a bell before that one is still unanswered, this was
   not tried.
 

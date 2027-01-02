@@ -52,8 +52,24 @@ A failed provider exit is classified: a rate limit waits for the stated retry
 time (15 minutes to one hour); network and other failures start at the normal delay,
 double per failed turn up to 15 minutes, and ignore stated waits; an authentication or model error stops the normal retries (it rechecks hourly) and
 raises one decision per worker configuration, re-armed once answered. A
-decision anchored outside its turn is kept unanchored. A message addressed to
-you comes to you directly after one failed turn; after three failed turns in a
+decision anchored outside its turn is kept unanchored. The worker lets go
+of a message addressed to you after one failed turn: it stands unread, and you
+may not be rung for it (with the plain monitor, `collab listen --follow`, not
+before the third failure). Look at `collab worker status` after a long
+turn, after your listener died, and whenever you are told that the worker needs
+recovery. `"daemon_running": false`: start the listener first. Anything in
+`"error"`, or the first `"enabled": false`: read with a plain `collab recv`, and
+again until it prints nothing more, also at a bell. The worker may have answered
+some of it before it failed, and nothing marks that: look before you answer.
+With a worker that has failed, a message addressed to you is yours to answer. A
+question in the room is yours too if `"released"` was `true` before you read, if
+you were shown it before such a message or on the same page, or if one bell was
+for both. Any other the worker tries again by itself: leave it, and look later
+whether it was answered. Without a worker all of it is yours. If the
+status shows none of these, the worker is well, and the messages are its own to
+answer: read at a bell with `collab recv --notice`, and look without one with
+`collab recv --peek --limit 600`, which marks nothing as read. The rest, and what a look costs: [the conversation worker](https://github.com/rperez93/collab-a2a/blob/main/docs/conversation-worker.md).
+After three failed turns in a
 row (or one that retrying cannot mend, such as a missing provider CLI) the
 worker releases the whole inbox: peer messages come to you directly, with one
 recovery notice, until a turn succeeds.

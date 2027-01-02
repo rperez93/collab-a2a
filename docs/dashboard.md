@@ -131,7 +131,10 @@ slowly as a hand, cannot be told from you.
 as keys again: an `a` can open the answer to a waiting question, and the next Enter sends it; `q` closes the dashboard; and `s` gives the
 go-ahead for a goal that waits, where you have [switched on](settings.md#an-agent-started-by-itself) that an agent is started by itself and
 everybody in the session is yours. So press `m`, wait until the composer stands on the screen, press Tab, and write. If the foot says that a
-line came, stop, press no other key but `m` again, and go on so. That notice is gone after a tenth of a second if you type on. 3.0 waits for the mend.
+line came, stop, press no other key but `m` again, and go on so. That notice is gone after a tenth of a second if you type on. 3.0 waits until that guard is taken out.
+
+**While the screen stands still, leave the mouse wheel alone.** A key such as `q` or `m` and a good many turns of the wheel behind it, more than some 136, can stop the
+dashboard for good: no key is answered any more. Ctrl-C ends it; start it again. Nothing is sent or done by it. 2.5.1 did not do this.
 
 **In tmux up to 3.4, wait a second after Esc before you press `m`.** As it ships, it hands a key that comes within half a second of an Esc over together
 with it. The `m` is lost then, with no notice, and the letters after it act as keys. `set -s escape-time 10` in tmux ends that. From 3.5 on tmux ships
