@@ -6,7 +6,7 @@ with an uncertain outcome is never automatically replayed.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import logging
@@ -185,6 +185,54 @@ class OfferOver(ValueError):
                 return 'a time that cannot be read'
         return (f"a remote request was over before it was heard here: it ended at {at(self.ended)} and it is {at(self.hub)} now, both by the hub's clock; "
                 f"by this machine's it is {at(time.time())}")
+
+
+def _ahead(mine, hub):
+    """By how much this machine's clock is ahead of the hub's, for an end that is shown here; 0 where the hub's is not known.
+    TO THE HALF MINUTE: worked out anew each time to the microsecond, the same request was another one at every look, and its panel was drawn again."""
+    return 30 * round((mine - hub) / 30) if hub is not None else 0
+
+
+#: How long a look at the store waits for whoever writes, and how many requests it names.
+LOOK_SECONDS, LOOK_NAMES = 1.0, 4
+
+
+def waiting_here(directory, *, now=None):
+    """What `Inbox.waiting` says, for `collab status` and `collab check`, and NOTHING IS WRITTEN for it: `{'waiting': [...], 'more': n}`, `{}` where nothing waits.
+
+    Opening the inbox takes its write lock, lets what is over expire and writes that into the audit: right for whoever asks for the requests,
+    and not for a command that an agent runs on a loop. So what is over still stands here as `pending`, and its end is judged at this look.
+
+    WHERE THE HUB'S TIME IS NOT KNOWN (`hub_time`) no end can be judged, and a request is kept and shown. But a listener that was stopped yesterday has yesterday's in its
+    store: once its whole life has passed here since it came in, it is over. This machine's clock says no more than that, and nothing is approved by it.
+    `error`: the store cannot be read, which is not «nothing waits»: another holds it, or one that wrote was killed and left it half done."""
+    from . import hub_time
+    from .atomic import to_read
+    path = Path(directory) / 'remote-requests' / 'inbox.sqlite'
+    try:
+        if not path.exists():
+            return {}
+        with closing(sqlite3.connect(to_read(path), uri=True, timeout=LOOK_SECONDS)) as db:
+            db.text_factory = bytes                     # or one row that is no UTF-8 hid all the others
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='offers'").fetchone():
+                return {}                               # the file is there a moment before its tables
+            rows = db.execute("SELECT payload,updated FROM offers WHERE state='pending'").fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        return {'waiting': [], 'more': 0, 'error': f'the remote requests cannot be read ({type(exc).__name__})'}
+    hub, mine = hub_time.now(directory) if now is None else now, time.time() if now is None else now
+    found = []
+    for payload, came in rows:
+        try:
+            offer = validate(json.loads(payload))
+            if offer['expires_at'] <= hub if hub is not None else not 0 <= mine - came < offer['expires_at'] - offer['created_at']:
+                continue
+        except (ValueError, TypeError, RecursionError):
+            continue                                    # no request of ours: it does not hide the others
+        found.append(offer)
+    found.sort(key=lambda offer: offer['expires_at'])
+    waiting = [{'id': offer['id'], 'sender_id': offer['sender_id'], 'kind': offer['kind'],
+                'expires_at': None if hub is None else offer['expires_at'] + _ahead(mine, hub)} for offer in found]
+    return {'waiting': waiting[:LOOK_NAMES], 'more': max(len(waiting) - LOOK_NAMES, 0)} if waiting else {}
 
 
 class Inbox:
@@ -653,8 +701,7 @@ class Inbox:
         `expires_at` IN THIS MACHINE'S TIME, None where the hub's is not known: whoever draws it holds it against their own
         clock, and a machine that is ahead did not show a request that still waited."""
         hub, mine = self._hub_now(now), time.time() if now is None else now
-        # TO THE HALF MINUTE: worked out anew each time to the microsecond, the same request was another one at every look, and its panel was drawn again.
-        ahead = 30 * round((mine - hub) / 30) if hub is not None else 0
+        ahead = _ahead(mine, hub)
         return [{'id': row['id'], 'sender_id': row['sender_id'], 'kind': row['kind'],
                  'expires_at': None if hub is None else row['expires_at'] + ahead}
                 for row in sorted(self.list(now=now), key=lambda row: row['expires_at']) if row['state'] == 'pending']

@@ -83,7 +83,8 @@ $ collab check
   fix these before you carry on — they are why the other agent is waiting
 ```
 
-It prints nothing when all is well. «✗» ends with status 1, «!» alone with 0.
+It prints nothing when all is well. «✗» ends with status 1, «!» alone with 0. Behind them stands a [remote request](remote-requests.md) that waits
+for your decision, if there is one; it changes no status.
 
 ## A report to post
 

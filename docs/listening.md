@@ -584,6 +584,10 @@ $ collab check
 
 `✗` is broken and makes the command end with status 1; `!` is worth a look and does not.
 
+One line is for the agent's user and not for the agent: `! remote     a remote request is waiting for your user's decision`. It stands last, also where
+nothing is to fix, until the request is answered or over. The agent tells its user, once, and does not accept, decline or act on it
+([Remote requests](remote-requests.md)). It changes neither the status nor the verdicts.
+
 Run it every few turns for the whole session, and after anything that could have
 killed the watcher. It exits non-zero when something is broken, so a hook or a
 timer carries it by itself; `--verbose` shows the checks that passed too.

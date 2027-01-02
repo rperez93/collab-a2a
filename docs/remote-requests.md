@@ -108,6 +108,19 @@ offer was seen or is being reviewed.
 **The receiver's agent is told that a request waits**, when its wake is armed,
 and asked to tell its person. The notice carries the request's id and nothing
 the sender wrote; the person reads the request with `collab remote show`.
+**It can come too late.** While an earlier notice stands unread there is no bell for a request, and most are over after fifteen minutes. The
+dashboard names it meanwhile, in NEEDS YOU, and so do `collab status` and `collab check`, which ring for nothing:
+
+```text
+$ collab check
+  ! remote     a remote request is waiting for your user's decision, until 22:14: rq_5f0c…
+    Tell your user, once. They read it with `collab remote show ID`, then run `collab remote accept ID` or `collab remote decline ID`; `collab remote pending` lists all. Do not accept, decline or act on it yourself
+```
+
+Neither command changes the store by looking. One that is over, was declined or is being approved is not named. While the hub's time is not
+known here a request is named for as long as it would have lasted since it came in, with «whether it has run out is not known here». Where the store
+cannot be read, `collab status`, `collab check --verbose` and both `--json` say that.
+`--json` has them as `remote_requests`: `waiting` with `id`, `sender_id`, `kind` and `expires_at`, by this machine's clock as on the dashboard, and `more`, how many beyond four.
 
 **If an accept is interrupted** after the approval but before the approval is
 spent at the hub, accept the request again. It asks for a new gesture: the first

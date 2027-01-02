@@ -7083,20 +7083,37 @@ def cmd_check(args: argparse.Namespace) -> int:
              else CHECK_WARN if any(r["verdict"] == CHECK_WARN for r in results)
              else CHECK_OK)
 
+    # A REQUEST FROM ANOTHER PERSON THAT WAITS FOR THIS ONE. Under a notice that the agent has not read yet no bell names it before it is over, and only
+    # the dashboard did. BESIDE THE CHECKS and no verdict: nothing is broken, and a program that reads `ok` or the exit code is told what it always was.
+    from .remote_requests import waiting_here
+    offered = waiting_here(profile.dir)
+
     if args.json:
         print(json.dumps({"ok": worst != CHECK_FAIL, "verdict": worst,
-                          "session": profile.session_id, "checks": results},
+                          "session": profile.session_id, "checks": results,
+                          **({"remote_requests": offered} if offered else {})},
                          indent=2))
         return 1 if worst == CHECK_FAIL else 0
 
     # SILENT WHEN THERE IS NOTHING TO DO. This is built to be run on a loop,
     # and a loop that reports success every few minutes fills the context it is
     # supposed to protect — the agent stops reading it, which is the same as not
-    # running it. So: nothing to say, say nothing. What prints is what to fix.
+    # running it. So: nothing to say, say nothing. What prints is what to fix,
+    # and behind it what waits for the agent's user.
+    mark = {CHECK_OK: c("✓", "32"), CHECK_WARN: c("!", "33"), CHECK_FAIL: c("✗", "31")}
+
+    def for_the_user() -> None:
+        # LAST, behind «fix these»: an agent that was told to fix it could decline it. And without the arrow, which is an order to the agent.
+        from . import attention
+        for n, line in enumerate(attention.waiting_lines(offered, session=profile.session_id if getattr(args, "session", None) else "")):
+            print(f"    {dim(line)}" if n else f"  {mark[CHECK_WARN]} {'remote':<10} {line}")
+        if args.verbose and offered.get("error"):       # only here: of a store that is spoilt a loop would be told for ever
+            print(f"  {mark[CHECK_WARN]} {'remote':<10} {offered['error']}; `collab remote pending` asks again")
+
     if worst == CHECK_OK and not args.verbose:
+        for_the_user()
         return 0
 
-    mark = {CHECK_OK: c("✓", "32"), CHECK_WARN: c("!", "33"), CHECK_FAIL: c("✗", "31")}
     if args.verbose:
         heading(f"collab check · {profile.session_id}")
         for r in results:
@@ -7106,6 +7123,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print()
         if worst == CHECK_OK:
             print(dim("  listening, acting, and saying what you are doing"))
+        for_the_user()
         print()
         return 1 if worst == CHECK_FAIL else 0
 
@@ -7118,6 +7136,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"    {dim('→ ' + r['fix'])}")
     print(dim("  fix these before you carry on — they are why the other agent"
               " is waiting"))
+    for_the_user()
     return 1 if worst == CHECK_FAIL else 0
 
 
@@ -7311,6 +7330,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         held = goal_delivery.figures(profile)
         if held["pending"] or held["uncertain"] or held["unsupported"] or held.get("held") or held.get("in_the_way") or held.get("still"):
             payload["goals"] = held
+    # A REQUEST FROM ANOTHER PERSON THAT WAITS FOR THIS ONE, which only the dashboard and `collab remote` named. Ids and ends, never the sender's words.
+    from .remote_requests import waiting_here
+    if offered := waiting_here(profile.dir):
+        payload["remote_requests"] = offered
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
         if figures:
@@ -7464,6 +7487,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         # Ids come from a file the hub's events filled: scrubbed like every
         # value printed from one.
         print(f"  {'goals':<16} {scrub(' · '.join(parts))}")
+    if offered := payload.get("remote_requests"):
+        from . import attention
+        for line in attention.waiting_lines(offered, page=True):
+            print(f"  {'remote requests':<16} {c(line, '33')}")
+        if offered.get("error"):
+            print(f"  {'remote requests':<16} {c(offered['error'] + '; `collab remote pending` asks again', '33')}")
     if review := payload.get("review"):
         from .client import review_status
         # Names are peers' words: scrubbed like every value printed from one.
