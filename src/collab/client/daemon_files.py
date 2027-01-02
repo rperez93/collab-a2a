@@ -605,7 +605,8 @@ def began_of(profile: SessionProfile, pid: int) -> str | None:
 
 
 def old_watchers(profile: SessionProfile) -> list[int]:
-    """Those of `watchers` that an older collab started: they write no version. A MONITOR OF THIS ONE IS NEVER AMONG THEM, whenever it arms or ends.
+    """Those of `watchers` that an older collab started: they write no version. A MONITOR OF THIS ONE IS NEVER AMONG THEM, whenever it arms or ends, but for one moment: a
+    number that comes round while `watchers` sweeps a dead one's version can cost the new one its own. Then it is named until it is armed anew.
 
     ONE LOOK IS NOT ENOUGH: one that ends takes its registration away and then its version, and whoever had seen the first and not the second named it, 198 times in 60,000. So
     the registration is looked at once more, and it has to be THE SAME ONE, by its file and not by its words: between the two looks a version of ours would have stood.
