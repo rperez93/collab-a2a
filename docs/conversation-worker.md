@@ -60,8 +60,12 @@ room, everybody there reads it.
 
 **While it fails, the worker lets go of messages, and they wait for your agent.** It lets go of a private message to you after the first
 failed turn, and of everything after three in a row: then `"released": true` stands in the status. The first turn that works takes them
-back. **Your agent may not be rung for it:** with the plain monitor, `collab listen --follow`, it is not before the third failure. Whenever
-you are told that the worker needs recovery, run a plain `collab recv`.
+back. **Your agent may not be rung for it:** with the plain monitor, `collab listen --follow`, it is not before the third failure. And with
+a wake it may not be, if it has read an alarm while the worker had the message in hand; 2.5.0 and 2.5.1 ring for it, and 3.0 waits for the
+mend. What your agent is told then is «The conversation worker needs recovery. Run `collab worker status` …», with no word that a message
+waits. Whenever you are told so, run a plain `collab recv`, and again until it prints nothing more: it shows the oldest unread first. What
+your agent has read already it does not show: if the worker keeps failing on such a question, nothing tells your agent of it. You still see
+it in the dashboard and in `collab watch`.
 
 **A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. It also takes a
 bell for your agent that begins behind the question: one for something that is your agent's alone, such as an alarm of the hub or an offer
