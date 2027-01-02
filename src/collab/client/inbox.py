@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..atomic import to_read
 from ..protocol import KIND_CHAT, Envelope
@@ -527,11 +527,14 @@ class Inbox:
         return 0
 
     def notice_batch(self, seqs: list[int], *, limit: int = 100, mark: bool = True,
-                     exclude_sender_id: str = "", exclude_sender: str = "") -> list[Envelope]:
+                     exclude_sender_id: str = "", exclude_sender: str = "",
+                     until: int = 0, ours: Callable[[int, bool], bool] | None = None) -> list[Envelope]:
         """`collab recv --notice`: exactly the events the last notice named,
         plus relevant unread events that arrived after it, oldest first and
         at most `limit`; those are marked read and nothing older is touched.
-        Without a recorded notice it is the newest `limit` relevant unread."""
+        Without a recorded notice it is the newest `limit` relevant unread.
+        Before `until` only what is `ours(seq, addressed to the agent)`, and what
+        the hub says: the rest a worker has answered (`attention.answered_since`)."""
         relevant = ("(kind IN ('chat','task','project','request','response') OR "
                     "(kind='system' AND json_extract(payload, '$.body.event') IN "
                     "('approval-security','remote-outcome')))")
@@ -543,7 +546,13 @@ class Inbox:
             mine_args = [exclude_sender_id, exclude_sender]
         elif exclude_sender:
             mine, mine_args = " AND (kind='system' OR sender!=?)", [exclude_sender]
+        if ours is not None:
+            mine += (" AND (seq >= ? OR kind='system' OR ours(seq, coalesce(json_extract(payload, '$.toId'), '') || "
+                     "coalesce(json_extract(payload, '$.to'), '') <> ''))")
+            mine_args.append(until)
         with self._lock:
+            if ours is not None:
+                self._db.create_function("ours", 2, lambda seq, direct: bool(ours(seq, bool(direct))))
             if clean:
                 # FROM THE FIRST NAMED SEQ ON, not only the named ones: a notice
                 # keeps at most 40 seqs plus the newest (attention.Digest), so a

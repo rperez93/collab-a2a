@@ -1430,12 +1430,16 @@ class Store:
             if seq <= state["cursor"]:
                 return False
             # WHAT THE WORKER WAS MOVED PAST, and did not answer: it will not, and the agent may have been rung for it without reading it yet.
-            spans = state.get("agents") or []
-            if spans and spans[-1][1] >= state["cursor"]:
-                spans[-1][1] = seq
-            else:
-                spans.append([state["cursor"] + 1, seq])
-            if len(spans) > MAX_SPANS:                      # what lies between the two oldest was answered: shown once more, and nothing passed over
+            # But for those that the listener answered in its place: their numbers are forgotten once the cursor is past them.
+            spans, first = state.get("agents") or [], state["cursor"] + 1
+            for answered in [*sorted(n for n in state.get("answered_here") or () if first <= n <= seq), seq + 1]:
+                if first < answered:
+                    if spans and spans[-1][1] == first - 1:
+                        spans[-1][1] = answered - 1
+                    else:
+                        spans.append([first, answered - 1])
+                first = answered + 1
+            while len(spans) > MAX_SPANS:                   # what lies between the two oldest was answered: shown once more, and nothing passed over
                 spans[:2] = [[spans[0][0], spans[1][1]]]
             state["agents"] = spans
             state["cursor"] = seq

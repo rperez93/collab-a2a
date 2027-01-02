@@ -2949,7 +2949,7 @@ def _repair_said(profile: SessionProfile, result: dict[str, Any]) -> list[str]:
 
 
 def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) -> int:
-    from .attention import answered, named, told
+    from .attention import answered, answered_since, named, told
     if getattr(args, "repair", False):
         from .client.recovery import repair_inbox
         try:
@@ -2984,6 +2984,8 @@ def _recv(args: argparse.Namespace, profile: SessionProfile, deadline: float) ->
         seqs: list[int] = []
         with contextlib.suppress(OSError, ValueError, TypeError):
             seqs = named(root)
+        with contextlib.suppress(Exception):                # then some are shown that a worker has answered, and none is passed over
+            own = {**own, **answered_since(root)}
         with _one_reader(profile, args.peek) as turn:
             while True:
                 events = inbox.notice_batch(seqs, limit=args.limit, mark=False, **own)

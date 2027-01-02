@@ -314,6 +314,16 @@ def owed(root: Path, seq: int) -> int:
     return 0
 
 
+def answered_since(root: Path) -> dict:
+    """For `Inbox.notice_batch`: what a worker has answered between the message that is still owed and the bell's own. NOT SHOWN: `recv --notice` begins at the
+    owed one and shows all that follows, and with the worker well again the agent was handed what that had answered meanwhile, to answer a second time."""
+    data = _load(root)
+    if not data.get("owed") or not (root / "worker.db").exists():
+        return {}
+    from . import worker
+    return {"until": min(data["seqs"]), "ours": worker.Store(root).leaves_to_the_agent()}
+
+
 def named(root: Path) -> list[int]:
     """Where `collab recv --notice` begins, and what the last bell named."""
     data = json.loads((root / "attention.json").read_text())
