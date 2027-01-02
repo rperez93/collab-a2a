@@ -6263,10 +6263,17 @@ class Daemon:
                     self._note_intake(env)
                 except Exception as exc:                      # noqa: BLE001
                     logger.warning("an event of a request was passed over (%s)", type(exc).__name__)
-                if self.inbox.record(env):
+                # AND SO IS AN OFFER OF REMOTE WORK, in its store: nothing reads one back from the inbox either, and its person was never asked (5 of 5 kills in
+                # between). It may come twice, and stays one row, declined where it was declined. No kill was needed for the bell: with the address of the hub
+                # changed while the store was busy, the wait here was ended behind the record, and all that follows it never ran.
+                # What this raises stays here too; that it is ENDED does not.
+                try:
                     await self._receive_remote_offer(env)
+                except Exception as exc:                      # noqa: BLE001
+                    logger.warning("an offer of remote work was passed over (%s)", type(exc).__name__)
+                if self.inbox.record(env):
                     # THE BELL BEFORE ALL THAT MAY RAISE: behind nine other notes, a message one of them raised at was rung for by nobody, though the listener
-                    # lived on, and the start that looks for one (`Waker.begin`) finds only the newest. Behind the offer's store, which it asks.
+                    # lived on, and the start that looks for one (`Waker.begin`) finds only the newest. The offer's store, which it asks, has been written by now.
                     # AND WHAT THE BELL RAISES ITSELF costs none of those: a goal's, a question's or a learning's note stands behind it now.
                     try:
                         self.waker.arrived(env, own_name=self.profile.name)
