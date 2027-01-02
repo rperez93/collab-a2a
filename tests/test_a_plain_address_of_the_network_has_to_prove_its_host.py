@@ -9,16 +9,20 @@ import contextlib
 import hashlib
 import json
 import socket
+import struct
 import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import parse_qsl
 
 import httpx
 import pytest
 
-from collab import compatibility, succession
+from collab import compatibility, succession, worker
 from collab.client import asks_first, host_term, light_http
 from collab.client import hub_client as H
+from collab.client.inbox import Inbox
+from collab.client.worker_service import Conversation
 from collab.compatibility import advertisement
 from test_a_token_never_reaches_another_sessions_hub import MINE, TOKEN, StandIn, _profile
 
@@ -73,7 +77,9 @@ class Host(StandIn):
         for conn in others:
             with contextlib.suppress(OSError):
                 conn.shutdown(socket.SHUT_RDWR)
-        # WAITED FOR: a thread that was closing its own just then had not told the client yet, which went on using it.
+        # WAITED FOR: a thread that was closing its own just then had not told the client yet, which went on using it. AND ITS CLOSE WAITS FOR THE CLIENT'S END
+        # (`_one`): that the thread is over was taken for «the client knows», and of 60,000 hang-ups on a test machine half were not there yet at that instant,
+        # the longest 5.6 to 11.8 ms. One run of this file was red, with the error of `late` below.
         for of in others.values():
             of.join(timeout=5)
 
@@ -84,6 +90,7 @@ class Host(StandIn):
     def _one(self, conn):
         self.open[conn], how = threading.current_thread(), self.how
         with conn, contextlib.suppress(OSError):
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 5))      # closed once the other end has the word of it, or after 5 s
             while self.alive and how == self.how and (data := self.whole(conn)):
                 self.raw.append(data)
                 self.answer(conn, data)
@@ -412,6 +419,86 @@ def test_each_new_connection_is_asked_and_not_the_first_alone(at, member, asynch
     with pytest.raises(httpx.ConnectError, match="whoever answers"):
         asyncio.run(listener()) if asynchronous else command()
     assert len(somebody.raw) == 1 and not somebody.leaked(), "one question, not put again, and nothing else"
+
+
+@pytest.fixture
+def late(monkeypatch):
+    """`late(host)`: another machine is at its address now, and the client sees the hang-up of the one before LATE, once. Asked whether the other side has closed
+    (httpcore, before it uses a connection again), its socket says «no»."""
+    told, on = [], []
+    for backend in ("anyio", "sync"):
+        module = __import__(f"httpcore._backends.{backend}", fromlist=["is_socket_readable"])
+
+        def asks(sock, really=module.is_socket_readable):
+            closed = really(sock)
+            if closed and on and not told:
+                told.append("still open")
+                return False
+            return closed
+        monkeypatch.setattr(module, "is_socket_readable", asks)
+
+    def another(host):
+        host.how = "names the key, which anybody can read"
+        host.raw.clear()
+        on.append(True)
+        return told
+    return another
+
+
+def _asked(host):
+    return [data.split(b" ")[1].partition(b"?")[0].rpartition(b"/")[2].decode() for data in host.raw]
+
+
+def test_a_command_that_sees_the_hang_up_late_fails_once_and_asks_from_then_on(at, member, late):
+    """Its request goes into the connection of the host that had proved itself, and to nobody. The next is asked about on a new one, and refused."""
+    host = at("host")
+    profile = member(host.url)
+    with H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir) as hub:
+        hub.snapshot()
+        told = late(host)
+        with pytest.raises(H.HubError, match="disconnected without sending a response"):
+            hub.snapshot()
+        assert told and host.raw == []
+        for n in (1, 2):
+            with pytest.raises(H.HubError, match="whoever answers"):
+                hub.snapshot()
+            assert _asked(host) == ["identity"] * n and not host.leaked()
+
+
+def test_a_listener_that_sees_it_late_keeps_its_message_for_the_real_host(at, member, late):
+    """Its sender, with the worker's outbox. What was on its way then may have arrived, and is kept as such; it goes out once the host is back, once."""
+    import asyncio
+    host = at("host")
+    profile = member(host.url)
+    store = worker.Store(profile.dir)
+    store.configure({"agent": "codex", "scope": "Coordinate"})
+    known = lambda: host_term.known(profile.dir)            # noqa: E731
+
+    async def listener():
+        async with httpx.AsyncClient() as client:
+            asks_first.install(client, lambda: profile.url, lambda: MINE, known, lambda: profile.token)
+            sender = Conversation(SimpleNamespace(profile=profile, inbox=Inbox(profile.dir), snapshot={"participants": []}, _http=client))
+
+            async def sends():
+                await sender._flush(store, store.snapshot()["generation"])
+                waits = store.outbox()
+                for message in waits:
+                    store.defer(message["id"], retry_at=0, error=message["error"])      # its wait is over
+                return [(message["error"], message["unsure"]) for message in waits]
+            store.send("the port is 7700", to="", room="general")
+            # A connection that is in use again and again, as the listener's reads leave one.
+            assert (await client.get(profile.url + "/x", headers={"Authorization": f"Bearer {TOKEN}"})).status_code == 200
+            told = late(host)
+            # ANY OF THE THREE NAMES IS RIGHT: it was written into a connection that the other side had closed, and ends cleanly or by a reset, as it happens to come.
+            ((error, may_have_arrived),) = await sends()
+            assert may_have_arrived and error in ("RemoteProtocolError", "ReadError", "WriteError") and told and host.raw == []
+            for n in (1, 2):
+                assert await sends() == [("ConnectError", True)] and _asked(host) == ["identity"] * n
+            assert not host.leaked() and not any(b"7700" in data for data in host.raw)
+            host.how = "host"
+            host.raw.clear()
+            assert await sends() == [] and sum(b"the port is 7700" in data for data in host.raw) == 1
+    asyncio.run(listener())
 
 
 @pytest.mark.parametrize("address, open_", [
