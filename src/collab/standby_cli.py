@@ -21,7 +21,8 @@ hub or tunnel in between put its own key in.
 
 EVERY REFUSAL SAYS WHAT TO DO NEXT (`NEXT`), and the exit code is 0 only for
 what was asked having happened: a declined approval is 1, so that
-`collab standby approve bob && …` does not go on without a standby.
+`collab standby approve bob && …` does not go on without a standby. `sync` is 75,
+«try again», where the same line works later (`LATER`, and a file still to come).
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ NEXT = {
                           "session; `collab standby status` there shows it. Delete nothing here until it serves",
     "unproven": "do nothing here; ask the host's owner whether the host's address still leads to their machine",
     "not_finished": "look at `standby/serve.log` in the session's directory, then run it again",
-    "round_running": "nothing to do: wait for it, then `collab standby status`",
+    "round_running": "wait for it, then run `collab standby sync` again: it asks only for what is still missing",
     "too_slow": "run `collab standby sync` again; it asks only for what is still missing",
     "snapshot_moved": "run `collab standby sync` again",
     "bad_block": "run `collab standby sync` again; if it repeats, something between the two machines "
@@ -75,6 +76,10 @@ NEXT = {
     "too_large": "this session cannot have a standby",
     "too_many_files": "the host collects some shared files (`collab file list`), then sync again",
     "file_gone": "run `collab standby sync` again",
+    "file_unreadable": "run `collab standby sync` again; it names the file, and what to do",
+    "file_not_allowed": "run `collab standby sync` again; it names the file, and what to do",
+    "files_unreachable": "the host's owner makes the folder `files` in the session's directory there accessible to the user that the hub runs as, or brings its disk "
+                         "back, and then it is run again. Remove no file for it: they may all be whole",
     "bad_request": "run `collab standby sync` again",
     "no_snapshot": "the host's owner looks at `hub.log` in the session's directory there",
     "busy": "run `collab standby sync` again in a few seconds",
@@ -82,6 +87,12 @@ NEXT = {
     "disk_full": "free some space: a copy needs as much as the session's file, on both machines",
     "unreachable": "check the session with `collab status`, then run it again",
 }
+
+
+#: The refusals of `sync` after which THE SAME LINE WORKS LATER, and that end with 75. NOT 0: a script would go on to a handoff without the copy.
+#: NOT 1 either: the listener begins a round by itself, and a run of a day took the refusal beside it for a failure and ended (2026-12-29).
+#: `bad_block` and its like say «run it again» too, and may say so for good: they are 1.
+LATER = ("round_running", "too_slow", "snapshot_moved", "busy", "rate_limited")
 
 
 class _Said(Exception):
@@ -120,9 +131,10 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 
 
 def run(args: Any, profile: Any) -> int:
-    from .cli import _client, dim, ok
+    from .cli import _client, dim, fail, ok
     from .goal_cli import _cleaned
-    ok, dim = _cleaned(ok), _cleaned(dim)
+    from .half_updated import RUN_IT_AGAIN
+    ok, dim, fail = _cleaned(ok), _cleaned(dim), _cleaned(fail)
     action = getattr(args, "standby_action", None) or "status"
     as_json = bool(getattr(args, "json", False))
     say = (lambda text: None) if as_json else (lambda text: print(dim(f"  {text}")))
@@ -143,23 +155,31 @@ def run(args: Any, profile: Any) -> int:
             print(json.dumps(done))
         else:
             _print(action, done, ok, dim)
-        return 0
-    return answered(work, profile, as_json, {})
+        if action == "sync" and done["damaged_files"]:
+            if not as_json:
+                from .server.replica import damage
+                fail(damage({one: (what["kind"], what["why"]) for one, what in done["damaged_why"].items()}))
+            return 1
+        return RUN_IT_AGAIN if action == "sync" and done["owed_files"] else 0
+    return answered(work, profile, as_json, {}, again=LATER if action == "sync" else ())
 
 
-def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str]) -> int:
+def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str], again: tuple[str, ...] = ()) -> int:
     """`work()`, or its refusal in a sentence that says what to do next. Shared
-    with `collab handoff`, whose own next steps come first."""
+    with `collab handoff`, whose own next steps come first. `again`: the codes
+    after which the same line works later, which end with 75 and not with 1."""
     from .cli import fail
     from .client import approval as strong
     from .client.hub_client import HubError, OpRefused
     from .goal_cli import _cleaned, _refuse
+    from .half_updated import RUN_IT_AGAIN
     from .server.replica import ReplicaError
     fail = _cleaned(fail)
 
     def no(code: str, text: str, next_: str = "") -> int:
         next_ = next_ or following.get(code) or NEXT.get(code, "")
-        return _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+        refused = _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+        return RUN_IT_AGAIN if code in again else refused
     try:
         return work()
     except _Said as said:
@@ -316,7 +336,13 @@ def _sync(profile: Any) -> dict[str, Any]:
     done = one_round(profile)
     return {"state": "ready" if done.state.ready else "incomplete", "seq": done.state.seq,
             "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
-            "missing_files": len(done.state.missing), "seconds": round(done.seconds, 2),
+            # `missing` are all that are not here; `owed` those of them that the host still has. THE LOST BY NAME: one whose size has changed at the host
+            # counts as lost there, and whoever shared it can only look at it if it is named.
+            "missing_files": len(done.state.missing), "owed_files": len(done.state.owed), "damaged_files": sorted(done.damaged),
+            "damaged_why": {one: {"kind": kind, "why": why} for one, (kind, why) in sorted(done.damaged.items())},
+            "all_gone_at_the_host": 1 < done.on_record == len(done.state.lost),
+            "lost_files": sorted(set(done.state.missing) - set(done.state.owed)),
+            "seconds": round(done.seconds, 2),
             "copy": str(_directory(profile) / "replica.db"),
             # The key this copy was really opened with, kept on this machine.
             "host_fingerprint": Keys(_directory(profile)).host_fingerprint()}
@@ -455,9 +481,14 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
     elif action == "sync":
         ok(f"the copy holds the session up to event {done['seq']} ({done['fetched_blocks']} blocks "
            f"fetched, {done['reused_blocks']} already here, {done['seconds']:g} s)")
-        if done["missing_files"]:
-            also(f"{done['missing_files']} shared file(s) are missing from it – run it again; one the "
-                 "host has lost stays missing")
+        if lost := done["lost_files"]:
+            from .server.replica import named
+            also(f"{len(lost)} shared file{' is' if len(lost) == 1 else 's are'} not in it, because the host no longer has "
+                 f"{'it, or not whole; no round brings it' if len(lost) == 1 else 'them, or not whole; no round brings them'}: {named(lost)}")
+            if done["all_gone_at_the_host"]:
+                also("all shared files of this session are gone from the host at once: is its disk where it should be?")
+        if coming := done["owed_files"] - len(done["damaged_files"]):
+            also(f"{coming} shared file{'' if coming == 1 else 's'} that the host has {'is' if coming == 1 else 'are'} not in it yet – run `collab standby sync` again")
         also(f"the host's key: {done['host_fingerprint']} – the same one its owner saw when approving")
         also(NOT_YET)
     else:
@@ -473,6 +504,10 @@ def _print_status(done: dict[str, Any], ok: Any, also: Any) -> None:
            + (f" – {found['why']}" if found.get("why") else ""))
         if route := found.get("route"):
             also(f"members would look for the session at {route['url']} (until {when(route['until'])})")
+        if found.get("behind") and found.get("state") != "behind":
+            # A FILE THAT THE HOST HAS LOST STAYS MISSING, and so «incomplete» was all that was ever said: how far the
+            # copy had fallen behind meanwhile was on no screen.
+            also(f"{found['behind']} event{'' if found['behind'] == 1 else 's'} since its copy")
         if found.get("copied_at"):
             also(f"last copied {when(found['copied_at'])}")
         also(NOT_YET)

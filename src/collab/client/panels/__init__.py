@@ -88,6 +88,16 @@ class Context:
     #: open; None when none is. `asked_up`: how many lines the reader has gone back.
     asked: dict[str, Any] | None = None
     asked_up: int = 0
+    #: This person's own answers that wait for the hub (`answering.StillQueued`): (request, question) → (to whom, the words).
+    queued_answers: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    #: Where the session stands, as the hub and this machine's own proof have it (`dashboard.poll_standing`):
+    #: `{"term", "asked", "ahead", "standby"}`, {} where nobody said; and when it was last heard.
+    standing: dict[str, Any] = field(default_factory=dict)
+    standing_at: float = 0.0
+    #: Whom this person expects from elsewhere (`team_remote`).
+    expected: list[dict[str, str]] = field(default_factory=list)
+    #: The panel open over the others (`dashboard.State.over`); None for none.
+    over: dict[str, Any] | None = None
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:
@@ -113,6 +123,44 @@ def fit(text: str, width: int) -> str:
     from ...columns import clip
     from ...terminal_text import display_line
     return clip(display_line(text), max(width, 0))
+
+
+def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
+    """`text` over as many rows as it needs, by words, in display columns; the rows after the first stand in by
+    `indent`. A word wider than a row is broken: an id has no spaces, and one cut off cannot be typed."""
+    from ...columns import width as columns
+    from ...terminal_text import display_line
+    if width < 2 * len(indent) + 2 or width < 2 * (len(text) - len(text.lstrip(" "))) + 2:
+        return [fit(text, width)]           # narrower than its own indent, a row held nothing else and this never ended
+    text = display_line(text)
+    out, line, room = [], text[:len(text) - len(text.lstrip(" "))], width
+    for word in text.split():
+        if line.strip() and columns(line) + 1 + columns(word) > room:
+            out.append(line)
+            line = indent
+        line += (" " if line.strip() else "") + word
+        while columns(line) > room:
+            piece = fit(line, room + 1)[:-1]            # `fit` ends in «…», which is no part of a word
+            out.append(piece)
+            line = indent + line[len(piece):]
+    return [*out, line] if line.strip() or not out else out
+
+
+def flow(lines: list[Line], width: int, height: int) -> list[Line]:
+    """`lines` over the rows there are: a long one goes on in the next row while the panel has rows to spare, and is
+    cut only where it has none – what wants somebody first. TEAM and HEALTH cut theirs above half a panel of nothing."""
+    spare = height - len(lines)
+    if spare <= 0:
+        return lines
+    laid: dict[int, list[str]] = {}
+    for at in sorted(range(len(lines)), key=lambda at: lines[at][1] not in ("bad", "warn")):
+        text = lines[at][0]
+        rows = wrap(text, width, " " * (len(text) - len(text.lstrip(" ")) + 2))
+        if len(rows) > 1 and spare > 0:
+            if len(rows) - 1 > spare:
+                rows = [*rows[:spare], fit(" ".join([rows[spare], *(r.strip() for r in rows[spare + 1:])]), width)]
+            laid[at], spare = rows, spare - len(rows) + 1
+    return [(row, tone) for at, (text, tone) in enumerate(lines) for row in laid.get(at, [text])]
 
 
 def render(name: str, ctx: Context, width: int, height: int) -> list[Line]:

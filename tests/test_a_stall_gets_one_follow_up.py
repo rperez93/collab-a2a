@@ -11,6 +11,8 @@ reviewer (HR2).
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 import time
 
@@ -24,12 +26,12 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _h(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name):
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+        **OUR_JOIN, "invite": session["invite"], "name": name,
         "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()
@@ -112,6 +114,36 @@ def test_only_the_handler_asks_and_a_removed_handlers_claim_passes_on(client, te
     team["store"].revoke(team["rev1"]["id"])
     taken = _send(client, team["rev2"], _ask(team)).json()["operation"]
     assert (taken["result"], taken["generation"], taken["handler"]) == ("asked", 2, team["rev2"]["id"])
+
+
+@pytest.mark.parametrize("here, code", [(False, None), (True, "issue_held")])
+def test_a_handler_that_is_not_here_holds_nothing_back(client, team, monkeypatch, here, code):
+    """It told the hub and its machine went to sleep: the question was refused to everybody else for as long as that lasted. AND ONE QUESTION STAYS
+    ONE: whoever comes back a minute later is told that it was asked, whether it asks at once or its question had waited."""
+    from collab.server.hub import Hub
+    _send(client, team["rev1"], _finding())
+    real = Hub.presence
+    monkeypatch.setattr(Hub, "presence", lambda self, who: here if who == team["rev1"]["id"] else real(self, who))
+    answer = _send(client, team["rev2"], _ask(team))
+    if code:
+        assert answer.status_code == 409 and answer.json()["detail"]["code"] == code
+        return
+    taken = answer.json()["operation"]
+    assert (taken["result"], taken["generation"], taken["handler"]) == ("asked", 2, team["rev2"]["id"])
+    monkeypatch.undo()
+    assert _send(client, team["rev1"], _ask(team)).json()["detail"]["code"] == "already_asked"
+    again = _send(client, team["rev1"], _finding()).json()["operation"]
+    assert (again["result"], again["handler"], again["generation"]) == ("coalesced", team["rev2"]["id"], 2), "one handler, and it is the one who asked"
+
+
+def test_a_handler_that_no_feed_was_seen_of_holds_it_while_its_capabilities_are_fresh(client, team, monkeypatch):
+    """A hub that was just started again has seen nobody's feed close: nobody loses anything by that."""
+    from collab.server import capabilities
+    from collab.server.hub import Hub
+    _send(client, team["rev1"], _finding())
+    monkeypatch.setattr(Hub, "presence", lambda self, who: None)
+    monkeypatch.setattr(capabilities, "FRESH_SECONDS", 10.0 ** 12)
+    assert _send(client, team["rev2"], _ask(team)).json()["detail"]["code"] == "issue_held"
 
 
 def test_a_vanished_machine_raises_one_recovery(client, team):

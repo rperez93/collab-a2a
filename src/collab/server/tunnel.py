@@ -163,6 +163,15 @@ def api_ports() -> tuple[int, ...]:
     return tuple(NGROK_API_PORTS)
 
 
+def _ask(url: str) -> object:
+    """What the program on that port answers. BOUNDED: a port of ngrok's may be anybody's, and it is asked as a session starts."""
+    import httpx
+
+    from ..client import bounded_answer
+    with httpx.Client(timeout=1.0, trust_env=False) as client:
+        return bounded_answer.request(client, "GET", url, headers={}, maximum=1024 * 1024, within=3.0)
+
+
 def _all_tunnels(ports=NGROK_API_PORTS) -> list[dict]:
     """Every tunnel from the ngrok agents answering on `ports`."""
     # Imported where it is used: cli.py imports this module for `free_port`
@@ -170,13 +179,15 @@ def _all_tunnels(ports=NGROK_API_PORTS) -> list[dict]:
     # of ngrok's local API. See update.check for the cost being avoided.
     import httpx
 
+    from ..client.bounded_answer import Over
+
     found: list[dict] = []
     for api_port in ports:
         try:
-            r = httpx.get(f"http://127.0.0.1:{api_port}/api/tunnels", timeout=1.0)
+            r = _ask(f"http://127.0.0.1:{api_port}/api/tunnels")
             if r.status_code == 200:
                 found.extend(r.json().get("tunnels", []))
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, Over, ValueError, RecursionError):
             continue
     return found
 

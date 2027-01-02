@@ -37,10 +37,12 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from typing import Any, Callable, Mapping
 
-from . import intake
+from . import intake, intake_notices
 from .cli_reasoner import CliReasoner, prompt
+from .operations import Backpressure, Outbox
 from .paid_turn import AGAIN, AGAIN_AUTH, AGAIN_RATE, Paid, Result, Settings, settings
 from .reasoner import AUTH, REFUSED, UNAVAILABLE, Reasoner, Turn
 from .turn import CLI_TOKENS, preflight, whole
@@ -148,8 +150,10 @@ class Refining(Paid):
     FILE = "turns-refine.json"
 
     def __init__(self, profile: Any, *, hub: Callable[[], Any], reasoner: Callable[[Settings], Reasoner] | None = None,
-                 read: Callable[[], Settings] = settings, first: Callable[[], bool] = first_pass, **kw: Any) -> None:
+                 read: Callable[[], Settings] = settings, first: Callable[[], bool] = first_pass,
+                 steady: Callable[[], float] = time.monotonic, **kw: Any) -> None:
         super().__init__(profile, hub=hub, **kw)
+        self._steady = steady
         self._read, self._first = read, first
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
         self._me = str(getattr(profile, "participant_id", "") or "")
@@ -177,6 +181,9 @@ class Refining(Paid):
         return (isinstance(row, dict) and set(row.get("roles") or []) == {"candidate"} and row.get("state") == "received"
                 and f"new:{int(row.get('revision') or 1)}" not in (row.get("notified") or []))
 
+    #: The request that a step is at work on now, and since when. IN THIS PROCESS ALONE, so that neither outlives a listener that is killed.
+    _at, _began = "", 0.0
+
     def _in_time(self, intake_id: str, turns: int) -> bool:
         now = self._clock()
         if len(self._since) > 4 * REMEMBERED:
@@ -184,14 +191,44 @@ class Refining(Paid):
         return 0 <= now - self._since.setdefault((intake_id, turns), now) < HOLD
 
     def holds(self, intake_id: str) -> bool:
-        """Should the agent's line about this request wait? False with the pass off, for every
-        request that is not its own, and once `HOLD` has gone by."""
-        if not self._on(self._read()):
-            return False
+        """Should the agent's line about this request wait? False with the pass off, unless a step is at work on it; for every
+        request that is not its own; and once `HOLD` has gone by.
+
+        SWITCHED OFF IN THE MIDDLE OF A STEP, the line went out at once and the step went on to its end: the agent was told to claim the request, and had the goal
+        of it as well, or the person had the question. So the step is asked for first. IT ENDS THE WAIT BY ITSELF, in its six minutes: whoever switches the pass
+        off because a step hangs has the line then, and not at once.
+
+        NOT IN THE MIDDLE OF A STEP. One that had begun in time, late, went on past it: the agent was told to claim the request, or to settle it, and the
+        same step then asked its question or made the goal. A STEP HAS TWICE `HOLD`, from its own beginning. It needs
+        some seconds as a rule: one that needs more hangs, or its hub hardly answers. The agent is told then WHERE THERE IS A LINE FOR IT: that a
+        request came, until the step has claimed it; that it was changed; and what was answered. Of one that the pass claimed there is otherwise none before
+        the step has ended and hands it over.
+
+        NO FIGURE FOR THE LONGEST. A step makes 28 requests of the hub (counted; 13 before its turn, in the plain case), each of which may take 15 seconds,
+        and begins the time anew for the one after it; and a request that is claimed waits for those before it. With a hub that hardly answers, or
+        several requests at once, it can be a quarter of an hour or more.
+
+        TWO CLOCKS. Until a step may begin the time is the machine's (`_clock`): put forward, the agent has the request early; put back, early as well, or
+        later by what it was put back, less than `HOLD`. A step's own is `_steady`, which nobody can set: put back by two seconds in the middle of a
+        turn, the other said that the time was over. (On Linux it stands while the machine sleeps: a step that slept has its time still.)
+
+        PAST ITS SIX MINUTES THE SAME WORK MAY BE DONE TWICE, known and left: the agent has been told, and a step that wakes up after all asks its question or
+        makes the goal. Never two goals: the hub takes one from a revision. To have the step look again before each write was built and taken out: it could
+        leave a request that nobody was told of, for good, which is worse."""
+        at_work = self._at == intake_id
+        if not at_work and not self._on(self._read()) and self._at != intake_id:
+            return False                                    # and none has begun on it while the setting was read
         kept = self._record["requests"].get(intake_id)
         if kept is None and not self._new(intake.known(self.profile).get(intake_id)):
             return False
-        return (kept is None or kept["with"] == "pass") and self._in_time(intake_id, kept["turns"] if kept else 0)
+        if kept is not None and kept["with"] != "pass":
+            return False
+        in_time = self._in_time(intake_id, kept["turns"] if kept else 0)
+        # LOOKED AT TWICE, before the record is read and behind the time: a step may begin between the two, and one that asked its question may end there.
+        # Each look alone let the line out for one of them. (Only a goal marks its line as shown, so that the listener's second look finds it.)
+        if at_work or self._at == intake_id:
+            return self._steady() - self._began < 2 * HOLD
+        return in_time
 
     def _put(self, intake_id: str, **changed: Any) -> bool:
         rows = dict(self._record["requests"])
@@ -225,14 +262,18 @@ class Refining(Paid):
         """It is the agent's. Claimed here, the agent has never heard of it: it gets a line of its own
         (`intake_notices`). Not claimed, it gets the line that every request has."""
         kept = self._record["requests"].get(intake_id)
+        if kept and row is None:
+            # ONE REVISION FOR `handed` AND FOR WHAT IS MARKED AS SAID, the newest that is known here. This record learns of a change only when a step reads
+            # the hub, `intakes.json` by its event or by our own claim. Taken from one each, a request changed before it was handed over had «changed» marked
+            # as said and the line of its own refused for an old revision: its agent was told by neither, for good (28 of 28, 2026-12-31).
+            row = {"revision": max(kept["revision"], int(intake.known(self.profile).get(intake_id, {}).get("revision") or 0))}
         if kept and kept.get("claimed"):
             # THE LINE FIRST: a crash between the two tells the agent twice, and not never.
-            revision = int((row or {}).get("revision") or kept["revision"])
-            self._shown(intake_id, row, handed=revision)
+            self._shown(intake_id, row, handed=int(row["revision"]))
         elif kept:
             # MEANT TO BE CLAIMED, and nobody knows here whether it was. The line of its own is
             # given only where the hub says that it is ours; where it is not, the one for every request.
-            intake.remember(self.profile, intake_id, handed=int(kept["revision"]))
+            intake.remember(self.profile, intake_id, handed=int(row["revision"]))
         self._put(intake_id, **{"with": "agent"})
         self._log("handed", code=why)
         return Result("handed", why)
@@ -304,6 +345,14 @@ class Refining(Paid):
         return Result("idle")
 
     def _work(self, intake_id: str, chosen: Settings) -> Result:
+        self._began = self._steady()
+        self._at = intake_id                                # before its time is looked at: `holds` asks from another thread
+        try:
+            return self._work_on(intake_id, chosen)
+        finally:
+            self._at = ""
+
+    def _work_on(self, intake_id: str, chosen: Settings) -> Result:
         from .hub_client import HubError, OpRefused
         kept = self._record["requests"].get(intake_id)
         if not self._in_time(intake_id, kept["turns"] if kept else 0):
@@ -362,6 +411,9 @@ class Refining(Paid):
         if row["state"] == "awaiting_clarification":
             intake.remember(self.profile, intake_id, state=row["state"], revision=int(row["revision"]))
             return Result("waiting")
+        if intake_notices.on_its_way(self.profile, intake.known(self.profile).get(intake_id, {}), []) == row["revision"]:
+            # SENT BY A LISTENER THAT WAS KILLED, or before the outbox failed. As the step itself does with no answer: a second one beside it could land too.
+            return self._hand(intake_id, "unanswered", row)
         if row["state"] == "ready":
             return self._commit(intake_id)
         questions = row.get("questions") or []
@@ -445,7 +497,9 @@ class Refining(Paid):
                     return Result("unwritten")
                 extra = {k: body[k] for k in ("known", "recommendation") if body.get(k)}
                 self._submit(CLARIFY, {"intake": ref, "question_id": intake.new_question_id(), "question": body["question"], **extra})
-                intake.remember(self.profile, intake_id, state="awaiting_clarification", revision=ref["revision"])
+                # MARKED AS A GOAL MARKS IT: with the pass off nothing holds the listener's list any more, which was made before the step, and «take it with
+                # claim» was typed from it while the person had the question.
+                self._shown(intake_id, row, state="awaiting_clarification", revision=ref["revision"])
                 return Result("asked", CLARIFY)
             if not self._put(intake_id, settled=int(row["revision"]), brief=_digest(body)):
                 return Result("unwritten")
@@ -500,6 +554,14 @@ class Refining(Paid):
             op = validate({"op_id": new_op_id(), "kind": kind, "session": self.profile.session_id, "body": body, **envelope})
         except Invalid as exc:
             raise intake.IntakeError(f"not sent: {exc}") from None
+        # ON DISK BEFORE IT GOES, with the time and the revision: with no answer the agent has the request at once, and its line waits for as long as this
+        # may still arrive (`intake_notices.on_its_way`). A listener that is killed meanwhile leaves it to the next one.
+        about = op.get("intake") or op["body"]["intake"]
+        intake.remember(self.profile, about["id"], sent={"op": op["op_id"], "at": time.time(), "revision": about["revision"]})
+        try:
+            Outbox(self.profile.dir).enqueue(op, told=True)     # how it ends is no news to the agent, which never asked for it
+        except Backpressure as full:
+            raise intake.IntakeError(str(full)) from None
         return intake._submitted(self.profile, op)
 
 

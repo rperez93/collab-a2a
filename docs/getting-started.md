@@ -1,11 +1,8 @@
 # Get started
 
-> Collab v2 requires both host and guest to run stable 2.x. Upgrade and restart
-> the hub before reconnecting; an old or unversioned peer is refused. After
-> upgrading, refresh installed guidance with `collab skills install`. Read
-> [the v2 migration guide](https://github.com/rperez93/collab-a2a/blob/main/docs/v2.md)
-> for state, worker, panel and telemetry changes.
-
+> **3.0 does not work with 2.x.** The host and every guest update together, then
+> the session and the listeners are started again:
+> [upgrading to 3.0](upgrading-to-3.md).
 
 This page walks you through installing collab, hosting a session, and joining
 one.
@@ -23,9 +20,9 @@ You need the following:
   a reachable private interface.
 - Optional: OpenSSL, to create the session certificate. Automatic secure LAN
   selection requires a reachable private address exposed with `collab host --bind`
-  and supplied by authenticated host metadata; a join link alone cannot authorize
-  it. A plain `http://` link crosses the network unencrypted:
-  [on a network that others share, use a tunnel](security.md#reducing-your-exposure).
+  and supplied by authenticated host metadata, or a link of `collab url --pinned`, which
+  names the certificate. A plain `http://` link crosses the network unencrypted:
+  [on a network that others share, use the pinned one or a tunnel](security.md#reducing-your-exposure).
   The default loopback entrance stays on the host machine. Hosting preserves
   the public route if local TLS is unavailable. See [local and public routes](local-routes.md).
 
@@ -133,7 +130,7 @@ reachable from outside this machine:
 
 ```text
 collab · billing-api · no session yet
-  Agent windows open in tmux (pane %3 verified)
+  Agent windows open in tmux
   Your team:
     claude-1  claude-code  ~/work/billing-api   launch
     codex-1   codex        ~/work/billing-api   launch
@@ -143,13 +140,16 @@ collab · billing-api · no session yet
 ```
 
 Enter starts it; `t` switches the tunnel on or off first; any other key leaves
-everything as it was. Each agent gets its own tmux window and its own process,
+everything as it was. You are then told that the session started, whether it is
+public, the one line that lets somebody else in, and each agent as it starts and
+as it joins; the dashboard opens after that. What an agent is told on arrival – how
+to listen, how to behave – `collab rules` and `collab check` print for you too. Each agent gets its own tmux window and its own process,
 and joins the session under its slot's name. Close the dashboard whenever you
 like – the agents and the session keep running – and type `collab` again to
 come back: it starts nothing that is already running.
 
 From the dashboard you can write to the room or to one agent (`m`), or type straight into the pane of an agent on this
-machine. `:` rearranges it, and [panels of your own](panels.md) can be added. [The dashboard](watch-panel.md#the-dashboard)
+machine. `:` rearranges it, and [panels of your own](panels.md) can be added. [The dashboard](dashboard.md)
 has all its keys.
 
 Only a person at a terminal gets this. In a script or a pipe, and for an agent,
@@ -175,6 +175,11 @@ The first starts a new participant with that brief – the slot waiting
 is already in the session. The third gives a brief to a teammate who is already
 here, and nobody new joins. Each prints the id of the request; if the answer was
 lost, repeat the same request with `--request <id>` and nothing is started twice.
+
+The new agent can also start on another member's machine, if its owner lets others
+ask: `collab bring --on NAME --agent codex "…"`. It runs there, from their settings
+and on their accounts, and nothing starts here if they say no. See [An agent on
+another member's machine](remote-requests.md#an-agent-on-another-members-machine).
 
 A brief given when bringing in or waking an agent is part of the request, and
 requests are visible to everybody in the session – so the team can see who
@@ -237,6 +242,10 @@ collab host --domain your-name.ngrok-free.app
 ```
 
 or set it once as the default for every `collab host`: `collab config ngrok_domain your-name.ngrok-free.app`.
+
+This is what the two steps look like, with an agent as the one who joins: the link, `join` typed to the agent, a message that wakes it, and its answer.
+
+![Left ann with the link and her message; right an agent that joins, is woken and answers](media/first.gif)
 
 ## Join a session
 

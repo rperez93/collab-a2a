@@ -396,6 +396,51 @@ def test_a_window_that_could_not_be_shown_is_said_with_its_scrubbed_reason(remot
     assert remote.inbox.list()[0]['state'] == 'pending'
 
 
+def _clock_here(monkeypatch, off):
+    """This machine's date for the approval, `off` seconds ahead of the hub's."""
+    import time
+    from collab.client import remote_approval
+    monkeypatch.setattr(remote_approval, 'time', SimpleNamespace(time=lambda: time.time() + off))
+
+
+@pytest.mark.parametrize('off, says', [(-45, 'behind'), (300, 'ahead of'), (45, None)])
+def test_no_window_opens_that_a_wrong_clock_would_fail(remote, monkeypatch, capsys, off, says):
+    """The person approved in it, and read that the window «could not be shown (BadChallenge)»."""
+    _clock_here(monkeypatch, off)
+    assert accept(remote) == (1 if says else 0)
+    said = capsys.readouterr().err
+    if says is None:
+        assert len(remote.world.hello.windows) == 1 and remote.inbox.list()[0]['state'] == 'accepted'
+        return
+    assert remote.world.hello.windows == [] and remote.inbox.list()[0]['state'] == 'pending'
+    assert f"s {says} the hub's" in said and any(f'about {abs(off) + n} s' in said for n in (-1, 0, 1)), said
+    assert 'nothing was approved and nothing ran' in said and 'could not be shown' not in said
+    db = remote.world.store._db
+    assert db.execute("SELECT COUNT(*) FROM approval_requests WHERE state IN ('approved','consumed')").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('answer', [{'choice': 'unavailable', 'reason': 'BadChallenge'}, {'choice': 'expired'}])
+def test_a_clock_that_was_set_while_the_window_was_open_is_named_behind_it(remote, monkeypatch, capsys, answer):
+    def window(request, fetch):
+        _clock_here(monkeypatch, 300)
+        return answer
+    monkeypatch.setattr(remote.world.hello, 'open_window', window)
+    assert accept(remote) == 1
+    said = capsys.readouterr().err
+    assert "s ahead of the hub's" in said and 'nothing ran' in said and 'nobody chose' not in said and 'could not be shown' not in said
+    assert remote.inbox.list()[0]['state'] == 'pending'
+
+
+@pytest.mark.parametrize('reason', ['BadChallenge', 'ChallengeFailed'])
+def test_a_challenge_that_failed_is_not_a_window_that_could_not_be_shown(remote, monkeypatch, capsys, reason):
+    """With the clocks together: another thing in its answer was wrong, or the hub was away for that moment."""
+    monkeypatch.setattr(remote.world.hello, 'open_window', lambda request, fetch: {'choice': 'unavailable', 'reason': reason})
+    assert accept(remote) == 1
+    said = capsys.readouterr().err
+    assert 'you approved' in said and reason in said and 'nothing ran' in said and 'still pending' in said
+    assert 'could not be shown' not in said and 'clock' not in said
+
+
 def test_choosing_a_passkey_in_the_hello_window_is_said_as_that_choice(remote, monkeypatch, capsys):
     """Lead gate on #215: 'use a passkey instead' is the human's choice in a
     window that WAS shown, not a window that could not be shown."""
@@ -423,12 +468,11 @@ def test_an_offer_that_expired_during_the_window_says_to_ask_again(remote, monke
     from collab.client import remote_approval
     later = {'now': None}
     def window(request, fetch):
-        later['now'] = real_time.time() + 24 * 3600     # the window outlived the offer
+        later['now'] = real_time.time() + 24 * 3600     # the window outlived the offer, by the hub's time: this machine's date says nothing of it
         return {'choice': 'expired'}
     monkeypatch.setattr(remote.world.hello, 'open_window', window)
-    monkeypatch.setattr(remote_approval, 'time', type('T', (), {
-        'time': staticmethod(lambda: later['now'] or real_time.time()),
-        '__getattr__': lambda self, name: getattr(real_time, name)})())
+    known = remote_approval.hub_time.now
+    monkeypatch.setattr(remote_approval.hub_time, 'now', lambda directory: later['now'] or known(directory))
     assert accept(remote) == 1
     said = capsys.readouterr().err
     assert 'offer itself has expired' in said and 'ask the sender' in said and 'accept it again' not in said

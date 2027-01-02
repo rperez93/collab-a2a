@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import resource
 import socket
@@ -29,20 +30,25 @@ import ssl
 import threading
 import time
 from types import SimpleNamespace
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
 
+from collab import succession
 from collab.client.asks_first import WrongHub, install
 from collab.client.hub_client import HubClient, HubError, SessionUnproven, WrongSession
 from collab.client.light_http import LightError
 from collab.compatibility import advertisement
 
 OURS, PREFIX = "s_ours", "/ext/collab/v1"
+KEY = succession.new_signing_key()
 
 
 class Server:
     """Plain sockets, so that a test says which connection each request came on and how it is answered."""
+    #: The member's token, for a host that proves itself to it, as every one does from 3.0 on at a plain address of the network.
+    proves = ""
 
     def __init__(self, session=OURS, *, close_after_health=False, silent_close=0, chunked=False, tls=None, raw=None, times=-1):
         self.session, self.close, self.chunked, self.raw, self.silent_close = session, close_after_health, chunked, raw, silent_close
@@ -79,7 +85,10 @@ class Server:
                         name, _, value = line.decode().partition(":")
                         head[name.lower()] = value.strip()
                     lines.read(int(head.get("content-length") or 0))
-                    path = first.decode().split()[1]
+                    path, proof = first.decode().split()[1], {}
+                    if self.proves and "/identity?" in path:
+                        proof = {"term": 1, **succession.answer(dict(parse_qsl(path.partition("?")[2])), session=self.session, term=1, key=KEY,
+                                                                token_hash=hashlib.sha256(self.proves.encode()).hexdigest())}
                     if "/identity?" in path:            # whose hub, asked by a request: with a number that is new each time
                         path = path.partition("?")[0]
                     whose = path.endswith(("/health", "/identity"))
@@ -88,7 +97,7 @@ class Server:
                     if whose and self.raw and self.times:
                         self.times -= 1
                         return self.raw(conn)
-                    said = {"session_id": self.session} if whose else advertisement() if path.endswith("/compatibility") else {"tasks": []}
+                    said = {"session_id": self.session, **proof} if whose else advertisement() if path.endswith("/compatibility") else {"tasks": []}
                     body, end = json.dumps(said).encode(), path.endswith("/health") and self.close
                     how = b"transfer-encoding: chunked" if self.chunked else b"content-length: %d" % len(body)
                     conn.sendall(b"HTTP/1.1 200 OK\r\n" + how + (b"\r\nconnection: close" if end else b"") + b"\r\n\r\n"
@@ -131,7 +140,7 @@ def test_the_token_travels_on_the_connection_that_was_asked(chunked, path):
     with Server(chunked=chunked) as there, HubClient(there.url(path), "tok", session=OURS) as hub:
         hub.tasks(), hub.tasks()
         assert there.connections == 1
-        assert [p for _, p, _ in there.seen] == [path + PREFIX + p for p in ("/health", "/compatibility", "/identity", "/tasks?open_only=false", "/tasks?open_only=false")]
+        assert [p for _, p, _ in there.seen] == [path + PREFIX + p for p in ("/health", "/compatibility", "/identity", "/tasks?open_only=false&limit=500", "/tasks?open_only=false&limit=500")]
 
 
 @pytest.mark.parametrize("session", ["s_theirs", "", None, 3])
@@ -544,6 +553,8 @@ def test_a_listener_behind_a_proxy_of_the_environments_asks_before_its_first_tok
     from collab.config import SessionProfile
 
     class Proxy(Server):
+        proves = "tok"
+
         @property
         def session(self):
             return OURS if ours or not any(p.endswith("/compatibility") for _, p, _ in self.seen) else "s_theirs"

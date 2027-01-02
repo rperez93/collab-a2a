@@ -9,6 +9,8 @@ hub's own list, never worked out here.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 from types import SimpleNamespace
 
@@ -33,7 +35,7 @@ class World:
         self.people, self.who = {}, "ann"
         for name in PEOPLE:
             joined = httpx.post(f"{self.base}/ext/collab/v1/join", json={
-                "protocol_major": 2, "version": "2.0.0", "invite": server["invite"], "name": name,
+                **OUR_JOIN, "invite": server["invite"], "name": name,
                 "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
             assert joined.status_code == 200, joined.text
             self.people[name] = joined.json()
@@ -55,7 +57,7 @@ class World:
 
     def post(self, who, path, body):
         r = httpx.post(f"{self.base}/ext/collab/v1{path}", json=body, headers={
-            "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+            **OUR_HEADERS,
             "Authorization": f"Bearer {self.people[who]['token']}"})
         assert r.status_code == 200, r.text
 
@@ -111,7 +113,8 @@ def disputed(world, said):
     world.seq = world.say("bob", "keep refunds")
     assert world.run("ann", "dispute", "open", "--thread", THREAD, "--seq", str(world.seq), *ASK) == 0
     world.dispute = world.rows("ann")[0]["id"]
-    assert world.dispute in (told := said()) and "ann" in told and "bob" in told
+    told = said()
+    assert world.dispute in told and "ann" in told and "bob" in told
     return world
 
 
@@ -216,7 +219,8 @@ def test_every_refusal_says_its_code_and_what_to_do(disputed, said):
     # A second question over the same thread is answered, and NOT added.
     assert w.run("bob", "dispute", "open", "--thread", THREAD, "--seq", str(w.seq), "--question", "mine?",
                  "--option", "a", "--option", "b") == 1
-    assert "already waits" in (told := said()) and "was not added" in told
+    told = said()
+    assert "already waits" in told and "was not added" in told
 
     assert w.run(judge, "decide", d, *decide, "--evidence", "test:a") == 0
     said()

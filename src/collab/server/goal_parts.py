@@ -22,7 +22,11 @@ import secrets
 import sqlite3
 from typing import Any
 
-from .operations import Refused
+from .. import half_updated
+
+half_updated.look(begun=True)                     # the first that a bare `collab` loads for a new session, before it starts a hub
+
+from .operations import Refused  # noqa: E402
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_parts (
@@ -252,6 +256,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
     for one in said:
         if one["did"] != "cancelled" and (waits := goals.waits_for(db, one["goal_id"])):
             one["waits_for"] = waits
+        if one["did"] != "cancelled":
+            one.update(goals.said_of_subagents(db, one["goal_id"]))
     # WHOSE THE WHOLE IS: whoever holds it is told, if it was somebody else who split it.
     return {"goal_id": goal_id, "revision": current, "result": "split", "parts": said, **({"left_waiting": left} if left else {}),
             **({"holder": held["assignee_id"]} if held is not None and held["state"] == "active" else {})}

@@ -9,6 +9,8 @@ is easiest to miss: a skill that was WITHDRAWN is seen to have gone.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import time
 
 import pytest
@@ -20,14 +22,14 @@ SKILLS = "/ext/collab/v1/participant-skills"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str, *, orchestration: bool = True) -> dict:
     hello = {"orchestration": 1} if orchestration else {}
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": hello})
     assert r.status_code == 200, r.text
     return r.json()
@@ -207,7 +209,7 @@ def test_the_client_puts_and_pages_capabilities(live_server):
     session = live_server
     with httpx.Client(base_url=session["base"]) as http:
         a = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+            **OUR_JOIN, "invite": session["invite"],
             "name": "a", "hello": {"orchestration": 1}}).json()
     with HubClient(session["base"], a["token"]) as hub:
         put = hub.put_capabilities(_doc(1))
@@ -310,3 +312,35 @@ def test_a_document_stating_a_newer_version_never_raises_past_the_hubs_own(clien
     assert newer.status_code == 400
     assert session["store"].participant_by_id(lost["id"]).meta.get("orchestration") == 0
     assert negotiate(max(ORCHESTRATION_VERSIONS) + 8) == max(ORCHESTRATION_VERSIONS)
+
+
+@pytest.mark.parametrize("when", ["after the rows were read", "before the rows were read"])
+def test_what_is_published_while_a_page_is_read_is_on_it_or_on_the_next(live_server, tmp_path, monkeypatch, when):
+    """The page named a revision that it had not shown. Its reader stood at that place from then on, with the old document of whoever had published, and nothing
+    told it so: seen where a member stopped reviewing, and one of three went on as if it reviewed still."""
+    from types import SimpleNamespace
+
+    from collab.client import capabilities
+    from collab.client.hub_client import HubClient
+    store = live_server["store"]
+    ann, bob = (store.add_participant(name, f"{name}-token", meta={"orchestration": 1}) for name in ("ann", "bob"))
+    store.put_capabilities(bob.id, {**_doc(), "review": "periodic"})
+    real, once = store.capabilities_since, []
+
+    def since(after, limit):
+        if once or when.startswith("before"):
+            if not once:
+                once.append(store.put_capabilities(bob.id, {**_doc(), "review": "off"}))
+            return real(after, limit)
+        rows = real(after, limit)
+        once.append(store.put_capabilities(bob.id, {**_doc(), "review": "off"}))
+        return rows
+    monkeypatch.setattr(store, "capabilities_since", since)
+    profile = SimpleNamespace(dir=tmp_path)
+    with HubClient(live_server["base"], "ann-token") as hub:
+        capabilities.read_all(profile, hub=hub)
+        for _ in range(2):                                  # as a listener does: where the roster's revision has passed its own
+            if store.roster_rev() > capabilities.cached(tmp_path)["roster_rev"]:
+                capabilities.read_all(profile, hub=hub)
+    held = capabilities.cached(tmp_path)
+    assert held["participants"][bob.id]["capabilities"]["review"] == "off" and held["roster_rev"] == store.roster_rev(), held

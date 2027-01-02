@@ -1,0 +1,4 @@
+#!/opt/py/bin/python
+import sys
+from collab.cli import main
+sys.exit(main())

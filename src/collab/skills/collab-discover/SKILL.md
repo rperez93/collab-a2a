@@ -214,8 +214,8 @@ collab on workshop (demo)
 
 **"Nothing running" is not "nothing exists."** A session that was stopped keeps
 every message and task on disk. If it is listed as *stopped, but kept in this
-repo*, it belongs to this repo and `collab host` brings it back with its
-history intact — including the invite for others to rejoin.
+repo*, it belongs to this repo and `collab resume ID` brings it back with its
+history intact, on the address and port it had — including the invite for others to rejoin.
 
 So:
 

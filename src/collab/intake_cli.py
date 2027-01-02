@@ -5,7 +5,7 @@
     collab intake show ID
     collab intake claim ID
     collab intake ask ID "question" [--known T] [--recommend T]
-    collab intake answer ID QUESTION_ID "text"
+    collab intake answer [ID] [QUESTION_ID] "text"
     collab intake ready ID --objective T --check T [--check T …] [--after GOAL …] [--subagents]
     collab intake change ID "text"
     collab intake cancel ID [--reason T]
@@ -56,8 +56,10 @@ def run(args: Any, profile: Any) -> int:
             ok(f"asked {done['question_id']} on {done['id']}")
             return 0
         if action == "answer":
-            done = intake.answer(profile, args.id, args.question_id, args.text)
-            ok(f"answered {done['question_id']} on {done['id']}")
+            said, question = answered(profile, args.id, args.question_id, args.text)
+            ok(said)
+            if question:
+                print(dim(f"  the question was {_quoted(question)}"))     # not named by its id, so say which it was
             return 0
         if action == "ready":
             checks = [c for c in (getattr(args, "check", None) or []) if c]
@@ -93,6 +95,57 @@ def run(args: Any, profile: Any) -> int:
     return 2
 
 
+def answered(profile: Any, intake_id: str, question_id: str, text: str) -> tuple[str, str]:
+    """Send the answer: what is known of it afterwards, and the question where it was not named whole. `IntakeError` says
+    why not. THE ONE WAY AN ANSWER GOES, from this command and from the dashboard's key `a` alike."""
+    from .client import intake
+    if not text.strip():
+        raise intake.IntakeError("an empty answer was not sent")
+    intake_id, question_id, question = _the_question(profile, intake_id, question_id, text)
+    done = intake.answer(profile, intake_id, question_id, text)
+    if done.get("result") == "already_answered":
+        # THE HUB KEPT THE ONE IT HAD, and this said «answered» of the other. The same words are no news.
+        row = intake.show(profile, intake_id)
+        kept = next((str(q.get("answer")) for q in row.get("questions") or [] if isinstance(q, dict)
+                     and q.get("question_id") == question_id and q.get("answer") is not None), "")
+        if kept.strip() != text.strip():
+            raise intake.AnsweredAlready(f"it was answered already{': ' + _quoted(kept) if kept else ''}; yours was not taken")
+    return f"answered {_said(done['question_id'])} on {_said(done['id'])}", question
+
+
+def _the_question(profile: Any, first: str, second: str, text: str) -> tuple[str, str, str]:
+    """`(request, question, its words)` for an answer that names both, one or neither.
+
+    ONLY WHERE ONE QUESTION IT CAN MEAN IS OPEN. An answer goes into what is built, so among several nothing is
+    guessed: they are listed, each with its command."""
+    import re
+    from .client import intake
+    if first and second:
+        return first, second, ""
+    if re.fullmatch(r"(in|q)_[0-9a-f]{8,}", text):
+        # WITH FEWER WORDS THAN IT TOOK BEFORE, a forgotten answer would have sent the id in its place.
+        raise intake.IntakeError(f"{text} is an id and no answer; the answer goes last, in quotation marks")
+    waiting = []
+    for intake_id, row in intake.known(profile).items():
+        if "requester" not in (row.get("roles") or []) or row.get("state") in intake.CLOSED:
+            continue
+        try:
+            found = intake.show(profile, intake_id)
+        except intake.IntakeError:
+            if intake_id == first:
+                raise
+            continue                              # one that cannot be read is no reason to answer none
+        waiting += [(intake_id, str(q.get("question_id") or ""), str(q.get("question") or ""))
+                    for q in found.get("questions") or [] if isinstance(q, dict) and q.get("answer") is None]
+    meant = [one for one in waiting if not first or first in one[:2]]
+    if len(meant) == 1:
+        return meant[0]
+    if not meant:
+        raise intake.IntakeError(f"no question of {first} waits for your answer" if first else "no question waits for your answer")
+    raise intake.IntakeError("several questions wait; say which: " + " · ".join(
+        f"{_quoted(words[:80])}: collab intake answer {request} {question} \"…\"" for request, question, words in meant))
+
+
 def _said(text: Any) -> str:
     from .protocol import scrub
     return scrub(str(text or ""))
@@ -105,19 +158,15 @@ def _quoted(text: Any) -> str:
 
 def _participant(profile: Any, name: str) -> str:
     from .client import intake, orchestrator_name
-    from .client.hub_client import HubClient, HubError, NoSuchMember
+    from .client.hub_client import HubClient, HubError
     from .routes import options
     name = orchestrator_name.meant_here(profile, name)
     try:
         with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                        state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             return hub.resolve_recipient(name)
-    except NoSuchMember as exc:
-        raise intake.IntakeError(f"nobody here is called {name} ({exc})") from None
     except HubError as exc:
-        # NOBODY WAS LOOKED UP. With the hub out of reach this too said that nobody has that name, and whoever had typed it
-        # right went looking for the fault in the name.
-        raise intake.IntakeError(intake.unsent(f"cannot look up {name} ({exc})")) from None
+        raise intake.IntakeError(intake.whom(name, exc)) from None
 
 
 def _list(found: dict[str, Any], ok, dim) -> int:
@@ -167,7 +216,8 @@ def _show(row: dict[str, Any], dim) -> int:
         if question.get("recommendation"):
             print(f"  {'':<12} {dim('recommended: ')}{_quoted(question.get('recommendation'))}")
         answer = question.get("answer")
-        print(f"  {'':<12} {dim('answer: ')}{_quoted(answer) if answer else dim('not yet')}")
+        never = row.get("state") in ("committed", "cancelled", "expired")        # and nobody waits for one
+        print(f"  {'':<12} {dim('answer: ')}{_quoted(answer) if answer else dim('none was given' if never else 'not yet')}")
     brief = row.get("brief") or {}
     if brief:
         print(f"  {'objective':<12} {_quoted(brief.get('objective'))}")

@@ -15,7 +15,7 @@ import time
 import pytest
 
 from collab.client import daemon as d
-from collab.client import host_term, operations
+from collab.client import bounded_answer, host_term, operations
 from test_a_former_host_is_sent_nothing import Host, host, proven  # noqa: F401  (fixture)
 from test_a_token_never_reaches_another_sessions_hub import _op, _profile
 from whole_daemon import World, until
@@ -39,6 +39,25 @@ def _lives(profile, seconds):
     return seen
 
 
+#: All that a question whose host this is has in it, beside its line.
+OF_A_QUESTION = {b"host", b"accept", b"accept-encoding", b"connection", b"user-agent", b"collab-protocol-major", b"collab-version", b"collab-remote-consent"}
+
+
+def _asked(former):
+    """The questions that it was put, by name, each of them whole and with nothing else in it. AT MOST ONE CONNECTION IN WHICH NOTHING WAS SAID: a listener that is stopped
+    between its connection and its question leaves one, and it has one such question at a time (GitHub, 2026-12-30: the stop at the end of a life met that moment). The
+    stand-in writes those down on purpose: more of them would be somebody who comes to a former host to look."""
+    said = [raw for raw in former.raw if raw]
+    assert len(former.raw) - len(said) <= 1, f"{len(former.raw) - len(said)} connections in which nothing was said"
+    for raw in said:
+        head, whole, body = raw.partition(b"\r\n\r\n")
+        line, *headers = head.split(b"\r\n")
+        assert whole and body == b"" and line.startswith(b"GET "), raw
+        assert {one.partition(b":")[0].lower() for one in headers} <= OF_A_QUESTION, raw
+    assert former.leaked() == []
+    return {re.split(rb"[ ?]", raw)[1].rsplit(b"/", 1)[-1] for raw in said}
+
+
 def test_a_former_host_gets_no_token_and_the_outbox_keeps_its_operation(tmp_path, host, monkeypatch):
     monkeypatch.setattr(d, "OUTBOX_EVERY", 0.0)
     monkeypatch.setattr(d, "OP_FORWARD_EVERY", 0.0)
@@ -49,12 +68,44 @@ def test_a_former_host_gets_no_token_and_the_outbox_keeps_its_operation(tmp_path
     box = operations.Outbox(profile.dir)
     box.enqueue(_op("7"))
     assert "live" not in _lives(profile, 8)
-    asked = {re.split(rb"[ ?]", r)[1].rsplit(b"/", 1)[-1] for r in former.raw}
+    asked = _asked(former)
     assert asked and asked <= {b"compatibility", b"identity", b"health"}, asked
-    assert former.leaked() == []
     row = box.get(_op("7")["op_id"])
     assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
     assert host_term.known(profile.dir) == 3
+
+
+@pytest.mark.parametrize("moment", ["as it connects", "as it has asked"])
+def test_a_listener_that_is_stopped_there_has_told_a_former_host_nothing_more(tmp_path, host, monkeypatch, moment):
+    """The two moments of a stop, made for certain. The most that such a host has then is one whole question; in `/identity` a random number and a digest of who asks."""
+    former, running, at = host(term=2), [], []
+    profile = _profile(tmp_path, former.url)
+    host_term.remember(profile.dir, proven(3))
+    kind, name = {"as it connects": (bounded_answer._AsyncBackend, "connect_tcp"), "as it has asked": (bounded_answer._AsyncStream, "write")}[moment]
+    real, init = getattr(kind, name), d.Daemon.__init__
+
+    def made(self, *args, **more):
+        init(self, *args, **more)
+        running.append(self)
+
+    async def stopped_there(self, *args, **more):
+        done = await real(self, *args, **more)
+        if not at:
+            at.append(b"" if moment == "as it connects" else args[0])         # what that connection has had
+            running[0]._stop.set()
+            try:
+                await asyncio.sleep(30)                         # ended here, by the stop
+            finally:
+                if done is not None:
+                    await done.aclose()
+        return done
+    monkeypatch.setattr(d.Daemon, "__init__", made)
+    monkeypatch.setattr(kind, name, stopped_there)
+    began = time.monotonic()
+    assert "live" not in _lives(profile, 20)
+    assert at and time.monotonic() - began < 15, "it was not stopped there"
+    until(lambda: at[0] in former.raw, "what came in that connection, written down", 5)
+    assert _asked(former) <= {b"compatibility", b"identity", b"health"} and former.raw.count(b"") == (moment == "as it connects")
 
 
 def test_a_term_is_not_taken_from_a_host_that_refuses_the_token(tmp_path, host):

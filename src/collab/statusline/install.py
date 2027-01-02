@@ -13,11 +13,15 @@ byte untouched.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
+import socket
 import stat
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -612,7 +616,149 @@ def _for_tmux(words: str) -> str:
     return words.replace("#", "##").replace("%", "%%")
 
 
-def install_tmux(executable: str | None = None) -> InstallResult:
+#: Whose line it is, for a reader of the file and for the next install.
+WHOSE = "# the line of the session kept in "
+
+
+def _own_state() -> str:
+    """The state folder of the session that this terminal is in, or "" where that is none, or cannot be told for sure."""
+    from ..config import SessionProfile, bound_home, claimed_home, collab_home, held_homes
+    if named := os.environ.get("COLLAB_HOME"):
+        return os.path.abspath(os.path.expanduser(named))     # tmux's own folder is another
+    try:
+        home = claimed_home() or bound_home() or (collab_home() if len(held_homes()) < 2 else None)
+        return str(home) if home is not None and SessionProfile.current() is not None else ""
+    except Exception:                                         # noqa: BLE001 – the line is installed all the same
+        return ""
+
+
+def _cannot_carry(home: str) -> bool:
+    """Would `home` end the line, and the rest be tmux's to read (a line break, a carriage return, any control character), or is
+    it one that tmux reads as a mark of its own however it is written («#[»)?"""
+    import unicodedata
+    return "#[" in home or any(unicodedata.category(char) == "Cc" for char in home)
+
+
+#: What is asked of tmux at an install: the columns of this window, those of its right side, how many of them are taken before our line, and
+#: by what, as it is written. `@collab_beside` is what stood there before us.
+ROOM = ("#{client_width}:#{status-right-length}:#{?@collab_here,#{w:#{T:@collab_beside}},#{w:#{T:status-right}}}:"
+        "#{?@collab_here,#{@collab_beside},#{status-right}}")
+#: And how long, and how much of it is read. One that floods, 2026-12-28, was 10.7 GB in memory and 12.7 s, and one that hangs 6.2 s.
+ROOM_SECONDS, ROOM_BYTES = 1.0, 16 * 1024
+
+
+def _room() -> tuple[int, int, int | None, bool] | None:
+    """(columns of the window, 0 where none is open, of the right side, taken of these before the line, is the pane's title among them) by the tmux that one stands
+    in. THE THIRD IS None where a command of the person's writes there, or another option that is read in its turn (`#{E:…}`, `#{T:…}`, as
+    themes do) and may have a command or the title in it: it is not known here how much. WITH THE TITLE it is what this
+    machine's name would take in its place: many shells put the command that runs into the title, so what stood there at the moment of asking
+    was the install itself, and «NOTHING of it» was said of a bar that had all of it a moment later. None for all where there is no tmux, or it does not answer: outside
+    of one none is asked and none is started, and `~/.tmux.conf` is not read for it either, since what it sets can come from elsewhere and be
+    written in more ways than a pattern knows. An error here must not end an install: the file is written by then."""
+    if not os.environ.get("TMUX"):
+        return None
+    from ..source_command import run
+    from ..columns import width
+    until = time.monotonic() + ROOM_SECONDS                     # for both questions together
+
+    def ask(what: str) -> str:
+        done = run("exec " + shlex.join(["tmux", "display-message", "-p", what]), timeout=max(until - time.monotonic(), 0.05), max_bytes=ROOM_BYTES)
+        if done.returncode:
+            raise ValueError("no answer")
+        return done.stdout.removesuffix("\n")
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        window, right, taken, written = ask(ROOM).split(":", 3)
+        numbers = int(window or 0), int(right), int(taken)
+        if not all(0 <= number <= 10_000 for number in numbers):
+            return None
+        if "#(" in written or re.search(r"#\{(?:[^{}:]*;)?[ET][;:]", written):
+            return (*numbers[:2], None, False)
+        named = re.sub(r"(?<!#)#T", "#H", written.replace("pane_title", "host"))
+        if named == written:
+            return (*numbers, False)
+        return (*numbers[:2], width(re.sub(r"#\[[^]]*\]", "", ask(named))), True)
+    return None
+
+
+def _member(home: str) -> str:
+    """The name of the member whose line it is, or "" where none is known yet."""
+    from ..config import SessionProfile, _has_current_profile
+    from ..protocol import scrub
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        if home and _has_current_profile(Path(home)):
+            profile = SessionProfile.load_from(Path(home) / "sessions" / (Path(home) / "current").read_text().strip())
+            return scrub(str(profile.name)) if profile is not None else ""
+    return ""
+
+
+def _shows(room: int, taken: int, name: str) -> str:
+    """What the bar shows in `room` columns, and what would bring the name: worked out as the bar does it, FOR WHOEVER INSTALLS. It was
+    worked out for «ann», and a member of one letter read that there was no room for their name, beside it."""
+    from ..columns import width
+    from ..config import statusline_settings
+    from .render import _short
+    wanted = statusline_settings()["segments"]
+    more = ""
+    if "who" in wanted:
+        # ROOM FOR THE NAME AND A COUNT OF THREE FIGURES, in a round number; ten letters where no name is known. NAMED AND NOT SET.
+        length = max((taken + (width(name) if name else 10) + 10 + 9) // 10 * 10, 60)
+        more = (f" `set -g status-right-length {length}` in ~/.tmux.conf makes room for it; in a narrow window that is taken from the list of windows.")
+    glyph, figure = "●" if "state" in wanted else "", "✉ 2" if "unread" in wanted else ""
+    said = re.sub(r"\x1b\[[0-9;]*m", "", _short(room, glyph=glyph, name=name if "who" in wanted else "", figure=figure))
+    if not said:
+        return "NOTHING of it." + more
+    if "who" not in wanted:
+        return f"its short form, with 2 messages unread «{said}»."
+    if not name:
+        left = room - 7                                      # what the dot and a count of one figure leave
+        return ("its short form: whether you are connected, how many messages are unread, and " + (
+            f"who you are, in {left} columns at most, fewer as that number grows." if left > 0 else "no name, for want of room.") + (more if left < 10 else ""))
+    whole = said == " ".join(filter(None, (glyph, name, figure)))
+    return (f"its short form, with 2 messages unread «{said}»" + ("" if whole else ", your name cut short" if "…" in said else ", without your name")
+            + ". Your name gives way as that number grows." + ("" if whole else more))
+
+
+def _which_form(home: str) -> str:
+    """What tmux's bar shows of the line. WHERE IT IS NOT KNOWN IT IS NOT ASSERTED: outside a tmux «NOTHING of it» was said, by a pattern over
+    `~/.tmux.conf`, to people whose bar had all of it."""
+    from ..columns import width
+    from .render import BESIDE, RIGHT, WIDE_BAR
+    name, asked = _member(home), _room()
+    whole = f"the whole line is there from {WIDE_BAR} columns on, once you give it room: `set -g status-right-length 120`"
+    whole = whole[0].upper() + whole[1:]
+    if asked is None:
+        taken = BESIDE
+        with contextlib.suppress(OSError):
+            taken = 18 + min(width(socket.gethostname()), 21)      # tmux's own: the pane's title, cut at 21, and a clock
+        return (f"which form tmux's bar shows is not known here, outside of it. If its right side is as tmux has it by itself, {RIGHT} columns with "
+                f"a clock and this machine's name, the bar shows {_shows(max(RIGHT - taken - 1, 0), taken, name)} A setting of yours can change that: "
+                f"typed inside that tmux, this command says what holds there. {whole}")
+    window, right, taken, titled = asked
+    if taken is None:
+        return (f"tmux's right side has {right} columns, and a command or an option of yours writes there: how much it leaves is not known here. In that the bar "
+                f"shows the short form of the line, or nothing where nothing is left. {whole}")
+    room = max(right - taken - 1, 0)
+    title = (" That is with this machine's name as the pane's title. A shell or a program may set another: a longer one leaves less room, a shorter "
+             "one more." if titled else "")
+    here = f"in this window of {window} columns " if window else ""
+    if (window >= WIDE_BAR or not window) and room > 40:
+        return (f"{here}tmux's bar has room for {room} columns of the line. {'It' if window else f'In a window of {WIDE_BAR} columns or more it'} "
+                f"shows the whole line where that is no longer, and else {_shows(room, taken, name)}{title}")
+    return (f"{here}tmux's bar shows {_shows(room, taken, name)} Its right side has {right} columns, and {taken} of them "
+            f"are taken already.{title} {whole}")
+
+
+def _whose_line(block: str) -> str:
+    """The folder that an installed block carries, or ""."""
+    for line in block.splitlines():
+        if line.startswith(WHOSE):
+            with contextlib.suppress(ValueError):
+                return str(json.loads(line[len(WHOSE):]))
+    return ""
+
+
+def install_tmux(executable: str | None = None, *, refresh: bool = False) -> InstallResult:
+    """`refresh`: brought up to date by `collab update`, from whatever terminal that was typed in: whose line it is stays."""
     exe = executable or collab_executable()
     backups: list[Path] = []
     body = _conf_text(TMUX_CONF) if TMUX_CONF.exists() else ""
@@ -625,10 +771,27 @@ def install_tmux(executable: str | None = None) -> InstallResult:
     # end tmux's own single-quoted string at the first of them and leave the
     # rest of the line as tmux syntax. It was broken before the quoting too,
     # differently: unquoted, `#(/home/a b/collab …)` runs `/home/a`.
-    block = _marker_block_for_conf(
-        f'set -ag status-right " #({_for_tmux(render_words(exe, plain=True))})"'
-    )
+    #
+    # WHOSE LINE, said in it. tmux runs the command for its bar, which belongs to no terminal: for somebody who had started with
+    # a bare `collab`, or joined from a pane, it found no session and drew nothing, with a client attached and all else right.
     found = BLOCK_RE.search(body)
+    if refresh and found is None:
+        return InstallResult("absent", TMUX_CONF, TMUX_CONF, [], ["there is no block of collab's to bring up to date"])
+    before = _whose_line(found.group(0)) if found is not None else ""
+    # AN AGENT CHANGES NOTHING OF IT where a line is there: `collab update`, which installs it again, may be typed by one, and the
+    # step from 2.5 is run by the collab of before, which knows no `refresh`. A line of 2.5 names no session, and keeps none.
+    from ..config import _has_current_profile, by_an_agent
+    home = before if found is not None and (refresh or by_an_agent()) else _own_state() or before
+    not_carried = _cannot_carry(home)
+    if not_carried:
+        home = ""
+    # HOW MUCH ROOM THERE IS, asked by tmux itself each time, of each client: nothing of the person's is set, neither the length of
+    # their right side nor anything else but two options of our own name. What stands beside us is what was there first.
+    asks = " --bar '#{client_width}' '#{status-right-length}' '#{w:#{T:@collab_beside}}'"
+    block = _marker_block_for_conf("\n".join([
+        *([WHOSE + json.dumps(home)] if home else []),
+        "if -F '#{@collab_here}' '' 'set -gF @collab_beside \"#{status-right}\" ; set -g @collab_here 1'",
+        f'set -ag status-right " #({_for_tmux((f"COLLAB_HOME={shlex.quote(home)} " if home else "") + render_words(exe, plain=True))}{asks})"']))
     if found is not None:
         # IN PLACE, AND EVERY COPY OF IT.
         #
@@ -670,14 +833,22 @@ def install_tmux(executable: str | None = None) -> InstallResult:
     # nobody can tell apart from its neighbours is not a safety net, it is
     # noise in somebody's home directory.
     if fresh == body:
+        # WHOEVER TYPES IT AGAIN SEES NOTHING IN THE BAR, as likely as not: they are told why. An update asks nobody.
         return InstallResult("unchanged", TMUX_CONF, TMUX_CONF, [],
-                             ["already installed, and current"])
+                             ["already installed, and current", *([] if refresh else [_which_form(home)])])
     if (b := _backup(TMUX_CONF)) is not None:
         backups.append(b)
     _write_conf(TMUX_CONF, fresh)
     return InstallResult(
         action, TMUX_CONF, TMUX_CONF, backups,
-        ["appended to status-right; run `tmux source-file ~/.tmux.conf` to apply"],
+        ["appended to status-right; run `tmux source-file ~/.tmux.conf` to apply",
+         *(["a tmux that runs already shows the former line beside this one until it is started again"] if action == "updated" else []),
+         _which_form(home),
+         ("the folder of this session has a character in its name that tmux would read as its own: the line is installed without it, and "
+          "tmux's bar may have none to show" if not_carried else
+          f"it is the line of the session kept in {home}; for another, install it from that one's terminal" if home and _has_current_profile(Path(home)) else
+          f"it looks for its session in {home}, where there is none yet" if home else
+          "it names no session, so tmux's bar may have none to show: install it again from the terminal where you start or join")],
     )
 
 
@@ -811,25 +982,25 @@ def detect_targets() -> list[str]:
 
 
 def install_one(target: str, scope: str = "global",
-                *, executable: str | None = None) -> InstallResult:
+                *, executable: str | None = None, refresh: bool = False) -> InstallResult:
     target = _canonical_target(target)
     if target == "claude-code":
         return install_claude_code(scope, executable=executable)
     if target == "antigravity":
         return install_antigravity(executable=executable)
     if target == "tmux":
-        return install_tmux(executable)
+        return install_tmux(executable, refresh=refresh)
     return InstallResult("instructions", Path("-"), Path("-"), [],
                          generic_snippet(executable).splitlines())
 
 
 def install(target: str = "auto", scope: str = "global",
-            *, executable: str | None = None) -> list[InstallResult]:
+            *, executable: str | None = None, refresh: bool = False) -> list[InstallResult]:
     """Install into every detected host, or just the one named."""
     targets = detect_targets() if target == "auto" else [_canonical_target(target)]
     results = []
     for one in targets:
-        result = install_one(one, scope, executable=executable)
+        result = install_one(one, scope, executable=executable, refresh=refresh)
         result.label = TARGETS.get(one, one)
         results.append(result)
     return results

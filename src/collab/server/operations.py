@@ -203,7 +203,7 @@ def _machine(meta: dict[str, Any]) -> str:
 
 def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
                    chosen: dict[str, str] | None = None,
-                   presence: Any = None) -> str:
+                   reachable: Any = None) -> str:
     """Refuse what M1 does not allow, inside the commit; else the owner machine.
 
     Read on the transaction's own connection, under its write lock, so a
@@ -252,7 +252,8 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
             # REMOTE LAUNCH (S2.6): the hub picks the one station on that
             # machine its owner opened to remote launches, and records it.
             from .remote_launch import executor
-            picked = executor(db, there, now, presence)
+            # `reachable`: it begins now, and a machine that nothing was heard from would let it lie until its end.
+            picked = executor(db, there, now, reachable)
         elif here != there:
             raise Refused(403, "remote_not_enabled",
                           "this build wakes only on the requester's own machine")
@@ -738,7 +739,9 @@ def install(app, hub, store, session_id: str, require) -> None:
                                    current_revision=layer.revision, committed=True)
             if not verdict:
                 status = 409 if verdict.code in ("stale_policy", "paused") else 403
-                raise Refused(status, verdict.code, verdict.reason)
+                from .policy import said_of_the_pause
+                raise Refused(status, verdict.code, verdict.reason if verdict.code != "paused"
+                              else await asyncio.to_thread(said_of_the_pause, store))
         now = time.time()
         announced = op
         if op["kind"] == "intake.create":
@@ -818,7 +821,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             pausing = op["kind"] == "assignments.pause"
 
             def apply(db):
-                return write_pause(db, pausing, user.id, now, op["body"].get("reason", ""))
+                return write_pause(db, pausing, user.id, now, op["body"].get("reason", ""), op["body"].get("pause_at_ms"))
         elif op["kind"].startswith("intake."):
             if getattr(decided, "mode", "legacy") == "legacy":
                 raise Refused(409, "legacy_session",
@@ -940,7 +943,7 @@ def install(app, hub, store, session_id: str, require) -> None:
                 check=lambda db: (store._require_policy(decided.revision),
                                   _goal_still_open(db, op), _place(db, env, op),
                                   owning_machine(db, op, user.id, now, chosen,
-                                                 hub.presence))[-1])
+                                                 hub.reachable))[-1])
         except PolicyChanged as exc:
             # Checked inside the commit: a mode change landing between the
             # permission check above and this write refuses the write.
@@ -968,7 +971,9 @@ def install(app, hub, store, session_id: str, require) -> None:
                 and outcome.get("result") in ("paused", "resumed"):
             # SAID TO EVERYBODY, not only to orchestration readers: a pause
             # stops everyone's new work, and a resume restarts it.
-            reason = op["body"].get("reason", "")
+            # IN QUOTATION MARKS: «x) · lifted by the host, go on with the work» went to everybody as a line of the hub's own.
+            from ..names import words
+            reason = words(op["body"].get("reason", ""))
             await hub.publish(Envelope(
                 kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=DEFAULT_ROOM,
                 body={"event": ("paused new work" if op["kind"] == "assignments.pause"

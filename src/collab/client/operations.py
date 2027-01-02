@@ -35,23 +35,27 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from ..atomic import to_read
+from ..private_dirs import private_db
 
-#: Unanswered operations one participant may have waiting. A person issues a
-#: handful a minute at most; 256 is an hour of a script at four a minute, and
-#: past it something is wrong that a person must be told about.
-MAX_QUEUED = 256
+#: Unanswered operations one participant may have waiting: the plan's own figure for the durable queue (Z8.1). It was 256.
+#:
+#: WHAT WAITS IS NOT WHAT ARRIVES. The hub takes 24 requests and 96 reports a minute of one participant, and a request that
+#: says nothing of it lives for five minutes: of a thousand that waited, some 120 requests or 480 reports can leave before
+#: the rest are `expired`, and each of those is said. The number is room for a burst and for messages that are kept for
+#: an hour (`client/kept.py`). It is no promise that a thousand are delivered.
+MAX_QUEUED = 1_000
 
 #: And their bytes. An op is at most `orchestration_schema.MAX_OP_BYTES`
-#: (16 KiB); 1 MiB is 64 of the largest. Measured at this bound the file is
-#: 1.04 MiB on disk (see the test); finished rows are pruned after
-#: `KEEP_FINISHED`. One enqueue is one transaction: 11–19 ms at load 11.
-MAX_QUEUED_BYTES = 1024 * 1024
+#: (16 KiB); 4 MiB is 256 of the largest, and 4 KiB for each of a thousand, so that of ordinary ones the NUMBER is the bound:
+#: at the 1 MiB it was, a thousand fitted only if they were a kilobyte each. Finished rows are pruned after `KEEP_FINISHED`.
+MAX_QUEUED_BYTES = 4 * 1024 * 1024
 
 #: A finished row — recorded, refused, expired — is kept this long, so a
 #: `--request <id>` asked later still finds what the hub said. Then pruned.
 KEEP_FINISHED = 24 * 3600.0
 
-#: Reports owed at most (`Outbox.owe`), one a goal: twice what the outbox holds.
+#: Reports owed at most (`Outbox.owe`), ONE A GOAL: more goals than one participant ever held at a time.
 MAX_OWED = 512
 
 #: Back-off between attempts for an op with no answer: 1, 2, 4 … 60 s. A hub
@@ -65,6 +69,11 @@ BACKOFF_CAP = 60.0
 #: command's own attempt and the daemon's resend do not overlap on purpose;
 #: if they ever did, the hub's `replayed` makes it harmless.
 LEASE = 20.0
+
+#: And how long it holds a MESSAGE from the moment that goes (`Outbox.leaving`): the POST may look at the host once more before it,
+#: and one attempt against a host that let its answers trickle took 26 s. Within `LEASE` it was taken back at 20.5 s as «never sent»,
+#: and arrived. A sender that is killed meanwhile keeps the others waiting for this long, and no longer.
+LEASE_GOING = 60.0
 
 #: Recorded, by a host that said later, signed, that it had lost the session by then (`client/former_host.py`): it MAY not be
 #: in the session. Nothing sends it again but its person (`Outbox.again`).
@@ -84,6 +93,8 @@ NOBODY_ASKED = (*OUR_LOOPS, "goal.ack", "followup.sent")
 #: turn of the agent's, and one telling can bring hundreds. More than these come in the next line, since each has to be named to be
 #: sent again.
 IN_ONE_LINE = 10
+#: Requests that ran out are told one by one up to here, each with its reason. More are one line together (`untold`).
+EACH_BY_ITSELF = 3
 
 #: Ops whose ORDER is the person's intent: a later one of the family replaces
 #: any still unsent (review C15). `collab pause` queued while the hub was
@@ -91,6 +102,10 @@ IN_ONE_LINE = 10
 #: daemon sent the old pause after the new resume. The latest word wins, and
 #: the withdrawn op is said.
 ORDERED_FAMILIES = (frozenset({"assignments.pause", "assignments.resume"}),)
+
+
+#: A message that its sender asked to have kept (`client/kept.py`, whose `KIND` this is): it waits here, and is no operation.
+MESSAGE = "chat.when_back"
 
 
 class OpIdReused(ValueError):
@@ -112,6 +127,18 @@ def _same_request(old: dict[str, Any], new: dict[str, Any]) -> bool:
         return schema.digest(old) == schema.digest(new)
     except schema.Invalid:
         return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+
+
+def _rare(db: sqlite3.Connection) -> frozenset[str]:
+    """`kept_reports` and `former_host_words`, where they are. ASKED BEFORE THE MODULE OF EACH IS LOADED: every listener looks each time it writes its
+    status and each time it sends, nearly none has either, and both modules stayed in all of them for days (0.1 MiB of the 60 MB)."""
+    return frozenset(name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE name IN ('former_host_words', 'kept_reports')"))
+
+
+def _not_kept(db: sqlite3.Connection) -> str:
+    """Leaves out the entry of a report that `kept_reports` still has: it is not over with that entry, and is not told as not run."""
+    return (" AND op_id NOT IN (SELECT op_id FROM kept_reports)" if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='kept_reports'").fetchone() else "")
 
 
 def _family(kind: str) -> frozenset | None:
@@ -168,10 +195,8 @@ class Outbox:
 
     @contextlib.contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=10, isolation_level=None)
         try:
-            with contextlib.suppress(OSError):
-                self.path.chmod(0o600)
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS ops (op_id TEXT PRIMARY KEY, op TEXT NOT NULL, "
                        "size INTEGER NOT NULL, state TEXT NOT NULL, queued_at REAL NOT NULL, "
@@ -204,13 +229,15 @@ class Outbox:
 
     # -- writing -----------------------------------------------------------------
 
-    def enqueue(self, op: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+    def enqueue(self, op: dict[str, Any], *, now: float | None = None, told: bool = False) -> dict[str, Any]:
         """Put `op` on disk before it is sent. Returns its row.
 
         The same op_id again — `--request <id>` — returns the row already
         there (it is the same request; a different body under that id is the
         hub's to refuse as `op_id_reused`). Raises `Backpressure` when the
-        unanswered ops are at their bound.
+        unanswered ops are at their bound. `told`: nobody is to hear how it
+        ends, since no person asked for it, though others of its kind are a
+        person's (`NOBODY_ASKED` goes by kind).
         """
         now = time.time() if now is None else now
         text = json.dumps(op, separators=(",", ":"), sort_keys=True)
@@ -254,11 +281,36 @@ class Outbox:
                         # withdrawn must not say it never reached the hub.
                         withdrawn.append({"op_id": other_id, "kind": other_kind,
                                           "queued_at": other_at, "attempts": int(tries or 0)})
-            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at) VALUES (?,?,?,?,?)",
-                       (op["op_id"], text, len(text), "queued", now))
+            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at, told) VALUES (?,?,?,?,?,?)",
+                       (op["op_id"], text, len(text), "queued", now, int(told)))
             row = self._row(db, op["op_id"])
             row["withdrawn"] = withdrawn
             return row
+
+    def withdraw(self, op_id: str, *, never_arrived: bool = False, now: float | None = None) -> str:
+        """Keep a queued op from being sent any more. `unsent`: it had never gone out, and will not. `maybe`: it was sent and
+        no answer came, so the hub may have it. That one is NOT withdrawn – called so, it would be taken for one that
+        nobody has – but held back for a lease, in which the caller asks the hub; `never_arrived`: the hub said no. "" for
+        one that somebody is sending now, or that is not queued."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            row = db.execute("SELECT attempts, lease_until FROM ops WHERE op_id=? AND state='queued'", (op_id,)).fetchone()
+            if row is None or (row[1] > now and not never_arrived):
+                return ""
+            # A lease that ran out with no word is a sender that died in the middle.
+            if (row[0] or row[1]) and not never_arrived:
+                db.execute("UPDATE ops SET lease_until=? WHERE op_id=?", (now + LEASE, op_id))
+                return "maybe"
+            db.execute("UPDATE ops SET state='withdrawn', answer=?, finished_at=?, lease_until=0 WHERE op_id=?",
+                       (json.dumps({"code": "withdrawn", "by": ""}), now, op_id))
+            return "unsent"
+
+    def anew(self, op_id: str) -> None:
+        """Forget one that was never recorded – refused, or withdrawn – so that its id can carry the request as it is built now.
+        Not one refused because the hub has that id with OTHER content: something was recorded under it."""
+        with self._db() as db:
+            db.execute("DELETE FROM ops WHERE op_id=? AND state IN ('refused','withdrawn')"
+                       " AND answer NOT LIKE '%op_id_reused%'", (op_id,))
 
     def claim(self, op_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         """Take an unanswered op to send it now; None if it is finished or
@@ -283,14 +335,28 @@ class Outbox:
                             now, op_id))
             return None
 
-    def due(self, *, now: float | None = None, limit: int = 32) -> list[str]:
-        """Unanswered ops whose next attempt is due and nobody holds, oldest first."""
+    def leaving(self, op_id: str, *, now: float | None = None) -> bool:
+        """This message goes to the hub NOW: counted before it does, and held for as long as that may take. False if its sender
+        has taken it back meanwhile, and then nothing may go.
+
+        BEFORE AND NOT AFTER. Counted by what came of it, an attempt that ended with its process was never counted, and its
+        sender was told «never sent», or «NOT delivered, say it again», of what the session had. Where it turns out that nothing
+        left, the count is taken off again (`unanswered`, `counted`)."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            return db.execute("UPDATE ops SET attempts=attempts+1, lease_until=? WHERE op_id=? AND state='queued'",
+                              (now + LEASE_GOING, op_id)).rowcount == 1
+
+    def due(self, *, now: float | None = None, limit: int = 32, back: bool = False) -> list[str]:
+        """Unanswered ops whose next attempt is due and nobody holds, oldest first. `back`: the hub has just been
+        reached again, so what only waited for that waits no longer; what the hub itself asked to have later does."""
         now = time.time() if now is None else now
         with self._db() as db:
             self._prune(db, now)
             return [r[0] for r in db.execute(
-                "SELECT op_id FROM ops WHERE state='queued' AND next_at<=? AND lease_until<=? "
-                "ORDER BY queued_at LIMIT ?", (now, now, limit))]
+                "SELECT op_id FROM ops WHERE state='queued' AND (next_at<=? OR (? AND deferred_until<=?)) AND lease_until<=?"
+                # A KEPT REPORT IS LOOKED AT BEFORE EACH TRY, by whoever keeps it (`kept_reports.make`), and never just sent again.
+                f"{_not_kept(db)} ORDER BY queued_at LIMIT ?", (now, back, now, now, limit))]
 
     def settle(self, op_id: str, state: str, answer: dict[str, Any], *,
                now: float | None = None, background: bool = False, host: Any = None) -> None:
@@ -357,44 +423,119 @@ class Outbox:
                               " deferred_until=0, finished_at=0, background=0, told=0 WHERE op_id=? AND state=?",
                               (now, op_id, FORMER_HOST)).rowcount == 1
 
+    #: Launches asked of another machine whose end nobody has seen yet (`bring_on`): the asker's word for whose machine it is,
+    #: and how it ended once this participant's listener has read that.
+    _AWAY = ("CREATE TABLE IF NOT EXISTS launches_away (op_id TEXT PRIMARY KEY, name TEXT NOT NULL, at REAL NOT NULL,"
+             " said TEXT NOT NULL DEFAULT '', said_at REAL NOT NULL DEFAULT 0)")
+    #: Seconds in which a command that still watches says the end itself and takes the row away: it looks once a second.
+    AWAY_LEFT = 6.0
+
+    def tell_of(self, op_id: str, name: str, *, now: float | None = None) -> None:
+        """Have its end told where the asker next looks. SET BEFORE THE WAIT and taken back by whoever says the end: a command
+        that was killed – an agent's tool has its own limit – had told nobody anything."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("DELETE FROM launches_away WHERE at<?", (now - KEEP_FINISHED,))
+            db.execute("INSERT OR REPLACE INTO launches_away (op_id, name, at) VALUES (?,?,?)", (op_id, name, now))
+
+    def ended_away(self, op_id: str, said: dict[str, Any], *, now: float | None = None) -> None:
+        """The listener read how one ended. Nothing for a launch that nobody waits to hear of."""
+        now = time.time() if now is None else now
+        if not self.path.exists():
+            return
+        kept = {k: str(said[k])[:200] for k in ("state", "class", "sentence") if said.get(k)}
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("UPDATE launches_away SET said=?, said_at=? WHERE op_id=? AND said=''", (json.dumps(kept), now, op_id))
+
+    def told_away(self, op_id: str) -> None:
+        with self._db() as db:
+            db.execute(self._AWAY)
+            db.execute("DELETE FROM launches_away WHERE op_id=?", (op_id,))
+
+    def take_back(self, op_id: str, *, now: float | None = None) -> bool:
+        """Its person does not want it sent any more. False if it is finished, or somebody is sending it now."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            return db.execute("UPDATE ops SET state='withdrawn', answer=?, finished_at=?, lease_until=0 WHERE op_id=? AND "
+                              "state='queued' AND lease_until<=?",
+                              (json.dumps({"code": "withdrawn", "by": "its sender"}), now, op_id, now)).rowcount == 1
+
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
         person who asked has not been told about yet (review C5), and those that
         a former host had taken, ten in one row; then
-        what else it had taken, as counts. Not our loops' (R3.1): nobody asked for those. `told` takes a row's `op_id`."""
+        what else it had taken, as counts, and what it gave back whole. Not what a machine says of itself (`NOBODY_ASKED`). `told` takes a
+        row's `op_id`."""
         if not self.path.exists():
             return []
+        from . import given_back
         with self._db() as db:
             rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
                               " background=1 AND told=0 AND state IN ('refused','expired',?)"
-                              " ORDER BY finished_at", (FORMER_HOST,)).fetchall()
-            others = db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall() if db.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone() else []
-        out, former = [], []
+                              f"{_not_kept(db)} ORDER BY finished_at", (FORMER_HOST,)).fetchall()
+            others = self._others_untold(db)
+            away = db.execute("SELECT op_id, name, said, said_at FROM launches_away WHERE said<>'' AND said_at<? ORDER BY said_at",
+                              (time.time() - self.AWAY_LEFT,)).fetchall() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='launches_away'").fetchone() else []
+            words = given_back.untold(db)
+        out, former, over = [], [], []
         for op_id, text, state, answer, at in rows:
-            kind, said = "", {}
+            kind, said, kept = "", {}, {}
             with contextlib.suppress(ValueError, AttributeError):
-                kind = str(json.loads(text).get("kind", ""))
-            if kind in OUR_LOOPS:
+                op = json.loads(text)
+                kind = str(op.get("kind", ""))
+                kept = {"message": op} if kind == MESSAGE else {}
+            if kind in NOBODY_ASKED:
+                # `goal.ack` TOO, which the listener sends by itself. Where its first try had no answer in time and the goal was verified meanwhile, the
+                # agent was typed «your goal.ack request was refused», a turn of its own for something that it had never asked for.
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
-            (former if state == FORMER_HOST else out).append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at})
+            (former if state == FORMER_HOST else over if state == "expired" and kind != MESSAGE else out).append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at, **kept})
+        # A CUT ENDS MANY AT ONCE, and each line that the wake types is a turn of the agent's: a full outbox was a thousand of them, one
+        # every fifteen seconds at the most, over four hours. So more than a few are one line, whatever their number.
+        out += over if len(over) <= EACH_BY_ITSELF else [
+            {**over[0], "op_id": " ".join(one["op_id"] for one in over), "expired": [(one["op_id"], one["kind"], one["answer"]) for one in over]}]
         for i in range(0, len(former), IN_ONE_LINE):
             these = former[i:i + IN_ONE_LINE]
             out.append({**these[0], "op_id": " ".join(one["op_id"] for one in these), "of": [(one["op_id"], one["kind"]) for one in these]})
-        return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": json.loads(text), "at": at}
-                      for which, text, at in others]
+        if words:
+            out.append({"op_id": f"words_{words['upto']}", "kind": "", "state": FORMER_HOST, "answer": {}, "words": words})
+        return out + [{"op_id": which, "kind": "", "state": FORMER_HOST, "answer": {}, "others": over, "at": at}
+                      for which, over, at in others] + [
+            {"op_id": f"away_{op_id}", "kind": "launch.request", "state": "ended", "answer": {}, "at": at,
+             "away": {"op_id": op_id, "name": name, **json.loads(text)}} for op_id, name, text, at in away]
+
+    @staticmethod
+    def _others_untold(db: sqlite3.Connection) -> list[tuple[str, dict[str, Any], float]]:
+        """The counts that are still to be said, each without what came whole (`given_back`), which is told by itself."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
+            return []
+        now, untold = time.time(), db.execute("SELECT id, others, at FROM former_host_others WHERE told=0 ORDER BY at").fetchall()
+        if not untold:
+            return []
+        from . import given_back
+        return [(which, over, at) for which, text, at in untold
+                if (over := given_back.left(db, json.loads(text), at, now)) is not None]
 
     def told(self, op_id: str) -> None:
         with self._db() as db:
             if op_id.startswith("others_"):
                 db.execute("UPDATE former_host_others SET told=1 WHERE id=?", (op_id,))
                 return
+            if op_id.startswith("words_"):
+                from . import given_back
+                given_back.told(db, op_id[len("words_"):])
+                return
+            if op_id.startswith("away_"):
+                db.execute("DELETE FROM launches_away WHERE op_id=?", (op_id[len("away_"):],))
+                return
             db.executemany("UPDATE ops SET told=1 WHERE op_id=?", [(one,) for one in op_id.split()])
 
     def unanswered(self, op_id: str, *, retry_after: float | None = None,
-                   now: float | None = None, may_be_recorded: bool = True) -> None:
+                   now: float | None = None, may_be_recorded: bool = True, counted: bool = False) -> None:
         """No answer, or a deferral: the op waits for its next attempt.
 
         `attempts` MEANS «TIMES THE HUB MAY HAVE RECORDED IT», because that is
@@ -405,20 +546,28 @@ class Outbox:
         connection was made), or it answered «later» (a deferral is an answer,
         and it says not recorded). Counting those made every op queued while
         the hub was simply DOWN read as «sent and never answered». The wait
-        before the next try still grows either way."""
+        before the next try still grows either way. `counted`: `leaving` has counted this one already."""
         now = time.time() if now is None else now
         with self._db() as db:
-            row = db.execute("SELECT attempts FROM ops WHERE op_id=? AND state='queued'",
+            row = db.execute("SELECT attempts, queued_at FROM ops WHERE op_id=? AND state='queued'",
                              (op_id,)).fetchone()
             if row is None:
                 return
-            attempts = row[0] + (1 if may_be_recorded else 0)
+            attempts = max(row[0] + (1 if may_be_recorded else 0) - (1 if counted else 0), 0)
             if retry_after is not None:
                 db.execute("UPDATE ops SET attempts=?, next_at=?, deferred_until=?, lease_until=0 "
                            "WHERE op_id=?", (attempts, now + retry_after, now + retry_after, op_id))
             else:
                 db.execute("UPDATE ops SET attempts=?, next_at=?, lease_until=0 WHERE op_id=?",
-                           (attempts, now + backoff(max(attempts, 1)), op_id))
+                           (attempts, now + self._wait(attempts, now - row[1], may_be_recorded), op_id))
+
+    @staticmethod
+    def _wait(attempts: int, age: float, may_be_recorded: bool) -> float:
+        """An attempt that is not counted has to make the wait grow all the same: with the count at 0, one that waited for a
+        host out of reach was tried every three seconds for as long as it waited. By its age, then; and when the hub is
+        reached again it does not wait at all (`due`, `back`)."""
+        wait = backoff(max(attempts, 1))
+        return wait if may_be_recorded else max(wait, min(BACKOFF_CAP, age / 4))
 
     # -- what a full outbox could not take -----------------------------------------
 
@@ -471,24 +620,64 @@ class Outbox:
         with self._db() as db:
             return self._row(db, op_id)
 
+    def pause_waits(self) -> dict[str, Any] | None:
+        """The pause, or the lifting of one, that waits here to be sent: `{"op_id", "kind", "reason", "attempts", "left"}`, `left` in
+        seconds until it is sent no more. There is one at most: a newer one withdraws it (`ORDERED_FAMILIES`)."""
+        if not self.path.exists():
+            return None
+        with self._db() as db:
+            rows = db.execute("SELECT op_id, op, queued_at, attempts FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at DESC",
+                              ('%"kind":"assignments.%',)).fetchall()
+        for op_id, text, at, tries in rows:
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                op = json.loads(text)
+                if op.get("kind") in ORDERED_FAMILIES[0] and (left := at + _lifetime(op) - time.time()) > 0:
+                    return {"op_id": op_id, "kind": op["kind"], "reason": str((op.get("body") or {}).get("reason") or ""),
+                            "attempts": int(tries or 0), "left": left}
+        return None
+
+    def messages(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        """EVERY message kept here (`client/kept.py`), the oldest first: what `figures` has is the first ten, and one that is
+        shown nowhere cannot be taken back."""
+        now = time.time() if now is None else now
+        if not self.path.exists():
+            return []
+        from .kept import shown
+        with self._db() as db:
+            rows = db.execute("SELECT op FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at",
+                              (f'%"kind":"{MESSAGE}"%',)).fetchall()
+        out = []
+        for (text,) in rows:
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                out.append(shown(json.loads(text), now))
+        return out
+
+    def rare(self) -> frozenset[str]:
+        """Which of the two tables that few participants ever have is here. Read-only, and creates nothing."""
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(to_read(self.path), uri=True, timeout=2)) as db:
+            return _rare(db)
+        return frozenset()
+
     def figures(self, *, now: float | None = None) -> dict[str, Any]:
         """What the dashboard and `collab status` show: what waits, how long,
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0}
+                 "full": False, "not_run": [], FORMER_HOST: [], "notices": 0, "messages": [], "messages_waiting": 0, "reports": [], "given_back": 0}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
         # status command that makes files is the `collab url` fault again. No
         # write lock either, so a sender mid-transaction does not hold it up.
         try:
-            db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)
+            db = sqlite3.connect(to_read(self.path), uri=True, timeout=2)
         except sqlite3.Error:
             return empty
         not_run: list[dict[str, Any]] = []
         former: list[str] = []
-        notices = 0
+        notices = back = 0
+        messages: list[dict[str, Any]] = []
+        waiting = back = 0
         try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
@@ -496,15 +685,30 @@ class Outbox:
             with contextlib.suppress(sqlite3.Error):     # a file from before the columns
                 not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
                     "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
-                    " ('refused','expired') ORDER BY finished_at LIMIT 10")]
+                    f" ('refused','expired'){_not_kept(db)} AND COALESCE(CASE WHEN json_valid(op) THEN json_extract(op, '$.kind') END, '') NOT IN ({','.join('?' * len(NOBODY_ASKED))})"
+                    " ORDER BY finished_at LIMIT 10", NOBODY_ASKED)]        # as `untold`: ten of those hid a person's own behind them
+            waiting = db.execute("SELECT COUNT(*) FROM ops WHERE state='queued' AND op LIKE ?", (f'%"kind":"{MESSAGE}"%',)).fetchone()[0]
+            # A quote inside somebody's words is escaped in JSON: nothing but the kind itself reads like this.
+            for (text,) in db.execute("SELECT op FROM ops WHERE state='queued' AND op LIKE ? ORDER BY queued_at LIMIT 10",
+                                      (f'%"kind":"{MESSAGE}"%',)):
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    from .kept import shown
+                    messages.append(shown(json.loads(text), now))
             # UNTIL IT IS SENT AGAIN OR ITS DAY IS OVER, told or not: said once in passing, it has to be found again.
             former = [r[0] for r in db.execute("SELECT op_id FROM ops WHERE state=? ORDER BY finished_at LIMIT 10", (FORMER_HOST,))]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='former_host_others'").fetchone():
-                notices = db.execute("SELECT COUNT(*) FROM former_host_others WHERE told=0").fetchone()[0]
+            notices = len(self._others_untold(db))
+            there = _rare(db)
+            if "former_host_words" in there:
+                from . import given_back
+                back = given_back.waiting(db)
         except sqlite3.Error:
             return empty
         finally:
             db.close()
+        reports: list[dict[str, Any]] = []
+        if "kept_reports" in there:
+            from .kept_reports import shown as reports_shown
+            reports = reports_shown(self.path.parent)
         return {"queued": count, "queued_bytes": size,
                 "oldest_age_s": round(now - oldest) if oldest else 0,
                 "deferred_until": deferred if deferred and deferred > now else None,
@@ -512,7 +716,13 @@ class Outbox:
                 # C5: requests the daemon settled as not run, not yet said.
                 "not_run": not_run, FORMER_HOST: former,
                 # What else a former host had taken, not said yet: where the wake starts a new agent each time it waits for `listen`.
-                "notices": notices}
+                "notices": notices,
+                # What somebody asked to have said when the host is back (`client/kept.py`).
+                "messages": messages, "messages_waiting": waiting,
+                # And what an agent has done and its giver does not know yet (`client/kept_reports.py`).
+                "reports": reports,
+                # Its own words that a former host gave back and nobody has looked at (`given_back`).
+                "given_back": back}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:
@@ -645,6 +855,22 @@ def describe_untold(row: dict[str, Any]) -> str:
     answer = row.get("answer") or {}
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
     code = answer.get("code")
+    if away := row.get("away"):
+        from .station_forward import SENTENCES
+        state, name = str(away.get("state")), scrub(str(away.get("name")))
+        how = "has joined" if state == "joined" else " – ".join(
+            ["ended without starting" if state != "uncertain" else "may or may not have started",
+             *(scrub(str(away[k])) for k in ("state", "class") if away.get(k)),
+             # OUR OWN WORDS, by the key that was kept: this line is typed into an agent's window as Collab's.
+             *filter(None, [SENTENCES.get(str(away.get("sentence")))])])
+        return (f"Collab request: the agent you asked for on {name}'s machine {how}. Nothing was started here in its place. "
+                f"`collab bring --on {name} --request {scrub(str(away['op_id']))}` shows it")
+    if row.get("message"):
+        from .kept import describe
+        return describe(row["message"], row["state"], answer)
+    if words := row.get("words"):
+        from .given_back import describe
+        return describe(words)
     if others := row.get("others"):
         from .former_host import KINDS
         # OURS, WORD FOR WORD: what is put in are names from our own list, numbers and two times (`former_host.counted`).
@@ -659,6 +885,19 @@ def describe_untold(row: dict[str, Any]) -> str:
                 f"may not be in the session – the host that took them had lost the session to another one by then, and says so. It does not "
                 f"say which. Nothing was sent again. Look at the conversation and the board first and send only what is missing: what did "
                 f"arrive would be there twice")
+    if ended := row.get("expired"):
+        # WHICH MAY HAVE RUN decides what is made anew: those by name first, as many as a line has room for.
+        unsure = [one for one, kind, said in ended if said.get("code") == "expired_unanswered" or had_it(kind, said)]
+        kinds: dict[str, int] = {}
+        for _, kind, _ in ended:
+            kinds[scrub(str(kind or "request"))] = kinds.get(scrub(str(kind or "request")), 0) + 1
+        most = sorted(kinds.items(), key=lambda one: -one[1])
+        named = ", ".join(f"{n} {kind}" for kind, n in most[:5]) + (" and others" if len(most) > 5 else "")
+        return (f"Collab request: {len(ended)} of your requests ran out while the hub did not answer ({named}). "
+                + (f"{len(ended) - len(unsure)} were not run. " if len(unsure) < len(ended) else "")
+                + (f"{len(unsure)} may or may not have run, since they were sent and no answer came: {', '.join(unsure[:IN_ONE_LINE])}"
+                   + (" and others" if len(unsure) > IN_ONE_LINE else "") + ". Look in the session before you make those anew. " if unsure else "")
+                + "Nothing is sent again. Make anew only what is still wanted")
     if row["state"] == FORMER_HOST:
         # «MAY NOT»: part of what such a host names went over with the session, and it cannot know which.
         of = row.get("of") or [(row["op_id"], row.get("kind"))]
@@ -700,9 +939,23 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     `retry_after`). An op already finished returns its row's answer; one held
     by another sender returns `{"state": "held"}`.
     """
-    from .hub_client import HubError, NotAuthority, OpDeferred, OpRefused, WrongSession
+    from .hub_client import HubError, NotAuthority, NotSent, OpDeferred, OpRefused, WrongSession
     row = outbox.claim(op_id)
-    if row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"]):
+    gone: dict[str, bool] = {}              # `counted`, once a message has been let go
+
+    def leaving() -> bool:
+        if outbox.leaving(op_id):
+            gone["counted"] = True
+        return bool(gone)
+    message = row is not None and row["op"].get("kind") == MESSAGE
+    if message:
+        from . import kept
+        from ..held import TYPED_LIFETIME
+        # BY A CLOCK THAT NOBODY CAN SET: a time of day put right meanwhile would have ended it early, or never.
+        over = kept.age(row["op"], row["queued_at"]) >= TYPED_LIFETIME
+    else:
+        over = row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"])
+    if over:
         # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: not sent
         # again. Settled `expired` here, and said to whoever queued it.
         # «NOT SENT» ONLY IF IT NEVER WAS (F4). An attempt with no answer may
@@ -728,10 +981,10 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
             return {"state": current["state"], **current["answer"]}
         return {"state": "held"}
     try:
-        answer = hub.submit_op(row["op"])
+        answer = hub.submit_message(kept.body(row["op"]), leaving) if message else hub.submit_op(row["op"])
     except OpDeferred as exc:
         # «later» is an answer, and it says the hub did not record this
-        outbox.unanswered(op_id, retry_after=float(exc.retry_after), may_be_recorded=False)
+        outbox.unanswered(op_id, retry_after=float(exc.retry_after), may_be_recorded=False, **gone)
         return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
     except OpRefused as exc:
         if exc.status == 410 or exc.code == "expired":
@@ -746,7 +999,7 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         # THE RIGHT HUB, NOT HOLDING THE SESSION (H6.1): it says it recorded
         # nothing, so no attempt is counted, and while a handoff runs it says
         # when to ask. Under the name whose `detail` readers print, as below.
-        outbox.unanswered(op_id, retry_after=exc.retry_after, may_be_recorded=False)
+        outbox.unanswered(op_id, retry_after=exc.retry_after, may_be_recorded=False, **gone)
         return {"state": "queued", "reason": "no_answer", "error": WrongSession.__name__,
                 "detail": str(exc)}
     except WrongSession as exc:
@@ -756,17 +1009,28 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         # it has the hub's new address – never settled «refused». The same for
         # a host that would not say whose it is (R6-6). ONE NAME for both: it is
         # what readers look for to print `detail` (intake.py, launch_cli.py).
-        outbox.unanswered(op_id, may_be_recorded=False)
+        outbox.unanswered(op_id, may_be_recorded=False, **gone)
         return {"state": "queued", "reason": "no_answer", "error": WrongSession.__name__,
                 "detail": str(exc)}
+    except NotSent as exc:
+        outbox.unanswered(op_id, may_be_recorded=False, **gone)
+        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__, "detail": str(exc)}
     except HubError as exc:
-        outbox.unanswered(op_id)
+        outbox.unanswered(op_id, **gone)
         return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__}
     except BaseException:
-        outbox.unanswered(op_id)
+        outbox.unanswered(op_id, **gone)
         raise
-    kept = {"operation": answer.get("operation"), "replayed": bool(answer.get("replayed"))}
-    outbox.settle(op_id, "recorded", kept, host=getattr(hub, "served_by", None))
+    if message and answer is None:
+        current = outbox.get(op_id) or {"state": "unknown", "answer": {}}
+        return {"state": current["state"], **current["answer"]}
+    if message:
+        # BEFORE it is settled: a process that dies between the two sends it again and says it again, both under its one id.
+        kept.tell_the_worker(outbox.path.parent, row["op"])
+        outbox.settle(op_id, "recorded", {"seq": answer["seq"]})
+        return {"state": "recorded", "seq": answer["seq"]}
+    said = {"operation": answer.get("operation"), "replayed": bool(answer.get("replayed"))}
+    outbox.settle(op_id, "recorded", said, host=getattr(hub, "served_by", None))
     return {"state": "recorded", **answer}
 
 

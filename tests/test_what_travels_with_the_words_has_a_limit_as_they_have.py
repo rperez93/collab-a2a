@@ -7,6 +7,8 @@ nothing; a task's room, which is in everybody's ROSTER, likewise: one request of
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import json
 
 import pytest
@@ -103,7 +105,7 @@ def bob(live_server, tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     monkeypatch.chdir(tmp_path)
     joined = httpx.post(f"{live_server['base']}{EXT}/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "bob", "hello": {}}).json()
+        **OUR_JOIN, "invite": live_server["invite"], "name": "bob", "hello": {}}).json()
     profile = SessionProfile(session_id="s_test", url=live_server["base"], name="bob", host_name="alice", token=joined["token"],
                              home=str(tmp_path / "home"), participant_id=live_server["store"].participant_for_token(joined["token"]).id, room="general")
     profile.save()
@@ -142,3 +144,11 @@ def test_a_queued_message_with_too_long_a_name_is_refused_with_the_same_words(bo
     with pytest.raises(ValueError, match=SAYS.format("thread")):
         store.send(WORDS, to="alice", to_id="p_a", thread="t" * 230)
     assert store.outbox() == []
+
+
+def test_a_message_that_would_wait_for_the_host_is_refused_too():
+    """Kept, it was refused an hour later, when nobody looked any more."""
+    from collab.client import kept
+    with pytest.raises(kept.CannotKeep, match=SAYS.format("thread") + "; nothing was sent"):
+        kept.message(WORDS, room="general", thread="t" * 230)
+    assert kept.message(WORDS, room="general", thread="t" * 200)["thread"] == "t" * 200

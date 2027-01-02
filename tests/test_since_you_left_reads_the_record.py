@@ -13,6 +13,8 @@ The hub is real (the suite's `live_server`); the counts are its own.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import time
 
 import httpx
@@ -29,7 +31,7 @@ P_ = "/ext/collab/v1"
 
 
 def _h(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 def _op(kind, body, **extra):
@@ -42,7 +44,7 @@ def hub(live_server, tmp_path):
     c = httpx.Client(base_url=live_server["base"], timeout=10)
     people = {}
     for name in ("ann", "hal", "dave"):
-        r = c.post(f"{P_}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"],
+        r = c.post(f"{P_}/join", json={**OUR_JOIN, "invite": live_server["invite"],
                    "name": name, "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
         people[name] = r.json()
     for limiter in live_server["app"].state.operation_budgets.values():
@@ -90,8 +92,8 @@ def test_the_record_since_the_visit_mark_is_drawn_and_the_mark_moves_to_what_was
     rc = S.Recap(1, time.time() - 600, {}, record=found["counts"], record_from=found["from"],
                  record_to=found["to"])
     lines = [t for t, _ in S.render(_ctx(rc), 80, 20)]
-    assert "on the session's record:" in lines and "1 goals reported" in lines, lines
-    assert "goals reported" in S.summary(rc)
+    assert "on the session's record:" in lines and "1 goal reported" in lines, lines
+    assert "1 goal reported" in S.summary(rc)
     S.close_record(ann, rc)
     assert memory_cli.visit_mark(ann) == found["to"]
     S.close_record(ann, S.Recap(1, None, {}, record={}, record_from=1, record_to=1))
@@ -129,7 +131,7 @@ def test_a_record_read_and_empty_is_nothing_new(hub):
     assert found is not None and found["counts"] == {}
     rc = S.Recap(1, None, {}, record=found["counts"], record_from=found["from"], record_to=found["to"])
     lines = [t for t, _ in S.render(_ctx(rc), 80, 20)]
-    assert lines[-2:] == ["on the session's record:", "nothing new"], lines
+    assert lines == ["since last close", "nothing new"], lines      # once: it stood under a heading of its own as well
 
 
 def test_the_fetch_marks_a_failure_on_the_recap(tmp_path, monkeypatch):

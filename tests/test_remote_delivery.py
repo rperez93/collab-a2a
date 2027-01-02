@@ -1,16 +1,18 @@
 import asyncio
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from collab import remote_delivery, wake
+from collab import hub_time, remote_delivery, wake
 from collab.remote_requests import Inbox, delivery_sha256, digest, make_offer
 
 
 def _grant(inbox, request_id, **options):
     """Explicit synthetic hub consumption for dispatch tests, never human evidence."""
+    hub_time.note(inbox.root.parent, {'server_time': time.time()})      # as the listener's roster has it: without it nothing is approved or handed over
     attempt = inbox.begin_strong_attempt(request_id, **options)
     offer = next(r for r in inbox.list() if r['id'] == request_id)
     inbox.finish_strong_attempt(request_id, attempt, 'rc_' + request_id, **options,

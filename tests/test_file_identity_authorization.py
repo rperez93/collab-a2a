@@ -1,4 +1,5 @@
 """Recycled labels must never transfer stored file permissions."""
+from this_version import OUR_HEADERS, OUR_JOIN
 import io
 from pathlib import Path
 
@@ -13,10 +14,10 @@ PREFIX = '/ext/collab/v1'
 
 
 def join(client, session, name):
-    r = client.post(PREFIX+'/join', json={'protocol_major':2,'version':'2.0.0',
+    r = client.post(PREFIX+'/join', json={**OUR_JOIN,
         'invite':session['invite'],'name':name,'hello':{}})
     assert r.status_code == 200
-    return {'Collab-Protocol-Major':'2','Collab-Version':'2.0.0',
+    return {**OUR_HEADERS,
             'Authorization':'Bearer '+r.json()['token']}
 
 

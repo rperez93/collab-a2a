@@ -43,6 +43,7 @@ nothing is known to have happened yet.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Any
 
@@ -52,7 +53,7 @@ RESULTS = ("verified", "rejected")
 
 #: Answers the hub RECORDED without applying: the edit was kept aside, or
 #: (`dispute.open`) the thread already waits on somebody else's question.
-NOT_APPLIED = ("conflict", "dispute", "already_open")
+NOT_APPLIED = ("conflict", "dispute", "already_open", "another_pause")
 
 #: `goal.progress` stages, as the contract's `choice` lists them
 #: (orchestration_schema `goal.progress`); a test validates each one.
@@ -95,6 +96,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     progress.add_argument("goal_id", metavar="ID")
     progress.add_argument("stage", choices=STAGES)
     progress.add_argument("--note", default="", metavar="TEXT")
+    progress.add_argument("--revision", type=int, default=None, metavar="N",
+                          help="the revision it is about, where the hub does not answer and nothing here shows it")
     complete = g_sub.add_parser("complete", help="the goal's holder: report it done, with"
                                                  " evidence; someone else verifies it")
     complete.add_argument("goal_id", metavar="ID")
@@ -102,6 +105,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                           help="a pull request: its number (a URL is reduced to it); repeatable")
     complete.add_argument("--commit", action="append", default=[], metavar="SHA",
                           help="a commit's sha; repeatable")
+    complete.add_argument("--take-back", action="store_true",
+                          help="a report kept here while the hub did not answer is not to be made after all")
     complete.add_argument("--revision", type=int, default=None, metavar="N",
                           help="the revision the work is for, where the goal's words changed while you worked")
     release = g_sub.add_parser("release", help="the goal's holder: let it go, so it can be"
@@ -170,23 +175,26 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
     """`collab pause "reason"` and `collab unpause ["reason"]`: the session-wide
     pause (S2.11). The reason is REQUIRED to pause — everybody's dashboard
-    shows «paused by X: reason», and a pause nobody can explain is the one
+    shows «paused by X: “reason”», and a pause nobody can explain is the one
     that gets lifted by whoever it annoys.
 
     `unpause`, NOT `resume`: `collab resume` already reopens a kept session,
     and has since long before there was a pause. The operation on the wire is
     still `assignments.resume`.
     """
-    pause = sub.add_parser("pause", help="stop new work across the session (running work,"
-                                         " reports and verification go on)")
+    pause = sub.add_parser("pause", help="start no new goal, launch or wake in the session (running work,"
+                                         " reports, verification and the task board go on)")
     pause.add_argument("reason", help="why: everybody sees it beside your name")
-    unpause = sub.add_parser("unpause", help="let new work start again after `collab pause`")
+    unpause = sub.add_parser("unpause", help="let goals, launches and wakes start again after `collab pause`")
     unpause.add_argument("reason", nargs="?", default="")
     for p, action in ((pause, "pause"), (unpause, "resume")):
         add_session_flag(p)
         p.set_defaults(func=func, pause_action=action)
-    again = sub.add_parser("again", help="send a request again that a host had recorded after it lost the session")
-    again.add_argument("request", metavar="REQUEST", help="its id, op_…, as the notice names it")
+    again = sub.add_parser("again", help="what a host had taken from you after it lost the session: your own words to be read, and your requests, "
+                                         "of which one can be sent again")
+    again.add_argument("request", metavar="REQUEST", nargs="?", help="send this request, op_…, again as it was; without it, all of them are listed, "
+                                                                     "and your own messages and comments whole, which nothing sends again")
+    again.add_argument("--all", action="store_true", help="show every one of your messages and comments at once, and not the next fifty")
     add_session_flag(again)
     again.set_defaults(func=func, pause_action="again")
 
@@ -196,10 +204,31 @@ def run_again(args: Any, profile: Any) -> int:
     former host had taken: of any other entry this machine knows nothing that would call for sending it twice, and says what it
     does know. The mark is looked at again as it is taken off (`Outbox.again`), so two of these at once send it once."""
     from .cli import fail, ok
-    from .client import operations
+    from .client import given_back, operations
     from .launch_cli import _send_from_outbox
     ok, fail = _cleaned(ok), _cleaned(fail)
     box = operations.Outbox(profile.dir)
+    if args.request is None:
+        kept, requests = given_back.rows(profile.dir), box.figures()[operations.FORMER_HOST]
+        if kept:
+            some = given_back.some_of(kept, args.all)
+            print(given_back.HEAD, end="\n\n")
+            for line in given_back.shown(some):
+                print(line)
+            # ONLY WHAT WAS PRINTED, or `collab status` is silent about what nobody has seen.
+            given_back.looked_at(profile, some)
+            if len(some) < len(kept):
+                more = sum(not row["shown"] for row in kept) - sum(not row["shown"] for row in some)
+                print(f"{len(some)} of {len(kept)}" + (f"; {more} that nobody has looked at yet: `collab again` shows the next" if more else "") + "; `--all` shows every one")
+        for one in requests:
+            print(f"{one}  a request that may not be in the session: `collab again {one}` sends it as it was")
+        if not kept and not requests:
+            print("no former host of this session has given anything back here in the last 30 days, and no request of yours is in doubt")
+        return 0
+    if args.request.startswith("w_"):
+        fail(f"nothing was sent: a message or a comment is not sent again by collab, which cannot know whether the session has it. `collab again` "
+             f"shows it; if it is still wanted, say it with `collab send`   [{args.request}]")
+        return 1
     row = box.get(args.request) if box.path.exists() else None
     tag = f"[{args.request}]"
     state = row["state"] if row is not None else ""
@@ -243,8 +272,20 @@ def run_pause(args: Any, profile: Any) -> int:
     if args.pause_action == "pause" and not reason:
         fail("say why: everybody's dashboard shows the reason beside your name")
         return 1
-    return _submit(profile, _op(f"assignments.{args.pause_action}",
-                                {"reason": reason} if reason else {}), ok, fail)
+    return pause(profile, args.pause_action, reason, ok, fail)
+
+
+def pause(profile: Any, action: str, reason: str, ok, fail, also: Any = None, *, only: float | None = None, heard: dict[str, Any] | None = None) -> int:
+    """`action` is `pause` or `resume`. THE ONE WAY EITHER GOES, from the commands and from the dashboard's key `p` alike.
+
+    `also` is told what this withdrew; the dashboard gives its own, since a print goes across its screen. `only`: lift the pause that was
+    made then, and no other. `heard` gets the hub's own answer, "op_id" with it, which is there where no answer came, too."""
+    body = {**({"reason": reason} if reason else {}), **({"pause_at_ms": round(only * 1000)} if only is not None else {})}
+    op = _op(f"assignments.{action}", body)
+    if heard is None:
+        return _submit(profile, op, ok, fail, also=also)
+    heard["op_id"] = op["op_id"]
+    return _submit(profile, op, ok, fail, also=also, said=lambda op, done: (heard.update(done), _said(op, done))[1])
 
 
 def run(args: Any, profile: Any) -> int:
@@ -257,6 +298,15 @@ def run(args: Any, profile: Any) -> int:
     notes: list[str] = []
     if action in ("retype", "received"):
         return _decide_delivery(args, profile, action, as_json, ok, fail)
+    if action == "complete" and getattr(args, "take_back", False):
+        from .client.kept_reports import take_back
+        done, said = take_back(profile, args.goal_id)
+        if as_json:
+            import json
+            print(json.dumps({"state": "taken_back" if done else "not_kept", "goal_id": args.goal_id, "detail": said}))
+        else:
+            (ok if done else fail)(said)
+        return 0 if done else 1
     try:
         with _client(profile) as hub:
             snapshot = _snapshot(hub)
@@ -318,6 +368,9 @@ def run(args: Any, profile: Any) -> int:
         return _refuse(_explained(exc.code, exc.detail, getattr(args, "goal_id", "")),
                        as_json, fail, code=exc.code)
     except HubError as exc:
+        from .client.kept import away
+        if action in ("progress", "complete") and away(exc):
+            return _keep_report(args, profile, as_json, fail)
         from .client.intake import unsent
         said = f"no answer from the hub: {exc}"
         return _refuse(said if action == "show" else unsent(said), as_json, fail, code="no_answer")
@@ -326,8 +379,8 @@ def run(args: Any, profile: Any) -> int:
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
-    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
-                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
+    status = _submit(profile, op, ok, fail, as_json=as_json, known=getattr(args, "known_rejections", 0),
+                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done), *_without_help(done)))
                      + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
                                                   *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
     if paused and status == 0 and not as_json and action in REPORTS:
@@ -355,12 +408,14 @@ def _snapshot(hub) -> dict[str, Any]:
 
 
 def _pause_line(snapshot: dict[str, Any], names: dict[str, str]) -> str:
-    """«paused by ann: outage», or "" while the session runs."""
+    """«paused by ann: “outage”», or "" while the session runs."""
     paused = snapshot.get("paused")
     if not isinstance(paused, dict):
         return ""
     who = names.get(paused.get("by") or "", paused.get("by") or "somebody")
-    return f"the session is paused by {who}" + (f": {paused['reason']}" if paused.get("reason") else "")
+    from .client.panels.told import _quote
+    reason = _quote(paused.get("reason"), 300)              # an agent reads this line: whose words they are has to be seen
+    return f"the session is paused by {who}" + (f": {reason}" if reason else "")
 
 
 def _decide_delivery(args: Any, profile: Any, action: str, as_json: bool, ok, fail) -> int:
@@ -442,25 +497,82 @@ def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str
     """The holder's progress, complete or release, on the revision the hub holds."""
     goal = hub.goal(args.goal_id)
     me = getattr(profile, "participant_id", "")
+    # BEFORE THE REPORT IS TRIED: a rejection heard while its answer was lost is one that whoever typed it had not read.
+    args.known_rejections = (goal.get("sent_back") or {}).get("times") or 0
     if goal.get("holder") != me and not goal.get("your_generations"):
         holder = goal.get("holder") or ""
         raise _Said(f"you do not hold {goal['id']} – {names.get(holder, holder) or 'nobody'} "
                     f"does; only its holder reports on it (`collab goal show {goal['id']}`)")
     base = {"goal_id": goal["id"], "revision": goal["revision"]}
     if args.goal_action == "progress":
-        return _op("goal.progress", {**base, "stage": args.stage,
+        return _op("goal.progress", {**base, **({"revision": args.revision} if getattr(args, "revision", None) is not None else {}), "stage": args.stage,
                                      **({"note": args.note} if args.note else {})})
     if args.goal_action == "release":
         return _op("goal.release", {**base, **({"reason": args.reason} if args.reason else {}),
                                     **({"leave": True} if getattr(args, "leave", False) else {})})
+    evidence = _evidence(args, goal["id"], notes)
+    return _op("goal.complete", {**base, "revision": _worked_on(args, profile, goal), "evidence": evidence})
+
+
+def _evidence(args: Any, goal: str, notes: list[str]) -> list[dict[str, Any]]:
     evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
     if not evidence:
-        raise _Said(f"a report needs evidence: `collab goal complete {goal['id']} --pr NUMBER` or "
-                    f"`--commit SHA` (if there is none, `collab goal progress {goal['id']} "
+        raise _Said(f"a report needs evidence: `collab goal complete {goal} --pr NUMBER` or "
+                    f"`--commit SHA` (if there is none, `collab goal progress {goal} "
                     "finished_anyway --note …` says what happened instead)")
     if len(evidence) > 16:
         raise _Said("at most 16 pieces of evidence in one report")
-    return _op("goal.complete", {**base, "revision": _worked_on(args, profile, goal), "evidence": evidence})
+    return evidence
+
+
+def _keep_report(args: Any, profile: Any, as_json: bool, fail) -> int:
+    """The hub gives no answer: the report is kept here, and the listener makes it when the hub is back (`client/kept_reports.py`). EXIT 1:
+    it is not reported, and `collab goal complete … && …` must not go on as though it were."""
+    from .client import kept_reports
+    from .client.goal_delivery import Deliveries
+    from .orchestration_schema import Invalid
+    goal, box, notes = args.goal_id, Deliveries(profile.dir), []
+    try:
+        if not box.path.exists() or not box.holding(goal):
+            raise _Said(f"no answer from the hub, and nothing here shows that you hold {goal}; nothing was sent, and nothing is kept")
+        revision = _worked_on_here(args, box, goal)
+        if why := box.ended(goal, revision):
+            raise _Said(f"no answer from the hub, and revision {revision} of {goal} is over by what is known here ({why}); nothing was sent, and nothing is kept")
+        if args.goal_action == "progress":
+            kind, body = "goal.progress", {"goal_id": goal, "revision": revision, "stage": args.stage, **({"note": args.note} if args.note else {})}
+        else:
+            kind, body = "goal.complete", {"goal_id": goal, "revision": revision, "evidence": _evidence(args, goal, notes)}
+        validate({**_op(kind, body), "session": profile.session_id})
+        with kept_reports.alone(profile, kept_reports.BESIDE):
+            kept_reports.keep(profile, kind, body)
+    except _Said as said:
+        return _refuse(str(said), as_json, fail, code="refused_here")
+    except Invalid as bad:
+        return _refuse(f"not sent: {bad}", as_json, fail, code="invalid")
+    except kept_reports.Full as full:
+        return _refuse(f"no answer from the hub; nothing was sent, and nothing is kept: {full}", as_json, fail, code="outbox_full")
+    from .client.daemon_files import is_running
+    if not is_running(profile):
+        notes.append("NO LISTENER RUNS HERE, and nothing makes it until one does: `collab daemon start`")
+    if as_json:
+        import json
+        print(json.dumps({"state": "kept", "goal_id": goal, "revision": revision}))
+        return 1
+    fail(f"KEPT, not reported: the hub does not answer. Your report on {goal} revision {revision} is on this machine, and whoever gave you the goal "
+         "does not know of it yet. The listener here makes it when the hub is back, and you are told if it could not be made. `collab status` shows "
+         "it until then; you need not run this again" + "".join(f"\n  {note}" for note in notes))
+    return 1
+
+
+def _worked_on_here(args: Any, box: Any, goal: str) -> int:
+    """`_worked_on` with no hub to ask: the revision named, else the one whose words came before the agent, if no later one is known here."""
+    if (named := getattr(args, "revision", None)) is not None:
+        return named
+    typed, newest = box.typed_last(goal), int((box.latest(goal) or {}).get("revision") or 0)
+    if newest and (typed == newest or (not typed and newest == 1)):
+        return newest
+    raise _Said(f"no answer from the hub, and nothing here shows which revision of {goal} you worked on" + (f" (the newest known here is {newest})" if newest else "")
+                + "; nothing was sent, and nothing is kept. Name it, and the report is kept until the hub is back: --revision N")
 
 
 def _worked_on(args: Any, profile: Any, goal: dict[str, Any]) -> int:
@@ -666,6 +778,11 @@ def _parts(source: str, profile: Any, names: dict[str, str]) -> list[dict[str, A
     return out
 
 
+def _without_help(done: dict[str, Any]) -> list[str]:
+    """For a goal that may use sub-agents, given to an agent whose CLI is not known to have any (R3.10)."""
+    return ["sub-agents: unsupported, collab knows of none that its holder's CLI could start; it does the work itself"] if done.get("subagents") == "unsupported" else []
+
+
 def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
     """What became of each part, for whoever split the goal."""
     from .names import label
@@ -676,6 +793,7 @@ def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
                else f", with nobody: `collab goal give {p.get('goal_id')} --to NAME`")
             + (" · its report is kept and no longer counts" if p.get("was") == "reported" else "")
             + (" · held" if p.get("waits_for") else "")
+            + (" · sub-agents: unsupported by its holder's CLI" if p.get("subagents") == "unsupported" else "")
             for p in done.get("parts") or [] if isinstance(p, dict)]
 
 
@@ -729,7 +847,16 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "", said: Any = None, explained: Any = None) -> int:
+            said: Any = None, explained: Any = None, known: int = 0, also: Any = None) -> int:
+    """`_submitted`; a goal's report not beside the listener's try to make an older one (`kept_reports.alone`)."""
+    import contextlib
+    from .client import kept_reports
+    with kept_reports.alone(profile, kept_reports.BESIDE) if op["kind"] in kept_reports.KINDS else contextlib.nullcontext():
+        return _submitted(profile, op, ok, fail, as_json=as_json, said=said, explained=explained, known=known, also=also)
+
+
+def _submitted(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool, said: Any, explained: Any, known: int,
+               also: Any) -> int:
     """Through the outbox. Exit 0 only for an answer the hub recorded.
 
     `said(op, outcome)` and `explained(code, detail)` word the answer for a
@@ -768,7 +895,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
     # happen – silence would leave them believing a pause was still coming.
     if not as_json:
         from .cli import dim
-        dim = _cleaned(dim)
+        also = also or (lambda text, dim=_cleaned(dim): print(dim(f"  {text}")))
         for gone in (queued or {}).get("withdrawn") or []:
             what = {"assignments.pause": "pause", "assignments.resume": "unpause"}.get(
                 str(gone.get("kind")), str(gone.get("kind")))
@@ -776,12 +903,13 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             # Sent once and never answered is NOT «had not reached the hub»:
             # the hub may hold it. Say only what is known either way.
             if gone.get("attempts"):
-                print(dim(f"  the {what} asked at {asked} was sent and never answered – it may "
-                          "already have reached the hub; it will not be sent again"))
+                also(f"the {what} asked at {asked} was sent and never answered – it may "
+                     "already have reached the hub; it will not be sent again")
             else:
-                print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
-                          "and will not be sent"))
+                also(f"the {what} asked at {asked} had not reached the hub; it is withdrawn "
+                     "and will not be sent")
     outcome = _send_from_outbox(profile, box, op["op_id"])
+    kept = _settle_kept(profile, op, outcome, known)
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
         # RECORDED IS NOT APPLIED (review C16): a cancel, a revise or a set
@@ -800,8 +928,6 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
     if outcome["state"] in ("refused", "expired"):
         code = str(outcome.get("code") or outcome["state"])
         detail = str(outcome.get("detail") or "")[:200]
-        if code == "paused" and paused:
-            detail = f"{detail} ({paused}; `collab unpause` lifts it)"
         if as_json:
             print(json.dumps({"state": outcome["state"], "op_id": op["op_id"], "code": code,
                               "detail": detail}))
@@ -809,17 +935,40 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             fail(f"refused by the hub ({explained(code, detail)})   {tag}")
         return 1
     if as_json:
-        print(json.dumps({"state": "queued", "op_id": op["op_id"]}))
+        print(json.dumps({"state": "queued", "op_id": op["op_id"], **({"kept": True} if kept else {})}))
+    elif kept:
+        fail(f"KEPT, not known to be reported: the hub did not answer. Whoever gave you {goal} may not know of it yet. The listener here asks the hub when "
+             f"it answers, and makes the report if it is not there; you are told if it could not be made. `collab status` shows it until then   {tag}")
     else:
         fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
     return 1
 
 
+def _settle_kept(profile: Any, op: dict[str, Any], outcome: dict[str, Any], known: int) -> bool:
+    """A goal's report went to the outbox. ANSWERED, an earlier one that is kept here is over. NOT ANSWERED, this one is kept too: the outbox
+    gives it five minutes, and its agent may be gone by then. Never in the way of the answer to the person."""
+    from .client import kept_reports
+    if op["kind"] not in kept_reports.KINDS:
+        return False
+    try:
+        if outcome["state"] == "queued":
+            kept_reports.keep(profile, op["kind"], op["body"], known=known, op_id=op["op_id"])
+            return True
+        if outcome["state"] == "recorded":
+            kept_reports.drop(profile, op["body"]["goal_id"], op["kind"])
+    except (kept_reports.Full, OSError, sqlite3.Error):
+        pass
+    return False
+
+
 def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     result, goal = done.get("result", "recorded"), done.get("goal_id") or op["body"].get("goal_id")
     if op["kind"].startswith("assignments."):
-        return {"paused": "new work is paused for everybody", "resumed": "new work may start again",
+        from .cli import PAUSE_STOPS
+        return {"paused": f"the session is paused for everybody: {PAUSE_STOPS}, and work that is under way goes on",
+                "resumed": "goals, launches and wakes may start again",
                 "already_paused": "the session was already paused",
+                "another_pause": "not lifted: that pause is over, and the session was paused again since",
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
     if (op["kind"] == "goal.revise" and result == "committed" and "target" in op
@@ -991,12 +1140,15 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     # objective reached the guest's terminal).
     from .protocol import scrub, scrub_block
     ok(scrub(f"{goal['id']} r{goal['revision']} · {goal['state']}"
-             + (f" · {goal['stage']}" if goal.get("stage") else "")))
+             # THE STAGE IS ITS HOLDER'S LAST WORD WHILE IT WORKS: «verified · working» said two things of one goal.
+             + (f" · {goal['stage']}" if goal.get("stage") and goal["state"] == "active" else "")))
     print("  " + scrub_block(str(goal["objective"])).replace("\n", "\n  "))
     for check in goal.get("acceptance") or []:
         print(f"  - {scrub(str(check))}")
     whose = who((goal.get("target") or {}).get("participant")) or "the session"
-    print(dim(f"  for {whose}" + (f" · held by {who(holder['assignee'])} "
+    over = goal["state"] in ("verified", "cancelled")
+    # NOBODY HOLDS WHAT IS OVER, and there is nothing left to hand over, give on or hurry.
+    print(dim(f"  for {whose}" + (f" · it was {who(holder['assignee'])}'s" if holder and over else f" · held by {who(holder['assignee'])} "
                                   f"({holder['state']}, generation {holder['generation']})"
                                   if holder else "")))
     if goal.get("intake"):
@@ -1014,13 +1166,18 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(scrub(f"  reported by {who(gone.get('by'))} on r{gone.get('revision')} with "
                         + ", ".join(f"{e.get('kind')} {e.get('id')}" for e in gone.get("evidence") or [] if isinstance(e, dict))
                         + f": no longer counts, {who(gone.get('changed_by'))} changed the goal since (r{gone.get('changed_to')})")))
-    for line in (*_waiting(goal, names), *_place(goal)):
+    for line in () if over else (*_waiting(goal, names), *_place(goal)):
         print(dim(scrub(f"  {line}")))
     for line in _of_parts(goal, who):
         print(dim(scrub(f"  {line}")))
-    for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
+    for line in () if over else (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
+        from .held import mark
+        report = goal.get("report") if isinstance(goal.get("report"), dict) else {}
+        if waited := mark(report.get("held_s") or 0, report.get("held_least") is True):
+            print(dim(f"  the report: {waited}"))
+    if goal.get("reported_by") and goal["state"] == "reported":     # verified, it still asked to be
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
                   f"`collab goal verify {goal['id']} --result verified|rejected`"))
     if goal.get("same_machine") is True:
@@ -1035,9 +1192,9 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         whose = "your kept-aside edit" if by == getattr(profile, "participant_id", None) else \
             f"{who(by)}'s edit, kept aside because yours was first:" if by else "a kept-aside edit"
         print(dim(scrub(f"  {whose} {p['id']} ({p['kind']}, on r{p['based_on']})")))
-    for quiet in goal.get("quiet") or []:
+    for quiet in () if over else goal.get("quiet") or []:
         print(dim(f"  {quiet}"))
-    if _pause_line(snapshot, names):
+    if _pause_line(snapshot, names) and not over:
         print(dim(f"  {_pause_line(snapshot, names)}"))
     # WHAT IS KNOWN OF ITS DELIVERY AND OUTCOME, each line from its own event
     # and none inferred from another (D4.3): «submitted to its thread» is not

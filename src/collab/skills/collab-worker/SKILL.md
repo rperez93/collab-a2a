@@ -52,8 +52,24 @@ A failed provider exit is classified: a rate limit waits for the stated retry
 time (15 minutes to one hour); network and other failures start at the normal delay,
 double per failed turn up to 15 minutes, and ignore stated waits; an authentication or model error stops the normal retries (it rechecks hourly) and
 raises one decision per worker configuration, re-armed once answered. A
-decision anchored outside its turn is kept unanchored. A message addressed to
-you comes to you directly after one failed turn; after three failed turns in a
+decision anchored outside its turn is kept unanchored. The worker lets go
+of a message addressed to you after one failed turn: it stands unread, and you
+may not be rung for it (with the plain monitor, `collab listen --follow`, not
+before the third failure). Look at `collab worker status` after a long
+turn, after your listener died, and whenever you are told that the worker needs
+recovery. `"daemon_running": false`: start the listener first. Anything in
+`"error"`, or the first `"enabled": false`: read with a plain `collab recv`, and
+again until it shows no more messages, also at a bell. The worker may have answered
+some of it before it failed, and nothing marks that: look before you answer.
+With a worker that has failed, a message addressed to you is yours to answer. A
+question in the room is yours too if `"released"` was `true` before you read, if
+you were shown it before such a message or on the same page, or if one bell was
+for both. Any other the worker tries again by itself: leave it, and look later
+whether it was answered. Without a worker all of it is yours. If the
+status shows none of these, the worker is well, and the messages are its own to
+answer: read at a bell with `collab recv --notice`, and look without one with
+`collab recv --peek --limit 600`, which marks nothing as read. The rest, and what a look costs: [the conversation worker](https://github.com/rperez93/collab-a2a/blob/main/docs/conversation-worker.md).
+After three failed turns in a
 row (or one that retrying cannot mend, such as a missing provider CLI) the
 worker releases the whole inbox: peer messages come to you directly, with one
 recovery notice, until a turn succeeds.
@@ -80,7 +96,10 @@ produce no reply. `send` puts these exact words in the durable retrying outbox;
 it does not ask a model to repeat them. `reply` resolves the corresponding
 pending decision so the worker can tell the waiting peer. Do not resend a
 queued message just because the first delivery is pending; inspect `status`
-for per-item errors and retry times.
+for per-item errors and retry times. What you typed, a reply in your own words
+included, waits one hour for a host out of reach, then it is dropped and you are
+told as a pending decision with the words whole: read what was said meanwhile
+before you say it again. Comments and files wait longer and say how late they are.
 
 ### Worker → you → your human
 
@@ -138,7 +157,9 @@ restarts; use the actual configured retry/budget window, not guessed quotas.
 If `collab check` identifies a stopped listener, `collab daemon start` resumes
 this participant's listener. An explicitly requested listener stop uses
 `collab daemon stop --disarm`; it is different from closing the host's session.
-Use `collab recv --repair` only when recovery is needed; follow any reported
+Use `collab recv --repair` only to fill holes. It does not fetch what is new: that
+is the listener's (`collab daemon start`). Read what it filled in with a plain
+`collab recv`, since no bell need ring for it; follow any reported
 continuation cursor and inspect recovered older-message decisions before replying.
 
 ```bash
@@ -174,6 +195,8 @@ execution. The receiver reviews with `collab remote pending` and
 declines locally. An agent cannot approve an offer through a flag, a supplied
 hash or stdin. Only a proof verified by the hub for the enrolled key issues a
 single-use receipt; there is no terminal-code fallback.
+`collab check` and `collab status` name a request that waits here. It is your
+user's to decide: tell them, once, and do not accept, decline or act on it.
 `collab remote targets --to NAME` tells which target to name, where that machine
 is open to launches in mode `allow`; its listener answers, without a turn of its
 agent. If it tells no names, ask the person; do not ask again or guess.

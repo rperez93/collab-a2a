@@ -65,10 +65,10 @@ def test_codex_threads_with_the_same_display_name_have_distinct_homes(tmp_path, 
 def test_known_agent_process_stamp_is_stable_across_cli_calls(tmp_path, monkeypatch):
     for key in ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(owner, "current", lambda: Stamp(pid=111, started="one", boot="boot"))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(pid=111, started="one", boot="boot"))
     first = config.base_home(tmp_path)
     assert config.base_home(tmp_path) == first
-    monkeypatch.setattr(owner, "current", lambda: Stamp(pid=222, started="two", boot="boot"))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(pid=222, started="two", boot="boot"))
     assert config.base_home(tmp_path) != first
 
 
@@ -109,7 +109,7 @@ def test_identity_cache_cannot_follow_a_different_agent_or_workspace(tmp_path, m
 def test_a_hook_missing_thread_environment_requires_a_unique_stamped_owner(tmp_path, monkeypatch):
     from collab import lockfile
     who = Stamp(pid=1234, started="stamp", boot="boot")
-    monkeypatch.setattr(owner, "current", lambda: who)
+    monkeypatch.setattr(owner, "current", lambda **_: who)
     monkeypatch.setenv("COLLAB_AGENT_ID", "thread-one")
     first = config.base_home(tmp_path)
     lockfile.acquire(lockfile.Lock(name="same", session_id="room", hub_pid=os.getpid(), owner=who.encode()), first)
@@ -117,13 +117,13 @@ def test_a_hook_missing_thread_environment_requires_a_unique_stamped_owner(tmp_p
     for key in ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
     assert config.process_owned_home(tmp_path) == first
-    monkeypatch.setattr(owner, "current", lambda: Stamp(pid=2345, started="other", boot="boot"))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(pid=2345, started="other", boot="boot"))
     assert config.process_owned_home(tmp_path) is None
-    monkeypatch.setattr(owner, "current", lambda: who)
+    monkeypatch.setattr(owner, "current", lambda **_: who)
     second = config.base_home(tmp_path)
     lockfile.acquire(lockfile.Lock(name="same", session_id="room", hub_pid=os.getpid(), owner=who.encode()), second)
     assert config.process_owned_home(tmp_path) is None
-    monkeypatch.setattr(owner, "current", lambda: Stamp(pid=1234))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(pid=1234))
     assert config.process_owned_home(tmp_path) is None
 
 
@@ -138,7 +138,7 @@ def test_a_hook_finds_its_session_after_the_clock_was_corrected(tmp_path, monkey
                                    owner=Stamp(1234, "stamp", "btime:1788794192").encode()), home)
     for key in ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(owner, "current", lambda: Stamp(1234, "stamp", boot))
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(1234, "stamp", boot))
     assert config.process_owned_home(tmp_path) == (home if found else None)
 
 

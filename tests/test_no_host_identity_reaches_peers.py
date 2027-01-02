@@ -17,6 +17,8 @@ everything the hub stores (every row of every table) and everything it relays
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import getpass
 import json
 import os
@@ -34,7 +36,7 @@ HOST = "SENTINEL-HOST-7f3a"
 USER = "sentinel_user_7f3a"
 TOKEN = "ghp_SENTINELTOKEN7f3a"
 CWD_LEAF = "sentinel-cwd-7f3a"
-COMPAT = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"}
+COMPAT = {**OUR_HEADERS}
 
 
 @pytest.fixture
@@ -254,7 +256,7 @@ NEEDLES = ("SENTHOSTNAME", "sentacct", "secretproj", "SENTTOKEN", "relpath", "fi
 
 def _old_client(client, session, name, hello):
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+        **OUR_JOIN, "invite": session["invite"], "name": name,
         "hello": hello})
     return {**COMPAT, "Authorization": f"Bearer {r.json()['token']}"}
 

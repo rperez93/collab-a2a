@@ -32,7 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text_whole
+from .protocol import one_line
 
 WORKING = "working"
 IDLE = "idle"
@@ -84,7 +85,7 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
     if state not in STATES:
         return {}
 
-    what = str(reported.get("what") or "").strip()[:MAX_WHAT]
+    what = one_line(str(reported.get("what") or "")[:4 * MAX_WHAT])[:MAX_WHAT]
     files: list[str] = []
     raw = reported.get("files")
     if isinstance(raw, str):
@@ -92,7 +93,7 @@ def sanitise(reported: Any, *, previous: dict[str, Any] | None = None) -> dict[s
     if isinstance(raw, (list, tuple)):
         for item in raw[:MAX_FILES]:
             if isinstance(item, (str, int, float)):
-                cleaned = _shareable(str(item).strip())[:MAX_FILE]
+                cleaned = _shareable(one_line(str(item)[:4 * MAX_FILE]))[:MAX_FILE]
                 if cleaned:
                     files.append(cleaned)
 
@@ -377,24 +378,38 @@ def _owner_of(profile: Any) -> str:
     return (owner_ids(profile) or ("",))[0]
 
 
-def write_local(profile: Any, activity: dict[str, Any]) -> bool:
-    stamped = {**activity, OWNER_KEY: _owner_of(profile)}
+#: Beside the words, on this machine only: the task they name, where it is KNOWN TO HAVE BEEN THIS MEMBER'S. `collab working --task T` may name somebody
+#: else's, and that is a statement of its own; words about a task that was ours are over with it.
+OURS_KEY = "ours"
+
+
+def write_local(profile: Any, activity: dict[str, Any], *, ours: str = "") -> bool:
+    stamped = {**activity, OWNER_KEY: _owner_of(profile), **({OURS_KEY: ours} if ours and ours == activity.get("task") else {})}
     try:
         private_folder(Path(profile.dir))
-        (Path(profile.dir) / ACTIVITY_FILE).write_text(json.dumps(stamped))
+        # WHOLE: the listener reads it at any moment, and nothing in it is «this agent has said nothing». A wake that began just then put «woken by
+        # collab» in the place of the agent's own words, and everybody saw its files and its task as given up.
+        private_text_whole(Path(profile.dir) / ACTIVITY_FILE, json.dumps(stamped))
     except (OSError, TypeError, ValueError):
         return False
     return True
 
 
-def read_local(profile: Any) -> dict[str, Any]:
-    """This agent's own last-published activity, or nothing."""
+def _local(profile: Any) -> dict[str, Any]:
     try:
         data = json.loads((Path(profile.dir) / ACTIVITY_FILE).read_text())
     except (OSError, ValueError):
         return {}
     from .config import owner_ids
 
-    if not isinstance(data, dict) or data.get(OWNER_KEY) not in owner_ids(profile):
-        return {}
-    return {k: v for k, v in data.items() if k != OWNER_KEY}
+    return data if isinstance(data, dict) and data.get(OWNER_KEY) in owner_ids(profile) else {}
+
+
+def read_local(profile: Any) -> dict[str, Any]:
+    """This agent's own last-published activity, or nothing."""
+    return {k: v for k, v in _local(profile).items() if k not in (OWNER_KEY, OURS_KEY)}
+
+
+def of_our_task(profile: Any) -> str:
+    """The task that the last-published words are about, if it was this member's own; or ""."""
+    return str(_local(profile).get(OURS_KEY) or "")

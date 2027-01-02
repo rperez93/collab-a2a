@@ -1,0 +1,218 @@
+{
+ "hide": 26,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Enter\\] start"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "online: 3 of 3"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "at": 27
+  },
+  {
+   "type": "collab intake new \"make the invoice totals right\" --to claude-1"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "request (?P<I>in_\\w+) recorded"
+  },
+  {
+   "pause": 2
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Enter\\] open the dashboard"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "claude-1 asks"
+  },
+  {
+   "picture": "needs-you"
+  },
+  {
+   "key": "a"
+  },
+  {
+   "see": "Enter: show it once more"
+  },
+  {
+   "type": "The sum once."
+  },
+  {
+   "picture": "answer"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Ctrl-X: yes"
+  },
+  {
+   "pause": 2
+  },
+  {
+   "key": "C-x"
+  },
+  {
+   "see": "GOAL g_\\w+ r1 · working"
+  },
+  {
+   "picture": "goal"
+  },
+  {
+   "see": "(?i)goal g_\\w+ r1 · verified|verified the goal"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "goal-verified"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "type": "collab ask \"what was verified?\""
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "reading this as"
+  },
+  {
+   "picture": "ask"
+  }
+ ],
+ "claude-1": {
+  "on": [
+   {
+    "match": "Collab intake (?P<I>in_\\w+)",
+    "do": [
+     {
+      "say": "A request. What is unclear in it: where the rounding belongs."
+     },
+     {
+      "run": "collab intake claim {I}"
+     },
+     {
+      "run": "collab intake ask {I} \"Round each line, or the sum once?\" --recommend \"The sum once: the ledger does.\""
+     },
+     {
+      "watch": "collab intake show {I}",
+      "for": "answer: (?!not yet)"
+     },
+     {
+      "say": "Answered. That settles what is to be done, and what shows it is."
+     },
+     {
+      "run": "collab intake ready {I} --objective \"The invoice total is the sum of its lines, rounded once\" --check \"tests/test_totals.py passes\" --check \"no line amount changes\""
+     },
+     {
+      "run": "collab goal set --intake {I} --to codex-1"
+     },
+     {
+      "watch": "collab goal show",
+      "for": "(?P<G>g_\\w+)[^\\n]*reported"
+     },
+     {
+      "wait": 6
+     },
+     {
+      "say": "codex-1 reports it done. I check the two things it had to show."
+     },
+     {
+      "run": "collab goal verify {G} --result verified --note \"tests pass, lines unchanged\""
+     }
+    ]
+   }
+  ],
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   }
+  ]
+ },
+ "codex-1": {
+  "on": [
+   {
+    "match": "goal (?P<G>g_\\w+)",
+    "do": [
+     {
+      "say": "A goal for me."
+     },
+     {
+      "run": "collab goal progress {G} working --note \"one rounding, in export.py\""
+     },
+     {
+      "wait": 10
+     },
+     {
+      "run": "collab goal complete {G} --commit 9c02ab71fe4d3c58"
+     }
+    ]
+   }
+  ],
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
+   }
+  ]
+ }
+}

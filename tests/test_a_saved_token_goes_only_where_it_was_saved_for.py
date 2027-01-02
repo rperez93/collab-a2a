@@ -14,7 +14,7 @@ import pytest
 
 from collab.client import onboard
 from collab.client.hub_client import HubError
-from collab.compatibility import advertisement
+from collab.compatibility import PROTOCOL_MAJOR, advertisement
 from collab.config import SessionProfile
 
 MINE, SECRET = "s_mine", "tok-secret-of-ann"
@@ -65,7 +65,7 @@ def stranger():
             seen.append((self.path, self.rfile.read(int(self.headers.get("content-length") or 0))
                          + str(self.headers).encode()))
             said = advertisement() if self.path.endswith("/compatibility") else {
-                "ok": True, "status": "ok", "session_id": MINE, "protocol_major": 2, "detail": "no"}
+                "ok": True, "status": "ok", "session_id": MINE, "protocol_major": PROTOCOL_MAJOR, "detail": "no"}
             body = json.dumps(said).encode()
             self.send_response(403 if self.path.endswith("/join") else 200)
             self.send_header("content-type", "application/json")

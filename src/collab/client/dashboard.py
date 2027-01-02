@@ -11,12 +11,14 @@ the key line. The composer (``m``) draws over the foot as in the two-pane
 view. Everything here runs inside the viewer's existing 4 Hz loop.
 
 Keys (outside text entry): Tab / Shift-Tab cycle the focused panel; ``1``
-team, ``2`` conversation, ``3`` tasks, ``4`` timeline, ``5`` health; ``z``
+team, ``2`` conversation, ``3`` tasks, ``5`` health, each over the others where
+it is not on the screen, and ``4`` the timeline over them always (Esc back); ``z``
 zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
 the station; ``p`` names the pause command; ``m`` writes; ``?`` asks the
 session's record (client/ask_record.py), whose rows then take the body until
-Esc; ``r`` runs the focused panel again if it is a script of one's own
+Esc; ``a`` answers the question somebody asks about one's own request
+(client/answering.py); ``r`` runs the focused panel again if it is a script of one's own
 (client/script_panels.py); ``q`` quits.
 """
 from __future__ import annotations
@@ -27,7 +29,7 @@ import time
 from typing import Any
 
 from . import layout, panels
-from .panels import needs_you, since, tasks as tasks_panel, goal as goal_panel
+from .panels import health, needs_you, since, tasks as tasks_panel, goal as goal_panel, told
 
 #: Used when no ``dashboard_layout`` is stored. The watch settings describe a
 #: two-pane viewer and would leave the dashboard without tasks or a recap,
@@ -45,12 +47,24 @@ DEFAULT = layout.LayoutRecord.from_dict({
     "pinned": ["needs_you"]})
 
 #: Header rows above the panels (title, goal, needs-you) and the key line.
+#: NEEDS YOU takes more rows while it has something to say: see `needs_rows`.
 HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab panel · 1-5 focus · m message · ? ask · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
-KEYS_SHORT = "m msg · ? ask · : layout · b blocked · z zoom · Tab panel · q quit"
+KEYS = "Tab · 1-5 open · 4 every step · m msg · ? ask · : layout · ! feedback · b blocked · p pause · c agent · q quit"
+#: The foot while a panel is open over the others.
+OVER = {"timeline": "every step with its id · ↑/↓ scroll · Esc back · older: collab watch · q quit",
+        "scene": "made-up events · `collab scene use NAME` draws one · Esc back"}
+KEYS_SHORT = "m msg · ? ask · 4 steps · : layout · b blocked · z zoom · Tab panel · q quit"
+
+
+def needs_rows(height: int) -> int:
+    """How many rows NEEDS YOU may take: three of 24, five of 40, one of a screen too low to give any away. One row
+    at every size cut off, at 120 columns, the command that answers a question."""
+    return max(height // 8, 1) if height >= 20 else 1
+
+
 TONES = {"accent": "C_ACCENT", "dim": "C_DIM", "good": "C_GOOD", "bad": "C_BAD",
          "warn": "C_WARN", "text": "C_TEXT"}
 
@@ -79,11 +93,49 @@ class State:
         #: The `:` line while it is open (text), else None; and the layout
         #: commands behind it, made on first use (client/layout_commands.py).
         self.prompt: str | None = None
+        #: A panel opened over the others by its number, `{"name", "up", "above"}` as `asked`; None for none.
+        self.over: dict[str, Any] | None = None
+        #: What the last frame of the panels had on the screen, of `placed`; not of one that lies over them.
+        self.on_screen: list[str] = []
         #: Which line is open: ":" for layout commands, "!" for feedback, "?" for a question.
         self.prompt_kind = ":"
+        #: The question that `a` answers, as it was when its line opened (`answering.waiting`); None while none is open.
+        self.answer: dict[str, str] | None = None
+        #: The answer was shown once more, in the words it has now, and waits for its yes.
+        self.answer_asked = False
+        #: The Ctrl-X just pressed came together with the key before it: the question of an answer or of a pause says so, where it stands.
+        self.yes_missed = False
+        #: The last frame had room for the dashboard (`Tui.draw`). Without it a Ctrl-X is no yes.
+        self.in_sight = True
+        #: The last key came by itself (`answering.alone`, asked by `Tui.handle`).
+        self.alone = True
+        #: Answers on their way: (request, question) → (to whom, the words, the operation).
+        self.queued_answers: dict[tuple[str, str], tuple[str, str, str]] = {}
+        #: The notice at the foot and since when it stands (`_lapse`).
+        self.noticed: tuple[str, float] = ("", 0.0)
+        #: Up to which event it was looked for one of a request, and that there was one since the last poll (`poll_intakes`).
+        self.intake_looked = 0
+        self.intake_new = False
+        #: Bytes of a letter that has not come whole.
+        self.decoder: Any = None
+        #: What the open `p` line asks for (`pausing`): why to `pause`, whether one is `sure` of it, or whether to `resume`.
+        self.pausing = "pause"
+        #: When the hub last answered this key, and whether work was paused by it (`pausing.paused`).
+        self.pause_told: tuple[float, bool, dict[str, Any]] = (float("-inf"), False, {})
+        #: The pause that the open question is about, or the one that waits to be sent; and that it is not the one first asked of.
+        self.pause_asked: dict[str, Any] = {}
+        self.pause_anew = False
+        #: When `u` last came (`handle`).
+        self.undo_at = float("-inf")
+        self.key_at = float("-inf")
+        self.size = (24, 80)
         #: The event `!` marks: the newest visible one when the line opened.
         self.feedback_seq: int | None = None
         self.commands: Any = None
+        #: The stored layout, as `repr`, that the frame now being laid out was asked with, and the one of the last frame PAINTED.
+        #: By the second a change made elsewhere is known to have been seen (`layout_commands.Commands.execute`).
+        self.layout_read: str | None = None
+        self.layout_drawn: str | None = None
         #: The question to the record that is open, with its rows; None when none is. Replaced
         #: whole, so its identity stands for it in the frame key; `asked_up` scrolls it.
         self.asked: dict[str, Any] | None = None
@@ -124,6 +176,11 @@ class State:
         #: private intake.
         self.reviews: dict[str, Any] = {}
         self.disputes: dict[str, Any] = {}
+        #: Where the session stands (`poll_standing`), and when that was last heard, on the clock on the wall.
+        self.standing: dict[str, Any] = {}
+        self.standing_heard = 0.0
+        self.standing_at = float("-inf")
+        self.standing_busy = False
         self.goals_at = float("-inf")
         self.goals_busy = False
         self.goals_every = GOALS_EVERY
@@ -134,7 +191,7 @@ class State:
 
     def has_open(self) -> bool:
         """Is there something that Esc closes?"""
-        return self.prompt is not None or self.asked is not None
+        return self.prompt is not None or self.asked is not None or self.over is not None
 
 
 _RECORD: dict[str, Any] = {}
@@ -150,6 +207,13 @@ STATION_EVERY = 10.0
 #: GET per intake of theirs.
 INTAKE_EVERY = 10.0
 
+#: And after an event of one, which says that the last answer is old.
+INTAKE_AT_ONCE = 1.0
+
+#: How long a notice stands at the foot. It stood until the next key, over a warning that has no other place on a small
+#: screen: «answered claude-1: “once”» an hour later (review, M4). Ten seconds is time to read the longest.
+NOTICE_S = 10.0
+
 #: Issues kept of those the hub lists, newest first; the panel draws two.
 ISSUES_KEEP = 4
 
@@ -160,6 +224,49 @@ DISPUTES_KEEP = 8
 #: At most this many of one's own intakes are read per poll – the newest ids
 #: named by intake events addressed to this participant.
 INTAKE_READS = 8
+
+
+#: How often the hub is asked who keeps a copy of the session and how old it is. That copy is renewed once a minute at most
+#: (`standby.LEAST_GAP`), so more often says nothing new.
+STANDING_EVERY = 60.0
+
+
+def poll_standing(tui) -> None:
+    """The hub's answer to every member about the standby, and the term it proved to this machine, on a thread.
+
+    KEPT: who, the state, how far behind and when it was copied. NOT KEPT: the address that members would look for the session at,
+    which is no news of a panel. A hub that has no such route is not asked again; one that does not answer leaves what was
+    last heard, which HEALTH then says the age of."""
+    dash, profile, now = tui.dash, tui.model.profile, time.monotonic()
+    if dash.standing_busy or now - dash.standing_at < STANDING_EVERY:
+        return
+    if not getattr(profile, "url", "") or not getattr(profile, "token", ""):
+        return
+    dash.standing_at, dash.standing_busy = now, True
+
+    def ask() -> None:
+        from .light_http import LightError, get_json
+        try:
+            said = get_json(profile, "/ext/collab/v1/replica", maximum=64 * 1024)
+            from . import host_term
+            here = time.time()
+            served, found = said.get("served_at"), said.get("standby")
+            ahead = round(here - served) if type(served) in (int, float) else 0
+            if abs(ahead - dash.standing.get("ahead", 0)) <= 2:
+                ahead = dash.standing.get("ahead", 0)       # the same clocks, asked a moment slower: no new frame for it
+            dash.standing_heard = here
+            dash.standing = _drawn(dash.standing, {
+                "asked": True, "term": int(host_term.known(getattr(profile, "dir", None))), "ahead": ahead,
+                "standby": {k: found.get(k) for k in ("participant", "state", "behind", "copied_at")} if isinstance(found, dict) else None})
+        except LightError as exc:
+            if exc.status == 404:
+                dash.standing, dash.standing_at = {}, float("inf")
+        except Exception:  # noqa: BLE001 – an answer this build cannot read draws nothing new
+            pass
+        finally:
+            dash.standing_busy = False
+
+    threading.Thread(target=ask, daemon=True, name="collab-dashboard-standing").start()
 
 
 def intake_ids(events: list[Any], me_id: str) -> list[str]:
@@ -256,6 +363,22 @@ def _readable_disputes(profile: Any) -> dict[str, Any]:
     return {"rows": kept[:DISPUTES_KEEP], "open": len(kept)}
 
 
+def _look_for_intakes(dash: State, events: list[Any]) -> None:
+    """Has an event of a request come since the last look? EACH IS LOOKED AT ONCE: this is asked at every paint, four times a
+    second, and a session without a request has none to stop at."""
+    last = getattr(events[-1], "seq", None) if events else None
+    if type(last) is not int or last <= dash.intake_looked:
+        return
+    for env in reversed(events):
+        if type(getattr(env, "seq", None)) is not int or env.seq <= dash.intake_looked:
+            break
+        op = env.body.get("op") if getattr(env, "kind", "") == "op" and isinstance(env.body, dict) else None
+        if isinstance(op, dict) and str(op.get("kind") or "").startswith("intake."):
+            dash.intake_new = True
+            break
+    dash.intake_looked = last
+
+
 def poll_intakes(tui) -> None:
     """Read private intake on a thread, at most every INTAKE_EVERY seconds.
 
@@ -266,12 +389,17 @@ def poll_intakes(tui) -> None:
     """
     dash, model = tui.dash, tui.model
     now = time.monotonic()
-    if dash.intakes_gone or dash.intakes_busy or now - dash.intakes_at < INTAKE_EVERY:
+    if dash.intakes_gone or dash.intakes_busy:
+        return
+    # AT ONCE WHERE AN EVENT SAYS THAT THERE IS SOMETHING NEW, at most once a second: CONVERSATION had the question and TEAM
+    # «waits for the answer» while NEEDS YOU said «nothing waiting», for up to ten seconds (review, S1).
+    _look_for_intakes(dash, model.events)
+    if now - dash.intakes_at < (INTAKE_AT_ONCE if dash.intake_new else INTAKE_EVERY):
         return
     profile = model.profile
     if not getattr(profile, "url", "") or not getattr(profile, "token", ""):
         return
-    dash.intakes_at, dash.intakes_busy = now, True
+    dash.intakes_at, dash.intakes_busy, dash.intake_new = now, True, False
     me = getattr(profile, "participant_id", "") or ""
     ids = intake_ids(list(model.events), me)
 
@@ -364,7 +492,7 @@ def waiting_offers(profile: Any, *, keep: int = OFFERS_KEEP) -> dict[str, Any]:
         return {}
     rows = [{k: row.get(k) for k in ("id", "sender_id", "kind", "expires_at")}
             for row in waiting() if isinstance(row, dict)]
-    rows.sort(key=lambda row: (row["expires_at"] if type(row["expires_at"]) in (int, float) else 0, str(row["id"])))
+    # THE SOONEST TO END FIRST, as the inbox gives them: where the hub's time is not known there is no end to show, and the order stands.
     return {"waiting": rows[:keep], "more": max(len(rows) - keep, 0)}
 
 
@@ -421,6 +549,8 @@ def poll_goals(tui) -> None:
             if names != dash.own_names:
                 dash.own_names = names
             dash.own_agents = _drawn(dash.own_agents, own_agents.said(profile))
+            from .answering import settle_queued
+            settle_queued(dash, profile)
             began = time.monotonic()
             found = figures(profile)
             took = time.monotonic() - began
@@ -537,19 +667,33 @@ def context(tui, *, now: float | None = None) -> panels.Context:
     def conversation(width: int, height: int):
         # Built from the PRIVACY-FILTERED events, not the two-pane view's
         # cache of everything loaded: the panel rule applies here too.
+        from ..columns import width as columns
         from .tui import conversation_rows
-        shown = panels.visible(probe)
-        key = (width, shown[-1].seq if shown else None, len(shown))
+        events = panels.visible(probe)
+        key = (width, height, events[-1].seq if events else None, len(events),
+               tuple(p.get("name") for p in snapshot.get("participants") or [] if isinstance(p, dict)))
         if dash.conversation_key != key:
-            dash.conversation_rows = conversation_rows(shown, width, profile.name)
+            shown, words = told.shown(probe)
+            # NO MORE THAN CAN BE SEEN: each has a row at least. All that is loaded was laid out for each new event,
+            # 114 ms of processor for 200 long messages where the last forty show.
+            shown = shown[-max(height, 1):]
+            # AS WIDE AS THE NAMES THAT ARE THERE: fourteen columns for each at 80, where the words had half of the panel.
+            wide = max((columns(str(env.sender or "?")) + (6 if env.sender == profile.name else 0) for env in shown), default=0)
+            wanted = {env.seq for env in shown if told.loud(words.get(id(env)))}
+            dash.conversation_rows = [(row.text, "warn" if row.seq in wanted else "text") for row in conversation_rows(
+                shown, width, profile.name, say=lambda env: words.get(id(env)), name_width=wide)]
             dash.conversation_key = key
-        return [(row.text, "text") for row in dash.conversation_rows[-height:]]
+        return dash.conversation_rows[-height:]
 
     try:
         from ..runtime_settings import get
         reduced = bool(get("watch_reduced_motion"))
     except Exception:  # noqa: BLE001 – a broken setting must not take the frame
         reduced = True
+    try:
+        expected = [row for row in get("team_remote") or [] if isinstance(row, dict)]
+    except Exception:  # noqa: BLE001 – as above
+        expected = []
     try:
         from .. import diagnostics
         diag = diagnostics.status()
@@ -576,7 +720,9 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals, own_names=dash.own_names,
         own_agents=dash.own_agents,
         offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes,
-        asked=dash.asked, asked_up=dash.asked_up)
+        asked=dash.asked, asked_up=dash.asked_up, over=dash.over,
+        queued_answers={key: row[:2] for key, row in dash.queued_answers.items()},
+        standing=dash.standing, standing_at=dash.standing_heard, expected=expected)
 
 
 def _own_panels(tui, placements: Any) -> Any:
@@ -601,6 +747,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     """
     from ..columns import clip
     dash = tui.dash
+    dash.size = (height, width)
     if not dash.selected:
         snapshot = tui.model.snapshot if isinstance(tui.model.snapshot, dict) else {}
         dash.selected = next((p.get("id") for p in snapshot.get("participants") or []
@@ -608,6 +755,8 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     poll_station(tui)
     poll_intakes(tui)
     poll_goals(tui)
+    _lapse(dash)
+    poll_standing(tui)
     key = _frame_key(tui, width, height, now)
     if key == dash.frame_key:
         # NOTHING ON SCREEN COULD HAVE CHANGED, so nothing is laid out again.
@@ -626,16 +775,26 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     # function, and the title and the batch name are a peer's words – a title
     # holding ESC[2J cleared the screen before this (hostile pass, 2026-12-17).
     from ..terminal_text import display_line
-    title = display_line(f" {model.title()} · you are {ctx.me_name} · {ctx.daemon_state} ")
+    title = display_line(f" {_title(model, ctx)} · you are {ctx.me_name} · {ctx.daemon_state} ")
     clock = time.strftime("%H:%M", time.localtime(ctx.now))
     bar = clip(title, max(width - len(clock) - 3, 0))
     cells.append((0, 0, bar + "─" * max(width - len(bar) - len(clock) - 2, 0) + " " + clock, "accent"))
     text, tone = goal_panel.line(ctx)
     cells.append((1, 0, clip(display_line(" " + text), width - 1), tone))
-    text, tone = needs_you.strip(ctx)
-    cells.append((2, 0, clip(display_line(" " + text), width - 1), tone))
-    body_top, body_h = HEAD_ROWS, max(height - HEAD_ROWS - FOOT_ROWS, 0)
-    current = tree(dash)
+    if dash.prompt is not None and dash.prompt_kind == "a" and dash.answer is not None:
+        from .answering import form
+        strip = form(dash.answer, dash.prompt, width - 2)
+    else:
+        strip = needs_you.strip(ctx, width - 2, needs_rows(height))
+    cells += [(2 + row, 0, clip(display_line(" " + text), width - 1), tone) for row, (text, tone) in enumerate(strip)]
+    body_top = HEAD_ROWS - 1 + len(strip)
+    body_h = max(height - body_top - FOOT_ROWS, 0)
+    current, wrong = tree(dash), health.warnings(ctx)
+    wanted = layout.panels_in(current)
+    if "health" in wanted and not wrong and (width < 100 or height < 30) and dash.override is None and record() is DEFAULT:
+        # AS THE PLAN DREW 80×24: four rows of nothing wrong, each cut at 24 columns, take them from the panels that say
+        # something. Key `5` opens it. Only in the layout nobody chose, and never while a line of it is a warning.
+        current = layout.without(current, "health") or current
     dash.placed = layout.panels_in(current)
     if dash.focus not in dash.placed and dash.placed:
         dash.focus = dash.placed[0]
@@ -643,10 +802,16 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         # THE WHOLE BODY, whatever the layout: TIMELINE is not in the default one, and an
         # answer in a panel that is not there would be no answer.
         placements = (layout.Placement("timeline", 0, 0, width, body_h),)
+    elif dash.over is not None:
+        placements = (layout.Placement(dash.over["name"], 0, 0, width, body_h),)
     elif dash.zoom and dash.focus in dash.placed:
         placements = (layout.Placement(dash.focus, 0, 0, width, body_h),)
     else:
         placements = layout.arrange(current, width, body_h).placements
+    if dash.over is None and dash.asked is None and not dash.zoom:
+        dash.on_screen = [place.panel for place in placements if place.height > 0 and place.width > 1]
+    # OR WHERE EVEN SMALLER A SCREEN HAS DROPPED IT: then the first warning has the foot, which every size has.
+    unseen = [text for text, _ in wrong] if "health" in wanted and all(p.panel != "health" for p in placements) else []
     own = _own_panels(tui, placements) if dash.scripts is not None or any(":" in p.panel for p in placements) else None
     for place in placements:
         if place.height <= 0 or place.width <= 1:
@@ -654,8 +819,9 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         name = place.panel
         mine = own is not None and ":" in name
         heading = (own.heading(name) if mine else
+                   f"SCENE · preview of {dash.over['preview']}" if dash.over is not None and dash.over.get("preview") else
                    tasks_panel.title(ctx) if name == "tasks" else panels.TITLES.get(name, name.upper()))
-        marker = "▶ " if name == dash.focus or dash.asked is not None else "─ "
+        marker = "▶ " if name == dash.focus or dash.asked is not None or dash.over is not None else "─ "
         rule = clip(marker + heading + " ", place.width - 1)
         rule += "─" * max(place.width - 1 - len(rule), 0)
         cells.append((body_top + place.y, place.x, rule, "accent" if name == dash.focus else "dim"))
@@ -667,12 +833,24 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
                     cells.append((body_top + place.y + 1 + row, at, text, tone))
                     at += columns(text)
             continue
-        drawn = _drawn_in(name, ctx, place)
+        drawn = _drawn_in(name, ctx, place, body_top)
         if name == "scene":
-            dash.scene_part = (ctx, place, len(cells), len(cells) + len(drawn))
+            dash.scene_part = (ctx, place, body_top, len(cells), len(cells) + len(drawn))
         cells += drawn
-    keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
-    if dash.prompt is not None and dash.prompt_kind == "!":
+    wide = width >= len(KEYS) + 3                           # and one more, for `p resume`
+    keys = KEYS if wide else KEYS_SHORT
+    from .pausing import paused
+    if paused(tui):
+        keys = keys.replace("p pause", "p resume")
+    if needs_you.questions(ctx):
+        keys = "a answer" + keys.removeprefix("Tab").replace(" · c agent", "") if wide else "a answer · " + keys.replace(" · Tab panel", "")
+    if dash.prompt is not None and dash.prompt_kind == "a":
+        from .answering import foot as of_the_answer
+        foot = of_the_answer(dash, width)
+    elif dash.prompt is not None and dash.prompt_kind == "p":
+        from . import pausing
+        foot = pausing.foot(tui, width)
+    elif dash.prompt is not None and dash.prompt_kind == "!":
         foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
                 "helpful|slow|incorrect|redundant|missed [note] · Esc cancels")
     elif dash.prompt is not None and dash.prompt_kind == "?":
@@ -681,15 +859,37 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         foot = f":{dash.prompt}▏"
     elif dash.asked is not None:
         foot = dash.notice or "↑/↓ scroll · ? ask another · Esc back to the panels · q quit"
+    elif dash.over is not None:
+        foot = dash.notice or OVER.get(dash.over["name"], "Esc back to the panels · q quit")
+    elif unseen and not dash.notice:
+        # HOW MANY FIRST: at the end it was cut off on just the screens that this is for.
+        foot = f"5 HEALTH{f', {len(unseen)} wrong' if len(unseen) > 1 else ''}: {unseen[0]} · q quit"
     else:
         foot = dash.notice or keys
-    cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
+    cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice or foot.startswith("5 HEALTH") else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
 
 
-def _drawn_in(name: str, ctx: Any, place: Any) -> list[tuple[int, int, str, str]]:
-    return [(HEAD_ROWS + place.y + 1 + row, place.x + 1, text, tone)
+def _lapse(dash: State) -> None:
+    """A notice goes by itself after `NOTICE_S`; while a line is being written, what is said of it stays."""
+    if dash.notice != dash.noticed[0]:
+        dash.noticed = (dash.notice, time.monotonic())
+    elif dash.notice and dash.prompt is None and not dash.going and time.monotonic() - dash.noticed[1] >= NOTICE_S:
+        dash.notice, dash.noticed = "", ("", 0.0)
+
+
+def _title(model: Any, ctx: Any) -> str:
+    """The session's title; where it has none but its id, the project first, as this viewer's own row names it."""
+    title = str(model.title())
+    if title != str(ctx.snapshot.get("session_id") or getattr(model.profile, "session_id", "")):
+        return title
+    repo = next((p.get("repo") for p in ctx.snapshot.get("participants") or [] if isinstance(p, dict) and p.get("id") == ctx.me_id), "")
+    return f"{repo} · {title}" if isinstance(repo, str) and repo else title
+
+
+def _drawn_in(name: str, ctx: Any, place: Any, top: int) -> list[tuple[int, int, str, str]]:
+    return [(top + place.y + 1 + row, place.x + 1, text, tone)
             for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1))]
 
 
@@ -699,10 +899,10 @@ def _step(dash: State, key: tuple) -> list[tuple[int, int, str, str]]:
     from dataclasses import replace
     dash.frame_key = key
     if dash.scene_part is not None:                         # placed, and yet not on screen while one panel is zoomed
-        ctx, place, at, until = dash.scene_part
-        drawn = _drawn_in("scene", replace(ctx, tick=key[-1]), place)
+        ctx, place, top, at, until = dash.scene_part
+        drawn = _drawn_in("scene", replace(ctx, tick=key[-1]), place, top)
         dash.cells = [*dash.cells[:at], *drawn, *dash.cells[until:]]
-        dash.scene_part = (ctx, place, at, at + len(drawn))
+        dash.scene_part = (ctx, place, top, at, at + len(drawn))
     return dash.cells
 
 
@@ -712,7 +912,10 @@ def _status_key(status: Any) -> str:
     # OF THE REVIEWS, WHAT HEALTH DRAWS (`health._looked`) and not the whole: `due_at` is worked
     # out again at each write and differs by a millisecond, which is a frame every three seconds.
     review = status.get("review") if isinstance(status.get("review"), dict) else {}
-    return repr([*(status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel", "tunnel_state")),
+    # AND OF THE TUNNEL WHAT IS SAID OF IT: its `age` is another at every write of the file, and no panel draws it.
+    tunnel = status.get("tunnel")
+    tunnel = [tunnel.get(k) for k in ("state", "kind", "error")] if isinstance(tunnel, dict) else tunnel
+    return repr([*(status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel_state")), tunnel,
                  *(review.get(k) for k in ("every", "began_at", "complete"))])
 
 
@@ -772,6 +975,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     scene is drawn from stands before it: which scene, and whether it moves at all.
     """
     from ..config import load_config
+    from . import pausing
     from .scenes import frame_tick, reduced_motion
     model, dash = tui.model, tui.dash
     events = model.events
@@ -779,6 +983,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     config = load_config()
     scene = "scene" in layout.panels_in(tree(dash, config))
     still = scene and reduced_motion()
+    dash.layout_read = repr(config.get("dashboard_layout"))
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             _Same(model.snapshot), _Same(getattr(model, "own_stats", None)), _Same(dash.recap),
             # The daemon's status.json figures the panels draw, BY CONTENT: the
@@ -787,10 +992,12 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # station's dict is replaced only when it changed, so its identity serves.
             _status_key(getattr(model, "status", None)), _Same(dash.station), _Same(dash.intakes),
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
-            _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
+            _Same(dash.disputes), _Same(dash.standing), repr(config.get("team_remote")), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
-            _Same(dash.asked), dash.asked_up, dash.scripts.revision if dash.scripts is not None else 0,
+            dash.layout_read, _Same(dash.override), dash.prompt, dash.prompt_kind, _Same(dash.answer), dash.answer_asked, dash.yes_missed, _Same(dash.queued_answers),
+            # WHICH OF ITS TWO QUESTIONS `p` ASKS: without it the foot went on asking the one while Enter meant the other.
+            dash.pausing, pausing.paused(tui), _Same(dash.pause_asked), dash.pause_anew,
+            _Same(dash.asked), dash.asked_up, _Same(dash.over), dash.over and dash.over["up"], dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             still, str(config.get("dashboard_scene")) if scene else "",
             frame_tick(time.monotonic(), 2, dash.started) if scene and not still else 0)
@@ -807,6 +1014,7 @@ def draw(tui, win, height: int, width: int) -> None:
             win.addnstr(y, x, text, max(width - x - (1 if y == height - 1 else 0), 0), attr)
         except curses.error:
             pass
+    tui.dash.layout_drawn = tui.dash.layout_read
 
 
 def commands(dash: State):
@@ -815,7 +1023,7 @@ def commands(dash: State):
 
         def applied(record):
             dash.override = record
-        dash.commands = Commands(default=DEFAULT, on_apply=applied)
+        dash.commands = Commands(default=DEFAULT, on_apply=applied, drawn=lambda: dash.layout_drawn)
     return dash.commands
 
 
@@ -832,11 +1040,29 @@ def handle_prompt(tui, key: int) -> None:
             from . import ask_record
             dash.notice = ask_record.ask(tui, text)
         elif text.strip():
-            dash.notice = commands(dash).run(text)
+            dash.notice = _of_a_scene(dash, text.split()) or commands(dash).run(text)
     elif key in (8, 127, curses.KEY_BACKSPACE):
         dash.prompt = (dash.prompt or "")[:-1]
     elif 32 <= key < 127 and len(dash.prompt or "") < 200:
         dash.prompt = (dash.prompt or "") + chr(key)
+
+
+def _of_a_scene(dash: State, words: list[str]) -> str:
+    """`:preview NAME` and `:reset scene`, by the code of `collab scene preview` and `use`; "" for any other line."""
+    from .. import scene_cli
+    from .scenes import DEFAULT as BUILT_IN, SceneError
+    try:
+        if words == ["reset", "scene"]:
+            return scene_cli.use(BUILT_IN)
+        if words[:1] == ["preview"]:
+            if len(words) != 2:
+                return "preview NAME: a built-in, or a file in `scenes/`; `collab scene list` names them"
+            scene_cli.previewed(words[1], 60)               # said here, and not over the panels, where it is no scene
+            dash.over, dash.asked = {"name": "scene", "preview": words[1], "up": 0, "above": 0}, None
+            return f"made-up events · `collab scene use {words[1]}` draws it · Esc back"
+    except SceneError as exc:
+        return f"{words[-1]}: {exc}"
+    return ""
 
 
 def feedback(tui, text: str) -> str:
@@ -854,9 +1080,22 @@ def feedback(tui, text: str) -> str:
     return f"recorded {kind} on seq {tui.dash.feedback_seq} ({entry['id']}) – `collab feedback draft` shows it"
 
 
+#: `u` that comes sooner after the last `u` is the same press.
+UNDO_APART_S = 0.7
+
+
 def handle(tui, key: int) -> bool:
     """Dashboard keys. True when the key was the dashboard's."""
     dash = tui.dash
+    from . import answering
+    alone = dash.alone
+    if dash.prompt is not None and dash.prompt_kind == "a":
+        answering.handle(tui, key, alone)
+        return True
+    if dash.prompt is not None and dash.prompt_kind == "p":
+        from . import pausing
+        pausing.handle(tui, key, alone)
+        return True
     if dash.prompt is not None:
         handle_prompt(tui, key)
         return True
@@ -871,27 +1110,48 @@ def handle(tui, key: int) -> bool:
     if key == ord(":"):
         dash.prompt, dash.prompt_kind = "", ":"
         return True
+    if key == ord("a"):
+        if alone:                                       # and not a letter of a line that something typed in here
+            answering.begin(tui)
+        return True
     if key == ord("!"):
         # Feedback on the event in front of the person NOW: the newest one
         # this viewer may see, fixed when the line opens so an event arriving
         # while they type does not take the mark.
         from . import panels
-        shown = [e for e in panels.visible(context(tui)) if getattr(e, "seq", None)]
+        ctx = context(tui)
+        # OF THOSE THAT ARE ON THE SCREEN: CONVERSATION leaves out what only carries another along, and a mark on a
+        # step nobody was shown says nothing of what the person means.
+        steps = "timeline" in dash.on_screen or dash.over is not None and dash.over["name"] == "timeline"
+        shown = [e for e in (panels.visible(ctx) if steps else told.shown(ctx)[0]) if getattr(e, "seq", None)]
         if not shown:
             dash.notice = "no event to give feedback on yet – `collab feedback --missing \"…\"` marks a gap"
             return True
         dash.prompt, dash.prompt_kind, dash.feedback_seq = "", "!", shown[-1].seq
         return True
+    if dash.over is not None:
+        step = {curses.KEY_UP: 1, ord("k"): 1, curses.KEY_DOWN: -1, ord("j"): -1, curses.KEY_PPAGE: 10, curses.KEY_NPAGE: -10}.get(key)
+        if key == 27 or FOCUS_KEYS.get(key) == dash.over["name"]:
+            dash.over = None
+            return True
+        if step is not None:
+            dash.over["up"] = max(0, min(dash.over["up"] + step, dash.over.get("above", 0)))
+            return True
+        if key in (9, curses.KEY_BTAB, ord("z")) or key in FOCUS_KEYS:
+            dash.over = None                            # and then does what it does
+            if key == ord("z"):
+                return True
     placed = dash.placed or ["team"]
     if key in (9, curses.KEY_BTAB):
         index = placed.index(dash.focus) if dash.focus in placed else 0
         dash.focus = placed[(index + (1 if key == 9 else -1)) % len(placed)]
     elif key in FOCUS_KEYS:
         wanted = FOCUS_KEYS[key]
-        if wanted in placed:
+        if wanted in dash.on_screen and wanted != "timeline":
             dash.focus = wanted
         else:
-            dash.notice = f"{panels.TITLES.get(wanted, wanted)} is not in this layout"
+            # OVER THE OTHERS, whatever the layout and the size: «not in this layout» was no answer to who wanted to see it.
+            dash.over = {"name": wanted, "up": 0, "above": 0}
     elif key == ord("z"):
         dash.zoom = not dash.zoom
     elif key == ord("b"):
@@ -902,7 +1162,13 @@ def handle(tui, key: int) -> bool:
         ran = dash.scripts is not None and dash.scripts.again(dash.focus)
         dash.notice = f"{dash.focus} runs again" if ran else f"{dash.focus} is not on screen"
     elif key == ord("p"):
-        dash.notice = "to pause new work for everybody: collab pause \"reason\" · collab unpause lifts it"
+        from . import pausing
+        pausing.begin(tui)
+    elif key == ord("u"):
+        # A HELD KEY IS ONE DECISION. It repeats every 30 ms, and took back all ten saved layouts in 0.4 s, with no way forward again;
+        # the first repeat comes up to 0.66 s after the press.
+        held, dash.undo_at = time.monotonic() - dash.undo_at < UNDO_APART_S, time.monotonic()
+        dash.notice = "one step at a time: let go of u, and press it again for the next" if held else commands(dash).run("undo")
     elif key == ord("s") and any(row.get("goal_id") for row in dash.held_goals.get("to_start") or []):
         # THE ONE THAT IS NAMED FIRST ON THE SCREEN NOW, and off the UI thread, as below.
         if dash.going:

@@ -43,7 +43,8 @@ import time
 from typing import Any, Callable, Iterable
 
 from . import instant
-from .private_dirs import private_folder
+from .excerpt import KEY_PREVIEW, PASSWORD_PREVIEW
+from .private_dirs import private_folder, private_text
 
 KINDS = ("helpful", "slow", "incorrect", "redundant", "missed")
 DIRNAME = "feedback"
@@ -71,9 +72,8 @@ SUSPECT = {
     "an e-mail address": re.compile(r"\b[^\s@]+@[^\s@]+\.[a-z]{2,}\b", re.I),
     "an IP address": re.compile(r"\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b"),
     "a home path": re.compile(r"(/home/|/Users/|[A-Z]:\\\\Users\\\\)\S+"),
-    "something shaped like a key or token": re.compile(
-        r"(?i)\b(sk-|ghp_|github_pat_|xox[abprs]-|AKIA|AIza|bearer\s)\S*|\b[A-Za-z0-9+/_=.-]{32,}\b"),
-    "a password": re.compile(r"(?i)\b(pass(word)?|pwd)\s*[=:]\s*\S+"),
+    "something shaped like a key or token": KEY_PREVIEW,
+    "a password": PASSWORD_PREVIEW,
 }
 
 
@@ -138,8 +138,7 @@ def record(directory: Path | str, kind: str, *, seq: int | None = None,
             json.dump({"note": note, "expected": expected}, fh)
     kept = entries(directory)[-(MAX_MARKS - 1):] + [entry]
     tmp = base / f"{MARKS}.{os.getpid()}.tmp"
-    tmp.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in kept), encoding="utf-8")
-    tmp.chmod(0o600)
+    private_text(tmp, "".join(json.dumps(e, sort_keys=True) + "\n" for e in kept), encoding="utf-8")
     os.replace(tmp, base / MARKS)
     return entry
 
@@ -178,7 +177,7 @@ def remove(directory: Path | str, entry_id: str) -> bool:
         return False
     base = _dir(directory)
     tmp = base / f"{MARKS}.{os.getpid()}.tmp"
-    tmp.write_text("".join(json.dumps(e, sort_keys=True) + "\n" for e in kept), encoding="utf-8")
+    private_text(tmp, "".join(json.dumps(e, sort_keys=True) + "\n" for e in kept), encoding="utf-8")
     os.replace(tmp, base / MARKS)
     (base / NOTES / f"{entry_id}.json").unlink(missing_ok=True)
     return True

@@ -28,6 +28,7 @@ from typing import Any, Iterable, Mapping
 
 from .followup import HANDOFF, NOT_TAKEN, PUT, REFUSED, REFUSED_FOR, SEEN, STEPS, WAIT
 from .review_loop import MAX_FINDINGS, Finding
+from ..private_dirs import private_text
 
 FILE = "followups.json"
 
@@ -126,7 +127,7 @@ class Taken:
     def _write(self, rows: dict[str, dict[str, Any]]) -> bool:
         tmp = self.path.with_name(f"{FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
         try:
-            tmp.write_text(json.dumps(rows))
+            private_text(tmp, json.dumps(rows))
             os.replace(tmp, self.path)
             return True
         except OSError:

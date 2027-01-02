@@ -9,6 +9,7 @@ In a real tmux, with a program of an agent's name that writes down what it reads
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import shutil
 import signal
@@ -27,6 +28,7 @@ from collab.client import pane_front
 from collab.client import pane_typing as T
 from collab.client.exclusive import stamp_for
 from collab.wake import SHELLS
+from whole_lines import written
 
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("ps"), reason="needs tmux and ps")
 PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", name="ann", participant_id="p_a", token="")
@@ -118,7 +120,7 @@ class Room:
             self.record()
 
     def read(self, log=None):
-        return b"".join(ast.literal_eval(line) for line in (log or self.log).read_text().splitlines() if line.startswith("b"))
+        return b"".join(ast.literal_eval(line) for line in written(log or self.log).splitlines() if line.startswith("b"))
 
     @staticmethod
     def until(ready, seconds=8.0):
@@ -138,7 +140,8 @@ def room(tmp_path, monkeypatch):
         subprocess.run(["tmux", "-S", made.socket, "kill-server"], capture_output=True, timeout=10)
         for one in made.started:                            # behind a shell of its own it outlived the pane
             if one.alive():
-                os.kill(one.pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):       # gone since that look, with its pane: as good
+                    os.kill(one.pid, signal.SIGKILL)
 
 
 @needs_tmux

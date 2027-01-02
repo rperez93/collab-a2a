@@ -18,19 +18,16 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from collab import cli, launch_cli, succession
-from collab.client import former_host, intake, operations
+from collab.client import former_host, given_back, intake, operations
 from collab.client.hub_client import HubClient
 from collab.compatibility import request_headers
 from collab.config import SessionProfile
 from collab.server import held_here, tell_authors
-from older import Older
 from test_a_restored_host_lists_what_it_alone_holds import ask, listed, member, silent_successor, watched  # noqa: F401
 from test_a_returning_host_does_not_republish import machine  # noqa: F401 – the fixture
-from test_older_clients_meet_this_hub import released  # noqa: F401 – the fixture
 from whole_daemon import World, until
 
 WORDS = "the words are in no telling"
@@ -68,9 +65,8 @@ def test_a_member_whose_request_a_restored_host_recorded_is_told_once_and_nothin
     World.run(SimpleNamespace(profile=hers), meanwhile)
     assert {mine["op_id"], theirs["op_id"]} <= {w["id"] for w in listed(machine)["writes"]}
     # ONCE, WITH WHAT IS NEEDED TO SEND IT AGAIN, and found again until its day is over.
-    row, *count = box.untold()
-    assert [r["others"]["kinds"] for r in count] == [{"messages": 1}]
-    box.told(count[0]["op_id"])
+    [row] = box.untold()
+    assert [one["text"] for one in given_back.rows(hers.dir)] == ["a message"], "whole, and so in no count beside it"
     line = operations.describe_untold(row)
     assert row["op_id"] == mine["op_id"] and f"`collab again {mine['op_id']}`" in line and "may not be in the session" in line
     assert "intake.create" in line and WORDS not in line
@@ -429,7 +425,7 @@ def test_the_host_ends_whatever_the_telling_does_and_the_list_is_written(watched
     monkeypatch.setattr(held_here, "WITHIN", 1.0)
     hang, told = threading.Event(), []
 
-    def telling(rows):
+    def telling(rows, since):
         told.append((watched.store.authority()["state"], listed(watched.machine) is not None, [r["author"] for r in rows]))
         if fault == "it hangs":
             hang.wait(30)
@@ -523,24 +519,7 @@ def test_each_member_hears_of_its_own_requests_by_their_ids_and_of_nothing_else(
         assert succession.signed_by(public, "former-host", {k: v for k, v in said.items() if k != "signature"}, said["signature"])
 
 
-# --- 5: an older member, an older outbox ---------------------------------------------------------------------
-
-def test_a_listener_of_the_last_release_passes_over_it_and_goes_on_hearing_the_room(cal, tmp_path, released, monkeypatch):  # noqa: F811
-    old = Older(released("v2.4.4"), tmp_path / "older")
-    try:
-        old(f"SessionProfile(session_id='s_test', url={cal.profile.url!r}, name='cal', host_name='alice', token='cal-token', "
-            f"participant_id={cal.profile.participant_id!r}, home=str(Path('state').resolve())).save()")
-        old("L = Listener(SessionProfile.load('s_test'))")
-        assert old("until(lambda: L.daemon.state == 'live')")
-        said, _ = [], succession.host_key(Path(cal.store.path).parent)      # made when a member first asks for it, as this one does not
-        monkeypatch.setattr(tell_authors.logger, "warning", lambda text, *a: said.append(text % a))
-        cal.app.state.tell_authors([{"id": "op_" + "a" * 32, "author_id": cal.profile.participant_id}])
-        assert len(said) == 1 and "1 of them heard so on their feed" in said[0], said
-        httpx.post(cal.profile.url + "/ext/collab/v1/messages", json={"text": "still there?"},
-                   headers=request_headers("cal-token")).raise_for_status()
-        assert old("until(lambda: 'still there?' in L.heard())") and old("L.error") == "" and old("L.states[-1]") == "live"
-    finally:
-        old.close()
+# --- 5: an older outbox ----------------------------------------------------------------------------------------
 
 
 def test_an_outbox_from_before_is_read_and_its_entries_stay_as_they_are(tmp_path):

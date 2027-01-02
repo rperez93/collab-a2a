@@ -20,8 +20,9 @@ import uvicorn
 
 from . import own_python
 from . import __version__, diagnostics, foreign_log, logcap, owner as ownership, peers
-from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
-from .config import follow_agent_enabled
+from .client.daemon_files import DaemonPaths, capture_logging_into, end_logging, setup_logging
+from .config import follow_agent_enabled, of_a_program
+from .server import whole
 from .server.app import create_app
 from .server.session import (STARTING, HubConfig, InviteBusy, hub_listens, invite_on_disk,
                              reconcile_invite, save_keeping_invite,
@@ -80,6 +81,9 @@ def claim_port(cfg: HubConfig):
     """Bind the hub's listening socket now: the recorded port, or — if it is
     taken — a fresh one, recorded in hub.json for `collab host` to follow.
 
+    AND BEFORE EITHER, THE ONE ITS GUESTS KNOW, where it had to leave that: once moved it stayed, and whoever had the
+    old address stayed «reconnecting» although nobody was on it any more.
+
     ONE RETRY. The fault was the gap between choosing a port and binding it, in
     two processes. A port the kernel assigns on `bind(port 0)` is this socket's
     from then on, so a second retry could only meet the same answer. HELD FROM
@@ -130,6 +134,14 @@ def claim_port(cfg: HubConfig):
         return sock
 
     told, cfg.port_untold = not getattr(cfg, "port_untold", False), False
+    from .server.session import a_port
+    if (known := a_port(getattr(cfg, "port_was", 0))) and known != cfg.port:
+        with contextlib.suppress(OSError):
+            sock = bound(known)
+            cfg.port, cfg.port_was = known, 0
+            logger.info("back on port %s, which its guests know", known)
+            update_fields(cfg.dir, port=known, port_was=0, port_untold=False)
+            return by_number(sock)
     try:
         sock = bound(cfg.port)
         if not told:
@@ -328,7 +340,7 @@ def main() -> int:
         print("usage: python -m collab.hub_main <session_id>", file=sys.stderr)
         return 2
 
-    cfg = HubConfig.load(sys.argv[1], os.environ.get("COLLAB_HOME"))
+    cfg = of_a_program(lambda: HubConfig.load(sys.argv[1], os.environ.get("COLLAB_HOME")))
     if cfg is None:
         print(f"no such session: {sys.argv[1]}", file=sys.stderr)
         return 1
@@ -380,6 +392,10 @@ def main() -> int:
         logger.warning("%s", role.said)
         host_role.retire(cfg, role)
         return 0
+
+    from .private_dirs import close_session_files
+    if closed := close_session_files(cfg.dir):
+        logger.info("%d files of this session were open to others of this machine by their own mode, and are closed", closed)
 
     # THE FIRST THING THIS HUB WRITES, as soon as the session is its own. Brought back by the listener of an older collab,
     # which writes nothing of it, it was taken for an older hub until it had claimed a port, and `collab resume` went to
@@ -521,6 +537,9 @@ def main() -> int:
         remember_url(cfg, supervisor, url, address_changed)
 
     store = Store(cfg.db_path)
+    from . import rooms_in_use
+    if names := rooms_in_use.waiting(cfg.dir):
+        logger.warning("%s", rooms_in_use.words(names))
     app = create_app(
         store=store,
         session_id=cfg.session_id,
@@ -532,6 +551,8 @@ def main() -> int:
         supervisor=supervisor,
         on_url_change=on_url,
     )
+    whole.load()                        # before anybody is answered: nothing of ours is loaded from here on
+
     @app.on_event("startup")
     async def _record_ready() -> None:
         """LAST of the start-up handlers (registered after `create_app`'s, so
@@ -565,14 +586,15 @@ def main() -> int:
         # died with a traceback, nothing recorded, the tunnel left running.
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(ValueError, OSError):
-                signal.signal(sig, _graceful_stop)
+                signal.signal(sig, lambda signum, frame: _graceful_stop(signum, cfg))
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
         from .server.connections import Crowd, behind_a_proxy, limit
+        from .server.stood_still import Server
         crowd = Crowd(limit())
-        server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
+        server = Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
                                                # NO WEBSOCKETS: nothing here speaks them, and one
                                                # that was refused left its place taken (R32-5).
@@ -580,6 +602,7 @@ def main() -> int:
                                                log_level="warning", access_log=False,
                                                log_config=None))
         app.state.connections = crowd
+        _STARTING["server"] = server
         server.run(sockets=[listener])
         if not server.started:
             # A START THAT FAILED IS NO STOP: uvicorn only returns. Recorded as one, nobody brought the hub back.
@@ -638,19 +661,68 @@ def _record_stop(cfg, why: str) -> None:
 
 
 def _stopped_while_starting(cfg) -> None:
-    """A stop that arrived before the server was serving: end what was
-    started, record it, then go."""
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        with contextlib.suppress(ValueError, OSError):
-            signal.signal(sig, signal.SIG_IGN)
-    with contextlib.suppress(Exception):
-        _end_what_was_started(cfg)
-    _record_stop(cfg, "signal")
-    raise SystemExit(0)
+    """A stop that arrived before the server was serving: record it, end what
+    was started, then go.
 
+    IT ENDS THE PROCESS AND RAISES NOTHING. `SystemExit` was thrown into whatever
+    the main thread was doing, and that is mostly imports, some 150 between
+    `save_at_start` and the serving. Python calls the small callback at the end
+    of each from C and drops what it raises: the hub came up and served, on
+    record as stopped, both signals ignored. Or the exception left a lock of the
+    import machinery held, and the hub hung in its start past any second
+    SIGTERM. Of 9,000 stops in the first third of a second after its number was
+    in hub.json 9 were not obeyed, 3 of those by neither (3.10.14, 2026-12-30;
+    2.5.1 as well).
+
+    THE KERNEL ENDS IT WHERE THIS CANNOT. The code that was interrupted may hold
+    a lock that is waited for below (the diagnostics' queue has one that is not
+    let in twice). So the first act is an alarm at its default action, which
+    needs no Python: `STOP_WITHIN` seconds, then the process is gone (-14, and
+    not 0). A second SIGTERM changes nothing meanwhile.
+
+    THE RECORD COMES FIRST, for without it the listener brings the hub back; it
+    is written whole or not at all (`session._update`), and with its reason: the
+    hub may have told itself to stop, its threads run before it serves. Then the tunnel, then the
+    last lines of the log and of the diagnostics, for `FLUSH_WITHIN` at the most.
+    WHAT IS LOST: no `finally` and no `atexit` runs. The kernel lets go of
+    hub.lock and of the ports. The store is left as by a SIGKILL, and SQLite
+    takes back what was not committed: a store that came from 2.5.1, ended at
+    fifty statements of the application's opening of it, was the same each time
+    after the next start as one that was never stopped. THE MIGRATION is over
+    before this handler stands (`host_role.settle` opens the store first): a
+    stop there has the default action, and fifty of those left it whole too."""
+    with contextlib.suppress(Exception):
+        if hasattr(signal, "alarm"):                    # native Windows has none
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            signal.alarm(STOP_WITHIN)
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, signal.SIG_IGN)
+        for act in (lambda: _record_stop(cfg, _STOP_WHY), lambda: _end_what_was_started(cfg),
+                    lambda: peers.withdraw(cfg.session_id, os.getpid())):
+            with contextlib.suppress(Exception):
+                act()
+        if hasattr(signal, "alarm"):
+            signal.alarm(FLUSH_WITHIN)
+        for flush in (lambda: diagnostics.flush(0.5), end_logging):         # the second waits 2 s for its writer
+            with contextlib.suppress(Exception):
+                flush()
+    finally:
+        os._exit(0)
+
+
+#: Seconds that a stop in the start window may take in all. The record waits 2 for
+#: its lock, the tunnel gets `_CHILD_GRACE`, 3, and then its supervisor's own stop; a
+#: move to the shared proxy gives up on a hub after 20 (`cli.CUTOVER_WAIT`).
+STOP_WITHIN = 8
+#: And of them for the last lines, once the rest is done.
+FLUSH_WITHIN = 3
 
 #: What the start window has begun, for a stop in that window to end (F11).
-_STARTING: dict = {"supervisor": None, "lock_held": False}
+#: `server`: whose handler takes a stop from the moment it serves.
+_STARTING: dict = {"supervisor": None, "lock_held": False, "server": None}
 
 #: How long a started child is given to go after SIGTERM before SIGKILL.
 #: ngrok exits in well under a second on SIGTERM; the stop as a whole must
@@ -676,6 +748,7 @@ def _own_session_children() -> list[tuple[int, str]]:
     names and still calls the supervisor's own stop. It raised, the caller
     suppressed it, and both of those were skipped with it (R6-14).
     """
+    from . import process_reads
     me, found = os.getpid(), []
     try:
         entries = os.listdir("/proc")
@@ -688,12 +761,15 @@ def _own_session_children() -> list[tuple[int, str]]:
             fields = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
             if int(fields[1]) != me or int(fields[3]) != int(entry):
                 continue
-            argv = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")
+            argv = process_reads.words(int(entry))
         except (OSError, ValueError, IndexError):
             continue
-        if b"collab.proxy_main" in argv:
+        except process_reads.Unread as exc:
+            logger.warning("a process that this hub started is left as it is, for it may be the shared proxy: %s", exc)
             continue
-        found.append((int(entry), " ".join(a.decode("utf-8", "replace") for a in argv[:3])))
+        if "collab.proxy_main" in argv:
+            continue
+        found.append((int(entry), " ".join(argv[:3])))
     return found
 
 
@@ -756,7 +832,11 @@ class _GracefulStop(BaseException):
     """The signal uvicorn re-raised after its graceful shutdown."""
 
 
-def _graceful_stop(signum, frame) -> None:
+def _graceful_stop(signum, cfg) -> None:
+    """NOT BEFORE UVICORN HAS HAD IT. Between this handler and uvicorn's lie more
+    imports, and what is raised into those may be dropped as before."""
+    if not getattr(_STARTING["server"], "asked_to_stop", False):
+        _stopped_while_starting(cfg)
     raise _GracefulStop(signum)
 
 

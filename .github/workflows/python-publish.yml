@@ -27,6 +27,15 @@ jobs:
         with:
           python-version: "3.x"
 
+      # Relative pictures and links in the README are broken on PyPI. This changes the
+      # copy checked out here, before the build, and commits nothing. The tag is passed
+      # through the environment and not pasted into the command. Started by hand there
+      # is no release, and the ref it was started on is used.
+      - name: Give the README addresses at the tag
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: python scripts/readme-for-pypi.py "$TAG" --in-place
+
       - name: Build release distributions
         run: |
           # NOTE: put your own distribution build steps here.

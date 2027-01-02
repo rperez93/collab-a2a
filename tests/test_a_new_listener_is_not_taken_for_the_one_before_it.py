@@ -6,6 +6,7 @@ listening. It was open for a hundredth of a second or so, and one run of the sui
 as long as the test likes: nothing in this file depends on being quick."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -43,7 +44,13 @@ if "collab.daemon_main" in sys.orig_argv and os.environ.get("HELD"):
 
 
 def _pid(folder):
-    return int((folder / "daemon.pid").read_text().split()[0])
+    """The number in there, once there is one."""
+    until = time.monotonic() + 10
+    while True:
+        with contextlib.suppress(FileNotFoundError, IndexError):
+            return int((folder / "daemon.pid").read_text().split()[0])
+        assert time.monotonic() < until, "no listener has written its number"
+        time.sleep(0.01)
 
 
 @pytest.fixture

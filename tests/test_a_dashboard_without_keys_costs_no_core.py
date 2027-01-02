@@ -8,6 +8,7 @@ with words waiting in the terminal. WITH IT: 0.01 to 0.08 s of a processor in 4 
 The figures are the process's own, from its /proc/PID/stat or what the kernel tells its parent when it ends."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import pty
@@ -57,18 +58,34 @@ def stat(pid: int) -> list[str]:
         return ["X"]
 
 
+def born(pid: int) -> str:
+    """When it began, in the kernel's ticks: with its number, which one process it is. "" for none."""
+    return "".join(stat(pid)[19:20])
+
+
+def end(pid: int, began: str, by=os.kill) -> None:
+    """Kill the process that began then, if it still lives. BETWEEN THE LOOK AND THE KILL IT CAN GO BY ITSELF, and that is as good: in the second
+    whole run on Python 3.10.14, 2026-12-28, two tests of Ctrl-Z passed and were errors in clearing away, by the `ProcessLookupError` of their
+    kill. That one error passes and no other; and a number that somebody else has by now is let be."""
+    if stat(pid)[0] not in "ZX" and born(pid) == began:
+        with contextlib.suppress(ProcessLookupError):
+            by(pid, signal.SIGKILL)
+
+
 def spent(pid: int) -> float:
     return sum(map(int, stat(pid)[11:13])) / TICK
 
 
-def child_of(pid: int, seconds: float = 10) -> int:
+def child_of(pid: int, seconds: float = 10, screen=None) -> int:
     until = time.monotonic() + seconds
     while time.monotonic() < until:
         for one in Path("/proc").iterdir():
             if one.name.isdigit() and stat(int(one.name))[1:2] == [str(pid)]:
                 return int(one.name)
         time.sleep(0.05)
-    raise AssertionError(f"process {pid} started nothing")
+    # WITH WHAT ITS TERMINAL SHOWED: failed once in some twenty runs, on 2026-12-27 at a load of 20, and those words alone did not
+    # say whether the shell had the line, had refused it, or had seen what it started end.
+    raise AssertionError(f"process {pid} ({stat(pid)[0]}) started nothing", screen and screen.drawn[-2000:])
 
 
 def until(check, seconds: float) -> bool:
@@ -91,6 +108,15 @@ class Screen:
         self.pid, self.drawn, self.reading = self.proc.pid, b"", True
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
+
+    @property
+    def pid(self) -> int:
+        return self._pid
+
+    @pid.setter
+    def pid(self, number: int) -> None:
+        """Whoever names another process to look at names the one that has the number now."""
+        self._pid, self.began = number, born(number)
 
     def size(self, rows: int, cols: int) -> None:
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -131,8 +157,8 @@ class Screen:
 
     def close(self) -> None:
         # ONLY WHAT THIS STARTED: the child of the shell first, by its number, then the process itself.
-        if self.pid != self.proc.pid and stat(self.pid)[0] not in "ZX":
-            os.kill(self.pid, signal.SIGKILL)
+        if self.pid != self.proc.pid:
+            end(self.pid, self.began)
         if self.proc.returncode is None:
             self.proc.kill()
             self.proc.wait(10)
@@ -164,7 +190,30 @@ def screen(tmp_path):
         one.close()
 
 
+def test_what_is_gone_when_it_is_killed_is_no_error_and_who_has_its_number_now_is_let_be():
+    asked = []
+
+    def by(error=None):
+        def kill(pid, number):
+            asked.append((pid, number))
+            if error is not None:
+                raise error
+        return kill
+    me = os.getpid()
+    end(me, born(me), by(ProcessLookupError()))
+    with pytest.raises(PermissionError):
+        end(me, born(me), by(PermissionError()))
+    assert asked == [(me, signal.SIGKILL)] * 2
+    end(me, "1", by())
+    end(me, "", by())
+    gone = subprocess.Popen(["true"])
+    gone.wait(10)
+    end(gone.pid, "", by())
+    assert len(asked) == 2, "one that began at another time, or is not there, was signalled"
+
+
 # --- nothing can be heard ------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("before", [None, own_and_deaf], ids=["not-its-controlling-terminal", "hangup-ignored"])
 @pytest.mark.parametrize("code", [DASHBOARD, SETTINGS, DEMO, DEMO_BOTH], ids=["dashboard", "settings", "demo", "demo-both"])
@@ -237,7 +286,7 @@ def test_suspended_and_brought_back(screen):
     one = screen(DASHBOARD, own, through=("bash", "--norc", "--noprofile", "-i"))
     time.sleep(0.5)
     one.type(shlex.quote(sys.executable).encode() + b' -c "$CODE"\n')
-    one.pid = child_of(one.proc.pid)
+    one.pid = child_of(one.proc.pid, screen=one)
     one.up()
     for _ in range(3):
         one.type(b"\x1a")

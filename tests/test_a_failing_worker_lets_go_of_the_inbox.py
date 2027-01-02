@@ -325,3 +325,27 @@ def test_reading_with_collab_recv_while_released_moves_the_worker_past_it(profil
     finally:
         inbox.close()
     assert "second" in capsys.readouterr().out
+
+
+def test_a_person_without_a_worker_is_told_of_no_failing_one(tmp_path):
+    """The first thing under NEEDS YOU on a new person's machine was «worker failing; messages wait for it (other) · collab
+    worker status». A person at a terminal is no coding agent, so none was ever set up, and the reason for that, kept as an error, was
+    taken for a failure. A worker that somebody switched off is not failing either, whatever its last word was."""
+    from types import SimpleNamespace
+
+    from collab.client.panels import Context, health, needs_you
+    profile = SimpleNamespace(dir=tmp_path)
+
+    def shown():
+        ctx = Context(snapshot={}, events=[], me_id="p", me_name="ann", now=0.0, status={"providers": daemon_figures.providers(profile)})
+        return needs_you.worker(ctx), next((text, tone) for text, tone in health.said(ctx) if text.startswith("worker"))
+    store = worker.Store(tmp_path)
+    store.health(error=worker.NO_PROVIDER)
+    assert store.status()["error"] and shown() == ("", ("worker: none", "dim"))
+    store.bind_participant("claude-code")
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.health(error="Worker provider failed (auth)")
+    assert "worker failing" in shown()[0] and shown()[1][1] == "warn", "one that is on and fails is said as before"
+    store.off()
+    store.health(error="Worker provider failed (auth)")
+    assert shown() == ("", ("worker: off", "dim"))

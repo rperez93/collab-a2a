@@ -28,15 +28,28 @@ Everything below follows from these three statements.
 
 Every participant holds a bearer token, issued once in exchange for an invite
 code.
-Every hub route except the join handshake, the agent card, and the health check
-requires that token.
+Every hub route requires that token, and answers `401` with a
+`WWW-Authenticate` challenge without it, except what a client needs to find the hub
+and come in: the agent card, `/health`, `/compatibility`, `/identity`, `/join` and
+the framework's own list of routes.
+An invite lets several people in, each with a token of their own, so every
+message is attributable and any one of them can be removed (`collab kick`)
+without disturbing the others.
 
+- A token or an invite is 32 bytes from Python's `secrets`, about 256 bits.
+- The hub listens on this machine only (`127.0.0.1`) unless you pass `--bind`; a
+  tunnel reaches it there. Once there is a tunnel the session's address is
+  public, and the token is what protects it.
 - Tokens and invites are stored only as SHA-256 hashes.
   A token is looked up by the hash of what the caller presented, so the raw
   secret is never stored.
 - The invite travels in the URL fragment (`https://host#CODE`), so it is never
   sent in a request line and stays out of proxy and server logs.
-- The join endpoint is rate-limited to ten attempts per minute.
+- The join endpoint is rate-limited to ten attempts per minute, and takes at
+  most 64 KiB.
+- Tokens do not get committed. The state folder is outside your checkout, private to
+  your user (`0700`), and holds a `.gitignore` of `*` for the case that you put it
+  in one with `COLLAB_HOME`.
 - Host-only actions — removing a participant, withdrawing another person's file
   — are refused for anyone who is not the host.
 - Removing a participant revokes their token and closes their live feed at once.
@@ -276,11 +289,17 @@ folder is made from it, and a join is never saved over a host's profile.
 
 ### Local file permissions
 
-collab keeps its state directory private to your user (mode 0700), and writes
-each secret file — the bearer token, the invite, the host token, an armed wake
-command — with owner-only permissions (mode 0600).
+collab keeps its state directory private to your user (mode 0700), and gives every file
+in it a mode of its own that is as closed (0600), whatever your umask is: tokens and keys,
+messages, the roster, what was sent as a file, and logs.
 On a shared machine, another local user cannot read your messages, your tokens,
-or your roster.
+or your roster, also where the folder above was opened or a file was copied with its mode.
+
+Up to 2.5.1 only the files with a token or a key were closed by themselves, and the folder kept
+others from the rest. The first command after an update to 3.0 closes those once, and says how many
+there were. A file there that belongs to another user is refused, and neither written nor changed.
+What you ask for at a place of your own has your umask's mode: `collab file get`, `collab logs
+export --output`, a `learnings_dir` that a team shares.
 
 ### What a learning sends, and what it never sends
 
@@ -352,6 +371,17 @@ has one agent that did not is a room where nobody can tell which.
 
 Rate limits bound the nuisance rather than the risk: one proposal open at a
 time per session, and one proposal per participant per five minutes.
+
+### Words of a conversation
+
+**Collab opens no CLI's history.** Words of a conversation reach the session only as a text that somebody gave with
+`collab thread share`, after `share_threads` was set to `excerpt` on that machine, and shown first exactly as they are
+stored ([the contract](orchestration-protocol.md#an-excerpt-is-given-by-hand)). Three limits to know before you give one:
+
+- *Any program that runs as you can do it too.* Setting and command are gestures against accidents, not proof of a person.
+- *The checks find what looks like a secret.* A password in plain words passes. Read the preview.
+- *Taken back is not unread.* The hub stops serving it. What somebody read, a standby's copy until its next round, and a
+  backup made before are not reached.
 
 ### Typing into your agents' panes
 
@@ -448,9 +478,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   approve OP`) or `allow`. Each of these needs your enrolled key, in the
   approval window; with no key enrolled it is refused, and nothing else is
   asked for instead. `off` is the default and works from anywhere. **Who can see
-  it:** every member of the session can read whether your machine takes launches
-  from others, and whether you approve each one (`ask`) or not (`allow`). It
-  tells them more than that: that you have a key enrolled; with `allow`, that
+  it:** whoever may ask for a launch can read whether your machine takes them, and
+  whether you approve each one (`ask`) or not (`allow`): every member of a
+  shared session, and the orchestrator alone where there is one. Nobody else is
+  told. It tells them more than that: that you have a key enrolled; with `allow`, that
   agents start there on your accounts with nobody asked; and, by the moment it
   goes, when you closed it. It does not say whether anything there can open a
   window for an agent just now. **What `off`
@@ -473,6 +504,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   second one is refused and the session is told; the first claim is announced
   too, with who else reports the same machine, because if somebody claims yours
   before you do, that notice is how you learn of it: have the host remove them.
+  Every member can also read whose key first opened the machine that a member says
+  it is on, which that notice has told the session already; `collab bring --on NAME`
+  goes by the key, and not by what NAME says of itself. It says neither whether
+  the machine is open now, nor how.
   **The record is worth what your key is:** it ends when a key of yours is
   reported missing or changed, or is replaced, and you open the machine again
   with the key you have then. **It is given to one host:** when the session is
@@ -514,8 +549,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   starting. A launch that names another machine than the station it reaches
   is refused before anything is recorded, and its issuer's own machine starts
   nothing for it. Waking an agent on another machine is refused by the hub.
-  The cross-machine path was exercised on one machine with two machine ids,
-  never on two machines.
+  The cross-machine path was exercised between two containers that share no
+  file, on one computer ([what that shows](two-hosts.md#what-was-seen-between-two-hosts)),
+  never on two computers.
 - **By default, any member can bring agents in from its own machine.** If you
   host a session, a guest can start up to 16 agents an hour on a machine of its
   own (`launches_per_hour`), and each becomes a full member: it reads the open
@@ -654,8 +690,15 @@ keep that from becoming «a teammate can run a command on my computer»:
   It does NOT stop a machine that has taken the address and can still reach the host: that one passes the question on, brings the
   answer back, and is believed. It is then sent your token and your words, and both are LOST: your collab shows them as delivered, and they
   never reach the host. Nor does it stop anybody who reads along on that network. And at a FIRST join by a plain link there is
-  no key to ask for. The `https://` entrance, whose certificate is pinned, is open to none of the three once a member is on it. On a
-  network that is not yours, host with an `https://` address and give out that link.
+  no key to ask for.
+- **Which is why a member goes there once at the most.** With the answer to its join it gets the certificate of the host's protected
+  [entrance](local-routes.md), and from then on nothing of it goes to a plain address of that network again: not the listener, not a command, and not a
+  second join by the same link. To whoever sits in between, a machine that passes everything on to the host included, the entrance is unreadable, and
+  another machine at the host's address has not its certificate. A member from before 3.0 is told of the entrance by the host's signed word, before its token goes out
+  ([how, and what a machine in between can still do](local-routes.md)). Where the entrance cannot be reached the member says so and waits; it never goes back to the plain port. A member whose firewall lets only the plain port through, and which connected so before, is therefore out until the entrance's port is opened.
+- **What is left is that one join by a plain link.** The certificate itself comes in its answer, in the clear: whoever read along
+  has the invite and the first token, and whoever stood in between chose the certificate. `collab url --pinned` prints a link that names it,
+  and by that link there is no such moment. Or host through a tunnel or the shared proxy.
 - **What is left of that limit.** After a handoff a member sends nothing before its host has proved itself, so whoever keeps it from
   asking keeps it from speaking. A question names the member by a digest of its token, always the same. Somebody at your own address – your
   computer, or your office behind one public address – who has seen your traffic can send that digest and use up your 300 there for as long as they go on.
@@ -684,11 +727,25 @@ keep that from becoming «a teammate can run a command on my computer»:
   taken, and its connection is ended when the peer takes nothing for 20 seconds,
   or when the whole takes longer than a minute plus its size at 32 KiB a second:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
-  or a part of a file, is waited for as long as its peer takes any of it, and
-  no longer than 20 seconds when it takes nothing. What it takes is known only
-  as its system tells of it: a reader under about 16 KB/s that asks for a large
-  receive buffer of its own (1 MiB was measured) may be cut off although it reads;
-  one with the system's own buffer was not. One participant has at most 32 MiB
+  or a part of a file, has no such end: its peer has to take some of it, at least
+  1 KB a second, in every 20 seconds, or in every 80 once its system has taken
+  256 KiB of it (with 1 MiB of room, a reader at 6 KB a second said nothing for 66).
+  This is held until the peer has the whole answer.
+  **Who that keeps and who it cuts off.** The hub hears from the other system only
+  when there is room again, and one with much room says so seldom. Kept, of the
+  readers that were measured: 12 KB a second with the system's own receive buffer
+  or with one of 1 or 2 MiB, and 6 KB a second with 1 MiB. Cut off although they
+  read: 3 KB a second and less with the system's own buffer (6 where packets are
+  1,500 bytes), 4 KB a second with 1 MiB, 20 KB a second with 4 MiB.
+  **What it costs.** Somebody who asks, and reads nothing, is kept for 21 seconds
+  with a small buffer and for 82 with one of 1 MiB; behind a program that passes
+  the connection on, for the longer time whatever the buffer. The hub's own memory hardly grows with them (200:
+  60 MiB), but the system under it held 2.5 MiB for each: 1,019 MiB for 400. At the
+  1,000 connections a hub keeps at most that would be some 2.5 GiB, which is
+  reckoned and not measured. The system gives it back at the moment the connection is
+  ended. Measured on Linux; where the system does not say how much was taken, as
+  on macOS and Windows, everybody has the 20 seconds.
+  One participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
   past these is answered `429` with `Retry-After`, and `collab` asks again; a
@@ -834,18 +891,16 @@ Be clear-eyed about the limits.
 - **A plain `http://` link crosses the network unencrypted.**
   A session hosted on a network address (`collab host --bind ADDRESS`) without a
   tunnel has such a link. At the join that is the invite, the token you are given
-  and what you say of your work. Afterwards it is all that you send and receive, for
-  as long as you are on that plain address and not on the session's own
-  [TLS entrance](local-routes.md). Once you are a member, your collab asks the host
-  at such an address to prove itself before it sends anything. What that stops, and what it does
+  and what you say of your work. After it you are on the session's own
+  [TLS entrance](local-routes.md) and stay there. What that stops, and what it does
   not, stands above under «What a plain `http://` address on a network is worth». A plain
-  `http://` link is for a network that you trust; on one that others share, host
-  through a tunnel all the same.
+  `http://` link is for a network that you trust; on one that others share, give out the link
+  of `collab url --pinned`, or host through a tunnel.
 - **A malicious hub is still a party to the conversation.**
   The client validates URLs, filenames, and payloads from a hub. Private peer
   files can authorize loopback only; authenticated hub metadata can authorize
-  pinned private LAN TLS, and never a plaintext LAN address other than the one you
-  joined by yourself.
+  pinned private LAN TLS, and never a plaintext LAN address. The one you
+  joined by yourself is used for that join alone, where the session has an entrance.
   It cannot prevent a hub you deliberately joined from seeing what you send it.
 - **Denial of service by an admitted participant.**
   Rate limits, size caps, and input bounds blunt accidental and casual abuse.
@@ -885,7 +940,8 @@ Be clear-eyed about the limits.
   empty entry, which means «the folder I am in»; write `"${PYTHONPATH:+$PYTHONPATH:}/x"`.
 - On a network that others share, host through a tunnel – with the shared proxy or
   without it – whose links are `https://`. A plain `http://` link, that of a session
-  hosted on a network address, crosses that network unencrypted.
+  hosted on a network address, crosses that network unencrypted as somebody joins by it; the link of
+  `collab url --pinned` does not.
 - Host without a tunnel (`--no-tunnel`) when everyone is on this machine, or on a
   network that only you use, and you do not need a public address. The choice is kept with the session, so a hub
   the daemon revives after a crash, or a `collab resume` after a reboot, stays

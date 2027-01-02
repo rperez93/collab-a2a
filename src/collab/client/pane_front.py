@@ -30,17 +30,11 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 #: One look at a terminal's processes.
 SECONDS = 2.0
-
-#: What reaches an agent through a program that runs it: `node …/codex`.
-_RUNNER = re.compile(r"node|nodejs|bun|deno|python[\d.]*")
-_ELSEWHERE = ("/claude/versions/", "/@anthropic-ai/claude-code/")
 
 #: Where a process does not say what its input is (no /proc): the ones an agent opens for a person, by name. Not complete.
 _OPENED = frozenset({"vi", "vim", "nvim", "view", "nano", "pico", "emacs", "emacsclient", "micro", "hx", "helix", "kak", "joe", "ed", "ne", "mcedit",
@@ -74,19 +68,16 @@ class Front:
 
 
 def is_agent(args: str) -> str:
-    """The agent's program this command line starts, "" for none."""
+    """The agent's program this command line starts, "" for none. By the one reading there is (`owner.program_in`)."""
+    from ..owner import program_in
     from ..team_settings import DEFAULT_PROGRAMS
-    words, programs = args.split(), frozenset(DEFAULT_PROGRAMS.values())
-    if words and _RUNNER.fullmatch(Path(words[0]).name):
-        words = [w for w in words[1:] if not w.startswith("-")]
-    if not words:
-        return ""
-    name = Path(words[0]).name
-    return name if name in programs else "claude" if any(part in words[0] for part in _ELSEWHERE) else ""
+    name = program_in(args.split())
+    return name if name in DEFAULT_PROGRAMS.values() else ""
 
 
 def look(tty: str) -> Front | None:
-    """What is in front in this terminal now; None where that cannot be told."""
+    """What is in front in this terminal now; None where that cannot be told. `process_reads.Unread` where one that is there does
+    not say what it is: that one may be the editor, and whoever would type has to know the difference."""
     if re.fullmatch(r"/dev/(?:pts/[0-9]+|tty[A-Za-z0-9]+)", tty or "") is None:
         return None
     rows = _processes(tty)
@@ -107,16 +98,53 @@ def look(tty: str) -> Front | None:
     return Front(agents, *(some[-1] if some else None for some in (has_it, shells)), _line_mode(tty), unseen[-1] if unseen else None)
 
 
+def _device(terminal: int) -> int:
+    """The seventh field of `stat` as a device's number. The kernel puts the upper bits of the minor above the major: /dev/pts/256
+    and later are lost without them."""
+    number = terminal & 0xFFFFFFFF
+    return os.makedev(number >> 8 & 0xFFF, number & 0xFF | number >> 12 & 0xFFF00) if number else -1
+
+
+def _on_terminal(tty: str) -> list[tuple[int, int, str, str]]:
+    """The processes of this terminal: number, parent, state with a «+» in front, command line, as `ps -t` says them.
+
+    BY THEIR `stat` FIRST, and only those of this terminal are asked for more. `ps -t` reads the command line of every process on the
+    machine before it leaves out the others (traced on 2026-12-27, procps 4.0.4: 120 command lines and 120 environments for a terminal
+    with one process): one that stood in the kernel, in no terminal at all, held it up. This look takes 3.4 ms among 195 processes and
+    `ps -t` 9.5 ms."""
+    from .. import process_reads
+    device, found = os.stat(tty).st_rdev, []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            raw = Path(f"/proc/{entry}/stat").read_text(errors="replace")
+            state, parent, group, _, terminal, front = raw.rpartition(")")[2].split()[:6]
+            if _device(int(terminal)) != device:
+                continue
+            # ONLY THOSE IN FRONT ARE ASKED FOR THEIR WORDS. One behind has the terminal for nothing, and one behind that did not
+            # answer held up every wake for as long as it stood.
+            args = group == front and " ".join(" ".join(process_reads.words(int(entry))).split()) or f"[{raw[raw.index('(') + 1:raw.rindex(')')]}]"
+        except (OSError, ValueError):
+            continue                                        # it ended meanwhile
+        found.append((int(entry), int(parent), state + ("+" if group == front else ""), args))
+    return found
+
+
 def _processes(tty: str) -> list[tuple[int, int, str, str]]:
-    from ..source_command import run
+    from .. import process_reads
+    if Path("/proc/self/stat").exists():
+        try:
+            return _on_terminal(tty)
+        except OSError:
+            return []
     try:
         # `-ww`, as `owner` asks: with COLUMNS=80 in the environment `ps` cuts the command line there. An agent that a runner
         # starts from a long path (`/…/bin/python /…/codex exec …`) was no agent then, and the line went to the shell behind it.
-        done = run("exec " + shlex.join(["ps", "-ww", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args="]),
-                   timeout=SECONDS, max_bytes=256 * 1024)
+        done = process_reads.ps("-ww", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", "args=", within=SECONDS, most=256 * 1024)
         rows = [line.split(None, 3) for line in done.stdout.splitlines() if line.strip()]
         return [(int(r[0]), int(r[1]), r[2], r[3]) for r in rows if len(r) == 4] if not done.returncode and all(len(r) >= 3 for r in rows) else []
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         return []
 
 

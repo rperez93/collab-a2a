@@ -2,7 +2,7 @@
 
 One member posted `{"stats": {"foo": Infinity}}` by hand, and the roster was a 500 for everybody, over a restart too: nobody could read who is here.
 Half a character did the same as the words of a message or as what a member is doing; and in a task's title it ended the write half way, after which
-nobody could join until the hub was started again. No client of ours can send either. So: taken out or refused on the way in, and taken out where a
+every join and every message was a 500 until somebody changed the board. No client of ours can send either. So: taken out or refused on the way in, and taken out where a
 row that an earlier hub stored is served."""
 
 from __future__ import annotations
@@ -74,6 +74,41 @@ def test_what_a_member_says_of_itself_arrives_without_it(hub, session, path, bod
     if path == "/stats":
         rows = hub.get(EXT + "/participants", headers=request_headers(bob)).json()["participants"]
         assert next(p for p in rows if p["name"] == "bob")["stats"]["context_pct"] == 41, "and the figures beside it stand"
+
+
+def test_the_door_for_words_lets_none_of_it_in(hub, session, monkeypatch):
+    """It is cleaned once more behind the door (the test below), so that nothing else was red with this line out. What stands behind is stood in for
+    here: whoever builds something between the two has the message as it came through the door."""
+    bob, came, inside = _join(hub, session)["token"], [], session["app"].state.hub
+
+    async def behind(env, **_):
+        came.append({"text": env.text, "thread": env.thread, "body": env.body, "stats": env.stats})
+        env.seq = 1
+        return env
+    monkeypatch.setattr(inside, "publish", behind)
+    assert _post(hub, bob, "/messages", {"text": HALF, "thread": HALF, "body": {"a": END, "b": 1}, "stats": {"foo": END, "tokens_in": 1}}).status_code == 200
+    [message] = came
+    assert is_sound(message) and message["body"]["b"] == 1 and message["stats"]["tokens_in"] == 1 and message["text"].startswith("a")
+
+
+def test_nor_does_the_door_for_figures(hub, session, monkeypatch):
+    """The store cleans the row that they go into; what is asked of them between the two had them as they came."""
+    bob, came = _join(hub, session)["token"], []
+    monkeypatch.setattr(session["app"].state.hub, "merge_stats", lambda who, figures: came.append(figures))
+    assert _post(hub, bob, "/stats", {"stats": {"foo": END, HALF: 1, "context_pct": 41}}).status_code == 200
+    [figures] = came
+    assert is_sound(figures) and figures["context_pct"] == 41
+
+
+def test_a_message_is_cleaned_whatever_door_it_came_by(hub, session):
+    """Where the doors meet: its figures go into its sender's row on everybody's roster too."""
+    import asyncio
+    bob = session["store"].participant_for_token(_join(hub, session)["token"])
+    asyncio.run(session["app"].state.hub.publish(Envelope(kind="chat", text=HALF, sender="bob", sender_id=bob.id, body={"a": END}, stats={
+        "foo": END, "tokens_in": 1, "quotas": {"five_hour": {"used_pct": 3, "resets_at": HALF}}})))
+    kept = session["store"].participant_by_id(bob.id).meta["stats"]
+    assert is_sound(kept) and kept["tokens_in"] == 1 and "foo" not in kept
+    _everybody_reads(hub, session, session["host_token"])
 
 
 @pytest.mark.parametrize("path, body", REFUSED.values(), ids=REFUSED)

@@ -56,6 +56,7 @@ from typing import Any, Iterator
 
 from . import adapters
 from .adapters import SUPPORTED, Unsupported
+from ..private_dirs import private_open, private_text
 
 _lock = threading.Lock()
 
@@ -286,8 +287,7 @@ def _save(profile: Any, data: dict[str, Any]) -> None:
     path = _path(profile)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data), encoding="utf-8")
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -298,7 +298,7 @@ def _alone(profile: Any) -> Iterator[None]:
     """Nobody else binds this participant meanwhile, in this process or another: the listener binds at each look, and
     `collab start` when it arms the wake again. At a FIRST binding each made a handle of its own, and the hub was told
     one that was not the one kept: every goal sent to it would have been refused as another thread's."""
-    with _lock, _path(profile).with_name("binding.lock").open("a") as lock:
+    with _lock, private_open(_path(profile).with_name("binding.lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)                # let go of when the file is closed, or its holder dies
@@ -359,15 +359,16 @@ _WALK_LIMIT = 64
 
 
 def _process(pid: int) -> tuple[int, str, list[str]] | None:
-    """(parent pid, comm, argv) for `pid`, or None once it has gone."""
+    """(parent pid, comm, argv) for `pid`, or None once it has gone. `process_reads.Unread` where it is there and does not say."""
+    from .. import process_reads
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
         comm = stat[stat.index("(") + 1:stat.rindex(")")]
         parent = int(stat.rsplit(")", 1)[1].split()[1])
-        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        argv = process_reads.words(pid)
     except (OSError, ValueError, IndexError):
         return None
-    return parent, comm, [a for a in argv if a]
+    return parent, comm, argv
 
 
 def _agent_name(comm: str, argv: list[str]) -> str:
@@ -399,8 +400,12 @@ def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str
     here = os.getpid() if start is None else start
     passed: list[str] = []
     found: tuple[int, str] | None = None
+    from ..process_reads import Unread
     for _ in range(_WALK_LIMIT):
-        seen = _process(here)
+        try:
+            seen = _process(here)
+        except Unread:
+            return "unseen", 0, "", passed
         if seen is None:
             return "unseen" if _running(here) else _outside(pane_pid), 0, "", passed
         parent, comm, argv = seen
@@ -446,7 +451,11 @@ def _outside(pane_pid: int) -> str:
     where the pane's process can be seen from here: tmux has just named it, so
     one that cannot be is in another namespace (a sandboxed tool shell) or
     behind a restricted /proc, and where this runs is not known."""
-    return "not_inside" if _process(pane_pid) is not None else "unseen"
+    from ..process_reads import Unread
+    try:
+        return "not_inside" if _process(pane_pid) is not None else "unseen"
+    except Unread:
+        return "unseen"
 
 
 def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
@@ -484,12 +493,16 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     if armed["adapter"] != "tmux-pane":
         return ""
     gone = not _alive(_pins(armed))
+    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
+    if not gone and here and here == armed["pane"]:
+        # SOMEBODY STARTS HERE, and that is news though the wake stays as it is: an agent typed at this shell's prompt a second time is reached by the same
+        # command, and it rested on for the failures of the one that had quit (`wake.armed_now`).
+        wake.armed_now(root)
     # A live wake armed on an agent's name is left alone – and so is one armed
     # on a runtime (`node`): `collab wake set` arms a node-hosted agent that
     # way on purpose, and it is not this function's to second-guess.
     if not gone and (armed["command"] in AGENT_CLIS or armed["command"] in _SCRIPT_HOSTS):
         return ""
-    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
     if not here or here != armed["pane"]:
         return ""
     pid, _mode, what = wake.pane_identity(here, runner)
@@ -554,9 +567,44 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
                                           collab=str(config.command[0]))
     wake.write_config(root, wake.WakeConfig(**{**config.to_dict(), "command": command}))
+    from ..attention import answered, told
+    answered(root, told(root))                  # the notice before was typed to the agent that is gone: waiting for ITS `recv`, this one was rung for by none
     bound = bind_from_wake(profile)
     return (f"{was}: the wake now reaches {what} (process {pid}), thread generation "
             f"{bound['generation']}; goals addressed to the replaced one are refused")
+
+
+def what_waits(profile: Any, *, pane: str | None = None) -> str:
+    """For an agent that starts in the pane its wake types into: how many messages wait unread, or "". It may have seen no notice of them, since the agent
+    before it was rung for them and never read. IT IS ONLY SAID: nothing is written, marked or rung for here. A ring that a start made owed was tried,
+    and three ways were found in which an agent then heard later or less than without it. An inbox that cannot be read within a second says nothing."""
+    import contextlib
+    import sqlite3
+    import time
+    from .. import wake
+    from ..atomic import to_read
+    from .daemon_figures import _epoch
+    from .daemon_files import DaemonPaths
+    from .inbox import _not_mine
+    try:
+        armed = decode(list(wake.read_config(DaemonPaths(profile.dir).root).command))
+    except Unsupported:
+        return ""
+    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
+    if armed["adapter"] != "tmux-pane" or not here or here != armed["pane"]:
+        return ""
+    others, args = _not_mine(getattr(profile, "name", None), getattr(profile, "participant_id", None))
+    kinds = ",".join("?" for _ in wake.WAKE_KINDS)
+    count, oldest = 0, None
+    with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(
+            sqlite3.connect(to_read(profile.dir / "inbox.db"), uri=True, timeout=1)) as db:
+        count, oldest = db.execute(f"SELECT COUNT(*), MIN(ts) FROM inbox WHERE read=0 AND kind IN ({kinds}){others}", (*wake.WAKE_KINDS, *args)).fetchone()
+    if not count:
+        return ""
+    at = _epoch(oldest)
+    today = at is not None and time.localtime(at)[:3] == time.localtime()[:3]
+    since = "" if at is None else ", the oldest since " + time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", time.localtime(at))
+    return f"{count} message{' waits' if count == 1 else 's wait'} unread{since}: read with `collab recv`"
 
 
 def bind_from_wake(profile: Any) -> dict[str, Any]:
@@ -609,4 +657,4 @@ def _wake_command(profile: Any) -> list[str]:
 
 
 __all__ = ["SUPPORTED", "Unsupported", "bind", "bind_from_wake", "decode", "load", "public",
-           "rearm_if_replaced", "revalidate"]
+           "rearm_if_replaced", "revalidate", "what_waits"]

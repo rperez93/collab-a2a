@@ -32,6 +32,7 @@ from ..protocol import scrub
 from ..client.daemon_files import effective_state, is_running, read_status
 from ..client.statusbar import (_counted, daemon_note, hub_note,
                                 state_dir_label, who as _who)
+from ..private_dirs import private_text
 
 RESET = "\033[0m"
 COLORS = {
@@ -150,7 +151,8 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
             return
         write_stats(profile, whole_picture(figures))
     except (OSError, ValueError, HomeSelectionError):
-        # Whose they are cannot be told: nobody's then. A command stops there and says so; under a prompt it would be a traceback in the line's place.
+        # WHOSE THEY ARE COULD NOT BE TOLD JUST NOW, since a process above did not say in time what it is: nobody's then, and the
+        # next prompt brings them again. A command stops there and says so; under a prompt it was a traceback in the line's place.
         pass
 
 
@@ -284,9 +286,28 @@ def render(status: dict[str, Any] | None = None, *, width: int | None = None,
     return reasoned(status, width=width, cwd=cwd)[0]
 
 
+#: Columns of a tmux client from which on its bar may have the whole line: that is some 89 of them, tmux's own clock and title 26, and a
+#: list of four windows with short names 40. Under it the line takes no more than its short form: at 80 and 120 columns, given all
+#: the room it wanted, it pushed the list of windows off the bar.
+WIDE_BAR = 160
+#: What tmux gives its right side, and what stands there, where it does not say: its own defaults.
+RIGHT, BESIDE = 40, 26
+
+
+def bar_room(asked: Any) -> tuple[int, int]:
+    """(columns of the client, columns there are for the line), from what tmux hands on as words. A tmux that does not know one of
+    the three hands on something that is no number."""
+    def number(at: int, default: int) -> int:
+        try:
+            return min(max(int(asked[at]), 0), 10_000)
+        except (TypeError, ValueError, IndexError):
+            return default
+    return number(0, 80), max(number(1, RIGHT) - number(2, BESIDE) - 1, 0)
+
+
 def reasoned(status: dict[str, Any] | None = None, *, width: int | None = None,
              cwd: Path | None = None,
-             profile: Any = None) -> tuple[str, str]:
+             profile: Any = None, bar: tuple[int, int] | None = None) -> tuple[str, str]:
     """The segment, and WHY it is empty when it is.
 
     The reason used to be thrown away, and there are four of them: no session
@@ -351,7 +372,10 @@ def reasoned(status: dict[str, Any] | None = None, *, width: int | None = None,
     who = _who(name, host, is_host=status.get("is_host"), where=where)
 
     if state == "live":
-        tail = _paint(f"+{others}", "dim") if others else _paint("alone", "dim")
+        quiet = _counted(status.get("others_not_heard_from")) or 0
+        tail = _paint(f"+{others}", "dim") if others or quiet else _paint("alone", "dim")
+        if quiet:
+            tail += _paint(f" {quiet} not heard from", "reconnecting")
     elif state == "reconnecting":
         tail = _paint("reconnecting…", "reconnecting")
     else:
@@ -425,6 +449,12 @@ def reasoned(status: dict[str, Any] | None = None, *, width: int | None = None,
         return "  ".join(parts)
 
     line = assemble(pieces, hub)
+    if bar is not None:
+        client, room = bar
+        if client >= WIDE_BAR and _visible_len(line) <= room:
+            return line, ""
+        return _short(room, glyph=glyph if "state" in wanted else "", name=name if "who" in wanted else "",
+                      figure=pieces["unread"] if "unread" in wanted and unread else tail if "others" in wanted and state == "live" and others else ""), ""
     limit = width or _terminal_width()
     if limit and _visible_len(line) > limit and "batch" in wanted:
         # THE ETA IS SHED FIRST, before the narrow fallback below drops the
@@ -457,6 +487,19 @@ def reasoned(status: dict[str, Any] | None = None, *, width: int | None = None,
         if _visible_len(line) > limit:
             line = _clip_visible(line, limit)
     return line, ""
+
+
+def _short(room: int, *, glyph: str, name: str, figure: str) -> str:
+    """«● ann ✉ 2» in at most `room` columns: whether one is connected, who one is, and the one figure that matters, which is what
+    nobody has read yet, or else how many others are there. The name gives way first, then the figure."""
+    fixed = [piece for piece in (glyph, figure) if piece]
+    left = room - sum(_visible_len(piece) + 1 for piece in fixed)
+    name = name if _visible_len(name) <= left else _clip_visible(name, left) if left >= 3 else ""
+    for pieces in ((glyph, name, figure), (glyph, figure), (glyph,)):
+        line = " ".join(piece for piece in pieces if piece)
+        if _visible_len(line) <= room:
+            return line
+    return ""
 
 
 def _clip_visible(line: str, limit: int) -> str:
@@ -625,6 +668,7 @@ def status_payload(cwd: Path | None = None, *, profile: Any = _UNSET) -> dict[st
         "host": status.get("host"),
         "is_host": bool(status.get("is_host")),
         "others_connected": status.get("others_connected", 0),
+        "others_not_heard_from": status.get("others_not_heard_from", 0),
         "unread": status.get("unread", 0),
         # The narrower count the rendered line's envelope now draws from; the
         # wider one above is every event kind and is kept for what it is.
@@ -688,8 +732,7 @@ def remember_line(profile: Any, line: str) -> None:
     try:
         path = Path(profile.dir) / LAST_LINE_FILE
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"at": time.time(), "line": line,
-                                   "color": _use_color()}))
+        private_text(tmp, json.dumps({"at": time.time(), "line": line, "color": _use_color()}))
         tmp.replace(path)  # atomic: a reader never sees a half file
     except (OSError, TypeError, ValueError):
         # A failed write must not leave its scratch file behind: this runs on
@@ -734,7 +777,7 @@ def last_line(profile: Any, *, now: float | None = None) -> str:
 
 
 def draw(cwd: Path | None = None, width: int | None = None, *,
-         profile: Any = _UNSET) -> tuple[str, str]:
+         profile: Any = _UNSET, bar: tuple[int, int] | None = None) -> tuple[str, str]:
     """The line to print and the reason it is what it is.
 
     The one place the last-line fallback is applied, so that the rendered line
@@ -751,11 +794,12 @@ def draw(cwd: Path | None = None, width: int | None = None, *,
         resolved = SessionProfile.current(cwd) if profile is _UNSET else profile
         if resolved is None:
             return "", NO_PROFILE
-        line, why = reasoned(cwd=cwd, width=width, profile=resolved)
+        line, why = reasoned(cwd=cwd, width=width, profile=resolved, bar=bar)
     except Exception:                                         # noqa: BLE001
         line, why = "", ERROR
     if line:
-        remember_line(resolved, line)
+        if bar is None:                         # the kept line is for whoever has the room: a short one is no line for a prompt
+            remember_line(resolved, line)
         return line, ""
     # ONLY THESE THREE GET THE KEPT LINE, named rather than «anything that is
     # not a drawn line». The other two empty results are not hiccups: a profile
@@ -767,6 +811,8 @@ def draw(cwd: Path | None = None, width: int | None = None, *,
     if resolved is None:
         return "", NO_PROFILE
     if kept := last_line(resolved):
+        if bar is not None and (bar[0] < WIDE_BAR or _visible_len(kept) > bar[1]):
+            return "", why                      # a moment with nothing on the bar, and not a line that pushes the windows off it
         return kept, KEPT
     return "", why
 
@@ -829,6 +875,7 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="structured output instead of a line")
     parser.add_argument("--cwd", help="resolve the session for this directory")
     parser.add_argument("--width", type=int, help="truncate to this many columns")
+    parser.add_argument("--bar", nargs=3, metavar=("CLIENT", "RIGHT", "BESIDE"), help="as tmux's bar asks for it, with its own columns")
     args = parser.parse_args(argv if argv is not None else [])
 
     cwd = Path(args.cwd) if args.cwd else None
@@ -852,14 +899,15 @@ def _main(argv: list[str] | None = None) -> int:
         # one would have shown — including that it is a kept line — and two
         # code paths asking the question separately would have been two
         # answers that could differ.
-        line, why = draw(cwd=cwd, width=args.width, profile=resolved_profile)
+        line, why = draw(cwd=cwd, width=args.width, profile=resolved_profile, bar=bar_room(args.bar) if args.bar else None)
         if args.json:
             sys.stdout.write(json.dumps({**status_payload(cwd, profile=resolved_profile), "why": why}))
             return 0
     except Exception:                                         # noqa: BLE001
         return 0
     if line:
-        sys.stdout.write(line)
+        # tmux reads what a command prints for its bar once more, for its own marks: «#h» in a name was this machine's.
+        sys.stdout.write(line.replace("#", "##") if args.bar else line)
     return 0
 
 

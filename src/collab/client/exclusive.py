@@ -83,6 +83,8 @@ except ImportError:                         # pragma: no cover - POSIX only here
     fcntl = None                            # type: ignore[assignment]
 
 LOCK_FILE = "daemon.lock"
+#: The number of the descriptor that holds the lock, for the program that comes in this one's place (`DaemonLock.hand_on`).
+HANDED_ON = "COLLAB_LOCK_HANDED_ON"
 HUB_LOCK_FILE = "hub.lock"
 
 #: flock's way of saying somebody else has it. Anything else it raises is a
@@ -214,6 +216,8 @@ class DaemonLock:
         # still runs.
         if fcntl is None:
             raise UnsupportedPlatform(UNSUPPORTED_PLATFORM)
+        if self._take_over(os.environ.pop(HANDED_ON, "")):
+            return True
         try:
             fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
@@ -228,6 +232,30 @@ class DaemonLock:
             # on a number the kernel has since given to a different file.
             return False
         self._fd, self.enforced = fd, got is True
+        self._write_pid()
+        return True
+
+    def hand_on(self) -> dict[str, str]:
+        """For `exec`: the lock goes with the descriptor, which the next program is told of by its environment.
+
+        A FLOCK BELONGS TO THE OPEN FILE and outlives the program that took it. Given back and taken again, it was nobody's for
+        0.13 to 0.17 s: a stop typed then was answered «was not running», and the same process was back a moment later."""
+        if self._fd is None or not self.enforced:
+            return {}
+        os.set_inheritable(self._fd, True)
+        return {HANDED_ON: str(self._fd)}
+
+    def _take_over(self, said: str) -> bool:
+        """The descriptor that the program before this one held it by; False for whatever is not that."""
+        try:
+            fd = int(said)
+            there, ours = os.fstat(fd), os.stat(self.path)
+        except (ValueError, OSError):
+            return False
+        if (there.st_dev, there.st_ino) != (ours.st_dev, ours.st_ino) or self._try_once(fd) is not True:
+            return False
+        os.set_inheritable(fd, False)               # nothing that this one starts holds it on
+        self._fd, self.enforced = fd, True
         self._write_pid()
         return True
 
@@ -449,30 +477,33 @@ def argv(pid: int) -> list[str]:
     permission but never grant it, so where it cannot be read nothing is
     signalled that would not have been signalled anyway. It does not carry the
     weight `started_at` does and must not be given it.
+
+    [] IS «NONE», AND `process_reads.Unread` IS «IT DID NOT SAY»: one that is
+    there and does not answer within a second. Whoever looks for an agent above
+    it must not take the second for the first.
     """
+    from .. import process_reads
     if not _HAVE_PROC:
-        return _ps_argv(pid)
+        said = _ps_argv(pid)
+        if not said and process_reads.ps_rests():
+            raise process_reads.Unread(pid, "its command line")
+        return said
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
-            return [part.decode("utf-8", "replace")
-                    for part in fh.read().split(b"\0") if part]
+        return process_reads.words(pid)
     except OSError:
         return []
 
 
 def _ps_argv(pid: int) -> list[str]:
-    import shlex
-    from ..source_command import run
-
+    from .. import process_reads
     # COLUMNS=80 truncated even a 95-byte owned daemon command before its
     # module/session markers. The 64 KiB cap is over 200 times the measured
     # 275-byte long-interpreter command. Ask the actual ps host for wide output,
     # but cap the whole exchange: an oversized or stalled response proves no
     # identity. The shared runner bounds both pipes and reaps its own group.
     try:
-        out = run("exec " + shlex.join(["ps", "-ww", "-p", str(pid), "-o", "command="]),
-                  timeout=2, max_bytes=64 * 1024)
-    except (OSError, subprocess.SubprocessError):
+        out = process_reads.ps("-ww", "-p", str(pid), "-o", "command=")
+    except (OSError, process_reads.Unread):
         return []
     return out.stdout.split() if out.returncode == 0 else []
 
@@ -492,13 +523,13 @@ def environ(pid: int) -> dict[str, str]:
 
     Must be read while the process is alive; a dead pid has no environ, and
     reading it after signalling something answers nothing about what was
-    signalled.
+    signalled. `process_reads.Unread` where it is there and does not say.
     """
     if not _HAVE_PROC:
         return {}
+    from .. import process_reads
     try:
-        with open(f"/proc/{pid}/environ", "rb") as fh:
-            raw = fh.read()
+        raw = process_reads.read(pid, "environ")
     except OSError:
         return {}
     out: dict[str, str] = {}
@@ -533,8 +564,17 @@ def is_zombie(pid: int) -> bool:
         return False
 
 
+class _NotSaid(str):
+    """Empty, as every start time that could not be read is, and told from those by `is`."""
+
+
+#: The start time of a process that `ps` was asked for and did not answer about in time. Whoever only asks whether it lives goes on as
+#: with any that cannot be read. WHOEVER WOULD SIGNAL IT DOES NOT: a silence is no proof that it is the one on record.
+NOT_SAID = _NotSaid()
+
+
 def started_at(pid: int) -> str:
-    """When this process began, or "" if that cannot be established.
+    """When this process began, or "" if that cannot be established (`NOT_SAID` where it was asked and did not answer).
 
     On Linux this is field 22 of /proc/<pid>/stat, in clock ticks since boot:
     the one property of a pid that a later process reusing the number cannot
@@ -564,10 +604,12 @@ def started_at(pid: int) -> str:
 
 
 def _ps_started_at(pid: int) -> str:
+    from .. import process_reads
     try:
-        out = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="],
-                             capture_output=True, text=True, timeout=2, check=False)
-    except (OSError, subprocess.SubprocessError):
+        out = process_reads.ps("-p", str(pid), "-o", "lstart=", rests=False)
+    except process_reads.Unread:
+        return NOT_SAID
+    except OSError:
         return ""
     # Collapsed: `ps` pads the day of the month, so one instant comes back
     # spelled two ways depending on the date, and a stamp that compares unequal
@@ -617,7 +659,7 @@ def parse(text: str) -> tuple[int | None, str]:
     return pid, (lines[1].strip() if len(lines) > 1 else "")
 
 
-def same_process(recorded: str, pid: int) -> bool:
+def same_process(recorded: str, pid: int, *, may_be_unknown: bool = True) -> bool:
     """Is `pid` still the process the record was written about?
 
     Says nothing about liveness — that is the caller's question, asked first.
@@ -626,9 +668,11 @@ def same_process(recorded: str, pid: int) -> bool:
     existed, or on a system where the start time cannot be read. Treating
     those as impostors would make an upgrade look like a crash and leave a
     plainly running daemon unreachable, which is worse than the fault this
-    guards against.
+    guards against. `may_be_unknown`: False for whoever would signal it, where it did not say when it began.
     """
     began = started_at(pid)
+    if began is NOT_SAID and not may_be_unknown:
+        return False
     if not recorded or not began:
         return True
     return recorded == began
@@ -748,7 +792,16 @@ class Stamp:
 
         Never «is some process with that number running», which is the question
         every caller thought it was asking and none of them was.
+
+        YES WHERE THAT CANNOT BE TOLD, so that a lock is not taken from one that lives. It is no leave to signal it: see `ours_to_signal`.
         """
+        return self._still(may_be_unknown=True)
+
+    def ours_to_signal(self) -> bool:
+        """`alive`, for whoever is about to send a signal: no where the process was asked when it began and did not say."""
+        return self._still(may_be_unknown=False)
+
+    def _still(self, *, may_be_unknown: bool) -> bool:
         if self.pid <= 0:
             return False
         if from_another_boot(self.boot):
@@ -767,7 +820,7 @@ class Stamp:
             return False
         if is_zombie(self.pid):
             return False        # exited, merely not reaped yet
-        if not same_process(self.started, self.pid):
+        if not same_process(self.started, self.pid, **({} if may_be_unknown else {"may_be_unknown": False})):
             return False
         # AND STILL THERE AFTER THOSE TWO, which say «cannot tell» of a process whose /proc is gone, and that is read as
         # yes: one reaped just after the first question was alive. A station that stopped asked in that instant, once in

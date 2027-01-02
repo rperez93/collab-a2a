@@ -34,6 +34,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Iterator
+from ..atomic import to_read
 
 #: Homes looked through, and operations of one outbox: as for the voice.
 HOMES, OPS = 2000, 5000
@@ -142,7 +143,7 @@ def _sent(directory: Path, kinds: tuple[str, ...]) -> Iterator[tuple[dict[str, A
     path = directory / "operations.db"
     if not path.is_file() or not _own(path):
         return
-    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+    with contextlib.closing(sqlite3.connect(to_read(path), uri=True, timeout=2)) as db:
         for text, state, answer in db.execute("SELECT op, state, answer FROM ops WHERE state NOT IN ('refused', 'expired', 'withdrawn')"
                                        " ORDER BY queued_at DESC LIMIT ?", (OPS,)):
             op, said = json.loads(text), json.loads(answer or "{}")

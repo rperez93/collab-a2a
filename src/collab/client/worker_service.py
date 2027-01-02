@@ -18,6 +18,7 @@ from .. import activity, logcap, worker, worker_runtime
 from ..runtime_settings import get as setting
 from ..protocol import EXT_PREFIX
 from ..compatibility import request_headers
+from ..held import stamp
 from . import responder
 
 # A busy room can feed a worker forever. Keep turns separate from daemon beats
@@ -272,6 +273,49 @@ class _Lazy:
 CONVERSATIONS = 256
 
 
+#: A refusal is one sentence of the hub's, some hundred bytes.
+WHY_MOST, WHY_SECONDS = 8 * 1024, 2.0
+
+
+class _Answered(RuntimeError):
+    """An upload that the hub did not take, by the status it gave."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"upload answered {status}")
+        self.status = status
+
+
+async def _why(response: Any) -> str:
+    """The sentence in a refusal, "" where there is none to be read. THE STATUS IS THE ANSWER and has come: what this costs or lacks changes nothing of it,
+    so a few KiB, two seconds and no fault that goes on. Without the bound a host held the listener's sends up, or sent without end."""
+    async def read() -> bytes:
+        raw = bytearray()
+        if response.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+            return b""                                      # packed: one small piece may become megabytes before it can be measured
+        async for piece in response.aiter_bytes():
+            raw += piece[:WHY_MOST + 1 - len(raw)]
+            if len(raw) > WHY_MOST:
+                return b""
+        return bytes(raw)
+    try:
+        found = json.loads(await asyncio.wait_for(read(), WHY_SECONDS)).get("detail")
+        found = found.get("detail") if isinstance(found, dict) else found
+        return found if isinstance(found, str) else ""
+    except Exception:  # noqa: BLE001 – packed, cut off, no JSON, too slow: its number says it then
+        return ""
+
+
+def _may_have_arrived(exc: Exception) -> bool:
+    """Did this attempt leave it open whether the hub has the message? A hub that could not be reached has it not; one that
+    failed (a 5xx) may have stored it first, and so may one whose answer was lost or did not come in time."""
+    import httpx
+    if isinstance(exc, (httpx.HTTPStatusError, _Answered)):
+        status = exc.status if isinstance(exc, _Answered) else exc.response.status_code
+        return status >= 500 and status != 503
+    return (isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TransportError))
+            and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
+
+
 class Conversation:
     #: Class level: half the suite builds one with `__new__`.
     #: sender id → when it was last answered, or would have been.
@@ -332,9 +376,14 @@ class Conversation:
         state = store.snapshot()
         cfg = state["config"]
         generation = state["generation"]
+        queued = store.outbox()
+        # HERE AND NOT ONLY WHERE THEY ARE SENT: whoever typed them is told when their hour is over, and not when the host is back.
+        if over := worker.past_their_hour(queued, state):
+            store.expire(over)
+            queued = store.outbox()
         urgent = bool(state["context"] or state["answers"] or any(
             not row.get("identity_quarantined") and row.get("retry_at", 0) <= time.time()
-            for row in store.outbox()))
+            for row in queued))
         if urgent:
             self._coalescing_wake.set()
         if worker.no_worker():
@@ -578,6 +627,7 @@ class Conversation:
                 row = {"text": reply.text, "to": "", "to_id": reply.to_id, "room": reply.room, "routing_version": 1,
                        # IF THE HUB REFUSES IT FOR GOOD, the question goes to the agent (`Store.reject`).
                        "asked": {"seq": seq, **asked},
+                       "kept_at": stamp(),
                        "body": {"daemon_answer": reply.kind}, **({"thread": reply.thread} if reply.thread else {})}
                 db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?)",
                            (f"{ANSWER}{seq}", "outbox", json.dumps(row), at if at is not None else time.time()))
@@ -623,7 +673,9 @@ class Conversation:
         return responder.Held(
             activity=mine.get("activity") or {}, stats=mine.get("stats") or {}, shares_stats=share_stats_enabled(),
             # THE COUNT ASKS NOBODY: for what is held it says «not known».
-            goals=listed, sender_reads_goals=event.sender_id in readers, tasks=snapshot.get("tasks"),
+            goals=listed, sender_reads_goals=event.sender_id in readers,
+            # NOT KNOWN where even this participant's own are too many for the roster: a list with some missing read as all of them.
+            tasks=None if snapshot.get("own_tasks_more") else snapshot.get("tasks"),
             decision_open=bool(store.pending()) if thanked else None,
             we_asked=self._we_asked(event) if thanked else None,
             answered=len(self._answered.get(event.sender_id, ())))
@@ -675,7 +727,7 @@ class Conversation:
         async with self.flushing:
             await self._flush_locked(store, generation)
 
-    async def _reject(self, store, message, status: int) -> None:
+    async def _reject(self, store, message, status: int, was: bool = False) -> None:
         """Give a send up for good – once the host that refused it has shown that
         it is this session's hub.
 
@@ -697,10 +749,12 @@ class Conversation:
                              # Never sent: without it a host that only CLAIMS a term is
                              # taken at its word where none is remembered yet.
                              token=getattr(self.daemon.profile, "token", "") or "")
-        store.reject(message["id"], reason=f"hub answered {status}")
+        store.reject(message["id"], reason=worker.refused_with(message, status, message.get("refusal", "")), unsure=was)
 
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:
         attempts = 0
+        if over := worker.past_their_hour(store.outbox(), store.snapshot()):
+            store.expire(over)              # together, and not one notice each as the pass comes to them
         for message in store.outbox():
             if message.get("identity_quarantined"):
                 continue
@@ -710,7 +764,11 @@ class Conversation:
             if require_enabled and (current["generation"] != generation
                                     or not (current["config"] or {}).get("enabled")):
                 return
+            if worker.past_their_hour([message], current):
+                store.expire([message["id"]])
+                continue
             attempts += 1
+            was = message.get("unsure") is True
             try:
                 if message.get("to") and not message.get("to_id"):
                     # Old explicit sends and old human answers were persisted
@@ -728,12 +786,12 @@ class Conversation:
                 # a total deadline also bounds slow trickles, not only silence.
                 timeout = setting("worker_delivery_timeout")
                 if message.get("kind") == "file":
+                    was = store.leaving(message["id"])
                     status = await self._upload(message, timeout=setting("worker_delivery_timeout") * 8)
-                    if (400 <= status < 500 and status not in (401, 408, 425, 429)
-                            and not (status == 404 and message.get("to_id"))):
-                        await self._reject(store, message, status)
+                    if 400 <= status < 500 and status not in (401, 408, 425, 429):
+                        await self._reject(store, message, status, was)
                     elif status >= 400:
-                        raise RuntimeError(f"upload answered {status}")
+                        raise _Answered(status)
                     else:
                         store.acknowledge(message["id"], retention_note=message.get("retention_note", ""))
                     if attempts >= setting("worker_delivery_batch"):
@@ -742,7 +800,8 @@ class Conversation:
                 if message.get("kind") == "comment":
                     route, payload = "comments", {
                         "subject": message["subject"], "id": message["subject_id"],
-                        "text": message["text"], "collab_worker_delivery": message["id"]}
+                        "text": message["text"], "collab_worker_delivery": message["id"],
+                        **worker.held_for(message)}
                 else:
                     public_decision = (message.get("decision_public") is True
                                        and message.get("room") and not message.get("to"))
@@ -754,7 +813,9 @@ class Conversation:
                         "room": message.get("room") or None,
                         "thread": message.get("thread") or None,
                         "body": {**(message.get("body") or {}),
-                                 "collab_worker_delivery": message["id"]}}
+                                 "collab_worker_delivery": message["id"]},
+                        # MEASURED AT EACH ATTEMPT: how long it has lain here by now.
+                        **worker.held_for(message)}
                     if message.get("to_id"):
                         payload["to_id"] = message["to_id"]
                         route = "messages/by-id"
@@ -763,22 +824,28 @@ class Conversation:
                         raise ValueError("remote offer cannot use file or comment delivery")
                     route = "remote-messages"
                     payload["body"]["collab_expected_recipient_id"] = message["recipient_id"]
+                import httpx
                 async def acknowledge() -> int:
                     """0 once taken; a status when it was refused for good."""
                     async with self.daemon._http.stream(
                         "POST", f"{self.daemon.profile.url}{EXT_PREFIX}/{route}",
                         headers=request_headers(self.daemon.profile.token),
-                        json=payload, timeout=timeout) as response:
+                        # A connection that is not made ends first, so that it is known for one: behind the
+                        # total deadline, a host that says nothing looked like an answer that was lost.
+                        json=payload, timeout=httpx.Timeout(timeout, connect=timeout * 0.8)) as response:
                         if (400 <= response.status_code < 500
-                                and response.status_code not in (401, 408, 425, 429)
-                                and not (route in ("messages/by-id", "remote-messages") and response.status_code == 404)):
+                                # A 404 AMONG THEM: whom it was for has left. It was kept for an older hub that had no such
+                                # route, and tried without end; there is none in a session of 3.0.
+                                and response.status_code not in (401, 408, 425, 429)):
+                            message["refusal"] = await _why(response)
                             return response.status_code
                         response.raise_for_status()
                         return 0
+                was = store.leaving(message["id"])
                 # wait_for retains the total deadline on supported Python 3.10.
                 refused = await asyncio.wait_for(acknowledge(), timeout=timeout)
                 if refused:
-                    await self._reject(store, message, refused)
+                    await self._reject(store, message, refused, was)
                 else:
                     store.acknowledge(message["id"])
             except asyncio.CancelledError:
@@ -788,7 +855,7 @@ class Conversation:
                 # its outbox entry. Keep the entry, retry later, and report it.
                 response = getattr(exc, 'response', None)
                 throttled = getattr(response, 'status_code', None) == 429
-                store.defer(message["id"], retry_at=time.time() +
+                store.defer(message["id"], unsure=was or _may_have_arrived(exc), retry_at=time.time() +
                             (max(60, setting("worker_retry_delay")) if throttled else setting("worker_retry_delay")),
                             error='delivery rate exceeded (HTTP 429)' if throttled else type(exc).__name__)
             if attempts >= setting("worker_delivery_batch"):
@@ -845,13 +912,15 @@ class Conversation:
             # Up to 10 MB read and hashed off the event loop, under the same deadline.
             data = await asyncio.to_thread(read)
             if data is None:
-                return 422  # the private copy changed: never send different bytes
+                message["spoilt"] = "the copy that waited here was changed, and other bytes than yours are not sent"
+                return 422
             params = {k: message[k] for k in ("to", "room") if message.get(k)}
             route = "files"
             if message.get("to_id"):
                 params["to_id"] = message["to_id"]
                 route = "files/by-id"
             params["delivery"] = message["id"]  # the hub stores a retried upload once
+            params.update({k: str(v).lower() for k, v in worker.held_for(message).items()})
             # The sender's retention choice, queued with the copy (#135).
             if isinstance(message.get("keep"), bool):
                 params["keep"] = "true" if message["keep"] else "false"
@@ -868,15 +937,17 @@ class Conversation:
             message.pop("retention_note", None)
             async with self.daemon._http.stream(
                     "POST", f"{self.daemon.profile.url}{EXT_PREFIX}/{route}",
-                    headers=request_headers(self.daemon.profile.token), params=params,
+                    # NOT PACKED: one packed piece is unpacked whole before the cap below can look at it.
+                    headers=request_headers(self.daemon.profile.token, {"Accept-Encoding": "identity"}), params=params,
                     files={"file": (message["name"], data, "application/octet-stream")},
                     timeout=timeout) as response:
                 status = response.status_code
                 if status >= 300:
+                    message["refusal"] = await _why(response)
                     return status
                 body = bytearray()
                 answer = None
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_raw():
                     # PER BYTE, NOT PER CHUNK: keep at most one byte past the
                     # cap, so one huge chunk is never copied into `body`.
                     body += chunk[:self.MAX_UPLOAD_ANSWER + 1 - len(body)]
@@ -961,8 +1032,8 @@ class Conversation:
                     "broadcast": not (event.to or getattr(event, "to_id", None)),
                     "room": event.room if isinstance(event.room, str) and len(event.room) <= 200 else "",
                     "routing_unavailable": bool(event.room and (not isinstance(event.room, str) or len(event.room) > 200)),
-                    "text": _excerpt(event.text or "", 2000),
-                    "text_truncated": _excerpt(event.text or "", 2000) != (event.text or "")}}
+                    "text": _excerpt(event.words(), 2000),
+                    "text_truncated": _excerpt(event.words(), 2000) != event.words()}}
         return record
 
     def _delivery_health(self, store, generation):
@@ -1075,7 +1146,7 @@ class Conversation:
                 excerpt = _excerpt(body, 4000)
                 candidate = {"seq": event.seq, "kind": event.kind,
                              "sender": event.sender, "room": event.room or "",
-                             "to": event.to or "", "text": event.text or "",
+                             "to": event.to or "", "text": event.words(),
                              "body_excerpt": excerpt, "body_truncated": excerpt != body}
                 current = identities.get(event.sender_id, set())
                 if len(current) == 1 and len(names.get(next(iter(current)), set())) == 1:

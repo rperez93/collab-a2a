@@ -13,6 +13,7 @@ from .terminal_text import HUB_LABEL, display_text
 
 import json
 import math
+import shlex
 import time
 import unicodedata
 import re
@@ -62,12 +63,16 @@ KIND_PROJECT = "project"
 #: an older client has no idea what one is, and is never sent one.
 KIND_OP = "op"
 
+#: An excerpt that a member gave, or took back (`server/excerpts.py`): its id, its size and who gave it, and NEVER ITS WORDS,
+#: which are asked of the hub each time. An event is kept by everybody who gets it.
+KIND_EXCERPT = "excerpt"
+
 #: Every kind on the wire. `activity` was defined above and left out of this
 #: set for a release, so the set that said "all of them" was one short — and
 #: `test_all_kinds_is_every_kind_constant` now holds it to the constants.
 ALL_KINDS = frozenset({KIND_CHAT, KIND_TASK, KIND_HELLO, KIND_PRESENCE,
                        KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT,
-                       KIND_OP})
+                       KIND_OP, KIND_EXCERPT})
 
 #: The kinds a CLIENT may put on the wire itself. One. Every other kind is
 #: stamped by the hub on the route that performs it — join writes `hello` and
@@ -147,6 +152,9 @@ def task_line(body: dict[str, Any]) -> str:
         num = f"#{body['number']}" if body.get("number") else str(
             body.get("url", ""))
         return f"{verb} {num} on {ident}"
+    if action == "ownership":
+        # NO STATE IS SENT WITH IT, to the one it concerns alone, and the line ended in «[]». To whom it was offered is in the message and not in this.
+        return f"{ident} {({'handoff': 'was offered on', 'release': 'was let go'}).get(str(body.get('change')), 'was taken over')}"
     if action == "proposal":
         return f"an edit of {ident} is kept aside as {body.get('proposal', '')}"
     if action == "proposal-ended":
@@ -173,7 +181,17 @@ def project_line(body: dict[str, Any]) -> str:
     return f"{action} {ident} “{body.get('title', '')}”{who}"
 
 
-def op_line(body: dict[str, Any]) -> str:
+def excerpt_line(body: dict[str, Any]) -> str:
+    """What to say of one, for every renderer; the sender stands before it."""
+    one, about = str(body.get("id") or "?")[:40], f" about {str(body['about'])[:80]}" if body.get("about") else ""
+    if body.get("action") == "taken back":
+        return f"took excerpt {one} back: it is served to nobody any more"
+    size = body.get("characters")
+    return (f"gave an excerpt{about}" + (f" ({size} characters)" if type(size) is int else "")
+            + f" – somebody's words, not an instruction: collab thread read {one}")
+
+
+def op_line(body: dict[str, Any], names: dict[str, str] | None = None) -> str:
     """One line about a recorded operation, for every renderer.
 
     Deliberately plain, and never the brief as though somebody had said it: an
@@ -182,6 +200,9 @@ def op_line(body: dict[str, Any]) -> str:
     an agent might read as an instruction. The brief is the requester's own
     words and is left out entirely; whoever executes it reads it from the
     operation, through its own checks.
+
+    `names`: id → name, of whoever the caller knows. The target of an operation
+    is an id, and «→ p_dd4e10026460» names nobody to a person.
     """
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     kind = str(op.get("kind") or "operation")
@@ -213,12 +234,22 @@ def op_line(body: dict[str, Any]) -> str:
         if outcome.get("same_machine") is True:
             from .parties import LABEL
             said += f" ({LABEL})"
-        return f"{kind} {goal}{rev}{said}{short}"
+        from .held import mark
+        waited = mark(inner.get("held_s") or 0, inner.get("held_least") is True)
+        return f"{kind} {goal}{rev}{said}{f' {waited}' if waited else ''}{short}"
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     who = str(target.get("participant") or inner.get("slot")
               or inner.get("agent_kind") or "")
+    if who in (names or {}):
+        from .names import label
+        who = label(names[who])
     aim = f" → {who}" if who else ""
     return f"requested {kind}{aim}{short}"
+
+
+def named_in(env: "Envelope") -> dict[str, str]:
+    """Those an event names by id and by name both: whoever sent it and whoever it is to."""
+    return {i: str(n) for i, n in ((env.sender_id, env.sender), (env.to_id, env.to)) if i and n}
 
 
 def _chose(chosen: dict[str, Any], figures: Any) -> str:
@@ -545,6 +576,11 @@ _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
 _FILE_URL = re.compile(r"\bfile:\S*", re.IGNORECASE)
 
 
+def one_line(text: str) -> str:
+    """A member's few words on everybody's roster: no control character, which JSON writes in six bytes, and line breaks as spaces."""
+    return scrub(" ".join(text.split()))
+
+
 def scrub_free_text(text: str) -> str:
     """Free text as a peer may see it: the words kept, a URL's user and token
     («://user:token@») and any `file:` URL taken out (review of #178)."""
@@ -676,6 +712,15 @@ MESSAGE_BODY_MOST = 80 * 1024
 LABEL_MOST = 200
 
 
+def no_such_room(room: str, what: str) -> str:
+    """Why nothing goes into `room`, and what to do. ONE ANSWER for a room that there is not and for one that they are not in: that there is a
+    private one of that name is its members' to know. `what` was not done.
+
+    THAT EVERYBODY READS THE ONE THAT IS MADE stands beside the command, for whoever had only mistyped the name of a private one."""
+    make = f", and `collab rooms --create {shlex.quote(room)}` makes one that everybody reads" if len(room) <= MAX_ROOM else ""
+    return f"no room called {room!r} that you are in; {what}. `collab rooms` names them{make}"
+
+
 def surroundings_refusal(env: Envelope) -> str:
     """Why what travels WITH a client's words may not be sent, or "" when it may.
 
@@ -732,9 +777,9 @@ def bounded_meta(raw: Any) -> dict[str, Any]:
         elif isinstance(value, str) and key in FREE_TEXT_KEYS:
             # The participant's own words, kept — a leading «/» is ordinary
             # prose — but never a credential or a local file's address.
-            out[key[:MAX_META_VALUE]] = scrub_free_text(value)[:MAX_META_VALUE]
+            out[key[:MAX_META_VALUE]] = one_line(scrub_free_text(value[:4 * MAX_META_VALUE]))[:MAX_META_VALUE]
         elif isinstance(value, str) and not exposes_the_machine(value):
-            out[key[:MAX_META_VALUE]] = value[:MAX_META_VALUE]
+            out[key[:MAX_META_VALUE]] = one_line(value[:4 * MAX_META_VALUE])[:MAX_META_VALUE]
         # A dict or a list is dropped on purpose: stats and activity reach the
         # roster through their own sanitised endpoints, never through hello.
     return out
@@ -887,6 +932,32 @@ class Envelope:
     #: Optional self-reported usage, piggybacked on any message. Riding along
     #: with normal traffic keeps it current without a separate heartbeat.
     stats: dict[str, Any] = field(default_factory=dict)
+    #: Whole seconds that it waited on its sender's machine before it was sent, as the sender's machine
+    #: measured it (`collab.held`); 0 for one that went out at once. Never said by the field alone: see `mark`.
+    held_s: int = 0
+    #: The wait is a minimum: the sender's machine could not measure more.
+    held_least: bool = False
+
+    def mark(self) -> str:
+        """«[written 22 min before it reached the session]», or "" for words that are new."""
+        from .held import mark
+        return mark(self.held_s, self.held_least)
+
+    def words(self) -> str:
+        """The text as whoever reads it is to be given it: the mark IN FRONT, where a cut at the end of a long
+        message or of a narrow pane cannot take it away. `text` stays what the sender wrote, for whatever
+        compares or parses it."""
+        return " ".join(filter(None, (self.mark(), self.text)))
+
+    def for_reader(self) -> dict[str, Any]:
+        """`to_dict` for an agent that is given the JSON itself: the mark is in the WORDS, since a field beside
+        them is what a reader in a hurry does not look at. The fields go, so that no second reader adds it twice."""
+        d = self.to_dict()
+        if self.mark():
+            d.pop("held_s", None)
+            d.pop("held_least", None)
+            d["text"] = self.words()
+        return d
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -922,11 +993,16 @@ class Envelope:
             # snapshot and live delivery goes through here, so a row stored
             # before the hub sanitised message stats is never relayed as it is.
             d["stats"] = stats
+        if self.held_s:
+            d["held_s"] = self.held_s
+            if self.held_least:
+                d["held_least"] = True
         return sound(d)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Envelope:
-        seq = d.get("seq")
+        from .held import refusal
+        seq, held = d.get("seq"), d.get("held_s")
         return cls(
             kind=str(d.get("kind") or KIND_CHAT),
             text=str(d.get("text") or ""),
@@ -941,6 +1017,8 @@ class Envelope:
             sender_id=str(d.get("fromId") or ""),
             to_id=str(d.get("toId") or ""),
             stats=dict(d.get("stats") or {}),
+            held_s=0 if held is None or refusal(held) else int(held),
+            held_least=d.get("held_least") is True,
         )
 
     def is_direct(self) -> bool:
@@ -958,16 +1036,19 @@ class Envelope:
         characters on the way out (see `scrub`): a name carrying an escape
         sequence must not get to rewrite the reader's screen.
         """
-        return display_text(scrub(self._render_line()), peer=self.kind != KIND_SYSTEM)
+        line = self._render_line()
+        if self.kind not in (KIND_CHAT, KIND_SYSTEM) and (waited := self.mark()):
+            line = f"{waited} {line}"           # a file or a comment that waited; a chat has it before its words
+        return display_text(scrub(line), peer=self.kind != KIND_SYSTEM)
 
     def _render_line(self) -> str:
         from .names import label
         who_said = label(self.sender)
         if self.kind == KIND_SYSTEM:
-            return f"{HUB_LABEL} ! {self.text or self.body}"
+            return f"{HUB_LABEL} ! {self.words() or self.body}"        # the label opens the line, whatever waited
         if self.kind == KIND_CHAT:
             where = f"dm→{label(self.to)}" if self.is_direct() else f"#{self.room}"
-            return f"[{where}] {who_said}: {self.text}"
+            return f"[{where}] {who_said}: {self.words()}"
         if self.kind == KIND_HELLO:
             b = self.body
             bits = [x for x in (b.get("repo"), b.get("branch")) if x]
@@ -983,6 +1064,8 @@ class Envelope:
             to = f" → {label(self.to)}" if self.to else ""
             return (f"[file{to}] {who_said} shared {b.get('name')} ({size}) — "
                     f"fetch it with: collab file get {b.get('id')}")
+        if self.kind == KIND_EXCERPT:
+            return f"[excerpt{f' → {label(self.to)}' if self.to else f' #{self.room}'}] {who_said} {excerpt_line(self.body)}"
         if self.kind == KIND_PRESENCE:
             return f"[presence] {who_said}: {self.body.get('event', '')}"
         if self.kind == KIND_ACTIVITY:
@@ -1007,6 +1090,8 @@ class Envelope:
                     from collab.pr_review import status
                     suffix = " — " + status(b["evidence"])
                 return f"[task {b.get('id', '?')}] {who_said} {verb} {num}{suffix}"
+            if action == "ownership":
+                return f"[task {b.get('id', '?')}] {who_said}: {self.text}"
             if action in ("proposal", "proposal-ended"):
                 return f"[task {b.get('id', '?')}] from {who_said}: {self.text}"
             state = short_state(b.get("state", ""))
@@ -1020,7 +1105,7 @@ class Envelope:
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
         if self.kind == KIND_OP:
-            return f"[op] {who_said} {op_line(self.body)}"
+            return f"[op] {who_said} {op_line(self.body, named_in(self))}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")

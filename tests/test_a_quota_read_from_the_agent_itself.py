@@ -430,7 +430,7 @@ def test_arming_two_usage_commands_at_once_is_refused(capsys):
 
 
 def test_the_documented_flags_exist_on_the_parser():
-    """`collab stats --agent codex` is written in the README and the reference,
+    """`collab stats --agent codex` is written in docs/usage.md and the reference,
     and an agent follows those literally."""
     from collab.cli import build_parser
 

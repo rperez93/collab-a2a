@@ -1,4 +1,5 @@
 """A local address on another machine must never inherit the user's secrets."""
+from this_version import OUR_JOIN
 import asyncio
 import base64
 import json
@@ -56,9 +57,9 @@ async def test_original_join_authorizes_pinned_local_traffic_afterward(secure, t
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "guest"))
     original = secure["base"]
     raw = link(original, secure, invite=secure["invite"])
-    profile, snapshot, _ = await asyncio.to_thread(onboard.join_session, raw, name="bob", start_daemon=False)
+    profile, _, _ = await asyncio.to_thread(onboard.join_session, raw, name="bob", start_daemon=False)
     assert profile.url == secure["url"]
-    assert profile.session_id == snapshot["session_id"] == "s_test"
+    assert profile.session_id == "s_test"
     saved = routes.load(profile)
     assert saved["original_user_url"] == original
     def read():
@@ -230,7 +231,7 @@ async def test_a_pin_change_closes_the_old_daemon_pool_and_restarts_the_stream(p
     def handle(request):
         if request.url.path.endswith("compatibility"):
             return httpx.Response(200, stream=httpx.ByteStream(
-                json.dumps({"protocol_major": 2, "version": "2.1.2"}).encode()))
+                json.dumps({**OUR_JOIN}).encode()))
         if request.url.path.endswith("identity"):
             # An unread stream, as on the wire: `json=` cannot be read raw, which
             # is no answer, and no answer is no longer taken for an older hub.

@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import cli, config, logcap, own_python, proxy_host, standby_main, update
+from collab import cli, config, logcap, own_python, proxy_host, standby_main, standby_round, update
 from collab.client import auto_start, onboard, station, station_ipc
 from collab.config import SessionProfile
 from collab.server import session
@@ -130,7 +130,13 @@ def the_station(tmp_path, repo, started):
     station_ipc.spawn("s_none")
 
 
-STARTS = [listener, hub, proxy, standby, collector, the_station]
+def the_round(tmp_path, repo, started):
+    """Of a standby's copy: it has the keys of the session beside it."""
+    argv, env = standby_round.command(_profile(tmp_path, repo), 5.0)
+    subprocess.Popen(argv, env=env)
+
+
+STARTS = [listener, hub, proxy, standby, collector, the_station, the_round]
 
 
 @pytest.mark.parametrize("start", STARTS, ids=lambda f: f.__name__)
@@ -452,7 +458,8 @@ def test_the_line_that_leads_back_to_2x_is_safe_in_a_repository():
 def test_every_start_of_our_python_goes_through_one_place():
     """The next one that is written with `sys.executable, "-m"` stands in somebody's folder again."""
     import ast
-    allowed = {("update.py", "pip"), ("update.py", "-c")}    # in an empty folder, both
+    allowed = {("update.py", "pip"), ("update.py", "-c"),    # in an empty folder, both
+               ("own_files.py", "-c")}                       # and this in Python's own
     others = []
     for path in sorted((Path(SRC) / "collab").rglob("*.py")):
         if path.name == "own_python.py":

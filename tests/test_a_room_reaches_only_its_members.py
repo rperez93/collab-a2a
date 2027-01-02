@@ -12,6 +12,8 @@ is the last group: today's behaviour is not reinterpreted.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import io
 
 import pytest
@@ -20,13 +22,13 @@ CANARY = "zq7canaryx41"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str, hello=None) -> dict:
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": {"orchestration": 1} if hello is None else hello})
     assert r.status_code == 200, r.text
     return r.json()
@@ -70,7 +72,7 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
               "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
               "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0",
-              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes",
+              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes", "/ext/collab/v1/excerpts",
               "/ext/collab/v1/budget", "/ext/collab/v1/goals", "/ext/collab/v1/review",
               # A standby's copy: refused to everybody here, as nobody is one.
               "/ext/collab/v1/replica", "/ext/collab/v1/replica/manifest", "/ext/collab/v1/replica/blocks?n=0",
@@ -113,6 +115,9 @@ def test_every_get_route_is_listed_here(client, session):
               "/ext/collab/v1/identity",
               "/ext/collab/v1/task-pr-capabilities",
               "/ext/collab/v1/shared-skills/{skill_id}",
+              # Keyed by an excerpt's id, and swept with a canary of its own, by name and by room, in
+              # test_words_of_a_conversation_leave_only_by_hand.py.
+              "/ext/collab/v1/excerpts/{excerpt_id}",
               # Keyed by an intake id; swept with markers in a request, a
               # question and an answer by test_a_goal_comes_only_from_a_ready_request.
               "/ext/collab/v1/intakes/{intake_id}",
@@ -152,12 +157,13 @@ def test_an_outsider_or_an_older_client_reads_none_of_it(client, room, who):
 
 
 def test_a_rosters_rooms_are_the_readers_own(client, session, room):
-    """The three ways to a snapshot: the roster, the snapshot, and the one a join is answered with."""
+    """The two ways to a snapshot: the roster and the snapshot itself, for whoever has just joined as well."""
     for who, rooms in (("carol", ["general", "secret"]), ("dave", ["general"]), ("olde", ["general"])):
         for path in ("participants", "snapshot", "rooms"):
             said = client.get(f"/ext/collab/v1/{path}", headers=_headers(room[who]["token"])).json()
             assert said["rooms"] == rooms, (who, path)
-    assert _join(client, session, "late")["snapshot"]["rooms"] == ["general"]
+    late = _join(client, session, "late")
+    assert client.get("/ext/collab/v1/snapshot", headers=_headers(late["token"])).json()["rooms"] == ["general"]
     assert session["app"].state.hub.snapshot()["rooms"] == ["general"], "and nobody in particular is an outsider"
 
 

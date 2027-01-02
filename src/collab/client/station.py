@@ -41,7 +41,7 @@ from .. import own_python
 from . import station_ipc
 from .exclusive import DaemonLock, stamp_for
 from .station_ipc import StationRefused
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ class Station:
         self.terminal: dict[str, Any] | None = None
         self._stopping = threading.Event()
         self._state_lock = threading.Lock()
+        self._saving = threading.Lock()                     # one writer of `terminal.json` at a time
         #: Held only while a request is CHECKED and RESERVED — milliseconds —
         #: so a reply always fits the 5 s exchange. The slow part (join, open,
         #: arm) runs on a worker per slot, serialised per slot by `_slot_lock`:
@@ -130,6 +131,8 @@ class Station:
         A launch it could not see (no drivable terminal) or whose pane runs
         but was never stamped may have an agent at work; its listener is left
         and named in `status()["listener_left"]`."""
+        with contextlib.suppress(Exception):
+            self.window_gone()                              # a terminal kept by a build that did not note where it was
         settled = self.reconcile()
         with contextlib.suppress(Exception):
             self.listener_left = sorted(set(self.listener_left) | set(
@@ -142,25 +145,39 @@ class Station:
     def _load_terminal(self) -> dict[str, Any] | None:
         from .terminal_context import TerminalContext
         try:
-            data = json.loads((self.dir / self.TERMINAL_FILE).read_text(encoding="utf-8"))
+            path = self.dir / self.TERMINAL_FILE
+            data = json.loads(path.read_text(encoding="utf-8"))
             TerminalContext.from_dict(data)
-        except (OSError, ValueError, TypeError):
+            # Written by a build that did not say when it was handed over: that build wrote it then, and never again.
+            data.setdefault("at", path.stat().st_mtime)
+        except (OSError, ValueError, TypeError, RecursionError):
             return None
         return data
 
-    def _save_terminal(self, terminal: dict[str, Any]) -> None:
+    def _save_terminal(self) -> None:
+        """What is held NOW, one writer at a time. Written as it was when somebody began to look, the terminal that had
+        ended came back over the one just handed over, and only a restart would have shown it."""
         from ..atomic import discard, scratch
         path = self.dir / self.TERMINAL_FILE
-        tmp = scratch(path)
-        try:
-            tmp.write_text(json.dumps(terminal))
-            tmp.chmod(0o600)
-            tmp.replace(path)
-        finally:
-            discard(tmp)
+        with self._saving:
+            with self._state_lock:
+                terminal = self.terminal
+            if terminal is None:
+                return
+            tmp = scratch(path)
+            try:
+                private_text(tmp, json.dumps(terminal))
+                tmp.replace(path)
+            finally:
+                discard(tmp)
 
-    def set_terminal(self, terminal: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+    def set_terminal(self, terminal: dict[str, Any] | None, *, offers: bool = False) -> tuple[dict[str, Any] | None, str]:
         """Record a handed-over terminal, unless that would blind the station.
+
+        OFF OFFER UNTIL ITS OWNER TYPES `collab remote-launch` AGAIN (`offers`). Every command that starts an agent hands
+        its terminal over, and an agent's own `collab bring`, typed in a tmux of its own, put the machine back on offer:
+        the next launch from another machine opened in there. Such a terminal is taken, or its own launch would have no
+        window, and is `held` from the others.
 
         A verdict with no automation (or none at all) never replaces a
         drivable terminal: the windows the station opened are still there. A
@@ -175,18 +192,23 @@ class Station:
             current = dict(self.terminal) if self.terminal else None
         if current and current.get("automation") and not automated:
             return current, "kept: a verdict without automation never replaces a drivable terminal"
-        if (current and current.get("automation") and automated
+        if (current and current.get("automation") and automated and not current.get("gone")
                 and terminal.get("socket") != current.get("socket")):
             living = [slot for slot, e in self.slots.all().items()
                       if e.get("started_by") == "station" and self.slots.alive(e)
                       and (e.get("window") or {}).get("socket") == current.get("socket")]
             if living:
                 return current, f"kept: {', '.join(sorted(living))} still run in the current terminal"
+        if terminal is not None:
+            terminal = {**{k: v for k, v in terminal.items() if k not in ("gone", "held")}, "at": time.time()}
         with self._state_lock:
+            was = self.terminal or {}
+            if terminal is not None and not offers and (was.get("gone") or was.get("held")):
+                terminal["held"] = True
             self.terminal = terminal
         if terminal is not None:
             with contextlib.suppress(OSError):
-                self._save_terminal(terminal)
+                self._save_terminal()
         return terminal, "recorded"
 
     def run(self) -> int:
@@ -223,12 +245,11 @@ class Station:
         path = station_ipc.record_path(self.session_id)
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps({
+            private_text(tmp, json.dumps({
                 "session": self.session_id, "pid": os.getpid(), "stamp": self.stamp.encode(),
                 "socket": str(self.server.path if self.server else ""),
                 "started_at": self.started_at, "build": __version__,
                 "lock_enforced": self.lock.enforced}) + "\n")
-            tmp.chmod(0o600)
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -253,9 +274,21 @@ class Station:
                     TerminalContext.from_dict(terminal)
                 except ValueError as exc:
                     raise StationRefused(str(exc), "invalid") from exc
-            terminal, why = self.set_terminal(terminal)
+            from .tmux_backend import place_of
+            offers, placed = request.get("offers") is True, terminal is not None and place_of(terminal.get("place")) is not None
+            # ONE LOOK OF THE TWO, never both: with the reconciliation after it that is four seconds of a tmux that hangs,
+            # and whoever hands a terminal over waits five.
+            if placed and not offers:
+                self.window_gone()                          # is the last one still there? Ended unseen, this one took its offer
+            terminal, why = self.set_terminal(terminal, offers=offers)
+            if terminal is not None and not placed:
+                self.window_gone(proved=True)               # while its pane is there: where is it?
+                terminal = self.terminal
             reconciled = self.reconcile()
             return {"terminal": terminal, "reconciled": reconciled, "terminal_note": why}
+        if op == "window":
+            why = self.window_gone()
+            return {"gone": bool(why) or self.held(), "why": why}
         if op == "stop":
             # A worker opens its window outside _acting. Reaping its reservation now
             # loses the slot and lets the window appear after a successful stop.
@@ -318,7 +351,56 @@ class Station:
             terminal = dict(self.terminal) if self.terminal else None
         if not terminal:
             return InPlaceBackend("no terminal was handed to the station")
-        return backend_for(TerminalContext.from_dict(terminal), session=self.session_id)
+        made = backend_for(TerminalContext.from_dict(terminal), session=self.session_id)
+        if hasattr(made, "remember"):
+            made.remember(terminal.get("place"), terminal.get("at"))
+            made.handed = self._which(terminal)
+        return made
+
+    @staticmethod
+    def _which(terminal: dict[str, Any]) -> tuple[Any, ...]:
+        """One hand-over, told from every other: the same pane of the same socket can be another's after a restart."""
+        return terminal.get("socket"), terminal.get("pane"), terminal.get("at")
+
+    def held(self) -> bool:
+        """Is what the station has now a terminal that only its own machine's launches may use (`set_terminal`)?"""
+        with self._state_lock:
+            return bool(self.terminal and self.terminal.get("held"))
+
+    def window_gone(self, backend: Any = None, *, proved: bool = False) -> str:
+        """Why no window can be opened where the last CLI was, "" if one can or nobody knows. Looks, and keeps what it
+        finds beside the terminal: where its session is, for when its pane has gone, and that the session has gone too,
+        which takes the machine off offer (`remote_launch.no_window`). Both end with the next terminal handed over.
+
+        OF THE TERMINAL THAT `backend` WAS MADE FROM, and of no other: a launch looks through the one it began with, and
+        its owner may hand over the next while the agent is enrolled. The new one was marked as gone for the old one.
+        `proved`: the caller has just proved the pane. TAKES UP TO TWO SECONDS where tmux does not answer: not in `_acting`."""
+        from .terminal_backend import BackendError, NoWindow, Unplaced
+        with self._state_lock:
+            terminal = self.terminal
+        try:
+            backend = self.backend() if backend is None else backend
+            if terminal is None or not hasattr(backend, "where"):
+                return ""
+            if proved:
+                backend.proved_at = float("inf")
+            found, why = {"place": backend.where()}, ""
+        except NoWindow as exc:
+            found, why = {"gone": True}, str(exc)
+        except Unplaced as exc:
+            return str(exc)                                 # nowhere to open one, and no word that its session ended
+        except BackendError:
+            return ""                                       # it did not answer; nothing is known
+        if getattr(backend, "handed", None) not in (None, self._which(terminal)):
+            return why
+        with self._state_lock:
+            kept = {k: v for k, v in terminal.items() if k != "gone"} | found
+            if self.terminal is not terminal or kept == terminal:
+                return why                                  # another was handed over meanwhile, or nothing is new
+            self.terminal = kept
+        with contextlib.suppress(OSError):
+            self._save_terminal()
+        return why
 
     # -- slots taken by agents that were already running ------------------------
 
@@ -502,8 +584,7 @@ class SlotBook:
         from ..atomic import discard, scratch
         tmp = scratch(self.path)
         try:
-            tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data, sort_keys=True) + "\n")
             tmp.replace(self.path)
         finally:
             discard(tmp)
@@ -595,6 +676,13 @@ JOIN_SECONDS = 60.0
 #: trampoline, before the wake recipe records what it runs.
 SETTLE_SECONDS = 3.0
 
+#: How long a program must have stood in its window, under one name, before its launch is called `joined`. A CLI that refuses
+#: its settings is gone within its first moments, and one look right after the window opened found it alive: programs that
+#: ended after 0.1, 0.3 and 1 s were «joined» in 45 launches of 45 (tmux 3.4, 2026-12-28), said two seconds after they had
+#: gone. A good launch takes this much longer: a median of 1.2 s and not 0.2, the join left out. WHAT IT CANNOT TELL: an
+#: agent that ends later is «joined» first and then its slot's `exited`, and so is one that died in a wrapper that lives.
+LIVED_SECONDS = 1.0
+
 #: What a child agent may inherit from the station's (already scrubbed)
 #: environment. An allowlist: the pane runs under `env -i`, and anything not
 #: named here does not reach it — in particular no token and no other slot's
@@ -611,13 +699,15 @@ class _Outcome(Exception):
     would have been started, if a member that is new to the session could enter from here."""
 
     def __init__(self, state: str, error_class: str = "", detail: str = "",
-                 needs_invite: dict[str, str] | None = None) -> None:
+                 needs_invite: dict[str, str] | None = None, sentence: str = "") -> None:
+        """`sentence`: which of `station_forward.SENTENCES` says it to another machine, which never sees `detail`."""
         super().__init__(detail)
+        self.sentence = sentence
         self.state, self.error_class, self.detail, self.needs_invite = state, error_class, detail, needs_invite
 
 
 def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
-    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running", "needs_invite")
+    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running", "needs_invite", "sentence")
     return {"op_id": op_id, **{k: receipt[k] for k in keep if receipt.get(k) not in (None, "")}}
 
 
@@ -625,7 +715,8 @@ def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
 #: `collab join` (`JOIN_SECONDS`, which covers its own wait until the new
 #: daemon is live — `onboard.DAEMON_READY_TIMEOUT`, 20 s), the window's tmux
 #: commands (a few, `tmux_backend.COMMAND_SECONDS` each, at most two opens),
-#: and the pane settling before the wake recipe records it (`SETTLE_SECONDS`).
+#: and the pane settling before the wake recipe records it (`SETTLE_SECONDS`
+#: and the `LIVED_SECONDS` of what came last).
 #: Each step is bounded on its own; this is their sum, rounded up, and what a
 #: caller polling `status` should wait before calling a `reserved` launch stuck.
 LAUNCH_DEADLINE = 90.0
@@ -863,7 +954,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             except _Outcome as outcome:
                 receipt = {"state": outcome.state, "class": outcome.error_class,
                            "detail": outcome.detail[:200], "slot": progress["slot"],
-                           **({"needs_invite": outcome.needs_invite} if outcome.needs_invite else {})}
+                           **({"needs_invite": outcome.needs_invite} if outcome.needs_invite else {}),
+                           **({"sentence": outcome.sentence} if outcome.sentence else {})}
                 _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
                 # Traced only once the journal holds the ending (review a): a crash
                 # between the two must leave no failure on file for an op whose
@@ -942,7 +1034,9 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
                          attempt=attempt)
     except _Outcome as outcome:
         _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
-                    effect=progress["effect"])
+                    effect=progress["effect"], sentence=outcome.sentence)
+        if outcome.state != "uncertain" and progress.get("enrolled"):
+            _nobody_came(station, name, progress["enrolled"])
         # After the journal settled it (review a), as launch.started follows
         # mark(acknowledged): the trace never runs ahead of the record.
         op_trace.failed(op_id, op_trace.since(began), outcome.state, outcome.error_class, attempt=attempt)
@@ -960,17 +1054,32 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
 
 
 def _record_end(station: Station, op_id: str, slot: str, state: str, error_class: str,
-                detail: str, *, effect: bool) -> None:
+                detail: str, *, effect: bool, sentence: str = "") -> None:
     earlier = {}
     with contextlib.suppress(Exception):
         earlier = getattr(station.journal.get(op_id), "receipt", None) or {}
     receipt = {**{k: earlier[k] for k in ("backend", "socket", "home", "auto") if k in earlier},
-               "state": state, "class": error_class, "detail": detail[:200], "slot": slot}
+               "state": state, "class": error_class, "detail": detail[:200], "slot": slot, **({"sentence": sentence} if sentence else {})}
     _settle(station, op_id, state, receipt, error_class)
     entry = station.slots.get(slot) or {}
     if entry.get("op_id") == op_id and not station.slots.alive(entry):
         station.slots.put(slot, {**entry, "state": state, "class": error_class,
                                  "detail": detail[:200]})
+
+
+def _nobody_came(station: Station, slot: str, home: str) -> None:
+    """End the listener this launch began, its agent never having come. THE MEMBER STAYS, and is offline: with its
+    listener left running it stood on the roster as present, was given messages, and nobody was there to read them. The
+    next launch of the slot is that same member again, and starts the listener (`_start_slot`)."""
+    if station.slots.alive(station.slots.get(slot) or {}):
+        return
+    try:
+        stopped = _stop_listener(home, station.session_id)
+    except Exception as exc:                                  # noqa: BLE001 – the launch has its ending already
+        logger.warning("the listener of %s was not stopped (%s)", slot, type(exc).__name__)
+        stopped = False
+    if stopped is False:
+        station.listener_left = sorted({*station.listener_left, slot})
 
 
 def _settings() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -1069,7 +1178,7 @@ def _launcher(station: Station) -> Path:
     except OSError:
         current = ""
     if current != text:
-        path.write_text(text)
+        private_text(path, text)
         path.chmod(0o700)
     return path
 
@@ -1087,7 +1196,7 @@ def _enrol(station: Station, slot: str, home: Path, link: str, env: dict[str, st
     code, said = run_bounded(
         own_python.argv("-m", "collab.cli", "join", link, "--name", slot, "--keep", "--no-update-check"),
         env=own_python.environment(env, cwd), cwd=cwd, timeout=JOIN_SECONDS)
-    with contextlib.suppress(OSError), open(station.dir / "station.log", "ab") as log:
+    with contextlib.suppress(OSError), private_open(station.dir / "station.log", "ab") as log:
         log.write(said)
     profile = SessionProfile.load_from(home / "sessions" / station.session_id)
     if code is None:
@@ -1163,15 +1272,45 @@ def run_bounded(argv: list[str], *, env: dict[str, str], cwd: str,
     return code, bytes(kept)
 
 
-def _pane_command(identity: Any, socket_path: str) -> str:
-    """What the pane runs now, read from its own tmux server, once it is not the trampoline."""
+def _lives(identity: Any) -> bool:
+    """Is the program of this window still the one that was started, and running?"""
+    return SlotBook.alive({"stamp": identity.stamp})
+
+
+def _still_there(plan: dict[str, Any], identity: Any) -> None:
+    """Or the launch has failed. ASKED AGAIN AT EACH STEP before `joined`: only the moment the window opened was looked at,
+    and whoever had asked for an agent whose program refused to start was told that it had joined, with nobody there."""
+    if not _lives(identity):
+        raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
+
+
+def _hosts_a_script(name: str) -> bool:
+    """A name that says what runs a program and not which: a wrapper written in it may start the agent in its own place."""
+    from .thread_binding import _SCRIPT_HOSTS
+    return name in _SCRIPT_HOSTS or name.startswith("python")
+
+
+def _pane_command(identity: Any, socket_path: str, *, launched: bool = False) -> tuple[str, float]:
+    """What the pane runs, read from its own tmux server, once it is not the trampoline; and since when, on this process's
+    monotonic clock.
+
+    `launched`: just now. Then it is what has stood there under ONE NAME for `LIVED_SECONDS`, and a script host (`node`,
+    `python3`) is waited out as a shell is, for as long: a wrapper that ran for 1.3 s and then started a program that ended
+    at once was «joined», and one that took half a second had the wake armed on `python3`, which refused every later line.
+    A CLI that stays a `node` is taken for what it is at the end of that time, like a wrapper that stays a shell.
+
+    BEFORE ALL THAT IT IS TMUX ITSELF. One that is built with systemd, as Ubuntu's is, asks it for a scope for each pane
+    before the program starts, and calls the pane «tmux» until it has the answer: 0.6 to 1 s where systemd is slow (3.6a)."""
     import shlex
     import subprocess
     from .. import wake
     from ..source_command import run as run_command
-    deadline = time.monotonic() + SETTLE_SECONDS
-    what = ""
-    while time.monotonic() < deadline:
+    since = time.monotonic()
+    deadline = since + SETTLE_SECONDS
+    what, seen = "", ""
+    # ONLY WHILE IT LIVES: of a program that has gone no answer comes, and whoever asked waited the three seconds for it.
+    # What came last has its second too, and no more than that: a program may rename itself for ever.
+    while _lives(identity) and (time.monotonic() < deadline or launched and time.monotonic() < min(since, deadline) + LIVED_SECONDS):
         # Through the same bounded runner the tmux backend uses: a deadline,
         # and a cap on what is read back.
         try:
@@ -1182,31 +1321,43 @@ def _pane_command(identity: Any, socket_path: str) -> str:
             what = (done.stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
             what = ""
-        if what and what not in wake.SHELLS and what != "env":
-            return what
+        if what and what != seen:
+            seen, since = what, time.monotonic()
+        if what and what not in wake.SHELLS and what != "env" and not (launched and _hosts_a_script(what)):
+            if not launched or time.monotonic() >= since + LIVED_SECONDS:
+                break
         time.sleep(0.1)
-    return what
+    return what, since
 
 
-def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
+def _arm_wake(station: Station, profile: Any, identity: Any, launched: bool = False) -> int | None:
     """The EXISTING tmux recipe, aimed at exactly this pane and process.
 
     Returns how long it WAITED for the new CLI to replace the launch
     trampoline in its pane (ms, on this process's monotonic clock) — only
     that wait, not the writing of the wake configuration — or None when
     nothing was waited for.
+
+    `launched`: by this launch, whose program has to show first that it stays (`_pane_command`). NOT FOR ONE FOUND RUNNING
+    after a restart: a second for each was spent inside the one request that settles them, and with five it timed out.
     """
-    from .. import wake
+    from .. import attention, wake
     from .daemon_files import DaemonPaths
     if identity.backend != "tmux":
         return None
     settling = time.monotonic()
-    what = _pane_command(identity, identity.socket)
-    waited = int((time.monotonic() - settling) * 1000)
+    what, since = _pane_command(identity, identity.socket, launched=launched)
+    if what.startswith("tmux"):
+        if launched and _lives(identity):
+            # NOBODY KNOWS YET whether it will come: its listener is kept, and the slot is settled by the next look at it.
+            raise _Outcome("uncertain", "timeout", "its window is open, and tmux has not begun its program yet")
+        what = ""                                             # never armed on tmux's own name
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
-    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
-    return waited
+    root = DaemonPaths(profile.dir).root
+    wake.write_config(root, wake.WakeConfig(command=command))
+    attention.answered(root, attention.told(root))      # the notice before went to whoever sat there before
+    return int((since - settling) * 1000)
 
 
 def _there_before(station: Station, backend: Any, slot: str) -> bool:
@@ -1234,6 +1385,8 @@ def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[
         result = backend.open(slot, argv, env=env, cwd=cwd)
     except BackendError as exc:
         if not exc.uncertain:
+            if why := station.window_gone(backend):     # closed since `_resolve` looked
+                raise _Outcome("needs_local_action", "other", why, sentence="no_window") from exc
             raise _Outcome("failed", "other", str(exc)[:200]) from exc
         try:
             result = backend.open(slot, argv, env=env, cwd=cwd)
@@ -1287,12 +1440,12 @@ def _way_in(station: Station, slot: dict[str, Any], route: dict[str, Any] | None
             raise _Outcome(gone.state, gone.error_class, gone.detail,
                            {"name": _called(station, slot["slot"]), "slot": slot["slot"],
                             "agent_kind": slot["agent"]}) from gone
-        url, invite, repo = (str(route.get(k) or "") for k in ("url", "invite", "repo"))
+        url, invite, repo, pin = (str(route.get(k) or "") for k in ("url", "invite", "repo", "pin"))
         if not url.startswith(("https://", "http://")) or "#" in url or not invite:
             raise _Outcome("unavailable", "network", "no usable way into the session was handed over") from gone
         # WITH THE SESSION IT IS FOR: the join asks the address first, and gives
         # the invite to nobody who serves another.
-        return f"{url}?collab_session={station.session_id}#{invite}", repo
+        return f"{url}?collab_session={station.session_id}#{invite}" + (f".{pin}" if pin else ""), repo
 
 
 def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1310,8 +1463,8 @@ def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | Non
         raise _Outcome("unavailable", "missing_cli", f"{argv[0]} is not installed on this machine")
     backend = station.backend()
     if not getattr(backend, "automation", False):
-        raise _Outcome("needs_local_action", "",
-                       f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200])
+        raise _Outcome("needs_local_action", "other",
+                       f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200], sentence="no_window")
     link, repo = _way_in(station, slot, route)
     cwd = os.path.expanduser(launch.get("cwd") or repo or str(Path.home()))
     if not os.path.isdir(cwd):
@@ -1328,14 +1481,23 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     from . import workspace
     slot, backend = plan["slot"], plan["backend"]
     name = slot["slot"]
+    enrolled_before = False
     # THE OWNER'S SETTING ONCE MORE, the last thing before anything begins (review R14-7): it can have waited for its
     # slot since it was let in, and `off` in that time is off. Read from this machine's file; it costs nothing.
     if "still" in plan and (why := plan["still"]()):
         raise _Outcome("needs_local_action", "denied", why)
+    # BEFORE ANYBODY IS ENROLLED: found out only at the window, the launch had made a member of the session, with a
+    # listener, for an agent that could not come. AND HERE, ON THE SLOT'S OWN WORKER: asked where requests are let in, a
+    # tmux that hung had each one wait two seconds for every launch before it, and the third was past its five.
+    if why := station.window_gone(backend):
+        raise _Outcome("needs_local_action", "other", why, sentence="no_window")
+    if "still" in plan and station.held():
+        raise _Outcome("needs_local_action", "other", "its owner has not put this machine back on offer", sentence="no_window")
     previous = station.slots.get(name) or {}
     profile = None
     if previous.get("home"):
         profile = SessionProfile.load_from(Path(previous["home"]) / "sessions" / station.session_id)
+        enrolled_before = profile is not None
     # The receipt names the slot AND the terminal server, so a reconciliation
     # after a crash looks for the pane where it was opened, not wherever the
     # next CLI happens to be.
@@ -1362,6 +1524,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         enrolling = time.monotonic()
         # BY THE NAME THE INVITE IS FOR, where there is one: the hub takes no other.
         called = plan["name"] or _called(station, name)
+        progress["enrolled"] = str(home)
         try:
             profile = _enrol(station, called, home, plan["link"], enrol_env, plan["cwd"])
         except _Outcome as refused:
@@ -1384,26 +1547,32 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         # A PERSON'S, whose station died before it had written the window down. Not started by itself, and so not ended by
         # itself. BEFORE IT IS OPENED: cut off in that, the slot said `auto` of a person's agent, which was then ended.
         _is_somebodys(station, name)
+    # HERE, where its home is there: at a first launch the enrolment makes it, and noted before that it was noted nowhere.
+    own_agents.note_bounds(home, env if slot["agent"] == "claude-code" else {})
     identity, _made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
-    if not station.slots.alive({"stamp": identity.stamp}):
-        raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
+    _still_there(plan, identity)
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
                              "stamp": identity.stamp, "window": identity.to_dict()})
-    waited = _arm_wake(station, profile, identity)
+    waited = _arm_wake(station, profile, identity, True)
     from . import op_trace
     # The wait for the new CLI to replace the launch trampoline in its pane,
     # before the wake recipe records what it runs: the provider starting.
     # Only that wait (review f), and only when there was one.
     if isinstance(waited, int):
         op_trace.waited(op_id, "provider", waited)
+    _still_there(plan, identity)
     workspace.record(profile, source="station")
-    if plan.get("start_daemon"):
+    # OF A MEMBER THAT WAS ONE BEFORE, a launch too: its join began no listener now, and the last one may have been ended
+    # with a launch that came to nothing (`_nobody_came`).
+    if plan.get("start_daemon") or enrolled_before:
         from .daemon_files import is_running
         if not is_running(profile):
             try:
                 from .onboard import spawn_daemon
                 spawn_daemon(profile, follow=False)
+                progress["enrolled"] = str(home)              # begun by this launch: ended with it, if nobody came
             except Exception as exc:                          # noqa: BLE001
+                _still_there(plan, identity)                  # or «the agent runs» is said of one that has gone
                 # The CLI runs; its listener did not start. Said, not hidden,
                 # and not «uncertain»: what happened is known.
                 station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started",
@@ -1412,6 +1581,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
                 return {"state": "started", "participant_id": profile.participant_id,
                         "name": profile.name, "slot": name, "class": "other",
                         "detail": "the agent runs; its listener did not start"}
+    _still_there(plan, identity)
     station.slots.put(name, {**{k: v for k, v in (station.slots.get(name) or {}).items() if k != "cut_off"}, "state": "joined",
                              "class": "", "detail": ""})
     return {"state": "joined", "participant_id": profile.participant_id, "name": profile.name,
@@ -1542,6 +1712,8 @@ def may_start(station: Station, participant: str, goal: str, session_policy: dic
                 _wake_plan(station, op, {"slot": ""}, participant)
             except _Outcome as no:
                 code, why = no.error_class or no.state, no.detail
+    if not code and (why := station.window_gone()):         # outside `_acting`: it asks tmux
+        code = "other"
     return {"code": code, "why": why[:200]}
 
 
@@ -1736,6 +1908,7 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     from .daemon_files import DaemonPaths
     from .exclusive import argv as process_argv
     from .exclusive import environ, parse_stamp
+    from ..process_reads import Unread
     if not _station_home(home):
         return None
     resolved = Path(home).resolve()
@@ -1748,13 +1921,15 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     stamp = parse_stamp(text)
     if not stamp or not stamp.alive():
         return None
-    words = process_argv(stamp.pid)
+    try:
+        words, seen = process_argv(stamp.pid), environ(stamp.pid)
+    except Unread:
+        return None                       # it does not say what it is: not verified
     # THIS session's daemon (review S2): `daemon_main` takes the session id as
     # its argument, so a pid file under sessions/<A>/ naming a live daemon of
     # session B in the same home is not A's listener.
     if "collab.daemon_main" not in " ".join(words) or session_id not in words:
         return None
-    seen = environ(stamp.pid)
     if not seen or seen.get("COLLAB_HOME") not in (str(home), str(resolved)):
         return None
     return stamp.pid

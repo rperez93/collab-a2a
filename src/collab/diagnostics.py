@@ -195,7 +195,7 @@ PRIORITY_EVENTS = frozenset({"error", "crash", "stop"})
 #: is the allowlist the protocol page documents; a second copy here would be
 #: the copy that quietly gained a field the page never heard of.
 from .orchestration_schema import TRACE_EXTRA as TRACE_FIELDS  # noqa: E402
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_open
 
 #: The form a `who` value must take. Anything else is a real identifier that
 #: reached the call by mistake, and is dropped rather than written.
@@ -1105,7 +1105,7 @@ def _write(batch: list[tuple], dropped: int = 0) -> None:
     for path, items in by_file.items():
         try:
             private_folder(path.parent)
-            with open(path, "a", encoding="utf-8") as fh:
+            with private_open(path, "a", encoding="utf-8") as fh:
                 lines = _within_cap(path, items, os.fstat(fh.fileno()).st_size)
                 for chunk in _chunks(lines):
                     fh.write(chunk)

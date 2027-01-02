@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 import collab
+from whole_lines import written
 
 SRC = str(Path(collab.__file__).resolve().parent.parent)
 CLI = "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))"
@@ -113,7 +114,7 @@ def moved(tmp_path):
         seen.unlink(missing_ok=True)
 
         def heard():
-            return [json.loads(line) for line in seen.read_text().splitlines()] if seen.exists() else []
+            return [json.loads(line) for line in written(seen).splitlines()]
         yield {"alice": alice, "cal": cal, "session": first["session_id"], "heard": heard, "link": f"{url}/#{first['invite']}",
                "olga": olga, "url": url, "joins": tmp_path / "seen.joins"}
     finally:
@@ -155,7 +156,8 @@ def test_a_join_at_the_old_port_leaves_the_saved_token_here_and_goes_on_as_a_new
     token = moved["cal"].record("profile.json")["token"]
     said = moved["cal"]("join", f"{moved['url']}/#{olgas['invite']}", "--name", "cal", "--no-daemon", "--no-update-check")
     assert said.returncode == 0, said.stdout + said.stderr
-    assert '"name"' in (sent := moved["joins"].read_text()) and token not in sent
+    sent = moved["joins"].read_text()
+    assert '"name"' in sent and token not in sent
     saved = [json.loads(p.read_text()) for p in moved["cal"].home.rglob("sessions/*/profile.json")]
     assert {p["session_id"] for p in saved} == {moved["session"], olgas["session_id"]}
     assert next(p for p in saved if p["session_id"] == moved["session"])["token"] == token
@@ -203,7 +205,7 @@ def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):
         while alice.record("hub.json")["port"] == first["port"] and time.monotonic() < deadline:
             time.sleep(0.2)
         time.sleep(4)
-        heard = [json.loads(line) for line in seen.read_text().splitlines()]
+        heard = [json.loads(line) for line in written(seen).splitlines()]
         assert heard, "it asked nobody: this tries nothing"
         assert not any(authorization for _, authorization in heard), heard
         assert alice.record("hub.json")["port"] != first["port"] and alice("send", "here again").returncode == 0
@@ -248,6 +250,9 @@ def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards
                 elif first == "503":
                     self.send_response(503)
                     self.send_header("content-length", "0")
+                    # SAID, and not only done: whoever asks keeps a connection for the next question, and one that was put on this before the
+                    # close had come reached nobody. A refusal was left over then («assert (1 == 0)», once, at a load of 17).
+                    self.send_header("connection", "close")
                     self.end_headers()
                 else:
                     self.wfile.write(b"no\\r\\n\\r\\n")

@@ -12,11 +12,14 @@ import math
 import sqlite3
 import time
 import uuid
+from bisect import bisect_right
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .private_dirs import private_folder
+from .atomic import to_read
+from .held import SAID_FROM, TYPED_LIFETIME, length, longest, stamp, waited
+from .private_dirs import private_db, private_folder, private_open
 
 MAX_TEXT = 16000
 MAX_PENDING = 1000
@@ -267,7 +270,7 @@ def pending_count_readonly(root) -> int:
         return 0
     try:
         # timeout=0: never wait on a writer; a busy database just skips the banner.
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=0)
         try:
             rows = db.execute("SELECT data FROM records WHERE kind IN ('escalation','quarantine')").fetchall()
         finally:
@@ -300,6 +303,47 @@ def _asker(entry: dict[str, Any]) -> tuple[str, str]:
             str(source.get("room") or "") if source.get("broadcast") else "")
 
 
+def held_for(record: dict[str, Any]) -> dict[str, Any]:
+    """What the hub is told with this record: how long it has lain here (`collab.held`)."""
+    seconds, least = waited(record.get("kept_at"), record.get("created_at"))
+    return {} if seconds < SAID_FROM else {"held_s": seconds, **({"held_least": True} if least else {})}
+
+
+def refused_with(record: dict[str, Any], status: int, said: str = "") -> str:
+    """The hub's refusal for good, in the hub's own sentence (`said`) where it gave one: «hub answered 403» told nobody that there is no such room, or that
+    a file is too large. IN QUOTATION MARKS, which nothing in it can close: it goes to an agent inside a line of ours, and a hub is somebody else's."""
+    if record.get("spoilt"):
+        return str(record["spoilt"])
+    if status == 404 and record.get("to_id"):
+        return "they are not in the session any more"
+    from http import HTTPStatus
+
+    from .names import words
+    if status in iter(HTTPStatus) and said == HTTPStatus(status).phrase:
+        said = ""                                           # «Not Found», of a route that is not there: the number in letters, and no reason
+    return f"the hub refused it: {quoted}" if (quoted := words(said)) else f"hub answered {status}"
+
+
+def _what(data: dict[str, Any], target: str) -> str:
+    """What was to be delivered, and where to: a file was called a message, and so was a comment."""
+    from .names import words
+    if data.get("kind") == "file":
+        return f"file {words(data.get('name'), 120)} for {target}"
+    return f"comment on {target}" if data.get("kind") == "comment" else f"message to {target}"
+
+
+def past_their_hour(records: list[dict[str, Any]], state: dict[str, Any]) -> list[str]:
+    """The words that a person or an agent TYPED and that have waited longer than such words may.
+
+    `typed` is what says so, and `queue_comment` and `queue_file` do not put it there: those have the mark and no hour.
+    A record that collab 2.5 left does not say that it was typed; what it noted of the agent's own last messages does."""
+    typed = {entry.get("id") for entry in state.get("main_sent", [])}
+    return [r["id"] for r in records if not r.get("recipient_id")
+            and not r.get("identity_quarantined")
+            and (r.get("typed") is True or ("kept_at" not in r and r["id"] in typed))
+            and longest(r.get("kept_at"), r.get("created_at")) >= TYPED_LIFETIME]
+
+
 class Store:
     def __init__(self, root: Path | str):
         self.path = Path(root) / "worker.db"
@@ -307,9 +351,8 @@ class Store:
     @contextmanager
     def _db(self):
         private_folder(self.path.parent)
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(private_db(self.path), timeout=10, isolation_level=None)
         try:
-            self.path.chmod(0o600)
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
@@ -360,6 +403,9 @@ class Store:
         if db.execute("SELECT COUNT(*) FROM records").fetchone()[0] >= MAX_PENDING:
             raise ValueError("worker has too many pending records; resolve its decisions or delivery errors")
         rid = kind[0] + "_" + uuid.uuid4().hex
+        if kind == "outbox":
+            # FOR WHOEVER READS IT: what waits here for a host out of reach says how long, when it goes out (`held_for`).
+            data = {**data, "kept_at": stamp()}
         db.execute("INSERT INTO records VALUES (?,?,?,?)", (rid, kind, json.dumps(data), time.time()))
         return rid
 
@@ -667,6 +713,7 @@ class Store:
         with self._db() as db:
             state = self._state(db)
             outbox = self._records(db, "outbox")
+            state.pop("agents", None)                       # bare numbers, four lines each, of use to nobody who reads this: 20,031 lines at 5,000 of them, now 29
             return {**state, "enabled": bool((state["config"] or {}).get("enabled")),
                     "released": _released(state),
                     "pending": self._pending(db),
@@ -761,7 +808,9 @@ class Store:
                 raise ValueError("start the worker before queueing a message")
             data = {"text": text, "to": to, "to_id": to_id, "room": room, "routing_version": 1}
             if recipient_id:
-                data["recipient_id"] = recipient_id
+                data["recipient_id"] = recipient_id      # an offer: it has a life of its own
+            else:
+                data["typed"] = True
             if thread:
                 data["thread"] = thread
             if body:
@@ -774,6 +823,13 @@ class Store:
                 self._note_sent(state, record_id, to=to, to_id=to_id, room=room, text=text, status="queued")
             self._save(db, state)
             return record_id
+
+    def said_directly(self, record_id: str, text: str, *, to: str, to_id: str, room: str) -> None:
+        """What the main agent said by another way than this outbox (`client/kept.py`), for the worker to know."""
+        with self._db() as db:
+            state = self._state(db)
+            self._note_sent(state, record_id, to=to, to_id=to_id, room=room, text=text, status="delivered")
+            self._save(db, state)
 
     def queue_file(self, path: Path, *, to: str = "", to_id: str = "", room: str = "",
                    keep: bool | None = None, source: str = "") -> str:
@@ -793,13 +849,16 @@ class Store:
         source = Path(path)
         if not source.is_file():
             raise ValueError(f"no such file: {source}")
+        from .protocol import Envelope, surroundings_refusal
+        if reason := surroundings_refusal(Envelope(kind="chat", room=room)):
+            raise ValueError(f"{reason}; nothing was queued")
         if not (to.strip() or room.strip()):
             raise ValueError("a queued file needs a recipient or a room")
         stash_dir = self.path.parent / "outbox-files"
         private_folder(stash_dir)
         stash = stash_dir / f"{uuid.uuid4().hex}-{source.name[:100]}"
-        shutil.copyfile(source, stash)
-        stash.chmod(0o600)
+        with private_open(stash, "wb") as out, source.open("rb") as given:
+            shutil.copyfileobj(given, out)
         digest = hashlib.sha256(stash.read_bytes()).hexdigest()
         try:
             with self._db() as db:
@@ -843,7 +902,7 @@ class Store:
             return self._add(db, "outbox", {"kind": "comment", "subject": subject,
                                             "subject_id": subject_id, "text": text})
 
-    def reject(self, record_id: str, *, reason: str) -> None:
+    def reject(self, record_id: str, *, reason: str, unsure: bool | None = None) -> None:
         """A send the hub refused for good: drop it and tell the main agent.
 
         Retrying a 4xx forever only filled the outbox (and MAX_PENDING) with
@@ -854,6 +913,8 @@ class Store:
             if row is None:
                 return
             data = json.loads(row[0])
+            if unsure is not None:              # of the attempts BEFORE the one that was refused (`leaving`)
+                data["unsure"] = unsure
             db.execute("DELETE FROM records WHERE id=?", (record_id,))
             _drop_stash(row)
             state = self._state(db)
@@ -871,12 +932,93 @@ class Store:
                 return
             target = (f"{data['subject']} {data['subject_id']}" if data.get("kind") == "comment"
                       else "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general"))
+            if data.get("unsure") and not data.get("recipient_id"):
+                # An earlier attempt may have been stored, and its answer lost.
+                self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
+                    f"Your {_what(data, target)} may or may not have been delivered: it was sent once and no answer came back, and now "
+                    f"it is refused ({reason}). It is not tried again" + (": " + repr(data["text"]) if data.get("kind") != "file" else ""))})
+                return
             if data.get("recipient_id"):
-                detail = "Remote offer withheld; review its recipient and consent capability before retrying."
+                detail = ": Remote offer withheld; review its recipient and consent capability before retrying."
+            elif data.get("kind") == "file":
+                detail = ". The copy that waited here is gone: share the file again where it can go, or drop it."
+            elif data.get("kind") == "comment":
+                detail = f": {data['text']!r}. Say it again where it can go, or drop it."
             else:
-                detail = f"{data['text'][:300]!r}. Resend it to a valid address or drop it."
+                detail = f": {data['text']!r}. Resend it to a valid address or drop it."
             self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
-                f"Your message to {target} could not be delivered ({reason}): " + detail)})
+                f"Your {_what(data, target)} could not be delivered ({reason})" + detail)})
+
+    def leaving(self, record_id: str) -> bool:
+        """This one goes to the hub NOW: from here on nobody can say that it did not arrive, until an answer does. RETURNS what was
+        so before it, for `defer` and `reject` to put back where nothing arrived.
+
+        BEFORE AND NOT AFTER: a listener that is stopped while it waits for the answer runs nothing more, and an hour later its
+        agent was told «NOT delivered, say it again» of what the session had."""
+        with self._db() as db:
+            row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+            if row is None:
+                return False
+            data = json.loads(row[0])
+            db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps({**data, "unsure": True}), record_id))
+            return data.get("unsure") is True
+
+    def did_not_leave(self, record_id: str, was: bool) -> None:
+        """`leaving` was said, and nothing arrived: what was so before it (`was`) is so again."""
+        with self._db() as db:
+            row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+            if row is not None:
+                db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps({**json.loads(row[0]), "unsure": was}), record_id))
+
+    def expire(self, record_ids) -> None:
+        """Words that somebody typed, past their hour: dropped, and whoever typed them is told, where a refused one is told.
+
+        Without it they went out whenever the host was back, hours later; and a message to a member who had left was tried
+        without end. The worker's own answers have no such hour: a late answer to a question that still stands is better than
+        none, and it says how late it is. TEN TO A NOTICE, since each is a turn of the agent's, AND EVERY WORD of each: the record
+        goes, and what is not in the notice its author has nowhere."""
+        sure, unsure, unheard = [], [], {}
+        with self._db() as db:
+            state = self._state(db)
+            for record_id in record_ids:
+                row = db.execute("SELECT data FROM records WHERE id=? AND kind='outbox'", (record_id,)).fetchone()
+                if row is None:
+                    continue
+                data = json.loads(row[0])
+                db.execute("DELETE FROM records WHERE id=?", (record_id,))
+                self._mark_sent(state, record_id, "failed")
+                target = "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general")
+                if data.get("reply") and not data.get("unsure"):
+                    # THE DECISION WAS CLOSED when this was typed, so nothing else says that whoever asked is still waiting.
+                    sure.append(f"your reply to {target}, where nobody has heard it (your worker knows from its next turn on): {data['text']!r}")
+                    unheard[record_id] = target
+                else:
+                    (unsure if data.get("unsure") else sure).append(f"to {target}: {data['text']!r}")
+            if unheard:
+                self._nobody_heard(db, state, unheard)
+            self._save(db, state)
+            for ended, what in ((sure, "NOT delivered. Read what was said meanwhile, and say again only what is still true"),
+                                (unsure, "sent, and no answer came back: the session may or may not have it. Look at the "
+                                         "conversation before you say it again")):
+                for i in range(0, len(ended), 10):
+                    self._add(db, "escalation", {"reason": "blocker", "seq": 0, "question": (
+                        f"What you wrote waited {length(TYPED_LIFETIME)} for the host and was {what}: " + "; ".join(ended[i:i + 10]))})
+
+    @classmethod
+    def _nobody_heard(cls, db, state: dict[str, Any], unheard: dict[str, str]) -> None:
+        """What the worker was told of these replies, «already queued, do not repeat», is not so any more: it goes, and what is so is
+        put in its place, or whoever asks again would be told that the answer is on its way.
+
+        INTO WHAT EVERY TURN IS GIVEN (`retained_context`) AND NOT AS A NEW `context` RECORD: a record starts a turn of its own,
+        and a turn is paid for. Nobody waits for this one; the agent is told at once, by the notice."""
+        for row in cls._records(db, "context"):
+            if row.get("of") in unheard:
+                db.execute("DELETE FROM records WHERE id=?", (row["id"],))
+        kept = [row for row in state.get("retained_context", []) if row.get("of") not in unheard]
+        kept.append({"id": "c_" + uuid.uuid4().hex, "created_at": time.time(), "text": (
+            f"NOT delivered, and heard by nobody: the main agent's answer(s) to {', '.join(dict.fromkeys(unheard.values()))[:1000]} "
+            "that were queued. The main agent knows; escalate if they ask again")})
+        state["retained_context"] = kept[-8:]                   # as `commit_turn` bounds them
 
     def enabled(self) -> bool:
         """Whether the worker is this participant's voice right now.
@@ -961,8 +1103,9 @@ class Store:
                 # at once: through a model turn it was paraphrased, and after the
                 # hourly cap it waited up to an hour. The worker learns it as context.
                 db.execute("DELETE FROM records WHERE id=?", (escalation_id,))
-                self._add(db, "outbox", {"text": text, **target})
-                self._add(db, "context", {"text": _text(
+                # TYPED WORDS LIKE ANY OTHER: a «go ahead» that went out five hours late did harm, whatever stood in front of it.
+                reply = self._add(db, "outbox", {"text": text, **target, "typed": True, "reply": True})
+                self._add(db, "context", {"of": reply, "text": _text(
                     f"Answered for the main agent to {prompt.get('notify_to') or prompt.get('notify_room')}"
                     f" (already queued, do not repeat): {text[:2000]}", "context")})
                 return
@@ -1030,7 +1173,7 @@ class Store:
             db.execute("UPDATE records SET data=? WHERE id=?", (json.dumps(data), escalation_id))
             if not (to or room) or not (self._state(db)["config"] or {}).get("enabled"):
                 return ""
-            return self._add(db, "outbox", {"text": note, **target})
+            return self._add(db, "outbox", {"text": note, **target, "typed": True, "reply": True})
 
     def commit_turn(self, *, expected_cursor: int, cursor: int, summary: str,
                     replies: list[dict[str, Any]], escalations: list[dict[str, Any]],
@@ -1214,8 +1357,9 @@ class Store:
                         f"until `collab file list` shows the host kept it.")})
         _drop_stash(row)
 
-    def defer(self, record_id: str, *, retry_at: float, error: str) -> bool:
-        """Defer one reply without holding up unrelated peers' conversations."""
+    def defer(self, record_id: str, *, retry_at: float, error: str, unsure: bool | None = None) -> bool:
+        """Defer one reply without holding up unrelated peers' conversations. `unsure`: may the hub have it, by this
+        attempt or an earlier one? None leaves that as it is."""
         if not isinstance(retry_at, (int, float)) or not math.isfinite(retry_at) or retry_at < 0:
             raise ValueError("outbox retry time must be a finite non-negative timestamp")
         bounded_error = str(error).encode("utf-8", errors="replace")[:MAX_TEXT].decode("utf-8", errors="ignore")
@@ -1224,7 +1368,7 @@ class Store:
             if row is None:
                 return False
             record = json.loads(row[0])
-            record.update(retry_at=retry_at, error=bounded_error)
+            record.update(retry_at=retry_at, error=bounded_error, **({} if unsure is None else {"unsure": unsure}))
             db.execute("UPDATE records SET data=? WHERE id=? AND kind='outbox'", (json.dumps(record), record_id))
             return True
 
@@ -1285,9 +1429,43 @@ class Store:
                 return False
             if seq <= state["cursor"]:
                 return False
+            # WHAT THE WORKER WAS MOVED PAST, and did not answer: it will not, and the agent may have been rung for it without reading it yet.
+            # But for those that the listener answered in its place: their numbers are forgotten once the cursor is past them.
+            spans, first = state.get("agents") or [], state["cursor"] + 1
+            for answered in [*sorted(n for n in state.get("answered_here") or () if first <= n <= seq), seq + 1]:
+                if first < answered:
+                    if spans and spans[-1][1] == first - 1:
+                        spans[-1][1] = answered - 1
+                    else:
+                        spans.append([first, answered - 1])
+                first = answered + 1
+            # NEVER JOINED OVER WHAT LIES BETWEEN TWO OF THEM: that is what the worker or the listener has dealt with. Past 32 the two oldest were, and at the 40th
+            # bell with no read it said «46 from before that you have not read» where 39 were, and `collab recv --notice` showed eight that the worker had answered.
+            # ONE bell was enough past 32 answers of the listener's own. SO THE LIST HAS NO BOUND, and nothing here shortens it: 5,000 are 96 KiB in the record.
+            state["agents"] = spans
             state["cursor"] = seq
             self._save(db, state)
             return True
+
+    def leaves_to_the_agent(self) -> Callable[[int, bool], bool]:
+        """Asked of a message, and whether it is addressed to the agent: is it the agent's, and not one that this worker answered or is about to?
+
+        ITS CURSOR ALONE DOES NOT SAY THAT. A bell that arrives while the worker has let go moves it past the bell's messages, so that a worker that recovers
+        does not answer them as well; read as «answered», each message that the agent was rung for counted as the worker's as soon as the bell was there."""
+        with self._db() as db:
+            state = self._state(db)
+        enabled, here = bool((state.get("config") or {}).get("enabled")), frozenset(state.get("answered_here") or ())
+        spans, free = state.get("agents") or [], [_released(state, direct_pending=direct) for direct in (False, True)]
+
+        def asks(seq: int, direct: bool) -> bool:
+            if seq in here:
+                return False
+            if seq <= state["cursor"]:
+                # BY HALVING: they are in order and no two overlap. One after the other the bell's count over 500 unread took 1.1 s at 50,000 of them, now 20 ms.
+                at = bisect_right(spans, [seq, math.inf]) - 1
+                return at >= 0 and seq <= spans[at][1]
+            return not enabled or free[bool(direct)]
+        return asks
 
     def cursor(self) -> int:
         with self._db() as db:

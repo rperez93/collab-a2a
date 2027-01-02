@@ -37,6 +37,12 @@ the participant itself, and participants that read operations (an older client
 cannot send a goal, so has no use for an address). Who may send a goal in a
 given session mode is S2.2's `permissions`; `binding_visible` is the one place
 that question is asked.
+
+THE STATION (`station`: does this machine take launches, and is its owner asked
+each time) is served by the same means to whoever may ask for a launch
+(`station_visible`). To everybody else it said who has a key enrolled, where an
+agent starts with nobody asked and when an owner closed the machine, and they
+could do nothing with it.
 """
 
 from __future__ import annotations
@@ -113,12 +119,20 @@ def binding_visible(viewer_id: str, subject_id: str, viewer_meta: dict[str, Any]
     return bool(allowed("goal.change", Actor(viewer_id), policy))
 
 
-def shown(doc: dict[str, Any] | None, *, with_binding: bool) -> dict[str, Any] | None:
+def station_visible(viewer_id: str, subject_id: str, viewer_meta: dict[str, Any], policy: Any) -> bool:
+    """Whether `viewer_id` may read which launches `subject_id`'s machine takes: the participant itself, or a
+    member whom the session's policy lets ask for one, with a client that can."""
+    if viewer_id == subject_id:
+        return True
+    from .permissions import Actor, allowed
+    return supports_orchestration(viewer_meta) and bool(allowed("launch.request", Actor(viewer_id), policy))
+
+
+def shown(doc: dict[str, Any] | None, *, with_binding: bool, with_station: bool) -> dict[str, Any] | None:
     if doc is None:
         return None
-    if with_binding or "binding" not in doc:
-        return doc
-    return {k: v for k, v in doc.items() if k != "binding"}
+    kept_back = {key for key, told in (("binding", with_binding), ("station", with_station)) if not told}
+    return {k: v for k, v in doc.items() if k not in kept_back} if kept_back & doc.keys() else doc
 
 
 def page_args(request: Request, top: int) -> tuple[int, int] | None:
@@ -145,6 +159,9 @@ def page_args(request: Request, top: int) -> tuple[int, int] | None:
 def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]:
     """One page of roster changes after `since`, each rendered by
     `entry(person, row, viewer_id, viewer_meta, now)`."""
+    # THE COUNTER BEFORE THE ROWS. Read after them, it had what was published in between, and the rows had not: the reader took it for its place, and never
+    # asked for that change again. One listener went on for good believing that another reviews which had stopped, and the next was drawn by that.
+    top = store.roster_rev()
     rows = store.capabilities_since(since, limit + 1)
     more = len(rows) > limit
     rows = rows[:limit]
@@ -157,7 +174,7 @@ def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]
         if person is None:
             continue
         out.append(entry(person, row, viewer_id, viewer_meta, now))
-    return {"roster_rev": store.roster_rev(),
+    return {"roster_rev": top,
             "participants": out,
             # The cursor for the next page: the last revision on this one.
             "next": rows[-1]["rev"] if more else None,
@@ -170,13 +187,21 @@ def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]
 
 def install(app, hub, store, require) -> None:
     from .auth import RateLimiter
+    from .remote_launch_grants import owner_of
     from .review import is_present
     puts = RateLimiter(limit=PUTS_PER_MINUTE, window=60)
 
     def cap_entry(person, row, viewer_id, viewer_meta, now, policy=None):
         state = skills_state(row, person.meta, revoked=person.revoked,
                              connected=hub.is_connected(person.id), now=now)
-        return {"id": person.id, "name": person.name, "rev": row["rev"] if row else 0,
+        policy = policy if policy is not None else store.policy()
+        # WHOSE KEY OPENED THE MACHINE THIS MEMBER SAYS IT IS ON, beside the machine it says. The id is the member's own
+        # word; the key is the hub's record. Whoever asks for a launch there aims by the two together: by the word alone
+        # it went to a third member's machine and accounts, or to the asker's own.
+        machine = str(person.meta.get("machine_id") or "")
+        with store._lock:
+            by = owner_of(store._db, machine) if machine and not person.revoked else ""
+        return {"id": person.id, "machine": {"id": machine, "by": by}, "name": person.name, "rev": row["rev"] if row else 0,
                 "state": state, "updated_at": row["updated_at"] if row else None,
                 # THE HUB'S OWN PRESENCE RULE, the one that chooses reviewers
                 # and tie-breakers. `connected` is not it: for half a minute
@@ -184,10 +209,11 @@ def install(app, hub, store, require) -> None:
                 # and was refused `presence_changed`.
                 "present": not person.revoked and is_present(
                     hub.presence(person.id), row["updated_at"] if row else None, now),
+                **({"not_heard_since": since} if not person.revoked and (since := hub.not_heard_since(person.id)) is not None else {}),
                 "capabilities": None if person.revoked else shown(
                     row.get("doc") if row else None,
-                    with_binding=binding_visible(viewer_id, person.id, viewer_meta,
-                                                 policy if policy is not None else store.policy()))}
+                    with_binding=binding_visible(viewer_id, person.id, viewer_meta, policy),
+                    with_station=station_visible(viewer_id, person.id, viewer_meta, policy))}
 
     @app.put(f"{EXT_PREFIX}/capabilities", tags=["collab"])
     async def put_capabilities(request: Request) -> dict[str, Any]:

@@ -27,9 +27,11 @@ pid read from its own record and checked against its stamp.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -39,6 +41,7 @@ import sys
 import time
 
 import pytest
+from whole_lines import written
 
 pytestmark = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("git"),
                                 reason="needs tmux and git")
@@ -71,6 +74,8 @@ if sys.stdin.isatty():
 for line in sys.stdin:
     line = line.rstrip("\n")
     note(f"IN {{line}}")
+    if line == "!quit":
+        break
     if line.startswith("!run "):
         done = subprocess.run(line[5:], shell=True, env=env, capture_output=True, text=True, timeout=180)
         note(f"RAN rc={{done.returncode}} out={{done.stdout!r}} err={{done.stderr[-3000:]!r}}")
@@ -396,17 +401,36 @@ class World:
         return [pid for pid, cmd in self.processes().items() if f"-m collab.{module}" in cmd]
 
     def stub_logs(self) -> dict[int, str]:
-        return {int(p.stem): p.read_text() for p in self.logs.glob("*.log")}
+        return {int(p.stem): written(p) for p in self.logs.glob("*.log")}       # each stand-in writes on
 
-    @staticmethod
-    def wait(check, what: str, seconds: float = 60):
+    def listeners_said(self, what: str, lines: int = 30) -> str:
+        """The end of the `daemon.log` of whoever `what` names, and of the builder; of the one that wrote last where it is neither. Listeners are processes
+        of their own, and pytest captures nothing of them: «timed out» was all that a run on another machine left.
+
+        FOR THE SCRATCH SESSIONS OF TESTS, whose agents are stand-ins. Not to be pointed at a real agent's listener: «wake failed» logs the last 200
+        characters of what the wake's command printed, and this goes into a public log."""
+        found = {}
+        with contextlib.suppress(OSError):
+            for profile in self.root.rglob("sessions/s_*/profile.json"):
+                with contextlib.suppress(OSError, ValueError):
+                    log = profile.parent / "daemon.log"
+                    found[str(json.loads(profile.read_text()).get("name"))] = (log.stat().st_mtime, log)
+        named = [name for name in sorted(found) if name == "builder" or re.search(rf"\b{re.escape(name)}\b", what)]
+        out = ""
+        for name in named or sorted(found, key=lambda one: found[one][0])[-1:]:
+            with contextlib.suppress(OSError):
+                out += f"\n--- the listener of {name}, its last lines\n" + "\n".join(
+                    line[:300] for line in found[name][1].read_text(errors="replace").splitlines()[-lines:])
+        return out
+
+    def wait(self, check, what: str, seconds: float = 60):
         until, last = time.monotonic() + seconds, None
         while time.monotonic() < until:
             last = check()
             if last:
                 return last
             time.sleep(0.1)
-        raise AssertionError(f"timed out after {seconds:g} s waiting for {what}; last={last!r}")
+        raise AssertionError(f"timed out after {seconds:g} s waiting for {what}; last={last!r}{self.listeners_said(what)}")
 
     def teardown(self) -> list[str]:
         """Stop the world through its own doors; REPORT, never pattern-kill, what remains.
@@ -416,7 +440,20 @@ class World:
         teardown, named in the result."""
         real = [f"{pid}: REAL AGENT PROGRAM {cmd}" for pid, cmd in self.real_programs().items()]
         for session in self.sessions():
-            code = f"from collab.client.station_ipc import StationClient as S; S.connect({session!r}).stop()"
+            # AGAIN WHILE IT IS BUSY, as its refusal asks: it does not stop in the middle of a launch, which is over a second
+            # after its window opened. A test that ended in that second left its station running.
+            code = f"""import time
+from collab.client.station_ipc import StationClient as S, StationRefused
+end = time.monotonic() + 15
+while True:
+    try:
+        S.connect({session!r}).stop()
+        break
+    except StationRefused as refused:
+        if refused.kind != "busy" or time.monotonic() > end:
+            raise
+        time.sleep(0.2)
+"""
             subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, timeout=30)
         for home in self.homes():
             env = dict(self.env, COLLAB_HOME=str(home))
@@ -538,7 +575,8 @@ def test_3_quitting_the_dashboard_leaves_the_team_and_collab_again_starts_nothin
     assert team.running("hub_main") == before["hub"] and team.running("station_main") == before["station"]
     assert sorted(team.running("daemon_main")) == before["daemons"]
     team.type("main:0", "clear; collab")
-    preview = team.wait(lambda: "nothing has started" in team.screen() and team.screen(), "the second preview", 30)
+    # BY WHAT ONLY THE SECOND ONE SAYS: the first plan is still on the screen since Enter prints a few lines and not three hundred.
+    preview = team.wait(lambda: "[Enter] open the dashboard" in team.screen() and team.screen(), "the second preview", 30)
     team.facts["second_preview"] = preview
     team.tmux("send-keys", "-t", "main:0", "Enter")
     team.wait(lambda: "SINCE YOU LEFT" in team.screen(), "the dashboard again", 60)
@@ -591,6 +629,8 @@ def test_5b_the_brought_teammates_brief_is_delivered_once(team):
     # ordinary wake is what delivers, and it takes its settle.
     home, session = _home_of(team, "helper")
     wake = home / "sessions" / session / "wake"
+    # WAITED FOR: the wake is armed once the agent has stood in its pane for a second, and a script host is waited out first.
+    team.wait((wake / "config.json").exists, "the helper's wake", 15)
     pace = json.loads((wake / "config.json").read_text())
     try:
         last = json.loads((wake / "state.json").read_text()).get("delivered_at") or 0.0

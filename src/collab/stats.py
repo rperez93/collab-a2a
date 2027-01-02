@@ -79,7 +79,7 @@ from typing import Any, Iterable, Sequence
 
 from . import instant
 from .protocol import MONTHS, local_day_clock  # noqa: F401
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text, private_touch
 #: `MONTHS` is a RE-EXPORT and is not read in this module — the comment here
 #: used to say it was. It is kept because `stats.MONTHS` is how the figures'
 #: own test spells the month table, and one table is the point: a second copy
@@ -307,7 +307,7 @@ def _coerce(field: str, value: Any, key: str = "") -> Any | None:
         if kind is str:
             text = printable(str(value)).strip()
             return text[:MAX_STRING] or None
-        if isinstance(value, bool) or not math.isfinite(float(value)) or float(value) < 0:
+        if isinstance(value, bool) or not 0 <= float(value) < MOST:
             return None
         if kind is int:
             return int(float(value))
@@ -315,7 +315,7 @@ def _coerce(field: str, value: Any, key: str = "") -> Any | None:
             # A share, and the one place its spelling matters; see `_percent`.
             return _percent(value, key)
         return round(float(value), 4)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -713,6 +713,26 @@ def model_summary(previous: dict[str, Any], merged: dict[str, Any],
                                   else None)}
 
 
+#: No figure of anybody's usage is as large. A whole number has no length of its own: six of 4,000 digits were 24 KB on everybody's roster,
+#: and in a known field one ended the request in an error of ours.
+MOST = 10 ** 20
+
+
+def _is_a_figure(value: int | float) -> bool:
+    return -MOST < value < MOST             # false for what is no number too
+
+
+def without_old_extras(merged: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """`merged` with at most `MAX_EXTRA_FIELDS` figures that collab does not know, those of this report first and then the latest before it.
+
+    SIX IN A REPORT WERE NO LIMIT, for reports are merged: sixty of six new names each left 365 figures and 114 KB on one member's row."""
+    from .telemetry import NESTED, NUMBERS, TEXT
+    known = {*CANONICAL, *NUMBERS, *TEXT, *NESTED, "quotas", "reported_at", *MODEL_SUMMARY}
+    others = [key for key in merged if key not in known]
+    kept = sorted(others, key=lambda key: key in incoming)[-MAX_EXTRA_FIELDS:]
+    return {key: value for key, value in merged.items() if key in known or key in kept}
+
+
 def sanitise(reported: dict[str, Any]) -> dict[str, Any]:
     """What is safe to put on everyone else's roster.
 
@@ -815,7 +835,7 @@ def sanitise(reported: dict[str, Any]) -> dict[str, Any]:
         from .protocol import PRIVATE_KEYS, exposes_the_machine
         if key.lower() in PRIVATE_KEYS or exposes_the_machine(value):
             continue
-        if isinstance(value, bool) or isinstance(value, (int, float)):
+        if isinstance(value, bool) or (isinstance(value, (int, float)) and _is_a_figure(value)):
             out[key[:MAX_STRING]] = value
             extras += 1
         elif isinstance(value, str):
@@ -968,7 +988,7 @@ def write_stats(profile: Any, figures: dict[str, Any]) -> bool:
         path = Path(profile.dir) / STATS_FILE
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(stamped, allow_nan=False))
+            private_text(tmp, json.dumps(stamped, allow_nan=False))
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -998,8 +1018,7 @@ def leave_unattributed(cwd: Any, figures: dict[str, Any], homes: list[str]) -> b
     try:
         path = base_home(cwd) / UNATTRIBUTED_FILE
         private_folder(path.parent)
-        path.write_text(json.dumps({"at": time.time(), "figures": figures,
-                                    "homes": homes}))
+        private_text(path, json.dumps({"at": time.time(), "figures": figures, "homes": homes}))
     except (OSError, TypeError, ValueError):
         return False
     return True
@@ -1032,7 +1051,7 @@ def note_hand_report(profile: Any) -> None:
     nothing: told at 0 s, reported, told again at 0 s.
     """
     try:
-        (Path(profile.dir) / HAND_REPORT_FILE).touch()
+        private_touch(Path(profile.dir) / HAND_REPORT_FILE)
     except OSError:
         pass                    # the report counts; only its mark is missing
 

@@ -18,6 +18,7 @@ import collab
 from collab import ed25519_check, routes
 from collab.client import host_term
 from test_a_planned_handoff_loses_nothing import _until, no_real_prompt, world  # noqa: F401 – two are fixtures
+from whole_lines import written
 
 #: What following its session to another host may cost a listener. The library made it 8.2 MiB; without it it was 0.6 and 0.7.
 STEP = 3.0
@@ -52,15 +53,16 @@ def test_a_listener_that_followed_its_session_holds_the_60_mb_and_loads_no_libra
 
     def imported() -> set[str]:
         """The packages Python has imported there, by its own account in the log."""
-        return {line.rsplit("|", 1)[1].strip().split(".")[0] for line in log.read_text(errors="replace").splitlines()
+        return {line.rsplit("|", 1)[1].strip().split(".")[0] for line in written(log).splitlines()
                 if line.startswith("import time:")}
 
     def whole() -> float:
         return next(int(line.split()[1]) / 1024 for line in Path(f"/proc/{listener.pid}/status").read_text().splitlines()
                     if line.startswith("VmRSS:"))
     with log.open("w") as out:
-        # `python -m` and not a script of ours, but for the one line that puts its OpenSSL out of reach.
-        run = ["-m", "collab.daemon_main"] if asked == "Python's own" else ["-c", "import _hashlib, runpy; del _hashlib.__file__; "
+        # `python -m` and not a script of ours, but for the one line that puts its OpenSSL out of reach. WHERE IT IS OUT OF REACH ALREADY the line does
+        # nothing: with `del` the listener ended there before collab had begun, and the test waited 30 s for one that had never lived.
+        run = ["-m", "collab.daemon_main"] if asked == "Python's own" else ["-c", "import _hashlib, runpy; vars(_hashlib).pop('__file__', None); "
                                                                             "runpy.run_module('collab.daemon_main', run_name='__main__', alter_sys=True)"]
         listener = subprocess.Popen([sys.executable, *run, cal.session_id], env=env, cwd=own, stdout=out, stderr=out,
                                     stdin=subprocess.DEVNULL, start_new_session=True)

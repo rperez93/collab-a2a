@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 import collab
-from collab import protocol, routes, succession
+from collab import compatibility, protocol, routes, succession
 from collab.client import host_term, light_http
 from collab.client.hub_client import HubClient, SessionUnproven
 from collab.compatibility import ASKED_TOO_OFTEN, SESSION_UNPROVEN, HostProof, check_host
@@ -232,7 +232,7 @@ class Hub:
                 where, _, query = self.path.partition("?")
                 doc, status = {"status": "ok", "session_id": "s_1"}, 200
                 if where.endswith("/compatibility"):
-                    doc = {"protocol_major": 2, "version": collab.__version__, "minimum_version": "2.0.0"}
+                    doc = compatibility.advertisement()
                 elif where.endswith("/identity"):
                     me.asked.append(time.monotonic())
                     if len(me.asked) <= me.refusals:
@@ -530,7 +530,8 @@ def test_a_listener_that_was_shut_out_so_comes_back_by_itself(world, tmp_path): 
         stopped = time.monotonic()
         _until(lambda: json.loads(status.read_text())["state"] == "live", 120)
         print(f"\nat its host again {time.monotonic() - stopped:.0f} s after they stopped")
-        _until(lambda: "while cal was shut out" in (cal.dir / "inbox.jsonl").read_text(), 30)
+        inbox = cal.dir / "inbox.jsonl"                     # made with the first message, a moment after the state says «live»
+        _until(lambda: inbox.exists() and "while cal was shut out" in inbox.read_text(), 30)
         assert not json.loads(status.read_text()).get("away")
     finally:
         stop.set()

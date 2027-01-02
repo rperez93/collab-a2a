@@ -1,4 +1,5 @@
 """Independent integration counterexamples for the v2.0.1 communication bridge."""
+from this_version import OUR_JOIN
 import asyncio
 import json
 import os
@@ -96,7 +97,7 @@ async def test_two_native_workers_relay_main_handoff_and_decision_then_go_quiet(
     url = live_server["base"]
     async with httpx.AsyncClient() as http:
         joined = await http.post(url + EXT_PREFIX + "/join", json={
-            "invite": live_server["invite"], "name": "bob", "version": "2.0.0", "protocol_major": 2})
+            "invite": live_server["invite"], "name": "bob", **OUR_JOIN})
         joined.raise_for_status()
         services = [make_service(tmp_path / "alice", url, "alice", live_server["host_token"], http),
                     make_service(tmp_path / "bob", url, "bob", joined.json()["token"], http)]
@@ -176,29 +177,33 @@ async def test_main_delivery_survives_restart_and_model_budget_backoff(tmp_path)
 
 @pytest.mark.asyncio
 async def test_delivery_deadline_cancels_a_hub_that_never_acknowledges(tmp_path, monkeypatch):
-    """An HTTP peer without response headers cannot occupy delivery forever."""
+    """An HTTP peer without response headers cannot occupy delivery forever.
+
+    TIMED FROM THE REQUEST TO ITS CANCEL, and not the whole turn: that writes to its store before and after, and waits for the disk. It takes 62 ms, 50 of them the
+    deadline; beside four programs that write without a pause it took up to 551, and 624 on a runner of GitHub's (2026-12-28), where 500 were allowed."""
     from collab.client import worker_service
     original = worker_service.setting
     monkeypatch.setattr(worker_service, "setting", lambda key:
                         0.05 if key == "worker_delivery_timeout" else original(key))
-    cancelled = asyncio.Event()
+    held = []
     async def transport(request):
+        began = time.monotonic()
         try:
             await asyncio.sleep(3600)
         finally:
-            cancelled.set()
+            held.append(time.monotonic() - began)
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         service = make_service(tmp_path / "alice", "http://hub", "alice", "test", http)
         store = worker.Store(service.root)
         store.configure({"agent": "codex", "scope": "Coordinate"})
         delivery_id = store.send("handoff", to="bob", to_id="p_bob")
-        started = time.monotonic()
         cpu_started = time.process_time()
         try:
-            await service.turn()
-            assert time.monotonic() - started < 0.5
+            await asyncio.wait_for(service.turn(), 20)
             assert time.process_time() - cpu_started < 0.1
-            assert cancelled.is_set()
+            # 0.05 IS THE DEADLINE SET ABOVE. Measured on Python 3.11, 200 times each: at most 0.051 at rest and beside a busy disk, 0.067 on one core shared with two
+            # others. 2 is thirty times that, and under the 15 that people have: a deadline that is not the one set, or none, is still seen.
+            assert len(held) == 1 and held[0] < 2.0
             assert store.outbox()[0]["id"] == delivery_id
             assert store.outbox()[0]["error"] == "TimeoutError"
         finally:

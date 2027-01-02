@@ -573,7 +573,7 @@ def test_collab_check_itself_warns_on_every_run(tmp_path, monkeypatch, capsys):
     config._CACHE.clear()
     monkeypatch.setattr(cli, "_sweep_a_previous_boot", lambda: None)
     monkeypatch.setattr(cli, "_checks", lambda profile: [])
-    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda cls, cwd=None: SimpleNamespace(session_id="s")))
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda cls, cwd=None: SimpleNamespace(session_id="s", dir=tmp_path)))
     for _ in range(2):
         cli.cmd_check(argparse.Namespace(json=True, verbose=False, session=None))
         checks = json.loads(capsys.readouterr().out)["checks"]

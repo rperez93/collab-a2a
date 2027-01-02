@@ -38,7 +38,7 @@ jobs:
       COLLAB_NO_WORKER: "1"
 
     steps:
-      # The full history with its tags: tests/test_older_clients_meet_this_hub.py unpacks released versions from them, and
+      # The full history with its tags: tests/majors.py unpacks released versions from them, and
       # skips each one it does not find.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

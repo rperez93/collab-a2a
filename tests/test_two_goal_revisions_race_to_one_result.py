@@ -12,6 +12,8 @@ not in the ledger, and a committed one is in all three.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import threading
 
 import pytest
@@ -23,13 +25,13 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str) -> dict:
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
     assert r.status_code == 200, r.text
     return r.json()
@@ -323,7 +325,7 @@ def test_a_reasoning_budget_is_its_holders_business_alone(client, session, team)
 
 def test_a_goal_for_someone_who_cannot_receive_it_is_refused(client, session, team):
     old = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": "olde", "hello": {}}).json()
     r = _send(client, team["bob"], _op("goal.set", {"objective": "x"},
                                        target={"participant": old["id"]}))
@@ -406,7 +408,7 @@ def test_an_older_client_is_never_handed_the_goal(client, session, team):
     """N1: the snapshot's goal and proposals reach orchestration readers only."""
     _set(client, team["bob"])
     old = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": "olde", "hello": {}}).json()
     shot = client.get("/ext/collab/v1/snapshot", headers=_headers(old["token"])).json()
     assert shot["goal"] is None and shot["proposals"] == []

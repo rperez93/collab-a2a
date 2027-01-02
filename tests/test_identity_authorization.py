@@ -1,5 +1,6 @@
 """A display-name replacement must not inherit another participant's authority."""
 
+from this_version import OUR_HEADERS
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ def identities(session):
         token = "synthetic-identity-" + name
         people[name] = (store.add_participant(name, token), {
             "Authorization": "Bearer " + token,
-            "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+            **OUR_HEADERS,
         })
     return people
 

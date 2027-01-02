@@ -1,0 +1,4 @@
+#!/opt/py/bin/python
+import sys
+from collab.statusline.entry import main
+sys.exit(main())

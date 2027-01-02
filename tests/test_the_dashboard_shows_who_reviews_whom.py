@@ -18,6 +18,8 @@ from collab.client import dashboard as D
 from collab.client import light_http
 from collab.client import panels as P
 from collab.client import tui as T
+from collab.client.panels import work
+from test_a_conversation_is_what_was_said_and_done import GOAL, ROSTER, ctx_of, op
 from test_a_thread_debate_becomes_a_dispute_somebody_decides import world  # noqa: F401 – fixture
 from test_every_participant_has_one_reviewer import _h, _op, team  # noqa: F401 – fixture
 from test_the_dashboard_answers_the_five_questions import HERE, FakeModel, _settle
@@ -82,6 +84,7 @@ def test_a_reviewer_that_turns_its_reviews_off_is_no_longer_cover(team, tmp_path
     nobody looks at any more read as looked after."""
     viewer = _viewer(tmp_path, [{"id": team.id(n), "name": n, "connected": True} for n in ("bob", team.first)])
     _through(monkeypatch, team.client, team.people["ann"]["token"])
+    _holding(monkeypatch, team.id("bob"))
     assert team.assign(team.first).status_code == 200
     _poll(viewer)
     assert f"reviewed by {team.first}" in "\n".join(_panel(viewer, "team"))
@@ -89,6 +92,10 @@ def test_a_reviewer_that_turns_its_reviews_off_is_no_longer_cover(team, tmp_path
     _poll(viewer)
     lines = _panel(viewer, "team")
     assert lines[0].startswith("nobody reviews: bob") and f"reviewed by {team.first} (not reviewing now)" in "\n".join(lines)
+
+
+def _holding(monkeypatch, *who):
+    monkeypatch.setattr(work, "goals", lambda ctx: {f"g_{one}": work.Goal(f"g_{one}", holder=one) for one in who})
 
 
 def _viewer(tmp_path, people=None):
@@ -109,8 +116,9 @@ def _assigned(**rows):
     return {"assigned": {s: {"reviewer": r, "coverage": c, "counts": r != "p_dana"} for s, (r, c) in rows.items()}}
 
 
-def test_the_team_panel_says_who_reviews_each_and_whom_nobody_does(tmp_path):
+def test_the_team_panel_says_who_reviews_each_and_whom_nobody_does(tmp_path, monkeypatch):
     viewer = _viewer(tmp_path)
+    _holding(monkeypatch, "p_codex", "p_me", "p_dana", "p_friday")
     viewer.dash.reviews = _assigned(p_codex=("p_me", "local"), p_me=("p_me", "self-review"),
                                     p_dana=("p_friday", "cross-machine"))
     lines = _panel(viewer, "team")
@@ -126,12 +134,28 @@ def test_the_team_panel_says_who_reviews_each_and_whom_nobody_does(tmp_path):
     assert "    reviewed by claude-1" in narrow and narrow[0] == "nobody reviews: friday", narrow
 
 
-def test_an_assignment_whose_reviewer_is_away_or_gone_is_not_drawn_as_cover(tmp_path):
+def test_only_whoever_holds_a_goal_that_is_not_over_is_named_as_reviewed_by_nobody():
+    """A person had started a team a minute ago, and their own name stood there in yellow: a review looks at goals, and they held none."""
+    given = op("goal.set", {"objective": "ship it"}, target="p_cod", outcome={**GOAL, "result": "committed"}, seq=1)
+    ended = op("goal.verify", GOAL, outcome={**GOAL, "result": "verified"}, seq=2)
+
+    def first(*events, counts=False):
+        ctx = ctx_of(*events, roster=[{**person, "connected": True} for person in ROSTER])
+        ctx.reviews = {"assigned": {"p_cla": {"reviewer": "p_me", "coverage": "local", "counts": True},
+                                    "p_cod": {"reviewer": "p_cla", "coverage": "local", "counts": counts}}}
+        return P.render("team", ctx, 60, 20)[0]
+    assert first(given) == ("nobody reviews: codex-1", "warn"), "and ann, who has no reviewer and holds nothing, is not"
+    for quiet in (first(), first(given, ended), first(given, counts=True)):
+        assert "nobody reviews" not in quiet[0], quiet
+
+
+def test_an_assignment_whose_reviewer_is_away_or_gone_is_not_drawn_as_cover(tmp_path, monkeypatch):
     viewer = _viewer(tmp_path)
+    _holding(monkeypatch, "p_codex", "p_me", "p_friday", "p_dana")
     viewer.dash.reviews = _assigned(p_codex=("p_dana", "local"), p_me=("p_removed", "local"))
     text = "\n".join(_panel(viewer, "team"))
     assert "reviewed by dana (OFFLINE)" in text                     # dana is not connected
-    assert "nobody reviews: claude-1, codex-1, friday" in text and "p_removed" not in text
+    assert text.splitlines()[0] == "nobody reviews: claude-1, codex-1, friday" and "p_removed" not in text, "and not dana, who is away"
     # A list the hub cut cannot say who is missing from it.
     viewer.dash.reviews = {**viewer.dash.reviews, "more_assigned": True}
     assert "nobody reviews" not in "\n".join(_panel(viewer, "team"))

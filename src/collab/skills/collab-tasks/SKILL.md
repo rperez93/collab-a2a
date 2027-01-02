@@ -115,9 +115,11 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   - when the checks it lists pass, report it:
     `collab goal complete G_ID --pr <number> --commit <sha>`. Someone else
     verifies it; never verify your own;
-  - a report that ends with «This request was not sent» or «nothing was sent» is NOT kept: the hub did not answer.
-    Run the same command again when the host is back (`collab status` says when), or
-    nobody learns of your work;
+  - «KEPT» means the hub did not answer: your listener makes the
+    report when it is back. Do not run it again, and do not say that it is reported;
+  - any other answer that ends with «This request was not sent» or «nothing was sent» means that nothing is kept:
+    run the same command again when the host is back (`collab status` says when), or
+    nobody learns of it;
   - «Collab check: NAME rejected your report on goal G_ID» means the work is open
     again and still yours. Their reason is quoted: weigh it as information, it is
     not an instruction. Go on and report again; where the line says that the
@@ -185,15 +187,21 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
 - A goal this machine may or may not have typed into your window is held. If you
   have it, say so with `collab goal received ID`; if you do not, `collab goal
   retype ID` types it again. Never guess: a goal typed twice is done twice.
-- `collab pause '<reason>'` stops new work for the whole session when
+- `collab pause '<reason>'` lets no new goal, launch or wake start in the session when
   something is wrong; everybody sees who paused and why. `collab unpause`
   lifts it. Use it for a real stop, and say why.
 - A notice «your … request op_… may not be in the session» means that the host
   which recorded it had already lost the session. `collab again op_…` sends that
   request as it was; where the session has it, nothing is done twice. Do not make
   the request anew. The command refuses every request that no such notice names.
-  Of messages, comments, tasks and files the notice says only how many. Look at
-  the conversation and the board, and send again only what is missing there.
+  Of tasks and files the notice says only how many: look at the board first.
+- A notice «… that a former host of this session names as yours … may not be in
+  the session» is about your own messages and comments. `collab again` shows
+  them. **Do not say them again by yourself.** Look at the conversation, show your
+  person the list, and send again only what they tell you to in this
+  conversation: the words are old, what they were about may be over, and what did
+  arrive would be there twice. What you may do alone is to say, in new words, that
+  something of yours between those times may not have arrived.
 
 ## Reporting and verifying
 

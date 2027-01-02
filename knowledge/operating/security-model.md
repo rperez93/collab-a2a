@@ -201,6 +201,7 @@ The message log is not, and is protected by the directory above it. That
 distinction is measured rather than asserted in
 [the state directory](/architecture/state-directory.md), and it matters,
 because a file copied out of that tree carries no protection at all.
+*Later than the pin (3.0)*: the message log is `0600` too, and so is every other file there.
 
 # Related
 

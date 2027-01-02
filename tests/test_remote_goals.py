@@ -1,3 +1,4 @@
+from this_version import OUR_HEADERS, OUR_JOIN
 from test_chat_is_the_only_kind_a_client_sends import _join as legacy_join
 from collab.remote_requests import Inbox, RECEIVER_TARGET
 import pytest
@@ -5,11 +6,11 @@ import pytest
 
 def _join(client, session, name):
     response = client.post('/ext/collab/v1/join', json={
-        'protocol_major': 2, 'version': '2.0.0', 'invite': session['invite'],
+        **OUR_JOIN, 'invite': session['invite'],
         'name': name, 'hello': {'remote_consent_version': 2}})
     assert response.status_code == 200
     joined = response.json()
-    return {'Collab-Protocol-Major': '2', 'Collab-Version': '2.0.0',
+    return {**OUR_HEADERS,
             'Authorization': 'Bearer ' + joined['token']}, joined
 
 

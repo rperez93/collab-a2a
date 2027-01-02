@@ -20,6 +20,7 @@ import pytest
 
 from collab import wake
 from drawn_pane import DrawnPane
+from whole_lines import written
 
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
 WAKE_LINE = ("collab: messages arrived — read /home/user/.local/state/collab/repositories/a1b2c3d4e5f6/agents/a/"
@@ -92,7 +93,7 @@ def pane(tmp_path, monkeypatch):
     def rows(kind, seconds):
         until = time.monotonic() + seconds
         while True:
-            found = [row[kind] for row in map(json.loads, log.read_text().splitlines()) if kind in row] if log.exists() else []
+            found = [row[kind] for row in map(json.loads, written(log).splitlines()) if kind in row]
             if found or time.monotonic() > until:
                 return found
             time.sleep(0.05)

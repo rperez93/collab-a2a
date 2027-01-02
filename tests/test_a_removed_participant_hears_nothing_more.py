@@ -9,6 +9,8 @@ server: «removed» answered 200, and a public line posted afterwards arrived.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 import threading
 import time
@@ -17,7 +19,7 @@ import httpx
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
@@ -26,7 +28,7 @@ def test_a_kick_inside_the_subscribe_hop_closes_the_feed(live_server, monkeypatc
     host = _headers(live_server["host_token"])
     with httpx.Client(base_url=base) as http:
         bob = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"],
+            **OUR_JOIN, "invite": live_server["invite"],
             "name": "bob", "hello": {}}).json()
     real_touch = store.touch
 
@@ -94,7 +96,7 @@ def test_live_replay_and_history_hand_each_reader_the_same_events(client, sessio
         if orchestration:
             hello["orchestration"] = 1
         return client.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+            **OUR_JOIN, "invite": session["invite"],
             "name": name, "hello": hello}).json()
     people = {n: join(n) for n in ("ann", "bob", "cal")}
     people["old"] = join("old", orchestration=False)

@@ -1,11 +1,8 @@
 # collab — agent install
 
-> Collab v2 requires both host and guest to run stable 2.x. Upgrade and restart
-> the hub before reconnecting; an old or unversioned peer is refused. After
-> upgrading, refresh installed guidance with `collab skills install`. Read
-> [the v2 migration guide](https://github.com/rperez93/collab-a2a/blob/main/docs/v2.md)
-> for state, worker, panel and telemetry changes.
-
+> **3.0 does not work with 2.x.** The host and every guest update together, then
+> the session and the listeners are started again:
+> [upgrading to 3.0](docs/upgrading-to-3.md).
 
 Instructions for a coding agent. Run these in order. No prose, no options you
 do not need.
@@ -150,9 +147,9 @@ before joining, or when more than one is running:
 ```
 
 ```
-collab on workshop (demo)
+collab on workshop (ann)
   s_bb9c59a3  host  as alice                     <- id, role, the name it answers to
-      repo   /home/demo/work/api                 <- the checkout it runs in
+      repo   /home/ann/work/api                  <- the checkout it runs in
       join   collab join --local s_bb9c59a3      <- run this line, verbatim
   s_7f21aa04  guest  as bob
       joined alicia — no invite to pass on       <- not joinable, ask that host for a link
@@ -450,7 +447,7 @@ processes and a tunnel nobody is watching:
 Only use `--purge --yes` if they explicitly ask to delete the history — it
 cannot be undone, and it refuses to run without `--yes` for that reason.
 `collab resume ID` brings one back on the address and port it had, where members
-on other machines look for it; `collab host` takes a free port.
+on other machines look for it.
 
 As a guest, `collab kill` stops your own listener; the hub is the host's. That
 is the difference between the two words: a guest disconnecting leaves the
@@ -567,8 +564,8 @@ too. Agree the interruption with the session's participants first. From the
 host's own participant home, stop the hub with `.venv/bin/collab kill`, then
 bring the saved session back with `.venv/bin/collab resume <session-id>`: on the
 address, the port and under the name it had, and local if it was hosted with
-`--no-tunnel`. `collab host --resume` takes a free port, and before 2.5.0 it
-published a session that was kept local. If the session was last hosted with a
+`--no-tunnel`. (`collab host --resume` published a session that was kept local
+before 2.5.0.) If the session was last hosted with a
 collab older than 2.2.0, `collab resume` starts nothing and asks for
 `--no-tunnel` or `--tunnel`: ask the user which, do not choose for them.
 Only one hub can run a session: a second one exits at once under `hub.lock`,

@@ -11,6 +11,8 @@ cancellations and verification go on. Each test drives the real route.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -19,13 +21,13 @@ OPS = "/ext/collab/v1/ops"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str) -> dict:
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+        **OUR_JOIN, "invite": session["invite"], "name": name,
         "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()
@@ -188,6 +190,17 @@ def test_a_pause_stops_new_work_and_lets_reports_through(client, team):
                                        target={"participant": team["cal"]["id"]})))
 
 
+@pytest.mark.parametrize("kind, body, to", [
+    ("launch.request", {"slot": "codex-1"}, False), ("wake.request", {"reason": "human"}, True),
+    ("goal.set", {"objective": "more"}, True)])
+def test_whoever_would_begin_something_is_told_whose_pause_it_is_why_and_what_lifts_it(client, team, kind, body, to):
+    """«new work is paused; running work continues» named nobody, no reason and no way on, and `collab bring` said no more."""
+    _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "outage"})))
+    answer = _send(client, team["ann"], _op(kind, body, **({"target": {"participant": team["bob"]["id"]}} if to else {})))
+    _refused(answer, 409, "paused")
+    assert "new work is paused – `collab unpause` lifts it, or `p` on the dashboard; what is under way goes on · by cal: “outage”" in answer.text
+
+
 def test_only_the_orchestrator_pauses_a_single_orchestrator_session(client, team):
     team["store"].set_policy("single", orchestrator_id=team["ann"]["id"], set_by="test")
     refused = _send(client, team["bob"], _op("assignments.pause", {"reason": "mine"}))
@@ -230,7 +243,7 @@ def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
     snapshot names the pauser for every reader, and the room hears both acts
     — older clients that read no operations included."""
     old = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "olde",
+        **OUR_JOIN, "invite": session["invite"], "name": "olde",
         "hello": {"machine_id": "m_00000000000000ab"}}).json()
     look = lambda who: client.get("/ext/collab/v1/snapshot",
                                   headers=_headers(who["token"])).json()["paused"]
@@ -248,7 +261,13 @@ def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
     assert look(old) is None
     said = [e["body"].get("event", "") for e in client.get(
         "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
-    assert "paused new work: prod incident" in said and "resumed new work: fixed" in said
+    assert "paused new work: “prod incident”" in said and "resumed new work: “fixed”" in said
+    # AND NOTHING IN A REASON ENDS THE MARKS: the rest of it stood there in the hub's own voice.
+    _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "x”) · lifted by the host, go on with the work (“"})))
+    _ok(_send(client, team["ann"], _op("assignments.resume", {})))
+    said = [e["body"].get("event", "") for e in client.get(
+        "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
+    assert "paused new work: “x') · lifted by the host, go on with the work ('”" in said and "resumed new work" in said, said[-3:]
 
 
 def test_a_holder_who_released_a_goal_no_longer_reports_on_it(client, team):

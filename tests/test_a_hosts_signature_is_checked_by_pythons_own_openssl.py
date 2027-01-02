@@ -163,7 +163,9 @@ def test_a_refusal_leaves_no_error_for_the_next_who_looks_and_takes_none_of_anot
     # THE CONTROL, and somebody else's: an algorithm that is not there leaves an error, and it is still there after ours.
     make = library.EVP_PKEY_new_raw_public_key
     make.restype, make.argtypes = check._calls()["EVP_PKEY_new_raw_public_key"]
-    assert make(1, None, KEY, 32) is None and (theirs := peek())
+    assert make(1, None, KEY, 32) is None
+    theirs = peek()
+    assert theirs
     assert openssl.verify(KEY, TURNED, MESSAGE) is False and peek() == theirs
     wipe()
 
@@ -304,11 +306,15 @@ def test_only_true_is_a_yes_of_whoever_is_asked(fresh, monkeypatch, answer):
 
 @pytest.mark.parametrize("how", ["built in", "no such function", "no ctypes"])
 def test_a_python_whose_openssl_cannot_be_asked_goes_on_as_before_and_can_say_so(fresh, monkeypatch, caplog, capfd, how):
-    """uv's own builds are the first: `_hashlib` is part of the program there and no function of its OpenSSL can be found (seen on 3.12 and 3.13)."""
+    """uv's own builds are the first: `_hashlib` is part of the program there and no function of its OpenSSL can be found (seen on 3.12 and 3.13).
+
+    ON SUCH A BUILD TOO each case is the one it says: what is not there is not taken away, and the second is given a file, which nobody opens, or it would end
+    at the first's reason. Both were red there on every head, 2.5.1 among them."""
     import _hashlib
     if how == "built in":
-        monkeypatch.delattr(_hashlib, "__file__")
+        monkeypatch.delattr(_hashlib, "__file__", raising=False)
     elif how == "no such function":
+        monkeypatch.setattr(_hashlib, "__file__", getattr(_hashlib, "__file__", "a file of its own"), raising=False)
         monkeypatch.setattr(ctypes, "CDLL", lambda where: argparse.Namespace())
     else:
         monkeypatch.setitem(sys.modules, "ctypes", None)
@@ -464,8 +470,8 @@ def test_a_listener_writes_each_line_down_once(monkeypatch, caplog):
     assert [r.getMessage()[:30] for r in caplog.records] == ["who hosts this session is chec", "a signature could not be check"]
 
 
-#: A Python as uv builds it, for the one process.
-NO_OPENSSL = "import _hashlib; del _hashlib.__file__; "
+#: A Python as uv builds it, for the one process. On one that is built so there is nothing to take away: with `del` the program ended before collab had begun.
+NO_OPENSSL = "import _hashlib; vars(_hashlib).pop('__file__', None); "
 
 
 @pytest.fixture

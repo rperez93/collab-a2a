@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from collab import standby_main
-from collab.compatibility import PROTOCOL_HEADER, PROTOCOL_MAJOR
+from collab.compatibility import PROTOCOL_HEADER, PROTOCOL_MAJOR, spoken_by
 from collab.server import replica_routes
 from test_a_planned_handoff_loses_nothing import no_real_prompt, world  # noqa: F401
 
@@ -50,7 +50,7 @@ def moved_on(world, monkeypatch):  # noqa: F811
 
 def test_it_is_not_ready_and_the_handoff_ends_before_the_approval_window(moved_on, capsys):
     shown = moved_on.ask("alice", "GET", "/replica").json()["standby"]
-    assert shown["state"] == "other_version" and f"runs Collab {PROTOCOL_MAJOR + 1}.x and this host {PROTOCOL_MAJOR}.x" in shown["why"]
+    assert shown["state"] == "other_version" and f"it runs {spoken_by(PROTOCOL_MAJOR + 1)} and this host {spoken_by(PROTOCOL_MAJOR)}" in shown["why"]
     windows = len(moved_on.hello.windows)
     assert moved_on.run("alice", "handoff", "bob") == 1
     assert "nothing was handed over" in capsys.readouterr().err and len(moved_on.hello.windows) == windows

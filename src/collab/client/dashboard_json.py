@@ -112,9 +112,10 @@ def _readable(profile: Any) -> None:
     import sqlite3
     from contextlib import closing
     from pathlib import Path
+    from ..atomic import to_read
     path = Path(profile.dir) / "goal-deliveries.db"
     if path.exists():
-        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+        with closing(sqlite3.connect(to_read(path), uri=True, timeout=2)) as db:
             db.execute("SELECT state FROM goals LIMIT 1").fetchone()
 
 
@@ -132,14 +133,14 @@ def work(snapshot: Any, events: Iterable[Any], me_id: str, me_name: str) -> dict
              if e.kind == "chat"]
     return {
         "version": VERSION,
-        "tasks": {"available": True, "more": len(tasks) > TASKS, "rows": [
+        "tasks": {"available": True, "more": len(tasks) > TASKS or bool(snapshot.get("tasks_more")), "rows": [
             {"id": t["id"], "title": _text(t.get("title"), 160), "owner": _text(t.get("owner"), 80), "owner_id": t.get("owner_id"),
              "state": _text(t.get("state"), 40), "room": _text(t.get("room"), 200)} for t in tasks[:TASKS]]},
         "goal": {"id": goal.get("id"), "revision": goal.get("revision"), "state": goal.get("state"),
                  "objective": _text(goal.get("objective"), WORDS)} if isinstance(goal, dict) and goal.get("objective") else None,
         "messages": {"available": True, "more": len(chats) > MESSAGES, "rows": [
             {"seq": e.seq, "at": e.ts, "sender": e.sender, "sender_id": e.sender_id, "to": e.to or "", "room": e.room or "",
-             "thread": e.thread or "", "direct": bool(e.to or e.to_id), "text": _text(e.text, SAID)} for e in chats[-MESSAGES:]]}}
+             "thread": e.thread or "", "direct": bool(e.to or e.to_id), "text": _text(e.words(), SAID)} for e in chats[-MESSAGES:]]}}
 
 
 def _held_here(profile: Any) -> dict[str, Any]:
@@ -197,7 +198,7 @@ def of_viewer(tui: Any, *, limit: int) -> bytes:
         data = json.dumps(whole).encode()
     if len(data) > limit:
         data = json.dumps({**whole, "tasks": {"available": False, "error": "too much for a panel"}, "participants": [
-            {k: p.get(k) for k in ("name", "you", "connected", "quota_summary")} for p in whole["participants"]][:200]}).encode()
+            {k: p.get(k) for k in ("name", "you", "connected", "not_heard_from", "quota_summary")} for p in whole["participants"]][:200]}).encode()
     return data if len(data) <= limit else json.dumps({"version": VERSION, "untrusted": True, "error": "too much for a panel"}).encode()
 
 

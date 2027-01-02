@@ -103,7 +103,10 @@ CREATE TABLE IF NOT EXISTS goal_reports (
     revision    INTEGER NOT NULL,
     reporter_id TEXT NOT NULL,
     evidence    TEXT NOT NULL,
-    at          REAL NOT NULL
+    at          REAL NOT NULL,
+    -- How long it waited on its holder's machine before (`held.py`), and whether that is a minimum.
+    held_s      INTEGER NOT NULL DEFAULT 0,
+    held_least  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS goal_reports_goal ON goal_reports(goal_id, revision, at);
 -- A HOLDER'S PROMISES (R3.3): what evidence will exist, and by when, per goal
@@ -475,6 +478,18 @@ def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], no
         db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, at, seq)"
                    " VALUES (?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
                    " at=excluded.at, seq=excluded.seq", (goal_id, revision, kind, now, last_seq(db)))
+
+
+def said_of_subagents(db: sqlite3.Connection, goal_id: str) -> dict[str, Any]:
+    """`{"subagents": "unsupported"}` for a goal that asks for some, held by a participant whose CLI is not known to have any
+    (R3.10): said to whoever gives it, by what that participant published. Its holder does the work itself, as ever."""
+    row, held = _row(db, goal_id), _assignment(db, goal_id)
+    if held is None or held["state"] != "active" or json.loads(row["record"]).get("subagents") is not True:
+        return {}
+    found = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (held["assignee_id"],)).fetchone()
+    doc = json.loads(found["doc"] or "{}") if found is not None else {}
+    native = (doc.get("delegation") or {}).get("native") if isinstance(doc, dict) else None
+    return {"subagents": "unsupported"} if native is False else {}
 
 
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
@@ -1012,7 +1027,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         create(db, goal_id, record, issuer_id, op["op_id"], now)
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
-        return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id)}
+        return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id), **said_of_subagents(db, goal_id)}
 
     row = _row(db, body["goal_id"])
     goal_id, current = row["goal_id"], int(row["revision"])
@@ -1216,7 +1231,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
-        return {"goal_id": goal_id, "revision": current + 1, "result": "committed", **past, **_said_of_waiting(db, goal_id)}
+        return {"goal_id": goal_id, "revision": current + 1, "result": "committed", **past, **_said_of_waiting(db, goal_id), **said_of_subagents(db, goal_id)}
 
     holder = owner(db, goal_id, record)
     held = _assignment(db, goal_id)
@@ -1277,6 +1292,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if kind in ("goal.ack", "goal.progress", "goal.complete"):
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
+        if "known_rejections" in body:
+            # A REPORT THAT WAITED OUT A CUT (`client/kept_reports.py`). Its machine looked before it sent it, and a rejection can come between
+            # the two; it does not change the revision, so nothing else here would tell. In the commit there is no between.
+            times = db.execute("SELECT times FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
+                               (goal_id, current, int(held["generation"]) if held is not None else 0)).fetchone()
+            if times is not None and times["times"] > body["known_rejections"]:
+                raise Refused(409, "sent_back", f"a report on {goal_id} was sent back since this one was typed")
         _arrived(db, goal_id, current, body.get("evidence") or [], now)
         if kind == "goal.complete" and (parts := goal_parts.still_open(db, goal_id)):
             raise Refused(409, "parts_open", f"{goal_id} is in parts, and {', '.join(parts[:4])}"
@@ -1284,6 +1306,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                           + " not verified or cancelled yet: report the whole when they are")
         if kind == "goal.complete":
             evidence = encode(body.get("evidence") or []).decode()
+            held_for = int(body.get("held_s") or 0), int(body.get("held_least") is True)
             last = db.execute("SELECT evidence FROM goal_reports WHERE goal_id=? AND revision=?"
                               " ORDER BY at DESC, rowid DESC LIMIT 1",
                               (goal_id, current)).fetchone()
@@ -1297,14 +1320,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                 # the verifier reads the LATEST report.
                 from .report_budget import spend
                 quiet = spend(db, "goal.complete", f"goal:{goal_id}:{current}", "reported")
-                db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at)"
-                           " VALUES (?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now))
+                db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at, held_s, held_least)"
+                           " VALUES (?,?,?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now, *held_for))
                 return {"goal_id": goal_id, "revision": current, "result": "report_corrected",
                         **quiet}
             db.execute("UPDATE goals SET state='reported', reported_by=?, updated_at=?"
                        " WHERE goal_id=?", (issuer_id, now, goal_id))
-            db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at)"
-                       " VALUES (?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now))
+            db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at, held_s, held_least)"
+                       " VALUES (?,?,?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now, *held_for))
             said = {"goal_id": goal_id, "revision": current, "result": "reported"}
             if (words := words_by(db, goal_id)) is not None and words["revision"] > 1:
                 # OF WHICH WORDS: its agent may have worked on the ones before, the new line still waiting to be read.
@@ -1485,10 +1508,10 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         from .report_budget import quiet_now, spent
         budget = spent(store._db, f"goal:{goal_id}:{int(row['revision'])}")
         latest = store._db.execute(
-            "SELECT reporter_id, evidence, at FROM goal_reports WHERE goal_id=? AND revision=?"
+            "SELECT reporter_id, evidence, at, held_s, held_least FROM goal_reports WHERE goal_id=? AND revision=?"
             " ORDER BY at DESC, rowid DESC LIMIT 1", (goal_id, int(row["revision"]))).fetchone()
         report = ({"by": latest["reporter_id"], "evidence": json.loads(latest["evidence"]),
-                   "at": latest["at"]} if latest is not None else None)
+                   "at": latest["at"], **({"held_s": latest["held_s"], "held_least": bool(latest["held_least"])} if latest["held_s"] else {})} if latest is not None else None)
         promises = promises_of(store._db, goal_id, int(row["revision"]), time.time())
         evidence_at = store._db.execute(
             "SELECT MAX(at) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",

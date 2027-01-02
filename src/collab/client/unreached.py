@@ -25,14 +25,33 @@ def _causes(exc: Any) -> list[BaseException]:
     return found
 
 
-def said(address: str, exc: Any) -> str:
+#: At the host's protected entrance, whose certificate this machine holds. IT LED TO «ASK FOR A FRESH LINK AND JOIN AGAIN» FIRST: whoever stands in between can show another certificate
+#: at will, and the fresh link is a plain one as a rule, by which the invite and the next token cross in the clear.
+ANOTHER_CERTIFICATE = ("whoever answers there shows another certificate than the one this machine holds for this session's host, so it may be somebody else in its place, and "
+                       "nothing goes there. Do not join again by a plain http:// link. Ask the host's person, by another way than this network, whether the session's certificate "
+                       "was made anew; if it was, join by the link that `collab url --pinned` prints there")
+
+
+def _held(address: str, directory: Any) -> bool:
+    """Is that address one whose certificate this machine holds itself?"""
+    from ..routes import _Folder, entrances, load, url
+    if not directory or not address.startswith("https://"):
+        return False
+    from pathlib import Path
+    state = load(_Folder(Path(directory)))
+    return bool(state) and (url(address) in (state.get("secure_local_url"), *entrances(state)))
+
+
+def said(address: str, exc: Any, directory: Any = None) -> str:
     """Why nothing of the host at `address` was read, and what to do; "" where something answered, or where this cannot tell.
 
     IT SPEAKS OF THIS REQUEST ALONE, at its end. A command that lasts asks the host again after fifteen seconds, and may have sent much before: «nothing
-    of yours was sent» stood behind the second of two queued messages whose first had been delivered."""
+    of yours was sent» stood behind the second of two queued messages whose first had been delivered. `directory`: of the membership, where its routes are kept."""
     causes = _causes(exc)
     names = {kind.__name__ for one in causes for kind in type(one).__mro__}
-    if "SSLCertVerificationError" in names:
+    if "SSLCertVerificationError" in names and _held(address, directory):
+        why = ANOTHER_CERTIFICATE
+    elif "SSLCertVerificationError" in names:
         why = ("its certificate is not one that this machine accepts for this session. If the host was started anew, ask its person for a "
                "fresh link and join again; if not, something else may be answering in its place")
     elif "SSLError" in names:

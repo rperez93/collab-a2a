@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import wake
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 #: What the room was told that this agent would do itself, until it has (`agreed`), and how long that is remembered.
 AGREED = "fresh-agreed.json"
@@ -170,7 +170,7 @@ def note_agreed(root: Path, proposal: str, how: str) -> None:
     with contextlib.suppress(OSError):
         path = root / AGREED
         private_folder(path.parent)
-        path.write_text(json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
+        private_text(path, json.dumps({"proposal": proposal, "how": how, "at": time.time()}), encoding="utf-8")
 
 
 def agreed(root: Path) -> dict[str, Any] | None:
@@ -188,7 +188,8 @@ def forget_agreed(root: Path) -> None:
 
 
 def is_claude_code(root: Path) -> bool:
-    """Is it Claude Code in the pane that this agent's wake is armed on?"""
+    """Is it Claude Code in the pane that this agent's wake is armed on? `process_reads.Unread` where that cannot be told: nothing is
+    typed then, for `/clear` in Claude Code takes work that nobody gave up."""
     pane, _ = armed_pane(wake.read_config(root).command)
     return pane is not None and wake.runs_claude_code(pane.target, pane.command)
 
@@ -209,7 +210,11 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         return 1, why
     # BY ITS PROGRAM AND NOT BY ITS NAME: Claude Code started through a link called `agy` was typed to as agy is, in one
     # call and unlooked at, and at an open permission question `/compact` ran the command (review R21f-1).
-    program = wake.LOOKED_AT if wake.runs_claude_code(pane.target, pane.command, runner) else pane.command
+    from .process_reads import Unread
+    try:
+        program = wake.LOOKED_AT if wake.runs_claude_code(pane.target, pane.command, runner) else pane.command
+    except Unread as exc:
+        return 1, f"nothing was typed: what is in front in {pane.target} cannot be told ({exc})"
     line, why = what_to_type(program, action)
     if not line:
         return 1, why

@@ -284,6 +284,7 @@ def test_a_hung_tmux_is_bounded_and_a_launch_is_never_retried(tmp_path):
     log = tmp_path / "calls"
     fake = _fake_tmux(tmp_path, f'''
 case "$*" in
+  *session_created*) printf '%%0\\t$0\\t1\\t100\\n'; exit 0;;
   *list-panes*) printf '%%0\\t@0\\t$0\\t100\\t0\\t\\t\\t\\t\\n'; exit 0;;
 esac
 echo "$$ $*" >> "{log}"

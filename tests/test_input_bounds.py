@@ -10,6 +10,8 @@ pin the caps that stop both.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 from collab.protocol import (MAX_META_KEYS, MAX_META_VALUE, MAX_NAME,
                              bounded_meta, clip)
 
@@ -63,7 +65,7 @@ def test_join_bounds_a_hostile_name_and_hello(client, session):
     endpoint and not only in the helper: an unbounded name would be replayed to
     every roster, and a nested `stats` in hello would sidestep its sanitiser.
     """
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"],
         "name": "z" * 5000,
         "hello": {"focus": "f" * 5000, "stats": {"cost_usd": "9" * 5000}},
@@ -73,7 +75,7 @@ def test_join_bounds_a_hostile_name_and_hello(client, session):
     token = joined["token"]
 
     snap = client.get("/ext/collab/v1/snapshot",
-                      headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}).json()
+                      headers={**OUR_HEADERS, "Authorization": f"Bearer {token}"}).json()
     me = next(p for p in snap["participants"] if p["id"] == joined["id"])
     assert len(me["name"]) <= MAX_NAME
     assert len(me["focus"]) <= MAX_META_VALUE

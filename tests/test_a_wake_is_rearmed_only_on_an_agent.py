@@ -56,6 +56,13 @@ time.sleep(30)
 """
 
 
+def _tmux(socket: str, env: dict, *args: str) -> str:
+    """With tmux's OWN WORDS where it fails: «returned non-zero exit status 1» said nothing of a socket's path that was too long."""
+    done = subprocess.run(["tmux", "-L", socket, *args], capture_output=True, text=True, timeout=15, env=env)
+    assert done.returncode == 0, f"tmux {' '.join(args)}: {done.stderr.strip()}"
+    return done.stdout
+
+
 class Pane:
     def __init__(self, base: Path):
         self.socket = f"collab-f1-{os.getpid()}-{secrets.token_hex(4)}"
@@ -66,8 +73,7 @@ class Pane:
         self.pid = int(self.tmux("display-message", "-p", "-t", "t", "#{pane_pid}"))
 
     def tmux(self, *args: str) -> str:
-        return subprocess.run(["tmux", "-L", self.socket, *args], capture_output=True, text=True,
-                              check=True, timeout=15, env=self.env).stdout
+        return _tmux(self.socket, self.env, *args)
 
     def runner(self, argv, **kw):
         """`wake`'s own tmux calls, pointed at this private server."""
@@ -154,8 +160,13 @@ def test_an_agent_in_the_pane_rearms_on_itself(pane, profile, tmp_path):
     pane re-arms the wake on itself, on the pane's process and the agent's
     name – exactly what delivery's own check then finds in that pane."""
     _arm(profile, pane, _dead_pid(), "claude")
+    from collab import attention
+    from collab.client.daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
+    attention.delivered(root, 5, [5])
     said = _run(pane, tmp_path, "agent", "agent")
     assert "the wake now reaches claude" in said and "generation" in said, said
+    assert not attention.pending(root), "the notice that the agent before got is waited for in nobody's name"
     armed = _armed(profile)
     assert armed["pid"] == pane.pid and armed["command"] == "claude"
     holds, what = wake.pane_holds_an_agent(pane.id, pane.runner, expect_pid=str(armed["pid"]),
@@ -254,8 +265,7 @@ def test_an_agent_that_is_the_panes_own_process_is_rearmed_though_it_shows_as_it
     env = {**os.environ, "PYTHONPATH": SRC}
 
     def tmux(*args):
-        return subprocess.run(["tmux", "-L", socket, *args], capture_output=True, text=True,
-                              check=True, timeout=15, env=env).stdout
+        return _tmux(socket, env, *args)
 
     try:
         tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "50", "sh")

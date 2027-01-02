@@ -20,8 +20,8 @@ writing to the one file. That works because every writer opens these files with
 offset zero, rather than at the old offset with a hole of zeros in front of it.
 
 THE PRICE is what a writer appends between the last read of the copy and the
-truncate. The copy is repeated until what arrived during the previous round is
-under `LATE_ENOUGH`, so the window is one small read and a `truncate` call.
+truncate. The copy is repeated until nothing arrived during the previous round,
+so the window is one look at the size and a `truncate` call.
 Measured by the adversarial review against a sequence-numbered writer: no line
 lost in 40 trims at a line a millisecond; under an unthrottled writer — a
 fault, writing as fast as the disk allows — lines are lost at every trim, and
@@ -43,13 +43,14 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import threading
 import time
 from pathlib import Path
 from typing import Iterable
 
 from . import own_python
-from .private_dirs import private_folder
+from .private_dirs import private_fd, private_folder
 
 try:                                    # POSIX; without it two trimmers could
     import fcntl                        # race, which costs lines, not the cap
@@ -85,11 +86,11 @@ CHECK_FASTEST = 0.1
 #: Half, so a writer that speeds up between two passes still fits.
 HEADROOM_SHARE = 0.5
 
-#: A trim keeps re-reading what arrived during its own copy until a round
-#: brings in less than this. WHEN A ROUND DOES, the bytes lost to the truncate
-#: are what a writer appends between that last read and the truncate — one
-#: `fstat` and a syscall apart, a line or so (one line in three runs of the
-#: slow-fsync test). WHEN THE ROUNDS RUN OUT instead — a writer appending
+#: A trim keeps re-reading what arrived during its own copy, this much at the
+#: most in a round, until a round finds nothing new. WHEN ONE DOES, the bytes
+#: lost to the truncate are what a writer appends between that last look and the
+#: truncate — a median of 17 us, against 37 where a small round was the last
+#: one: a line or so. WHEN THE ROUNDS RUN OUT instead — a writer appending
 #: LATE_ENOUGH or more in each of `LATE_ROUNDS` rounds — everything past the
 #: fifth round is lost: a probe measured 72 KB against this 64 KiB. That is
 #: the bound's price: a writer faster than the copy cannot keep a trim running
@@ -181,7 +182,8 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
             # one would find it held by that and give up.
             if not locked and not _lock(fh):
                 return False
-            size = os.fstat(fh.fileno()).st_size
+            held = os.fstat(fh.fileno())
+            size, mode = held.st_size, stat.S_IMODE(held.st_mode)
             if size <= cap:
                 return False
             # THE OLD GENERATION GOES FIRST, so the live file, `.1` and the
@@ -190,9 +192,9 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 os.unlink(rotated(path))
             except FileNotFoundError:
                 pass
-            copied_ok = False
+            copied_ok, was = False, None
             try:
-                with open(spare, "wb") as out:
+                with _made_new(spare, mode) as out:
                     start = _tail_start(fh, size, keep)
                     fh.seek(start)
                     done = _copy(fh, out, size)
@@ -209,6 +211,22 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                     # late bytes are in the page cache, which is all a log needs.
                     out.flush()
                     os.fsync(out.fileno())
+                    # WHERE `.1` BEGAN in the live file's bytes, for a follower
+                    # that was part-way through them (Follower): the unread part
+                    # is found by POSITION. Found by the last line printed, a log
+                    # of identical lines lost every unread copy but the last.
+                    # Written before the truncate, so it is there when the
+                    # follower first sees the file shrink. AND BEFORE THE LATE
+                    # ROUNDS: a file written and renamed stood in the gap that
+                    # must hold nothing slow (2026-12-27).
+                    # NOT RENAMED AFTER THE TRUNCATE, which would need no putting back: a trimmer killed in between would lose
+                    # up to 1,000 lines for a follower with nothing said. As it is, two rare things are said wrongly, and heal
+                    # at the next trim. Where the put-back below fails as well, a follower shows lines twice (1,203 of 2,503,
+                    # forced) and says «earlier lines lost»; on a disk that was really full it succeeded, since the spare gives
+                    # its room back first. And so does a trimmer killed between this record and the truncate, a median of
+                    # 45 us: 14 and 7 of 1,000 killed at random.
+                    was = _read_rotation(path)
+                    _write_start(path, start, mode)
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
                     # LATE_ENOUGH to the copy, so `.1` is never more than a
                     # generation and 320 KiB — the figure the budget is
@@ -217,24 +235,15 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                         now = os.fstat(fh.fileno()).st_size
                         if now - done <= 0:
                             break
-                        small = now - done < LATE_ENOUGH
                         done = _copy(fh, out, min(now, done + LATE_ENOUGH))
-                        if small:
-                            break
                     out.flush()
                 copied_ok = True
             except OSError:
                 _discard(spare)
+                if was is not None:                 # nothing was rotated, and no follower is to look for it
+                    _put_rotation(path, *was, mode)
                 if not sacrifice:
                     return False
-            if copied_ok:
-                # WHERE `.1` BEGAN in the live file's bytes, for a follower
-                # that was part-way through them (Follower): the unread part
-                # is found by POSITION. Found by the last line printed, a log
-                # of identical lines lost every unread copy but the last.
-                # Written before the truncate, so it is there when the
-                # follower first sees the file shrink.
-                _write_start(path, start)
             os.truncate(path, 0)
             if copied_ok:
                 os.replace(spare, rotated(path))
@@ -248,7 +257,20 @@ def _start_path(path: Path) -> Path:
     return path.with_name(path.name + ".1.start")
 
 
-def _write_start(path: Path, start: int) -> None:
+def _made_new(path: Path, mode: int):
+    """`path` made anew for writing, readable by whom the log itself is. By the umask, the copy of a log of 0600
+    (`station.log`) was 0644, or 0664. NOTHING THAT STANDS THERE IS WRITTEN THROUGH: a link was followed, and its target
+    overwritten."""
+    _discard(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        os.fchmod(fd, mode)                         # what the umask took. Never wider before than after
+    except (OSError, AttributeError):
+        pass                                        # a filesystem without modes: a log is trimmed there too
+    return os.fdopen(fd, "wb")
+
+
+def _write_start(path: Path, start: int, mode: int) -> None:
     """`<rotation> <start>`: WHICH rotation made `.1`, and where in the live
     file's bytes it began (F8). The start alone was read against whatever
     generation a follower had been reading: two rotations between its polls
@@ -257,9 +279,17 @@ def _write_start(path: Path, start: int) -> None:
     trim lock, which every caller holds, so two trims never take one number.
     """
     seq, _start = _read_rotation(path)
+    _put_rotation(path, (seq or 0) + 1, int(start), mode)
+
+
+def _put_rotation(path: Path, seq: int | None, start: int | None, mode: int) -> None:
+    if seq is None or start is None:
+        _discard(_start_path(path))                 # there was none, or one from before rotations were counted
+        return
     tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
     try:
-        tmp.write_text(f"{(seq or 0) + 1} {int(start)}")
+        with _made_new(tmp, mode) as out:
+            out.write(f"{seq} {start}".encode())
         os.replace(tmp, _start_path(path))
     except OSError:
         _discard(tmp)
@@ -270,7 +300,7 @@ def _read_rotation(path: Path) -> tuple[int | None, int | None]:
     before rotations were counted; (None, None) for none."""
     try:
         parts = _start_path(path).read_text().split()
-    except OSError:
+    except (OSError, ValueError):                   # bytes that are no text: `trim` raised, and the log was never trimmed again
         return None, None
     if len(parts) == 2 and all(p.isdigit() for p in parts):
         return int(parts[0]), int(parts[1])
@@ -384,7 +414,7 @@ class CappedFile:
             return self._fd
         self.close()
         private_folder(self.path.parent)
-        self._fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        self._fd = private_fd(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         st = os.fstat(self._fd)
         self._ino = (st.st_dev, st.st_ino)
         self._torn = True
@@ -1000,18 +1030,36 @@ def _clear_stale_spares(paths: Iterable[Path]) -> None:
     """Remove a `.1.tmp` a trim left behind when its process was killed.
 
     Only under the trim lock, so a trim in progress in another process keeps
-    its spare.
+    its spare. AND THE RECORDS IT WAS WRITING, `.1.start.<pid>`: nothing else
+    removed them, and 1,000 trims killed at random left 17.
+
+    WHOSE ONE IS: a record is written and renamed under the lock, so with the
+    lock held none is a live trimmer's. Where the filesystem has no locks that
+    says nothing (`_lock`), so one whose pid lives, and is not ours, stays too;
+    it is a few bytes, and goes when a later pass finds that pid gone.
     """
+    from .lockfile import process_alive
+
     for path in paths:
+        prefix = path.name + ".1.start."
+        try:
+            left = [one for one in path.parent.iterdir() if one.name.startswith(prefix) and one.name[len(prefix):].isdigit()]
+        except OSError:
+            left = []
+        left = [one for one in left if (pid := int(one.name[len(prefix):])) == os.getpid() or not process_alive(pid)]
         spare = spare_for(path)
-        if not spare.exists():
+        if spare.exists():
+            left.append(spare)
+        if not left:
             continue
         try:
             with open(path, "rb") as fh:
                 if _lock(fh):
-                    _discard(spare)
+                    for one in left:
+                        _discard(one)
         except FileNotFoundError:
-            _discard(spare)
+            for one in left:
+                _discard(one)
         except OSError:
             pass
 

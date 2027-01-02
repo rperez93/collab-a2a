@@ -1,7 +1,9 @@
 """Answers nobody reads, asked for by an ordinary member (`server/paced.py`).
 
-A real hub process measured from outside, raw sockets for the member, and 500
-messages of the longest allowed text in the log: one `GET /history` is 11.8 MB.
+A real hub process measured from outside, raw sockets for the member, and a board
+of 500 tasks with the longest description: one `GET /tasks` is 12 MB. It was a page
+of the log until 3.0, which ends by its size now, at 2 MB for these words, and is no
+load any more. The table is of 11.8 MB of `/history`.
 
 | unread answers | 0 | 20 | 40 | 60 |
 |---|---|---|---|---|
@@ -16,16 +18,22 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from collab.server import paced
+from collab.server.connections import STALLED, STALLED_ROOMY
+from collab.server.unheard import UNHEARD_SECONDS
 from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED, HEADERS, V1, Hub,  # noqa: F401
                                                                          _connections, hub, pytestmark)
 
@@ -33,7 +41,7 @@ from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED
 MEMBER = SimpleNamespace(id="p_1")
 
 
-def _ask_and_read_nothing(hub, count, path="/history?limit=500", said="Bearer bob-token", extra=""):  # noqa: F811
+def _ask_and_read_nothing(hub, count, path="/tasks", said="Bearer bob-token", extra=""):  # noqa: F811
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": said, "Host": "x"}.items())
     for _ in range(count):
         s = socket.socket()
@@ -64,9 +72,12 @@ def _what_the_hub_holds_and_not_what_the_c_library_keeps(monkeypatch):
 
 @pytest.fixture()
 def full(hub):  # noqa: F811
-    """With a log whose page is as large as one can be."""
+    """With a board whose list is the largest answer that there is, and with some long messages."""
     with httpx.Client(timeout=30, headers={**HEADERS, "Authorization": "Bearer bob-token"}) as client:
-        for _ in range(500):
+        for n in range(500):
+            r = client.post(f"{hub.cfg.local_url}{V1}/tasks", json={"action": "propose", "title": f"task {n}", "detail": "語" * 8000})
+            assert r.status_code == 200, r.text
+        for _ in range(100):
             r = client.post(f"{hub.cfg.local_url}{V1}/messages", json={"text": "語" * 8000, "room": "general"})
             assert r.status_code == 200, r.text
     return hub
@@ -83,12 +94,12 @@ def test_answers_a_member_never_reads_do_not_pile_up(full):
     _ask_and_read_nothing(full, 6)
     time.sleep(3)
     # Somebody else is served meanwhile, and so is this one for small things.
-    assert full.ask("GET", "/history", token=full.cfg.host_token, limit=500).status_code == 200
+    assert full.ask("GET", "/tasks", token=full.cfg.host_token).status_code == 200
     assert full.ask("GET", "/rooms").status_code == 200
-    r = full.ask("GET", "/history", limit=500)
+    r = full.ask("GET", "/tasks")
     assert r.status_code == 429 and r.headers["Retry-After"] == "2" and "still under way" in r.json()["detail"]
     began = time.monotonic()
-    while full.ask("GET", "/history", limit=500).status_code != 200:
+    while full.ask("GET", "/tasks").status_code != 200:
         assert time.monotonic() - began < paced.STALLED + 20, "those nobody takes are cut off"
         time.sleep(0.5)
 
@@ -104,7 +115,7 @@ def test_one_token_is_one_caller_however_its_header_is_written(full):
             held.append(full.mib)
     print(f"\n0, 20, 40, 60 spellings: {before}, {', '.join(map(str, held))} MiB")
     assert max(held) - before < 400 and held[-1] - held[0] < 60
-    r = httpx.get(f"{full.cfg.local_url}{V1}/history?limit=500", timeout=60,
+    r = httpx.get(f"{full.cfg.local_url}{V1}/tasks", timeout=60,
                   headers={**HEADERS, "Authorization": "BEARER bob-token"})
     assert r.status_code == 429, "and the sixty-first spelling is the same caller too"
 
@@ -122,7 +133,7 @@ def test_our_own_client_gets_every_page_it_reads_side_by_side(full):
     def read():
         with HubClient(full.cfg.local_url, "bob-token") as client:
             client._client.event_hooks["response"].append(seen)
-            got.append(len(client._request("GET", f"{V1}/history", params={"limit": 500})["events"]))
+            got.append(len(client.tasks()))
     _ask_and_read_nothing(full, 2)
     time.sleep(2)
     threads = [threading.Thread(target=read) for _ in range(2)]
@@ -155,37 +166,15 @@ def test_the_forwarded_address_is_still_who_is_counted(hub):  # noqa: F811
 
 
 def _shared(hub, megabytes):  # noqa: F811
-    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * megabytes * 10 ** 6)}, timeout=60,
+    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * int(megabytes * 10 ** 6))}, timeout=60,
                    headers={**HEADERS, "Authorization": "Bearer bob-token"})
     assert r.status_code == 200, r.text
     return r.json().get("id") or r.json()["file"]["id"]
 
 
-#: Not strict: the hub is wrong here, and it shows only where the reader's system says «room» in large steps.
-CUT_THOUGH_IT_READS = pytest.mark.xfail(strict=False, raises=AssertionError, reason=(
-    "the hub asks every 20 s whether what waits for a reader became less; one that takes 12 KB/s with a receive buffer of 1 MiB "
-    "shows nothing for longer than that on some networks, and is cut off after about 5 of 10 MB; 3.0 mends it"))
-
-
-@pytest.mark.parametrize("rate", [45_000, pytest.param(12_000, marks=CUT_THOUGH_IT_READS)])
+@pytest.mark.parametrize("rate", [45_000, 12_000])
 def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hub, rate):  # noqa: F811
-    """Review R10R-1: with 1 MiB of room of its own it was cut between 20 and 40 s, reading without a pause.
-
-    AT 12 KB/s IT STILL IS, on some networks. `Crowd.timed` asks every `STALLED` seconds whether the bytes that wait for
-    the reader became fewer. The reader's system tells the hub of new room only now and then: in a private network 3.04 MB
-    stood there unchanged for 20 s while the reader took 12 KB of them every second, and the connection was ended. It then
-    got the 4.5 MB that were on their way, and the end: about 5 of 10 MB. On this machine's own loopback the hub is told
-    every 8 to 12 s, and the same reader gets its file. Seen in a private network here and on GitHub's runners, on Python
-    3.10 to 3.13; so it is neither the Python nor the 6 MB below. Which reader is cut, in a private network, one run each:
-
-    | receive buffer it asks for | 12 KB/s | 20 KB/s | 30 KB/s | 45 KB/s |
-    |---|---|---|---|---|
-    | 1 MiB, as here | cut | whole | whole | whole |
-    | none, the system's own | whole | whole | whole | whole |
-    | 4 MiB | whole | whole | whole | whole |
-
-    With 1 MiB, 16 KB/s was whole too. Measured 2026-12-27 (Linux, Python 3.13). Marked and not made easier: 3.0 mends it.
-    """
+    """Review R10R-1: with 1 MiB of room of its own it was cut between 20 and 40 s, reading without a pause."""
     path = f"{V1}/files/{_shared(hub, 10)}/content"
     with socket.socket() as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
@@ -211,10 +200,68 @@ def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hu
     print(f"\n{rate} B/s: {got / 1e6:.1f} MB in {now:.0f} s, and the rest at once")
 
 
+def _asks_for_a_file(hub, path, buffer, segment=0):  # noqa: F811
+    s = socket.socket()
+    if buffer:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+    if segment:                                 # as on a line, and not the loopback's 64 KiB: a small buffer opens a little at a time
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, segment)
+    s.connect(("127.0.0.1", hub.cfg.port))
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x"}.items())
+    s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode())
+    hub.sockets.append(s)
+    return s
+
+
+OWN_NETWORK = ("unshare", "--user", "--map-current-user", "--keep-caps", "--net")
+
+
+def _why_no_network_of_its_own():
+    try:
+        done = subprocess.run([*OWN_NETWORK, "true"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    return "" if done.returncode == 0 else done.stderr.strip() or "refused"
+
+
+def test_a_slow_reader_is_kept_and_one_that_takes_next_to_nothing_is_not(tmp_path):
+    """A reader at 12 KB/s with 1 MiB of room of its own was cut off after 5 of 10 MB: its system tells of new room in
+    large steps, and the hub asked every 20 s. All side by side on one hub, IN A NETWORK OF THEIR OWN (`slow_readers.py`
+    says why), so this is SKIPPED where an ordinary user can have none: it would pass there with the mend taken out.
+
+    | peer, a file of 10 MB where nothing else is said | before | now |
+    |---|---|---|
+    | 12, 8 and 6 KB/s with 1 MiB | cut off after some 2 MB | whole |
+    | 6 KB/s with 1 MiB, the tail of 3.5 MB | cut off after 2.07 MB | whole |
+    | reads nothing, 4 KiB | ended at 21 s | 21 s |
+    | reads nothing, 1 MiB: until then it looks like a slow one | 21 s, in the system until 47 | 82 s, in the system too |
+    | 3,000 bytes every 9 s, 4 KiB | after 46 s | 21 s |
+    | the hub's memory, 15 silent ones beside the readers | 97 → 106 MiB | 99 → 107 MiB |
+
+    Measured 2026-12-27 (Linux, Python 3.13.18). «Before» is one rule taken out at a time, and each of them fails here: the 80 s,
+    the floor, the system's limit raised and put back, the reset at the end, and the watch over the tail."""
+    if why := _why_no_network_of_its_own():
+        pytest.skip(f"the fault shows only in a private network, and there is none to be had here: {why}")
+    here = Path(__file__).resolve().parent
+    done = subprocess.run([*OWN_NETWORK, sys.executable, str(here / "slow_readers.py"), str(tmp_path)], capture_output=True, text=True,
+                          timeout=400, env={**os.environ, "PYTHONPATH": os.pathsep.join((str(here), os.environ.get("PYTHONPATH", "")))})
+    assert done.returncode == 0, done.stderr[-3000:]
+    said = json.loads(done.stdout.splitlines()[-1])
+    print("\n" + json.dumps(said, indent=1))
+    assert set(said["readers"].values()) == {"whole"} and len(said["readers"]) == 6, said["readers"]
+    ended, (before, most) = said["ended"], said["hub_mib"]
+    assert STALLED <= ended["nothing, 4 KiB"] < STALLED + 10
+    # Not before our time, which the system's own 45 s would be; and gone from the system too, not only cut.
+    assert STALLED_ROOMY <= ended["nothing, 1 MiB"] < STALLED_ROOMY + 10
+    assert ended["3,000 bytes every 9 s, 4 KiB"] < STALLED + 10, "333 bytes a second are next to nothing"
+    assert said["limit"] == {"while it is silent": 1000 * (STALLED_ROOMY + STALLED), "when it has the answer": 1000 * UNHEARD_SECONDS}
+    assert most - before < 60
+
+
 def test_a_large_answer_arrives_whole_and_the_same(full):
-    pages = [full.ask("GET", "/history", limit=500) for _ in range(2)]
+    pages = [full.ask("GET", "/tasks") for _ in range(2)]
     assert all(p.status_code == 200 and len(p.content) == int(p.headers["Content-Length"]) > 11 * 10 ** 6 for p in pages)
-    assert pages[0].json()["messages" if "messages" in pages[0].json() else "events"][0]
+    assert len(pages[0].json()["tasks"]) == 500 and pages[0].content == pages[1].content
     # Four at the same time, read at once: a member's own daemon and commands.
     got = []
     threads = [threading.Thread(target=lambda: got.append(full.ask("GET", "/history", limit=100).status_code))
@@ -316,6 +363,14 @@ def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
         assert layer.turns == {} and layer.under_way == {}
 
 
+async def _come(so, what, seconds=10):
+    """Waited for by what has happened, and not for a time: a runner that stood still for a third of a second was ahead of the line in the test (GitHub, 2026-12-30)."""
+    until = time.monotonic() + seconds
+    while not so():
+        assert time.monotonic() < until, f"not within {seconds} s: {what}"
+        await asyncio.sleep(0.01)
+
+
 def _layer(size, go):
     """The layer alone before an app that answers `size` bytes; `ask` gives the status, and nothing is taken until `go`."""
     async def app(scope, receive, send):
@@ -343,7 +398,7 @@ def test_only_a_participant_is_let_through_a_total_that_is_full(named):
         layer, ask = _layer(paced.CALLER // 2, go)
         asked = [asyncio.create_task(ask(got, client=(f"10.0.0.{n}", 1), **(
             {"user": SimpleNamespace(id=f"p_{n}")} if named else {}))) for n in range(12)]
-        await asyncio.sleep(0.05)
+        await _come(lambda: len(got) == 12, "an answer to each, or its refusal")
         assert sum(layer.under_way.values()) == (12 if named else 8) * (paced.CALLER // 2)
         go.set()
         await asyncio.gather(*asked)
@@ -374,7 +429,7 @@ def test_only_a_read_is_ever_refused(method, refused):
     async def both():
         layer = paced.PacedAnswers(app)
         first = asyncio.create_task(ask(layer, 0, "GET"))
-        await asyncio.sleep(0.05)
+        await _come(lambda: 0 in sent, "the first answer, under way")
         await ask(layer, 1, method)
         go.set()
         await first
@@ -440,8 +495,10 @@ def test_answers_that_nobody_takes_give_up_their_places(full):
 
 
 def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done(monkeypatch):
-    """In the layer: 64 changes that take their time, more that wait, and more than may wait."""
-    monkeypatch.setattr(paced, "WAIT", 0.3)
+    """In the layer: 64 changes that take their time, more that wait, and more than may wait. ITS CLOCK IS MOVED BY THE TEST, so that nobody's time to wait is over
+    before that is looked at: a refused request wakes the first of the line, and with 0.3 s to wait two of them had been refused as well."""
+    ahead = [0.0]
+    monkeypatch.setattr(paced, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
     monkeypatch.setattr(paced, "WAITING", 3)
     go, begun, said = asyncio.Event(), [], []
 
@@ -455,6 +512,9 @@ def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done
     async def run():
         layer = paced.PacedAnswers(app)
 
+        def waits():
+            return len(layer.waiting.get(MEMBER.id, ()))
+
         async def ask(n):
             async def receive():
                 return {"type": "http.request", "body": b"{}", "more_body": False}
@@ -464,14 +524,18 @@ def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done
                     said.append((n, message["status"]))
             await layer({"type": "http", "method": "POST", "path": "/m", "n": n, "headers": [(b"content-length", b"2")], "user": MEMBER}, receive, send)
         tasks = [asyncio.create_task(ask(n)) for n in range(paced.OPEN + 5)]
-        await asyncio.sleep(0.1)
-        assert sorted(said) == [(paced.OPEN + 3, 503), (paced.OPEN + 4, 503)] and len(begun) == paced.OPEN, "no more than may wait"
-        await asyncio.sleep(0.5)
-        assert len(said) == 5 and {code for _, code in said} == {503} and len(begun) == paced.OPEN
-        late = asyncio.create_task(ask("late"))
-        await asyncio.sleep(0.05)
-        go.set()
-        await asyncio.gather(late, *tasks)
+        try:
+            await _come(lambda: len(begun) + len(said) + waits() == paced.OPEN + 5, "each of them begun, refused or waiting")
+            assert len(begun) == paced.OPEN and waits() == 3
+            assert sorted(said) == [(paced.OPEN + 3, 503), (paced.OPEN + 4, 503)], "no more than may wait"
+            ahead[0] = paced.WAIT
+            await _come(lambda: len(said) == 5, "the three that waited in vain are refused")
+            assert {code for _, code in said} == {503} and len(begun) == paced.OPEN
+            late = asyncio.create_task(ask("late"))
+            await _come(waits, "one more that waits")
+        finally:
+            go.set()                            # or a test that is red here ends never on 3.10 and 3.11, where one cancel of the sixty-four may be dropped
+        await asyncio.wait_for(asyncio.gather(late, *tasks), 10)
         assert said[-1][1] == 200 and ("late", 200) in said and layer.open == {} and layer.waiting == {}
     asyncio.run(run())
 

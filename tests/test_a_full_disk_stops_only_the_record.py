@@ -14,6 +14,8 @@ looser, so a loaded machine does not fail them for the wrong reason.
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import os
 import resource
 import threading
@@ -53,7 +55,7 @@ def _cpu() -> float:
 
 def _join(base, invite, name):
     r = httpx.post(f"{base}/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": invite, "name": name})
+        **OUR_JOIN, "invite": invite, "name": name})
     assert r.status_code == 200, r.text
     return r.json()
 

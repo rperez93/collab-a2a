@@ -80,7 +80,7 @@ Two candidates beside the version in use, each in an environment of its own in w
 What 1.4.1 brings:
 
 - **It closes an answered call by itself.** That was the leak for which the hub uses an internal function of the SDK, and the reason for the pin. The SDK's own notes name the release: 1.2.3, «release the ActiveTask after a direct Message response».
-- **The 0.3 names get the right error code**, since 1.3.0: «return A2A error codes from the v0.3 JSON-RPC adapter».
+- **The 0.3 names get the right error code**, since 1.3.0: «return A2A error codes from the v0.3 JSON-RPC adapter». The hub does this by itself since 3.0, with the version in use (`server/a2a_old_names.py`); with 1.3.0 or later that module goes.
 - The internal function is still there under its name, so today's hub runs on it unchanged.
 - **It does not let us drop that function altogether.** A message that is refused is still kept as a failed task, with its whole text, until the hub removes it.
 

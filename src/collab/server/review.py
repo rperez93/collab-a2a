@@ -23,8 +23,8 @@ session today (their contract `Spec`), so the audience part is «session».
   with new evidence, a fresh generation. An older revision is `stale_evidence`.
 * `followup.sent` — the question about an issue, asked once per key: the
   second is refused `already_asked` until the evidence revision moves. Only
-  the issue's current HANDLER asks; a handler removed from the session holds
-  nothing, and the asker takes the claim at the next generation (recorded).
+  the issue's current HANDLER asks; a handler removed from the session, or
+  known not to be here, holds nothing, and the asker takes the claim at the next generation (recorded).
   A question with no finding before it opens the issue itself.
 * `recovery.attempt` — one per key, like a finding, so a machine that vanished
   raises ONE recovery, however many reviewers noticed.
@@ -541,6 +541,13 @@ def _asked_already(subject: str, condition: str, evidence: int) -> Exception:
                    "ask again when the evidence changes")
 
 
+def _here(db: sqlite3.Connection, who: str, now: float, presence: Callable[[str], bool | None] | None) -> bool:
+    """Does this handler, a member, still hold its issue? BY THE RULE THAT JUDGES A REVIEWER AND A TIE-BREAKER, `is_present`: its feed is open or was a moment
+    ago, and where the hub has seen no feed of it – it was started again – its capabilities came within a quarter of an hour. AND BY NOTHING WEAKER:
+    that a member has not been heard from for a while takes away nothing that it holds, and a question is something held."""
+    return seats(db, now, presence)[who].present
+
+
 def _whose_checks(db: sqlite3.Connection, kind: str, subject: str, op: dict[str, Any]) -> dict[str, Any]:
     """Of a question about a goal: who changed its checks, for the line that is typed to whoever is asked to verify."""
     row = db.execute("SELECT record, reported_by FROM goals WHERE goal_id=?", (subject,)).fetchone() if kind == "goal" else None
@@ -639,11 +646,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         handler = issuer_id
     elif issuer_id != handler:
         holder = db.execute("SELECT revoked FROM participants WHERE id=?", (handler,)).fetchone()
-        if (holder is not None and not holder["revoked"] and not own
+        if (holder is not None and not holder["revoked"] and not own and _here(db, handler, now, presence)
                 and not private_subjects.hidden(db, kind, subject, handler)):
             raise Refused(409, "issue_held",
                           f"{subject}/{condition} is in another reviewer's hands")
-        # THE HANDLER WAS REMOVED, from the session or from the private room, where
+        # THE HANDLER IS NOT HERE (`_here`), and would hold the question back for as long as it is away. OR IT WAS REMOVED, from the session or from the private room, where
         # it cannot even see what it held (review R13b-6), or is whom it is about:
         # the claim passes to the asker, versioned.
         generation += 1

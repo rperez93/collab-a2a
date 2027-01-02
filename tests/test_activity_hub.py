@@ -8,13 +8,15 @@ source, and the roster is its present tense.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab import activity
 
 
 def _join(client, session, name="bob", **hello):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"], "name": name, "hello": hello or {"focus": "client"},
     })
     assert r.status_code == 200, r.text
@@ -22,7 +24,7 @@ def _join(client, session, name="bob", **hello):
 
 
 def _headers(joined):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {joined['token']}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {joined['token']}"}
 
 
 def _roster(client, headers):

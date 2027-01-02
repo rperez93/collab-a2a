@@ -143,7 +143,8 @@ def test_no_way_that_the_hub_answers_without_a_token_proves_one_at_the_proxy(liv
     from collab.server.app import _PUBLIC
     assert len(_PUBLIC) >= 9
     both = [f"{before}{path}" for path in sorted(_PUBLIC) for before in ("", "/s/s_1")]
-    assert not (meet := [path for path in both if proxy_main._PROVES.search(path)]), f"public at the hub, and a proof at the proxy: {meet}"
+    meet = [path for path in both if proxy_main._PROVES.search(path)]
+    assert not meet, f"public at the hub, and a proof at the proxy: {meet}"
     assert proxy_main._PROVES.search(f"/s/s_1{V1}/rooms") and proxy_main._PROVES.search("/s/s_1/a2a"), "else it proves nothing at all"
     # EVERY ROUTE THERE IS, with a token that is false and with none: whatever is answered with a 2xx may prove nothing.
     answered = set()
@@ -155,7 +156,8 @@ def test_no_way_that_the_hub_answers_without_a_token_proves_one_at_the_proxy(liv
                     if 200 <= client.request(method, way, headers={**HEADERS, **token}).status_code < 300:
                         answered.add(way)
     assert "/.well-known/agent-card.json" in answered and f"{V1}/health" in answered
-    assert not (open_ways := sorted(way for way in answered if proxy_main._PROVES.search(way))), open_ways
+    open_ways = sorted(way for way in answered if proxy_main._PROVES.search(way))
+    assert not open_ways, open_ways
 
 
 def test_a_token_that_the_hub_refuses_is_a_strangers_again(door, hub):  # noqa: F811
@@ -226,7 +228,8 @@ def test_the_real_process_keeps_so_many_and_serves_a_member_beside_them(tmp_path
                        headers={**HEADERS, "Authorization": "Bearer bob-token"})
         heard, until = b"", time.monotonic() + 10
         while b"a word for the feed" not in heard and time.monotonic() < until:
-            assert (more := feed.recv(65536)), "a member's feed was ended for strangers"
+            more = feed.recv(65536)
+            assert more, "a member's feed was ended for strangers"
             heard += more
         assert r.status_code == 200
         # AND NO WEBSOCKETS: an upgrade is a request like any other, and its place is given back.

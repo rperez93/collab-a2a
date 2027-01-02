@@ -12,7 +12,8 @@ WHAT IT DOES: the entry is `former_host` from then on, and its person or agent i
 was not run. NOTHING IS SENT AGAIN. `collab again ID` does that, for whoever decides it.
 
 OF WHAT IS IN NO OUTBOX it says how many (`others`): a message, a task, a comment, a file or a project goes straight to the hub, and no
-entry here could be looked at. That is a notice and nothing else: said once, by the same way, no entry changes, nothing is sent and
+entry here could be looked at. Messages and comments come whole besides, in tellings of their own (`given_back`), and are counted here
+only where they did not. That is a notice and nothing else: said once, by the same way, no entry changes, nothing is sent and
 nothing is started. Here there is no entry whose key would prove who speaks, so it is believed only by the key that this host had
 PROVED on the very feed it came by. NOT ONE CHARACTER OF THE HOST'S IS SHOWN: it gives kinds that are on our list, whole numbers and two
 times, and whatever is none of those is dropped (`counted`). The sentence is ours (`operations.describe_untold`).
@@ -78,7 +79,9 @@ def heard(profile: Any, data: str, host: Any = None) -> list[str]:
     try:
         others, key = counted(said.get("others"), time.time()), getattr(host, "key", "")
         if others and key and int(host) == term and succession.signed_by(key, "former-host", said, signature):
-            box.others_of_a_former_host(signature, f"{term} {key}", others)
+            # WHICH TELLING IT WAS, for the words that come behind it are not to be counted twice (`given_back.left`).
+            telling = said.get("telling")
+            box.others_of_a_former_host(signature, f"{term} {key}", {**others, **({"telling": telling} if isinstance(telling, str) and len(telling) == 16 else {})})
     except Exception as exc:                                  # noqa: BLE001 – it is a notice, and is left out
         logger.warning("what else a former host had taken could not be noted (%s)", type(exc).__name__)
     return changed

@@ -484,7 +484,8 @@ def test_and_so_is_it_where_no_session_is_named(caller):
 
 
 def test_the_new_key_is_taken_once_that_file_is_deleted(door):
-    host = door("signs with a key of its own")
+    """From the host itself, which still knows the member's token."""
+    host = door("is the host, with a key made anew")
     (session_dir(MINE) / host_term.FILE).unlink()
     _by_a_command(SessionProfile.load_from(session_dir(MINE)))
     assert _carried(host) == ["token"]
@@ -682,8 +683,8 @@ def test_nor_is_it_in_a_join(door, name):
 
 @pytest.mark.parametrize("way", WAYS)
 def test_a_record_from_before_keys_is_still_none(at, member, way):  # noqa: F811
-    """A term alone, by its shape: a build that knew of no keys wrote it, and such a member is served as it was."""
-    host = at("names no key")
+    """A term alone, by its shape: a build that knew of no keys wrote it. No damage, and no key either: its host shows that it knows the member's token."""
+    host = at("host")
     profile = member(host.url)
     (Path(profile.dir) / host_term.FILE).write_text('{"term": 1, "at": 1, "url": "http://192.0.2.7:1"}')
     way(profile)
@@ -1019,7 +1020,8 @@ def test_nor_does_a_join_go_by_one(door, unknown, name):
 
 
 def test_and_elsewhere_it_goes_on_as_it_did(at, member, unknown):  # noqa: F811
-    host = at("names no key")
+    """For one that keeps no key: asked by a request, the host proves itself by the token."""
+    host = at("host")
     _by_a_command(member(host.url, key=""))
     assert _carried(host) == ["token"]
 

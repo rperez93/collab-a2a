@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .. import foreign_log
+from .. import foreign_log, roster_clocks
 from ..names import validate_participant_name
 
 from anyio import fail_after
@@ -61,7 +61,7 @@ from ..protocol import (
     LABEL_MOST,
     MAX_ROOM,
     MAX_TITLE,
-    MessageRefused, RecipientChanged,
+    MessageRefused, RecipientChanged, RoomRefused,
     REST_PREFIX,
     ROOM_FILE_TTL_SECONDS,
     RPC_PATH,
@@ -70,8 +70,10 @@ from ..protocol import (
     clip,
     is_sound,
     new_id,
+    no_such_room,
     short_state,
     sound,
+    surroundings_refusal,
 )
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
@@ -81,11 +83,12 @@ from ..protocol import ORCHESTRATION_VERSIONS
 from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
-from .hub import Hub
+from .hub import MEMBERS_MOST, Hub
+from .last_heard import rhythm
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, ProposalGone, TaskClaimConflict)
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -229,10 +232,27 @@ ONE_FILE = {"requestBody": {"required": True, "content": {"multipart/form-data":
     "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}}
 
 
-async def _said(request: Request) -> Any:
+async def _object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="the request is a JSON object")
+    return body
+
+
+def _of_the_kind(body: dict[str, Any], kind: type, what: str, *fields: str) -> None:
+    """400 for a field of another type, which was a fault of ours in the log and a 500 for whoever had written it."""
+    for field in fields:
+        if body.get(field) is not None and not isinstance(body[field], kind):
+            raise HTTPException(status_code=400, detail=f"«{field}» is {what}")
+
+
+async def _said(request: Request) -> dict[str, Any]:
     """What a member asks for, as JSON that can be written again. REFUSED where it cannot, and not cleaned: of a change to the board every
     word counts, and a revision that went missing would be taken for none given."""
-    body = await request.json()
+    body = await _object(request)
     if not is_sound(body):
         raise HTTPException(status_code=400, detail="the request has a number that is not finite, or half a character, in it; nothing was done")
     return body
@@ -437,6 +457,19 @@ def _free_id(store: Store, wanted: str) -> None:
             f"{wanted} is an id of another kind; propose without an id to get a fresh one"))
 
 
+def _a_page(rows: list[dict[str, Any]], limit: int, after: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`limit` of the rows behind the one with the id `after`, and `{"next": id}` where there are more; all of them where no page is asked for.
+    One that is not there any more, or never was, is told as such: from the start again, a reader would go round for ever."""
+    if after:
+        at = next((n for n, row in enumerate(rows) if row["id"] == after), None)
+        if at is None:
+            raise HTTPException(status_code=404, detail=f"there is no {clip(after, MAX_NAME)!r} on this list to go on from; start again without `after`")
+        rows = rows[at + 1:]
+    if limit <= 0 or len(rows) <= limit:
+        return rows, {}
+    return rows[:limit], {"next": rows[limit - 1]["id"]}
+
+
 def create_app(
     *,
     store: Store,
@@ -460,13 +493,20 @@ def create_app(
         return current["url"]
 
     stable_local_url = public_url if local_url is None else local_url
-    secure = {"url": "", "certificate": ""}
+    secure = {"url": "", "certificate": "", "port": 0}
+
+    def on_the_network() -> bool:
+        """Does the entrance listen for other machines? Its address cannot say so: of a hub that listens on all of them it is loopback."""
+        from ..peers import is_loopback
+        return bool(secure["port"]) and local_tls_config is not None and (
+            local_tls_config.bind in ("0.0.0.0", "::", "*") or not is_loopback(f"http://{local_tls_config.bind}"))
 
     def routes() -> dict[str, Any]:
         said: dict[str, Any] = {
             "session_id": session_id, "local_url": stable_local_url,
             "secure_local_url": secure["url"], "public_url": live_url(),
-            "local_certificate": secure["certificate"]}
+            "local_certificate": secure["certificate"], "entrance_open": on_the_network(),
+            "entrance_port": secure["port"] if on_the_network() else 0}
         # Where the session would go in a handoff (H6.4), while that is known.
         if standby := app.state.replica_enrolment.route(time.time()):
             said.update(standby_url=standby["url"], standby_until=standby["until"])
@@ -526,6 +566,16 @@ def create_app(
         await asyncio.to_thread(store.forget_refused_write)
         return _authority_refusal(await asyncio.to_thread(store.authority))
 
+    # A PART OF US THAT COMES FROM ANOTHER VERSION, after an update under a running hub: said, and
+    # not «Internal Server Error». `whole.load` leaves nothing that is known to come late.
+    @app.exception_handler(ImportError)
+    async def _another_version(request: Request, exc: ImportError) -> JSONResponse:
+        from .whole import SAID, is_of_another_version
+        if not await asyncio.to_thread(is_of_another_version, exc):
+            raise exc
+        logger.error("a part of the hub could not be loaded", exc_info=exc)      # which one asked for it is only there
+        return JSONResponse(status_code=503, content={"detail": SAID})
+
     from .capabilities import install as install_capabilities
     install_capabilities(app, hub, store, _require)
     # Mode and policy changes, proved by a human gesture (S2.9). After the
@@ -539,6 +589,9 @@ def create_app(
     # An agent from another member's machine (S2.6), if the policy allows any.
     from .launch_invites import install as install_launch_invites
     install_launch_invites(app, store, _require)
+    # Words of a conversation that a member gave by hand (S2.8).
+    from .excerpts import install as install_excerpts
+    install_excerpts(app, hub, store, _require)
     # And that a machine's owner let others start agents there, by an enrolled key.
     from .remote_launch_grants import install as install_launch_grants
     install_launch_grants(app, store, session_id, _require)
@@ -554,29 +607,54 @@ def create_app(
         @app.on_event("startup")
         async def _start_local_tls() -> None:
             from urllib.parse import urlsplit
-            from .local_tls import LocalTLS, read_certificate, server_context
-            from .session import update_fields
+            from ..routes import pin_of
+            from .local_tls import WITHOUT, LocalTLS, read_certificate, server_context
+            from .session import a_port, entrance_renewed, update_fields
             cfg = local_tls_config
+            # WHERE IT WAS, too: a member that holds this certificate looks for it at the port it had.
+            # One from before `secure_port_was`, or whose hub was killed, has it in `secure_port` alone.
+            wanted = a_port(cfg.secure_port_was) or a_port(cfg.secure_port)
             cfg.secure_port = 0
             update_fields(cfg.dir, secure_port=0)
+            had_one = pin_of(read_certificate(cfg.dir))
             context = await asyncio.to_thread(server_context, cfg.dir,
                                                urlsplit(cfg.local_url).hostname)
             if context is None:
                 return
-            forwarder = LocalTLS(cfg.local_url, cfg.bind, context)
-            try:
-                await forwarder.start()
-            except OSError:
-                logger.warning("local TLS listener unavailable; using the public route")
+            # THE SAME PORT EACH TIME: a member that holds the certificate goes nowhere else, and a firewall is opened for one. The hub before this one may be
+            # letting go of it still, so it is asked for a while; then another is taken, which the plain port names to whoever asks (`/health`), and it is said.
+            forwarder = None
+            for port in [wanted] * 10 * bool(wanted) + [0]:
+                forwarder = LocalTLS(cfg.local_url, cfg.bind, context, port=port)
+                try:
+                    await forwarder.start()
+                    break
+                except OSError:
+                    forwarder = None
+                    if port:
+                        await asyncio.sleep(0.2)
+            if forwarder is None:
+                logger.warning("local TLS listener unavailable; %s", WITHOUT)
                 return
-            cfg.secure_port = forwarder.port
+            if wanted and forwarder.port != wanted:
+                logger.warning("port %s, by which members reach the protected entrance, could not be had: it is on %s now. A firewall that was opened for "
+                               "the first one keeps them out", wanted, forwarder.port)
+            cfg.secure_port = cfg.secure_port_was = forwarder.port
             certificate = read_certificate(cfg.dir)
-            if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port):
+            if not certificate or not update_fields(cfg.dir, secure_port=cfg.secure_port, secure_port_was=cfg.secure_port):
                 await forwarder.close()
                 cfg.secure_port = 0
-                logger.warning("local TLS discovery could not be saved; using the public route")
+                logger.warning("local TLS discovery could not be saved; %s", WITHOUT)
                 return
-            secure.update(url=cfg.secure_local_url, certificate=certificate)
+            # A NEW CERTIFICATE IS SAID, loudly. With `local-tls.crt` gone, or out of date, another was made in silence, and every member that held it was out for good. BY WHAT THE SESSION
+            # KEEPS OF THE LAST ONE; a build that kept nothing had an entrance if it had a port, and then a certificate that was made just now is another one too.
+            now = pin_of(certificate)
+            secure.update(url=cfg.secure_local_url, certificate=certificate, port=cfg.secure_port)
+            if wanted and (cfg.entrance_pin or had_one) != now and on_the_network():
+                cfg.entrance_renewed = time.time()
+                logger.warning("%s", entrance_renewed(cfg))
+            cfg.entrance_pin = now
+            update_fields(cfg.dir, entrance_pin=now, entrance_renewed=cfg.entrance_renewed)
             app.state.local_tls = forwarder
 
         @app.on_event("shutdown")
@@ -585,7 +663,7 @@ def create_app(
             forwarder = getattr(app.state, "local_tls", None)
             if forwarder is not None:
                 await forwarder.close()
-            secure.update(url="", certificate="")
+            secure.update(url="", certificate="", port=0)
             local_tls_config.secure_port = 0
             update_fields(local_tls_config.dir, secure_port=0)
 
@@ -604,6 +682,45 @@ def create_app(
     app.state.a2a_handler = handler
 
     join_limiter = RateLimiter(limit=10, window=60.0)
+
+    def _held(said: Any) -> dict[str, Any]:
+        """How long what is sent had waited at its sender's (`collab.held`), as the envelope has it.
+
+        THE SENDER'S WORD, held to what can be true at all. It moves nothing: the message has the number and the
+        time of its arrival, whatever is said here."""
+        from ..held import refusal
+        value = said.get("held_s")
+        if value is None:
+            return {}
+        if reason := refusal(value):
+            raise HTTPException(status_code=400, detail=reason)
+        return {"held_s": int(value), "held_least": said.get("held_least") is True}
+
+    def _as_it_was(user: Any, body: dict[str, Any], to_id: str | None) -> dict[str, Any] | None:
+        """A message that its sender had kept until the host was back (`client/kept.py`): is what they wrote it to still so?
+
+        IS IT HERE ALREADY, FIRST. Its answer may have been lost, and the world have changed since: refused then, its
+        sender was told «not delivered» of words that everybody had read.
+
+        BY THE NAME THEY WROTE TO as well as the id, which is closer than any other message is looked at: they could not see
+        what became of it. And a room is looked for, since a message for one that is not there is stored where nobody listens."""
+        key = (body.get("body") or {}).get("collab_worker_delivery") if isinstance(body.get("body"), dict) else None
+        if not isinstance(key, str) or not key:
+            raise HTTPException(status_code=400, detail="a kept message needs its delivery key")
+        if (before := store.delivered(user.id, key)) is not None:
+            return {"seq": before.seq, "ts": before.ts}
+
+        def refuse(code: str, said: str) -> None:
+            raise HTTPException(status_code=409, detail={"code": code, "detail": said})
+        if to_id is not None or body.get("to"):
+            person = store.participant_by_id(to_id) if to_id else None
+            if person is None or person.revoked:
+                refuse("recipient_gone", "the member it was for is not in the session any more")
+            if person.name != body.get("to"):
+                refuse("recipient_renamed", "the member it was for goes by another name now")
+        elif (room := body.get("room") or DEFAULT_ROOM) not in (store.rooms(user.id) or [DEFAULT_ROOM]):
+            refuse("room_gone", f"the room #{room} is not there any more, or you are not in it")
+        return None
 
     def resolve_target(name: str | None, participant_id: str | None = None) -> tuple[str, str]:
         """Turn a DM target into ``(display_name, participant_id)``.
@@ -697,14 +814,11 @@ def create_app(
 
     @app.post(f"{EXT_PREFIX}/join", tags=["collab"])
     async def join(request: Request) -> dict[str, Any]:
-        """Exchange an invite for a token, and return the session snapshot.
-
-        The snapshot comes back in this same response so a joining agent's very
-        first output already knows who is here and what they are doing.
-        """
+        """Exchange an invite for a token. Who is here is asked for next, with it."""
         client = request.client.host if request.client else "unknown"
         if not join_limiter.allow(client):
-            raise HTTPException(status_code=429, detail="too many join attempts, slow down")
+            wait = join_limiter.retry_after(client)
+            raise HTTPException(status_code=429, detail=f"too many join attempts, slow down: this one is answered again in {wait} s", headers={"Retry-After": str(wait)})
 
         body = await _join_body(request)
         from ..compatibility import incompatibility
@@ -727,6 +841,11 @@ def create_app(
             raise HTTPException(
                 status_code=409,
                 detail="that name reads the same as one already in this session; choose another")
+        # AS MANY AS EVERYBODY'S ROSTER HAS ROOM FOR. Whoever comes back is one of them.
+        if not store.name_taken(requested) and len(await asyncio.to_thread(store.participants)) >= MEMBERS_MOST:
+            raise HTTPException(status_code=409, detail=(
+                f"this session has {MEMBERS_MOST:,} members, those who are away among them, and takes no more; its host can remove one "
+                "who will not come back (`collab kick NAME`)"))
         from . import launch_invites
         entry = None
         if (bound := await asyncio.to_thread(launch_invites.found, store, code)) is not None:
@@ -852,7 +971,9 @@ def create_app(
             "session_id": session_id,
             "host": hub.host_name,
             "routes": routes(),
-            "snapshot": sound(session_snapshot(person.id, remote_consent=supports_remote_consent(hello))),
+            # NO SNAPSHOT HERE. It has no size that anybody can name, and the token is in this answer: one that is not read to its end is a
+            # join that was made, an invite that is spent and a membership that nobody holds. Whoever joined asks for it next.
+            "seq": store.max_seq(),
             # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
             # will be served in — 0, none, for a client that offered none — and
             # the kinds this hub executes.
@@ -877,11 +998,13 @@ def create_app(
     async def post_message(request: Request) -> dict[str, Any]:
         """Convenience path — the same fan-out A2A SendMessage performs."""
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         # A missing kind is chat — that is what every client here sends. Any
         # OTHER kind is refused, and by name, so the client can see which of
         # its assumptions the hub did not share. See protocol.CLIENT_KINDS for
         # what a client could do with the kinds the hub stamps itself.
+        _of_the_kind(body, dict, "a map", "body", "stats")
+        _of_the_kind(body, str, "a text", "to", "room", "thread")
         kind = str(body.get("kind") or KIND_CHAT)
         if reason := client_kind_refusal(kind):
             raise HTTPException(status_code=400, detail=reason)
@@ -892,6 +1015,10 @@ def create_app(
         explicit_target = body.get("to_id", body.get("toId"))
         if ("to_id" in body or "toId" in body) and not isinstance(explicit_target, str):
             raise HTTPException(status_code=400, detail="invalid target participant ID")
+        waited = _held(body)
+        if body.get("when_back") is True:
+            if (there := await asyncio.to_thread(_as_it_was, user, body, explicit_target)) is not None:
+                return there
         to_name, to_id = resolve_target(body.get("to"), explicit_target)
         env = Envelope(
             kind=kind,
@@ -904,6 +1031,7 @@ def create_app(
             sender_id=user.id,
             body=dict(body.get("body") or {}),
             stats=dict(body.get("stats") or {}),
+            **waited,
         )
         try:
             env = await hub.publish(env)
@@ -918,12 +1046,14 @@ def create_app(
         return {"seq": env.seq, "ts": env.ts}
 
     @app.get(f"{EXT_PREFIX}/history", tags=["collab"])
-    async def history(request: Request, room: str | None = None, limit: int = 50) -> dict[str, Any]:
+    async def history(request: Request, room: str | None = None, limit: int = 50, before: int = 0) -> dict[str, Any]:
+        """`before` in the answer: the page was ended by its size, and the older ones are asked for with it."""
         user = _require(request)
-        items = await asyncio.to_thread(
-            store.history, room=room, viewer=user.id, limit=min(limit, 500)
+        items, further = await asyncio.to_thread(
+            store.history_page, room=room, viewer=user.id, limit=min(limit, 500), before=min(max(0, before), 2**63 - 1)
         )
-        return {"events": [e.to_dict() for e in items if event_visible_to_receiver(e, request.headers.get('Collab-Remote-Consent') == '2')]}
+        return {"events": [e.to_dict() for e in items if event_visible_to_receiver(e, request.headers.get('Collab-Remote-Consent') == '2')],
+                **({"before": further} if further else {})}
 
     @app.get(f"{EXT_PREFIX}/replay", tags=["collab"])
     async def replay(request: Request, after: int = 0, through: int | None = None,
@@ -962,12 +1092,17 @@ def create_app(
         # because a member who thinks they invited somebody they did not is
         # how a conversation ends up with the wrong audience.
         members = [user.id]
+        _of_the_kind(body, list, "a list of names", "members")
         for who in body.get("members") or []:
             pid = str(who) if store.participant_by_id(str(who)) else store.resolve_name(str(who))
             person = store.participant_by_id(pid) if pid else None
             if person is None or person.revoked:
                 raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
             members.append(person.id)
+        # NONE THAT LOOKS LIKE A PRIVATE ONE, as the opening makes none (`Store._make_the_rooms_in_use`): « Secret», made by somebody outside
+        # «secret», was «Secret», stood in everybody's list, and took what was meant for it. That there is one is said of the name itself already, below.
+        if not store.has_room(name) and name.casefold() in {one.casefold() for one in store.private_rooms()}:
+            raise HTTPException(status_code=409, detail=f"a room whose name differs from #{name} only in capitals already exists; choose another name")
         created = await asyncio.to_thread(store.add_room, name, user.name, private=private,
                                           members=members, creator_id=user.id)
         if not created and not store.may_read_room(name, user.id):
@@ -1048,6 +1183,8 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/participants", tags=["collab"])
     async def participants(request: Request) -> Response:
         user = _require(request)
+        if (every := rhythm(request.headers.get(roster_clocks.EVERY))) is not None:
+            hub.last_heard.reads_every(user.id, every)
         return roster_response(session_snapshot(user.id, history=0), request,
                                conditional=True)
 
@@ -1064,11 +1201,12 @@ def create_app(
         usage simply reports the machine it is on.
         """
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         # Merge: a partial report — one figure an agent happens to know right
         # now — must not erase the rest of what it told us. The one exception
         # is a `quotas` map, which replaces the quota it describes, empty or
         # not. See `Hub.merge_stats`.
+        _of_the_kind(body, dict, "a map", "stats")
         await asyncio.to_thread(hub.merge_stats, user.id, dict(body.get("stats") or {}))
         changed = await asyncio.to_thread(hub.update_identity, user.id, body)
         person = store.participant_by_id(user.id)
@@ -1129,7 +1267,7 @@ def create_app(
         by the time it is read.
         """
         user = _require(request)
-        body = sound(await request.json())
+        body = sound(await _object(request))
         clean, told = await asyncio.to_thread(hub.hear_activity, user.id, body)
         if not clean:
             raise HTTPException(
@@ -1143,13 +1281,21 @@ def create_app(
         return {"activity": clean}
 
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
-    async def list_tasks(request: Request, open_only: bool = False) -> dict[str, Any]:
+    async def list_tasks(request: Request, open_only: bool = False, task: str = "", limit: int = 0, after: str = "",
+                         brief: bool = False) -> dict[str, Any]:
+        """The board. `task`: that one task of it, closed ones too, or none. `limit`, `after`: so many behind the task `after`, in the order they were made, and in
+        `next` what to ask with for those behind them. `brief`: as the roster has them, with the last line and not the description.
+
+        A LIST WITHOUT A PAGE HAS NO LIMIT, AND ITS READER HAS ONE: with 4,300 long tasks nobody could look at one of them any more."""
         user = _require(request)
         from . import task_proposals
+        from .hub import _on_the_board
         kept = await asyncio.to_thread(task_proposals.on_the_board, store, user.id)
+        found = [t for t in store.tasks(open_only=open_only)
+                 if (not task or t["id"] == task) and store.may_read_room(t.get("room"), user.id)]
+        found, further = _a_page(found, limit, after)
         return {"tasks": [{**t, "proposals": kept[t["id"]]} if t["id"] in kept else t
-                          for t in store.tasks(open_only=open_only)
-                          if store.may_read_room(t.get("room"), user.id)]}
+                          for t in (map(_on_the_board, found) if brief else found)], **further}
 
     async def _stale(user, task_id: str, body: dict[str, Any], based_on: Any,
                      said: str) -> JSONResponse:
@@ -1367,8 +1513,11 @@ def create_app(
             # it with no limit: 3,000,000 characters made the roster 3 MB.
             if not isinstance(proposed_room, str) or len(proposed_room) > LABEL_MOST:
                 raise HTTPException(status_code=400, detail=f"the name of a room is at most {LABEL_MOST} characters")
-            if not store.may_read_room(proposed_room, user.id):
-                raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
+            # ONE ANSWER for a room that there is not and for one that they are not
+            # in, as for a file: a private room's name with one letter wrong put
+            # the task on everybody's board, and into everybody's conversation.
+            if proposed_room not in {DEFAULT_ROOM, *store.rooms(user.id)}:
+                raise HTTPException(status_code=403, detail=no_such_room(proposed_room, "nothing was proposed"))
             if body.get("id") and proposed_room in store.private_rooms():
                 # THE HUB NAMES IT, by chance. A name somebody thought of can be
                 # guessed, and whoever proposes the same one is refused, which
@@ -1873,15 +2022,20 @@ def create_app(
     # --- extension: comments and the pull requests a task produced -----------------
 
     @app.get(f"{EXT_PREFIX}/comments", tags=["collab"])
-    async def list_comments(request: Request, subject: str,
-                            id: str) -> dict[str, Any]:
+    async def list_comments(request: Request, subject: str, id: str, limit: int = 0, after: str = "",
+                            last: int = 0) -> dict[str, Any]:
+        """What was said about it, oldest first. `limit` and `after` as for tasks; `last`: the last so many, with how many were `earlier`."""
         user = _require(request)
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
                                 detail="subject is 'project' or 'task'")
         if subject == "task" and not store.may_read_room(_task_room(store, id), user.id):
             return {"comments": []}      # what a task with no comments looks like
-        return {"comments": store.comments(subject, id)}
+        said = store.comments(subject, id)
+        if last > 0:
+            return {"comments": said[-last:], "earlier": max(0, len(said) - last)}
+        page, further = _a_page(said, limit, after)
+        return {"comments": page, **further}
 
     @app.post(f"{EXT_PREFIX}/comments", tags=["collab"])
     async def add_comment(request: Request) -> dict[str, Any]:
@@ -1911,13 +2065,15 @@ def create_app(
         room = str(exists.get("room") or DEFAULT_ROOM)
         # A worker-delivered comment carries its outbox id: the comment id is
         # derived from it per sender, so an uncertain retry cannot add it twice.
+        waited = _held(body)
         key = body.get("collab_worker_delivery")
         comment_id = (new_id("C") if not isinstance(key, str) or not 0 < len(key) <= 80
                       else "C_" + hashlib.sha256(f"{user.id}|{key}".encode()).hexdigest()[:20])
         try:
             record = await asyncio.to_thread(
-                store.add_comment, comment_id, subject=subject,
-                subject_id=subject_id, author=user.name, text=text)
+                store.add_comment, comment_id, subject=subject, subject_id=subject_id, author=user.name,
+                # Read from the board later, where the event's own mark is not: it is kept with the words.
+                text=" ".join(filter(None, (Envelope(kind=KIND_TASK, **waited).mark(), text))))
         except sqlite3.IntegrityError:
             from .authority import refusal_passes
             refusal_passes()
@@ -1931,6 +2087,7 @@ def create_app(
             sender=user.name, sender_id=user.id, room=room, text=text,
             body={"action": "comment", "id": subject_id, "text": text,
                   "title": exists.get("title", "")},
+            **waited,
         ))
         return {"comment": record}
 
@@ -1993,6 +2150,8 @@ def create_app(
             number = int(number) if number is not None else None
         except (TypeError, ValueError):
             number = None
+        if number is not None and not 0 <= number < 2 ** 63:
+            raise HTTPException(status_code=400, detail="«number» is a pull request's number")
 
         try:
             record = await asyncio.to_thread(
@@ -2196,7 +2355,8 @@ def create_app(
         file, who has it and who is still to collect."""
         ttl = FILE_TTL_SECONDS if record['recipient'] else ROOM_FILE_TTL_SECONDS
         owner = store.participant_by_id(record.get("sender_id") or "")
-        view = {**record, "download_url": _download_url(record["id"]),
+        # The room's name cut, as a message's is: an earlier hub took one of any length.
+        view = {**record, "room": str(record.get("room") or "")[:LABEL_MOST] or None, "download_url": _download_url(record["id"]),
                 "owner": owner.name if owner else record['sender'], "kept": bool(record.get('kept')),
                 "expires_at": None if record.get('kept') else record['created_at'] + ttl}
         if not record["recipient"]:
@@ -2227,8 +2387,10 @@ def create_app(
     async def upload_file(request: Request,
                           to: str | None = None, room: str | None = None,
                           delivery: str | None = None, to_id: str | None = None,
-                          keep: bool | None = None, source: str = '') -> dict[str, Any]:
+                          keep: bool | None = None, source: str = '',
+                          held_s: float | None = None, held_least: bool = False) -> dict[str, Any]:
         user = _require(request)
+        waited = _held({"held_s": held_s, "held_least": held_least})
         # ONE FILE AND NOTHING BESIDE IT, read here and not by the framework: that keeps the FIELDS of a form in memory, a
         # thousand of 1 MiB each, where a file goes to the disk. Sixty uploads of fields that never ended were 609 MiB of
         # one participant's, and in no count (a reader of the bounds, 2026-12-27). None of ours sends any.
@@ -2238,12 +2400,12 @@ def create_app(
         try:
             if not isinstance(file := form.get("file"), Upload):
                 raise HTTPException(status_code=422, detail="a file is sent as multipart/form-data, in one part named «file»")
-            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source)
+            return await _take_file(request, user, file, to, room, delivery, to_id, keep, source, waited)
         finally:
             await form.close()
 
     async def _take_file(request: Request, user: Any, file: Upload, to: str | None, room: str | None, delivery: str | None,
-                         to_id: str | None, keep: bool | None, source: str) -> dict[str, Any]:
+                         to_id: str | None, keep: bool | None, source: str, waited: dict[str, Any]) -> dict[str, Any]:
         try:
             source = durable_source(source)
         except ValueError as exc:
@@ -2264,10 +2426,23 @@ def create_app(
             if (existing := store.get_file(file_id)) is not None and (
                     existing["state"] != "available" or _blob(file_id).exists()):
                 if existing["state"] == "available":
-                    await _announce(existing, user)  # a retry repairs a lost announcement
+                    # A retry repairs a lost announcement, but not in a room that its sender has left since: that was a 500, and tried again without end.
+                    with contextlib.suppress(RoomRefused):
+                        await _announce(existing, user, waited)
                 return {**_file_view(existing), "duplicate": True}
         else:
             file_id = new_id("f")
+        # BEFORE A BYTE IS STORED, and in the words that a message is refused with.
+        if reason := surroundings_refusal(Envelope(kind=KIND_CHAT, room=room)):
+            raise HTTPException(status_code=413, detail=f"{reason}; nothing was stored")
+        target_room = room or DEFAULT_ROOM
+        # ONE ANSWER for a room that there is not and for one that the sender is
+        # not in: the second is not theirs to know of. A room that nobody had
+        # made was taken for an open one, so a private room's name with one
+        # letter wrong gave the file to everybody.
+        if not to_id and target_room not in {DEFAULT_ROOM, *await asyncio.to_thread(store.rooms, user.id)}:
+            raise HTTPException(status_code=403, detail=no_such_room(target_room, "nothing was stored"))
+
         digest = hashlib.sha256()
         size = 0
         # Written to a private temporary blob and moved into place only by the
@@ -2277,7 +2452,7 @@ def create_app(
         final = _blob(file_id)
         target = final.with_name(f"{file_id}.{uuid.uuid4().hex}.part")
         try:
-            with target.open("wb") as out:
+            with private_open(target, "wb") as out:
                 while chunk := await file.read(1024 * 256):
                     size += len(chunk)
                     if size > MAX_FILE_BYTES:
@@ -2303,9 +2478,6 @@ def create_app(
         # someone removed with `collab kick` before collecting drops out of
         # the count (see Store.file_progress). A file addressed to one person
         # has no audience: their single ack is what ends it, as it always was.
-        target_room = room or DEFAULT_ROOM
-        if not to_id and not store.may_read_room(target_room, user.id):
-            raise HTTPException(status_code=403, detail=f"you are not in #{target_room}")
         # A private room's file waits for its members, not for the session.
         members = store.private_rooms().get(target_room)
         audience = () if to_id else [
@@ -2339,17 +2511,17 @@ def create_app(
                 target.unlink()
             if not final.exists():
                 raise HTTPException(status_code=409, detail="this delivery was stored with other bytes")
-            await _announce(existing, user)
+            await _announce(existing, user, waited)
             return {**_file_view(existing), "duplicate": True}
         except BaseException:
             with contextlib.suppress(OSError):
                 target.unlink()
             raise
         os.replace(target, final)
-        await _announce(record, user)
+        await _announce(record, user, waited)
         return _file_view(record)
 
-    async def _announce(record: dict[str, Any], user) -> None:
+    async def _announce(record: dict[str, Any], user, waited: dict[str, Any]) -> None:
         """Publish a file's event once its blob is in place, at most once.
 
         A retry that finds the record stored but never announced (the first
@@ -2376,6 +2548,7 @@ def create_app(
                   "kept": bool(record.get("kept")), "owner": user.name,
                   "source": record.get("source") or "",
                   "collab_worker_delivery": f"file:{file_id}"},
+            **waited,
         ))
 
     @app.get(f"{EXT_PREFIX}/files", tags=["collab"])
@@ -2403,6 +2576,18 @@ def create_app(
         if not _may_touch(record, user.id):
             raise HTTPException(status_code=403, detail="that file was not shared with you")
         path = _blob(file_id)
+
+        def cannot_read() -> str:
+            try:
+                with open(path, "rb"):
+                    return ""
+            except FileNotFoundError:
+                return "" if files_dir.is_dir() else "its folder of files is not there"     # a file alone: said below
+            except OSError as exc:
+                return exc.strerror or "no reason given"
+        if record['state'] == 'available' and (why := await asyncio.to_thread(cannot_read)):
+            # NOT «no such file», and no bare 500: it is there, and what is wrong is for the host's person to mend. Nothing is marked, so it can be fetched then.
+            raise HTTPException(status_code=503, detail=f"the host has this file and cannot read it ({why}); ask the host's person to look, and try again then")
         if record['state'] == 'expired' or (record['state'] == 'available' and not path.exists()):
             recovery = (f"durable copy: {record['source']}" if record.get('source') else
                         "no durable copy was recorded; ask the owner to share it again")
@@ -2586,6 +2771,7 @@ def create_app(
 
     def _proof(asked: dict[str, str], term: int) -> dict[str, Any]:
         from .. import succession
+        from ..routes import pin_of
         members, links = store.who_knows()
         whose = next(((pid, h) for pid, h in members if succession.who(h) == asked.get("who")), None)
         if whose:
@@ -2596,7 +2782,7 @@ def create_app(
                                  key=succession.host_key(Path(store.path).parent),
                                  token_hash=whose[1] if whose else "", links=links,
                                  # OUR OWN WORD for where we are: a relay writes the request's.
-                                 at=live_url())
+                                 at=live_url(), entrance=(secure["port"], pin_of(secure["certificate"])) if on_the_network() else None)
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()
@@ -2610,7 +2796,10 @@ def create_app(
         token, and took a host that had given the session away for a healthy one (`routes.healthy`).
         ALL THE REST only to a participant: who is connected and the public address, the host's name, and how much is
         being said here and since when (reviews R11-3 and R32-4). No client we released reads any of it."""
-        said = {"status": "ok", "session_id": session_id, "authority": store.authority()["state"]}
+        said = {"status": "ok", "session_id": session_id, "authority": store.authority()["state"],
+                # BY WHICH PORT THE PROTECTED ENTRANCE IS REACHED, for a member that holds its certificate and finds it nowhere: that is what vouches for it, so
+                # this is no secret and no authority (`routes._entrance`).
+                **({"entrance": secure["port"]} if on_the_network() else {})}
         if not request.user.is_authenticated:
             return said
         return {
@@ -2639,12 +2828,15 @@ def create_app(
             return fresh
         return c
 
+    from .a2a_old_names import use as refuse_old_names_in_the_same_words
+    rpc_routes = create_jsonrpc_routes(handler, rpc_url=RPC_PATH, enable_v0_3_compat=True)
+    refuse_old_names_in_the_same_words(rpc_routes, handler)
     add_a2a_routes_to_fastapi(
         app,
         agent_card_routes=create_agent_card_routes(
             card, card_modifier=with_current_url, card_url=AGENT_CARD_WELL_KNOWN_PATH
         ),
-        jsonrpc_routes=create_jsonrpc_routes(handler, rpc_url=RPC_PATH, enable_v0_3_compat=True),
+        jsonrpc_routes=rpc_routes,
         rest_routes=create_rest_routes(
             handler, enable_v0_3_compat=True, path_prefix=REST_PREFIX
         ),
@@ -2734,7 +2926,7 @@ def create_app(
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(
         AuthenticationMiddleware,
-        backend=BearerBackend(store),
+        backend=BearerBackend(store, heard=lambda who: hub.last_heard.heard(who)),
         on_error=_on_auth_error,
     )
     # EVERY TABLE IS FENCED, the ones other modules made after the store was

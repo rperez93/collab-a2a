@@ -37,6 +37,7 @@ from collab.client.review_wiring import ReviewWiring
 from collab.protocol import KIND_OP
 from test_the_dashboard_shows_private_intake import _polled, _viewer
 from whole_daemon import World, until
+from whole_lines import written
 
 WORDS, QUESTION, ANSWER, SECOND = "zqREQUESTwords", "zqQUESTIONwords", "zqANSWERwords", "zqSECONDanswer"
 OBJECTIVE, CHECKS = "fix the q3 report", ["q3 totals unchanged", "no new warnings"]
@@ -50,7 +51,7 @@ PARTYS_OWN = r"(inbox|operations)\.db(-wal|-shm)?|inbox\.jsonl|intake-notice-[0-
 #: Every module of the two sides that writes a time the other reads. ONE THAT IS MISSING TELLS THE REAL ONE: without
 #: `server.goals` a reviewer that had just read the list of goals believed it was two hours earlier, and nothing was
 #: overdue until it read the roster. «Never asked» was the end of it, once in some fifteen runs.
-CLOCKED = ("server.goals", "wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
+CLOCKED = ("attention", "server.goals", "wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
            "client.goal_delivery", "client.goal_trace", "client.followup_notices", "client.capabilities", "server.operations",
            "server.store", "server.review", "server.budget", "server.authority", "server.hub", "server.app",
            "server.auth", "server.capabilities")
@@ -146,7 +147,7 @@ class Team(World):
     def typed(self, name):
         """[(kind, text)] of everything this participant's agent was handed."""
         path = self.home / "panes" / name / "typed"
-        return [tuple(json.loads(x)) for x in path.read_text().splitlines()] if path.exists() else []
+        return [tuple(json.loads(x)) for x in written(path).splitlines()]
 
     def lines(self, name, needle):
         return [text for _, text in self.typed(name) if needle in text]

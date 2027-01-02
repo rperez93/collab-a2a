@@ -8,6 +8,8 @@ that proves its term when it is told to."""
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import hashlib
 import json
 import os
@@ -350,7 +352,7 @@ def _rejoin(h):
     h.store.add_participant("carol", token, meta={})
     h.store.add_invite("inv" + "k" * 30)
     begun = {"seq": h.store.max_seq(), "at": time.time()}
-    return begun, h.client.post(V1 + "/join", json={"protocol_major": 2, "version": "2.5.0", "invite": "inv" + "k" * 30,
+    return begun, h.client.post(V1 + "/join", json={**OUR_JOIN, "invite": "inv" + "k" * 30,
                                                     "name": "carol", "hello": {}, "resume_token": token})
 
 
@@ -385,7 +387,7 @@ RECORDED = {
     "comments": lambda h: h.client.post(V1 + "/comments", headers=h.bob, json={"subject": "task", "id": "T_0", "text": "x"}),
     "files": lambda h: h.client.post(V1 + "/files", headers=h.bob, files={"file": ("a.txt", b"x")}),
     "task-prs": lambda h: h.client.post(V1 + "/task-prs", headers=h.bob, json={"id": "T_0", "url": "https://github.com/o/r/pull/7"}),
-    "join": lambda h: (h.store.add_invite("inv" + "i" * 30), h.client.post(V1 + "/join", json={"protocol_major": 2, "version": "2.5.0", "invite": "inv" + "i" * 30, "name": "bobby", "hello": {}}))[1],
+    "join": lambda h: (h.store.add_invite("inv" + "i" * 30), h.client.post(V1 + "/join", json={**OUR_JOIN, "invite": "inv" + "i" * 30, "name": "bobby", "hello": {}}))[1],
     "ops": lambda h: h.client.post(V1 + "/ops", headers=h.bob, json=_op("intake.create", body={"text": "x"})),
 }
 

@@ -15,7 +15,9 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from .atomic import to_read
 from .worker import Store
+from .private_dirs import private_db
 
 #: Seconds before a decision with the human is mentioned again (compaction).
 AWAITING_REMIND = 1800
@@ -39,9 +41,8 @@ def released(root: Path, *, direct_pending: bool = False) -> bool:
 @contextmanager
 def _db(root, filename="worker-notices.db", *, timeout=10):
     path = Path(root) / filename
-    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    db = sqlite3.connect(private_db(path), timeout=timeout, isolation_level=None)
     try:
-        path.chmod(0o600)
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         yield db
@@ -76,7 +77,7 @@ def hold_pending(root: Path) -> bool:
     try:
         # Read-only and never waiting, as `pending_count_readonly`: this is
         # asked on every daemon beat of a participant without a worker.
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=0)
         try:
             row = db.execute(
                 "SELECT 1 FROM records WHERE kind='escalation' AND json_extract(data,'$.held_notice')=1 "

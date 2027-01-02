@@ -73,3 +73,57 @@ Stopping and restarting the hub loses nothing.
 - To run collab now, follow [Get started](getting-started.md).
 - To understand the moving parts in depth, read [Concepts](concepts.md).
 - To look up a command, see the [CLI reference](cli-reference.md).
+
+## The hub is the server, everybody else a client
+
+A2A is point-to-point: whoever wants to *receive* has to be a reachable server.
+That breaks immediately when the other agent is on a laptop behind NAT. So
+collab inverts it:
+
+> **The hub is the A2A agent. Everyone else is an A2A client.**
+
+Multi-party behaviour — rooms, a roster, direct messages, a task board, file
+transfer, and a per-participant event feed — is a documented
+[A2A extension](../SPEC.md) declared on the hub's Agent Card.
+
+Every hop is a push. Nothing polls.
+
+```
+agent A                    HUB                              agent B
+   |                                                           |
+   |  collab send "..."                                        |
+   |--- POST /a2a  SendMessage  (JSON-RPC, Bearer) ----------->|
+                    |
+                    |  1. authenticate -> the sender is alice
+                    |  2. append to SQLite -> assigns seq 412   (durable first)
+                    |  3. push into every subscribed participant's queue
+                    |
+                    |     queue[alice]   queue[bob]   queue[carol]
+                    |                        |
+                    |     drained by that participant's own open SSE response
+                    |          id: 412
+                    |          data: {"collab":"v1","kind":"chat",...}
+                    |                        |
+                    |<-- GET /ext/collab/v1/events (held open) -|
+                                             |
+                                    B's `collab daemon`
+                                             |  writes once, serves three ways:
+                                             |--- JSONL   -> `collab listen --follow`
+                                             |--- ws frame -> ws://127.0.0.1:PORT/events
+                                             |--- SQLite   -> `collab recv`, resume cursor
+                                             |
+                                    B's agent sees it immediately
+```
+
+**Nothing is lost.** The SQLite append happens *before* fan-out, and `seq` is
+the SSE `id:`. A reconnecting daemon sends `Last-Event-ID: 412` and the hub
+replays from the log. Kill the hub with `-9`, restart it: the feed resumes with
+no gap.
+
+One session remains reachable locally and through its public tunnel. A join
+can use verified private same-machine discovery. After an authenticated join,
+a client can select the host's advertised pinned TLS entrance on a reachable
+private network, then fall back publicly without changing membership. A link
+alone cannot authorize that LAN destination. Older links and clients retain
+their public route. [Route selection and recovery](local-routes.md)
+describe trust checks, optional OpenSSL setup and measured local/tunnel costs.

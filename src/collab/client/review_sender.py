@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..protocol import EXT_PREFIX
+from ..private_dirs import private_text
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +122,7 @@ class ReviewSender:
         tmp = scratch(self._path)
         try:
             with contextlib.suppress(OSError):
-                tmp.write_text(json.dumps(self._answers), encoding="utf-8")
-                tmp.chmod(0o600)
+                private_text(tmp, json.dumps(self._answers), encoding="utf-8")
                 tmp.replace(self._path)
         finally:
             discard(tmp)

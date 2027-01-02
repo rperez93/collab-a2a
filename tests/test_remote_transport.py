@@ -1,3 +1,4 @@
+from this_version import OUR_JOIN
 import pytest
 
 from test_chat_is_the_only_kind_a_client_sends import _join, _rpc
@@ -61,7 +62,9 @@ def test_worker_uses_guarded_route_and_old_hub_failure_stays_queued(tmp_path):
     assert len(requests) == 1
     assert requests[0].url.path.endswith('/remote-messages')
     assert json.loads(requests[0].content)['body']['collab_expected_recipient_id'] == 'p_original'
-    assert store.outbox()[0]['id'] == record_id
+    # It ends: whom it was for has left. Until 3.0 it stayed, for a hub too old to have the route.
+    assert store.outbox() == [] and record_id
+    assert 'Remote offer withheld' in store.pending()[0]['question']
 
 
 def test_hub_refuses_legacy_recipient_before_persisting(client, session):
@@ -86,13 +89,14 @@ def test_rejoining_legacy_client_clears_prior_capability(client, session):
     with session['store'].edit_meta(first['id']) as meta:
         meta['remote_consent_version'] = 2
     response = client.post('/ext/collab/v1/join', json={
-        'protocol_major': 2, 'version': '2.0.0', 'invite': session['invite'],
+        **OUR_JOIN, 'invite': session['invite'],
         'name': 'returning', 'hello': {}, 'resume_token': first['token']})
     assert response.status_code == 200, response.text
     second = response.json()
     assert second['id'] == first['id']
     assert session['store'].participant_by_id(first['id']).meta['remote_consent_version'] == 0
-    person = next(p for p in second['snapshot']['participants'] if p['id'] == first['id'])
+    people = client.get('/ext/collab/v1/participants', headers=__import__('collab.compatibility', fromlist=['x']).request_headers(second['token'])).json()['participants']
+    person = next(p for p in people if p['id'] == first['id'])
     assert person['remote_consent_version'] == 0
 
 

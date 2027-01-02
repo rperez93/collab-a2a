@@ -142,9 +142,9 @@ def test_the_outbox_at_its_byte_bound_stays_small_on_disk(tmp_path):
             n += 1
     took = time.perf_counter() - began
     size = os.path.getsize(box.path)
-    assert 60 <= n <= 66
-    assert size < 1.5 * 1024 * 1024, f"{size} bytes at the bound"
-    assert took < 15.0, f"{took:.2f} s to fill"
+    assert 250 <= n <= 262
+    assert size < 5 * 1024 * 1024, f"{size} bytes at the bound"
+    assert took < 60.0, f"{took:.2f} s to fill"
 
 
 # -- `collab status` shows the same figures, read-only -----------------------------------
@@ -458,3 +458,26 @@ def test_a_budget_operation_refused_in_a_round_is_not_told_as_a_request_not_run(
         box.enqueue(op)
         box.settle(op["op_id"], "refused", {"code": "x"}, background=True)
     assert [row["kind"] for row in box.untold()] == ["goal.release"]
+
+
+def test_what_a_machine_says_of_itself_is_not_told_as_a_request_not_run(tmp_path):
+    """«Your goal.ack request was refused», to an agent that had made none, and in `collab status` until somebody had read it. Ten such hid a person's own."""
+    from collab import orchestration_schema as schema
+    from collab.client.operations import NOBODY_ASKED, Outbox
+    box = Outbox(tmp_path)
+    assert "goal.ack" in NOBODY_ASKED and "goal.progress" not in NOBODY_ASKED
+    ids = []
+    for kind, body in [("goal.ack", {"goal_id": f"g_{n}", "revision": 1, "stage": "stored"}) for n in range(11)] + [
+            ("goal.release", {"goal_id": "g_1", "revision": 1})]:
+        op = schema.validate({"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body})
+        box.enqueue(op)
+        box.settle(op["op_id"], "refused" if len(ids) % 2 else "expired", {"code": "x"}, background=True)
+        ids.append(op["op_id"])
+    assert [row["op_id"] for row in box.untold()] == ids[-1:] == [row["op_id"] for row in box.figures()["not_run"]]
+    # A row that is no JSON emptied the status's whole list, and one without a kind was hidden there while the agent was told of it.
+    with box._db() as db:
+        for op_id, text in (("op_torn", '{"kind'), ("op_nameless", '{"body":{}}'), ("op_null", '{"kind":null}')):
+            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at, finished_at, background, told, answer)"
+                       " VALUES (?,?,1,'refused',1,1,1,0,'{}')", (op_id, text))
+    shown = {row["op_id"] for row in box.figures()["not_run"]}
+    assert shown == {row["op_id"] for row in box.untold()} == {ids[-1], "op_torn", "op_nameless", "op_null"}

@@ -17,7 +17,7 @@ import pytest
 
 import collab
 from collab import names, protocol, wake
-from collab.client import followup_notices, goal_delivery, intake_notices, native_goal, who_speaks
+from collab.client import followup_notices, goal_delivery, intake_notices, kept, native_goal, who_speaks
 from collab.protocol import Envelope
 
 HOSTILE = [
@@ -79,8 +79,10 @@ OURS = {
     "a goal of the user's": lambda: _goal(who_speaks.voice(_NAME[0]), f"by {intake_notices._name({'p': _NAME[0]}, 'p')}"),
     "a rejection": _rejected,
     "a goal given natively": lambda: native_goal.text({"goal_id": "g_1", "revision": 1, "brief": json.dumps({"objective": "o"})}, who_speaks.voice(_NAME[0])),
+    "a kept message not delivered": lambda: kept.describe({"to": _NAME[0], "text": "is it on main"}, "expired", {}),
     "what a goal waits for was cancelled": lambda: followup_notices._left_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7, "waited_for": "g_1"}),
+    "a kept message not delivered": lambda: kept.describe({"to": _NAME[0], "text": "is it on main"}, "expired", {}),
     "a goal cut into parts": lambda: followup_notices._split_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
     "a goal taken back": lambda: followup_notices._cancelled_line(
@@ -104,6 +106,7 @@ def _kinds():
             (protocol.KIND_HELLO, {"repo": "r"}, {}), (protocol.KIND_PRESENCE, {"event": "e"}, {}),
             (protocol.KIND_FILE, {"action": "received", "name": "f"}, {}), (protocol.KIND_FILE, {"name": "f", "size": 1, "id": "f_1"}, {"to": "TO"}),
             (protocol.KIND_ACTIVITY, {"state": "working"}, {}), (protocol.KIND_OP, {"op": {"kind": "goal.set", "body": {}}}, {}),
+            (protocol.KIND_EXCERPT, {"action": "given", "id": "x_1", "characters": 1}, {"to": "TO"}), (protocol.KIND_EXCERPT, {"action": "taken back", "id": "x_1"}, {"room": "r"}),
             *((protocol.KIND_TASK, {**task, "action": a}, {}) for a in ("claim", "comment", "pr", "verify")),
             *((protocol.KIND_PROJECT, {"id": "P", "owner": "OWNER", "action": a, "title": "t"}, {}) for a in ("create", "comment"))]:
         yield kind, body, extra
@@ -154,7 +157,10 @@ def test_a_name_that_only_has_some_of_those_letters_is_itself(name):
 #: Makers of a line whose sentence has nobody's name in it, and why that is so.
 NAMELESS = {
     "client/followup_notices.py:_line": "a fixed sentence of `followup.SENTENCES`, with an id",
+    "client/followup_notices.py:_not_made_line": "the agent's own report: its goal, revisions, one of our seven reasons, and the hub's code where it is one word",
     "client/goal_delivery.py:listen_line": "an id and a revision",
+    "client/given_back.py:describe": "how many, and two times, each read as a time before it is put in",
+    "client/old_monitor.py:for_the_bell": "process numbers, and where this collab lies",
     "client/operations.py:describe_untold": "the agent's own request: its kind, its id and the hub's reason",
     "worker_notices.py:claim": "the worker's own decisions, by thread",
     "task_pickup.py:_claim": "a number of tasks",
@@ -164,10 +170,12 @@ MADE_BY = {
     "client/intake_notices.py:handed_over": ("one claimed for you",), "client/goal_delivery.py:brief_line": ("a goal", "a goal of the user's"),
     "client/native_goal.py:text": ("a goal given natively",), "client/followup_notices.py:_sent_back_line": ("a rejection",),
     "client/followup_notices.py:_left_line": ("what a goal waits for was cancelled",),
+    "client/kept.py:describe": ("a kept message not delivered",),
     "client/followup_notices.py:_moved_line": ("a goal given to somebody else",),
     "client/followup_notices.py:_split_line": ("a goal cut into parts",),
     "client/followup_notices.py:_cancelled_line": ("a goal taken back",),
     "client/followup_notices.py:_changed_line": ("a goal's words changed", "a report taken back"),
+    "client/kept.py:describe": ("a kept message not delivered",),
     "client/followup_notices.py:_debate_line": ("a debate that waits for somebody", "a debate that is decided")}
 
 

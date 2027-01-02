@@ -213,8 +213,12 @@ def _where(target: Pane) -> tuple[str, int, str, bool]:
 def _look(target: Pane, pane_process: int, tty: str, anyway: str = "") -> str:
     """Who would read the words now, for the line about it. NotTyped where that is not this agent. `anyway`: what the person
     was told would read them and had them typed to all the same; it holds for that and for nothing else."""
+    from ..process_reads import Unread
     from ..wake import SHELLS
-    now = pane_front.look(tty)
+    try:
+        now = pane_front.look(tty)
+    except Unread:
+        now = None
     pane = target.pane
     if now is None:
         raise NotTyped(f"what runs in pane {pane} cannot be told; `c` in the team panel goes there")
@@ -269,8 +273,15 @@ def _on_record(target: Pane, pane_process: int, agents: tuple[pane_front.Program
 
 def _is_tied(pid: int, target: Pane) -> bool:
     """A fact that ties this process to the participant: Collab's own mark in its environment, or the folder it works in."""
+    from .. import process_reads
+    try:
+        said_of_it = process_reads.read(pid, "environ")
+    except process_reads.Unread:
+        return False                        # it may say that it is another's, so the folder is not asked either
+    except OSError:
+        said_of_it = b""
     with contextlib.suppress(OSError):
-        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        env = said_of_it.split(b"\0")
         said = next((one.removeprefix(b"COLLAB_HOME=") for one in env if one.startswith(b"COLLAB_HOME=")), b"")
         if target.home and said:
             # IT SAYS WHOSE IT IS, and the folder is not asked: two agents of one repository work in the same.

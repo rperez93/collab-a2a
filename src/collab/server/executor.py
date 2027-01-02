@@ -50,6 +50,8 @@ def _envelope_from_message(msg: Message, sender: str) -> Envelope:
                 env.seq = None
                 env.ts = now_iso()
                 env.to_id = ""
+                # A message that waited comes by the message routes, where the wait is looked at.
+                env.held_s, env.held_least = 0, False
                 return env
         elif which == "text":
             text_bits.append(part.text)
@@ -88,7 +90,14 @@ class CollabAgentExecutor(AgentExecutor):
         sender = call_context.user.user_name
         is_host = bool(getattr(raw, "is_host", False))
 
-        env = _envelope_from_message(context.message, sender)
+        # WHAT CANNOT BE READ IS THE CALLER'S MISTAKE. A list where a name belongs, or a number that is none, was an internal error
+        # with three tracebacks, and a client that asks again after one of those asked for ever.
+        try:
+            env = _envelope_from_message(context.message, sender)
+        except Exception as exc:                        # noqa: BLE001 – reading touches nothing but what was sent
+            raise InvalidParamsError(message="the collab part of the message cannot be read") from exc
+        if wrong := [name for name in ("to", "room", "thread") if not isinstance(getattr(env, name), str | None)]:
+            raise InvalidParamsError(message=f"`{wrong[0]}` in the collab part must be a text")
         # The same rule the message route applies, with one exception the
         # route does not need: `collab host` announces its own repo, branch
         # and focus with a `hello` sent this way, because the host never goes

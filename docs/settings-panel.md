@@ -1,15 +1,14 @@
 # Editing settings in the terminal
 
-![The settings editor filtered to worker controls](../assets/settings-panel.png)
-
-This is a real tmux terminal buffer rendered with a disposable configuration.
+![The settings editor filtered by «worker»: twenty settings with their values, and what the chosen one does](media/settings.png)
 
 Run `collab config --tui` to browse and change the same settings available from
 `collab config <key> <value>`. The editor needs an interactive terminal.
 
 Use the arrow keys or `j` / `k` to select a setting, or click its row. The mouse
 wheel moves through the list. `/` or **Search** filters names and descriptions;
-press Enter to finish searching. `?` or **Help** shows the controls.
+press Enter to finish searching. A search opens empty, Ctrl-U empties it again, and
+Escape brings back the filter there was. `?` or **Help** shows the controls.
 
 Enter or **Edit** opens a draft. For text, first answer «Edit in an external
 terminal editor?» with **Yes** / Enter or **No** / `n`. Yes opens a private
@@ -17,7 +16,7 @@ temporary file with the current value; save and quit your editor to bring its
 UTF-8 content back into the draft. Enter / **Save** then applies it; Escape
 still discards it. No keeps you in the inline editor.
 
-![The settings editor offers external or inline text editing](../assets/settings-editor.png)
+![The settings editor asks whether a long text is to be edited in an editor of one's own](media/settings-editor.png)
 
 Set the `editor` setting to `vim`, `nvim`, `nano`, or an executable with arguments
 (for example `nvim -f`). Empty uses `$VISUAL`, then `$EDITOR`, then `vi`.

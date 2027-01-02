@@ -142,6 +142,9 @@ ownership check, so a running process drops its old owner and stop timer.
 
 ## Session memory
 
+`rooms-made.json` (mode 0600) stands beside `hub.db` for a while in a session kept from before 3.0: the names that were used for a room without anybody
+having made one. The hub makes them open rooms as it opens the session. The host's next command says which, and removes the file.
+
 The hub's database (`hub.db`) also holds the session's **timeline**. The timeline is one short row for each decision-bearing event:
 - a goal set, revised, cancelled, reported, verified or released;
 - a progress stage that changed, and every ending;
@@ -216,7 +219,17 @@ started: by `collab host --resume`, or by the daemon that revives it.
 > after the backup was made, the restored host does not know of it. It serves, it answers «stored», and once it hears of its
 > successor **what it accepted stays there**, and the session may never have it. Only some of those who wrote are told.
 
-After a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
+**Members who were in the session before may not get what is said after it,** also where the session never moved. The host counts its messages, and one started from a backup counts on from where the
+backup stood. A new message then has a number under which a member's machine keeps an older one already. That machine takes it for a repetition and drops it, and nobody is told: not the
+member, not whoever wrote. It goes on until the numbers have passed the highest that this member had. Whoever joins for the first time afterwards is not hit.
+
+**A change to a request can be lost the same way.** Each change gives a request the next revision number, and an agent keeps which one it has been told of. If a request was changed after the backup was made, and is changed again at the restored
+host, it gets the same number again: an agent that was told of the first change is not told of the second. The change after that is told. A handoff does not do this, since a copy without the last change cannot take a session over.
+
+**What to do:** go on in a new session. `collab host --fresh` begins an empty one; send everybody its link. The old session stays on the host's disk, but its conversation and its board are not in
+the new one. No command gives an old session a new count.
+
+**If the session had moved to another machine:** after a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
 answer may be a closed laptop. Open that one first. Then:
 
 - **What the restored host accepted stays in its own file.** When it hears of its successor it takes nothing more, and then writes a
@@ -224,16 +237,16 @@ answer may be a closed laptop. Open that one first. Then:
   when. Not the words themselves; they are in `hub.db` beside it. It says «may»: some of it can be in the session all the same,
   and this host cannot know.
 - **You are told, on that machine.** `collab status` there (with `--json`: `held_here`), and NEEDS YOU on its dashboard, say how many writes, by whom and where the
-  list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved · ask
-  them, then delete PATH».
+  list is, until you delete the file: «4 writes by ann, bob that may be held here only, taken after the session may have moved ·
+  `collab held` shows them; ask them, then delete PATH».
 - **Whoever is connected when it ends is told of their own requests**: goals, private requests, launches and
   the rest that a person or an agent asks for by a command, the first 2,000 of each member. Their listener says once which «may not be in the session», and `collab again
   REQUEST-ID` sends one as it was. Where the session has it already, nothing is done twice. Nothing is sent again by itself.
 - **What their machines had said by themselves is not marked and not named**: that a goal arrived, review findings and their questions, who reviews,
   recovery attempts and entries of the reasoning budget. A goal's progress and a debate put to somebody are named even where the machine
   sent them, since a person's command makes the same request.
-- **Of messages, comments and files that they wrote, and tasks and projects that they changed, they are told how many**, and between which
-  times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
+- **Their own messages and comments they get back whole**, below. **Of files that they wrote, and tasks and projects that they changed, they
+  are told how many**, and between which times: not which, since their machines keep no record of those. A file that somebody only fetched is not counted; a task that somebody claimed
   is, whoever's it was. Look at the conversation and the board first, and send only what is missing. What did arrive would be there twice.
   This is said by `collab listen`, or typed by the wake into the session that is open. A wake that runs a new agent each time, or a command of
   your own, is not given it: `collab status` says then that a notice waits for `collab listen`. One host is heard three times in a day; a
@@ -244,7 +257,7 @@ answer may be a closed laptop. Open that one first. Then:
 - **Nor is whoever was in the session before, where the host was restored without `host-signing.json`**, as on a new machine from the
   database alone. It makes a new key, which their machines have not seen proved. What it says as it ends changes nothing there, though they
   were connected.
-- **Ask those who were not told** whether the session has what they wrote.
+- **Ask those who were not told** whether the session has what they wrote. `collab held`, below, shows it to you.
 - **When the list comes.** A host that was closed before it heard of the new one writes it when it is next started; one that took
   nothing writes none. If the disk is full there is only a line in `hub.log`, and the list is tried again at the next start.
 - **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15
@@ -252,6 +265,62 @@ answer may be a closed laptop. Open that one first. Then:
 - **A backup older than that address knows of no successor, and nothing ends it.** The same holds where the session has since moved
   on to a third machine: the backup asks the second one, where nothing serves any more.
 - **Members who have met the new host refuse the old one.** One who has not cannot tell them apart.
+
+#### Your own words, given back
+
+Whoever is connected as the restored host lets go is told how many of their messages and comments it had taken. Then it gives them back,
+whole, each to its author alone, in turns and for as long as its last two seconds allow: in a small session that is all of them, with a
+hundred members who wrote much it is little or nothing. What did not come is in the count.
+
+Each author's machine looks whether it finds the words in the session. Its agent or its person is then told once, whatever came of that,
+and after ten seconds also where the session could not be asked: «2 messages that a former host of this session names as yours … may not be
+in the session». That is never less than collab 2.5 says.
+
+```bash
+collab again                   # reads them, whole, fifty at a time; and lists the requests that may be missing
+collab again --all             # every one of them at once
+```
+
+- **Look at the conversation and the board first.** What did arrive would be there twice.
+- **Collab sends none of them again.** What is missing and still wanted you say again with `collab send`, and choose to whom and where. An
+  agent does not do that by itself: it shows its person the list, and says again what they tell it to.
+- **Why collab does not.** A message has no identity that two hosts share, and a room has only its name. Whether the session has «this message»
+  is a guess by the words, the place and the thread. A wrong guess here changes a few words in a notice; one that also sent would say things
+  twice, or say what was private in an open room.
+- **All of them are listed, for 30 days**, found in the session or not, each with that beside it: when it was taken, in which room and
+  whether that was private, to whom by name and id, in which thread, and how long it had waited on your machine before. After that they are
+  taken out of the file as well, by your listener or by the next `collab again`.
+- **That they are yours is the old host's word.** Its database can have been changed. What you do not know as yours, do not say again.
+- **The session's host is asked once**, and only one that has the session since later than the old host. It is looked for in what you may
+  read there now, one for one, for twenty seconds at the most; where that was not all of it, the list says so.
+- At most 1,000 of them and 2,000,000 characters are kept. What was over is in the count, and in the list of the old host.
+
+**Whoever was not connected in that moment is given nothing.** Their words are on the restored machine, and there its person can read them:
+
+```bash
+collab held                    # what is held, by whom, with the first words, and who has left the session
+collab held show 812           # the whole of one
+```
+
+- **It only reads.** It sends nothing, and it changes and deletes nothing of what is held. SQLite may leave its own two files beside `hub.db`. Ask the author, or pass on what you read.
+- What others said to each other, in a direct message or in a private room that you are not in, is shown by `show` only at a
+  terminal with no coding agent above it. That is a convention against accidents and no proof of a person: an agent in a tmux pane of its
+  own passes, and whoever can read this machine's files can open `hub.db`. An agent that runs it otherwise is told that something is there.
+- **Files that somebody else could have written are refused**, with the reason: the session's folder, the list, `hub.db` and what
+  lies beside it must be yours, and writable by nobody else. Where the state directory is open to you alone, as collab keeps it, nobody
+  else comes to them.
+
+**What is not given back whole**, and what to do:
+
+| Taken by the restored host | What there is | What to do |
+|---|---|---|
+| a request (`op_…`) | its id and kind, told to its author | `collab again REQUEST-ID` |
+| a task or a project that somebody proposed | a count for its author; title and description in `collab held show` | look at the board; propose it again |
+| a claim, a report, a check, a release | a count; the list names the task | look at the board: it says what stands there now |
+| a file | a count; the list names it | whoever shared it shares it again, with `collab file send` |
+| a new room, a name, a join, a shared skill, a key | the list alone | do it again where it is still wanted |
+
+A command by which the restored machine's person sends the words to authors who were not connected is the next step, and is not built.
 
 **To check whether it became a member**, on that machine:
 
@@ -294,7 +363,7 @@ token leaves:
   moment, and no more. A machine that has taken the host's plain `http://` address,
   and can still reach the host where it is now, passes that one question on, is
   believed, and is then sent the member's token and words. Keeping one out
-  is the work of TLS: at the `https://` entrance it gets nothing. At a new address, by a fresh link, it gets nothing: the
+  is the work of TLS: at the `https://` entrance it gets nothing, and a member that knows the entrance goes nowhere else on that network. At a new address, by a fresh link, it gets nothing: the
   host also signs the `https://` address it is published at, and a member that
   comes back sends its token only there ([security](security.md)).
 - **Term 1, elsewhere than at a plain address.** Every session starts there, and
@@ -361,7 +430,17 @@ closes the two and says so. Where that cannot be done, because the disk knows no
 folder that others may write to is refused. **No folder that you made is changed**: one that
 `COLLAB_STATE_DIR` or `COLLAB_CONFIG` names, or that lies in it, keeps its mode, and so does what a
 link leads to; look after those yourself. The one exception is a session's own folder, `COLLAB_HOME` too, which has
-always been closed. Two sessions that both fit are shown as two; nothing picks between
+always been closed.
+
+Each file in those folders is 0600 by its own mode as well; [what is closed, and what is not](security.md#local-file-permissions).
+Files from before are closed once for a home, which leaves the mark `.files-closed` there; in a folder that you
+named, only what lies in a session of collab's. A hub and a listener that start look through their session's folder
+once more, since those of 2.x may have gone on writing after an update. **In a folder that you named with `COLLAB_CONFIG` or `COLLAB_STATE_DIR`
+five files keep your umask's mode**, so that a second user who names the same folder can use them too:
+`config.json.lock`, `first-run.json`, `update-check.json`, `statusline-hang.log` and `reasoning-turn.lock`. They hold no message,
+no token and no key.
+
+Two sessions that both fit are shown as two; nothing picks between
 them for you.
 
 ## The station
@@ -398,6 +477,17 @@ A session has at most one standby.
 
 - **Enrolment.** The standby's owner offers their machine, which makes two keys: one seals the copy, the other is the one it would sign as the session's host with. The host's human then approves exactly that member, machine and pair of keys with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
 - **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it, and the address with it. On the standby's machine `collab kill` and `collab agent delete` are refused while a host still counts on a copy kept in that agent's folder – whichever session it belongs to; end the standby first – and `collab kill` also when that host does not answer, since the copy may then be the last one; `collab kill --purge --yes` deletes it all the same. Ending a session hosted in the same folder keeps the folder while a copy is in it.
+- **How `sync` ends, for a script.** It goes on to a handoff only after 0.
+
+  | status | what it means |
+  |---|---|
+  | 0 | The copy is up to date. A shared file that the host itself no longer has, or not whole, is not in it, and `sync` names it: no round brings it, and a handoff goes ahead without it |
+  | 75 | «try again»: the same line works later. Another round is under way, the host is busy, the time was over, or a shared file is still to come |
+  | 1 | Running it again is not enough; it says what to do. One case is a shared file that is damaged on the host or cannot be read there, and no handoff is possible while that is so. [What to do](handoff.md#a-shared-file-that-stands-in-the-way) |
+
+  A script goes by the status, or with `--json` by `owed_files`, and not by `state`: that says `incomplete` also where only files are missing that the
+  host no longer has, while the host calls the same copy `ready`. Give the waiting after a 75 a limit of its own. A listener's round is ended after 630 seconds, but a `sync` that somebody has stopped (Ctrl-Z) holds
+  its place until it goes on or is ended. Where the other round was a handoff, this machine is the host afterwards, and `sync` ends with 1.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;
   - requests while they are being refined;
@@ -416,7 +506,7 @@ A session has at most one standby.
 | `empty` | Enrolled; no copy yet |
 | `ready` | Whole, and nothing has happened since |
 | `behind` | Whole as of a while ago |
-| `incomplete` | Shared files are missing from it |
+| `incomplete` | Shared files that the host still has are missing from it |
 | `excluded` | The policy keeps private rooms on the host |
 | `removed` | The member has left the session |
 
@@ -431,11 +521,12 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 ## Handing the session over
 
 `collab handoff NAME`, on the host's machine, moves the session to its standby. Both machines must be on and reach each other. The standby must hold a copy (`collab standby sync`) and keep its address open (`collab standby serve`).
+Run `collab standby sync` there first, and hand over only after it has ended with 0: what stands in the way is then said before the session is frozen.
 
 1. **Check.** The hub asks the standby's address, and checks that its copy lacks no shared file the host still has. Anything missing is said, and nothing has changed.
 2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those whose listener is not connected at that moment. A member keeps the key of its host once that host has served it, and has nothing to check a new one by before: one that joined or was started in those very seconds may stay behind. It joins again under its own name, with a link from the new host (`collab url` there).
 3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
-4. **Last round.** The standby copies what is still missing.
+4. **Last round.** The standby copies what is still missing. Where a shared file is damaged on the host or cannot be read there, the host gives the handoff up as soon as the standby has copied the rest, tells the session, and names the file and the way out to its person. Files that the host itself has lost do not come along: `collab handoff` says how many before it asks for the approval, as of the standby's last sync, and where more have gone since then the host gives it up as well.
 5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
 6. **Serve.** The standby's machine becomes the host, under the next term. Listeners look for the session again and find it at the address they were told. The old host becomes a member and ends its own hub and tunnel. A standby that kept its address open with `--url` has no tunnel of collab's: the session is on record there as kept local, `collab host` and `collab resume` start none for it, and the address its owner leads there works for as long as it leads to the hub's port. `--tunnel` starts one.
 

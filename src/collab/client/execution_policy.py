@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 CONSENT = "policy-consent.json"
 LOCAL = "policy-local.json"
@@ -63,8 +63,7 @@ def _save(path: Path, doc: dict[str, Any], name: str) -> dict[str, Any]:
     private_folder(path.parent)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(clean))
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(clean))
         tmp.replace(path)
     finally:
         discard(tmp)

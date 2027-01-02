@@ -205,6 +205,9 @@ the roster and everyone's usage figures. That is the design as written, and it
 is worth knowing which half of it is doing the work — a file copied out of this
 tree carries no protection at all.
 
+*Later than the pin (3.0)*: every file there is `0600` by its own mode, made by one place (`private_dirs.py`), and those from before are
+closed once. The measurement above is of the pinned revision.
+
 # Related
 
 - [Sessions](/architecture/session.md) — what `hub.json` and `profile.json`

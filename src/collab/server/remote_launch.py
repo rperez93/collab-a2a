@@ -28,7 +28,10 @@ THE EXECUTOR, decided inside the commit:
   a moment ago, and only where this hub has seen none of its feeds, it re-sent
   its capabilities within `capabilities.FRESH_SECONDS`. Fresh capabilities
   alone were enough once, so that a machine whose listener was stopped was
-  given launches for a quarter of an hour, while the roster showed it offline;
+  given launches for a quarter of an hour, while the roster showed it offline.
+  AND IT WAS HEARD FROM LATELY (`last_heard`): behind a tunnel the feed of one
+  that was cut off stays open, and two launches were taken for such a machine
+  and lay there until they ended `unavailable`;
 * the machine is that participant's: its key was the first to claim that id
   (`remote_launch_grants.owner_of`). A machine id is what a member says of
   itself, so who else names it is neither asked nor in the way. Nobody
@@ -92,7 +95,7 @@ SWEEP_SECONDS = 10.0
 def executor(db: sqlite3.Connection, machine: str, now: float,
              presence: Callable[[str], bool | None] | None = None) -> str:
     """The one participant that carries out a launch on `machine`, or a
-    `Refused` saying why there is none to choose. `presence`: `Hub.presence`."""
+    `Refused` saying why there is none to choose. `presence`: `Hub.reachable`."""
     from .operations import Refused
     from .review import is_present
     found = []
@@ -159,6 +162,7 @@ async def expire(hub: Any, store: Any, session_id: str, now: float) -> int:
     """Say of every such request how it ended, to whoever may read it. How many."""
     import asyncio
 
+    from ..client.station_forward import NO_WORD, NO_WORD_BEGUN
     from ..orchestration_schema import new_op_id
     from ..protocol import DEFAULT_ROOM, KIND_OP, Envelope
 
@@ -175,8 +179,7 @@ async def expire(hub: Any, store: Any, session_id: str, now: float) -> int:
         env = Envelope(kind=KIND_OP, sender="collab", room=room, body={"op": {
             "v": 1, "op_id": new_op_id(), "kind": "launch.status", "session": session_id, "body": {
                 "of": of, "state": state, "class": "timeout",
-                "detail": "it ended with no word from the machine it was given to"
-                          + ("; an agent may have been started there" if begun else "")}},
+                "detail": NO_WORD_BEGUN if begun else NO_WORD}},
             "issuer": "", "outcome": {"result": "advanced", "state": state}})
 
         def end(db: sqlite3.Connection, of: str = of, begun: bool = begun, state: str = state) -> None:

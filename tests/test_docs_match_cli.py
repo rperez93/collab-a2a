@@ -15,7 +15,7 @@ import pytest
 from collab.cli import build_parser, subcommand_parsers
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = ([ROOT / "README.md", ROOT / "AGENT_INSTALL.md"]
+DOCS = ([ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "AGENT_INSTALL.md"]
         + sorted((ROOT / "src" / "collab" / "skills").rglob("*.md"))
         # The shipped rules are followed even more literally than the skills:
         # they are printed at every `host` and `join`, to every agent, and cite

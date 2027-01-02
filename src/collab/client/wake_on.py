@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..atomic import to_read
 from .. import attention
 
 #: What is said to everybody there, where neither of the two below holds. Not in the setting: it is what a list leaves out.
@@ -43,7 +44,7 @@ TOLD_AFTER = 15 * 60.0
 MANY = 50
 
 #: The events that are somebody's talk. Another kind is not known here, and wakes.
-_TALK = ("chat", "task", "project")
+_TALK = ("chat", "task", "project", "excerpt")
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ def line(row: dict[str, Any]) -> str:
     # THAT WORDS IT HAD SETTLED WERE CHANGED stands in nobody's way, and is none of the five: it was held back as a «blocker».
     if row.get("kind") in (notices.CANCELLED, notices.MOVED, notices.SPLIT, notices.CHANGED):
         return ""
-    return "review" if row.get("kind") == notices.SENT_BACK else "blocker"
+    return "review" if row.get("kind") in (notices.SENT_BACK, notices.NOT_MADE) else "blocker"
 
 
 def fresh(goal: dict[str, Any]) -> bool:
@@ -181,7 +182,7 @@ def goals(directory: Path | str) -> list[dict[str, Any]]:
     path = Path(directory) / "goal-deliveries.db"
     if not path.exists():
         return []
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     try:
         rows = db.execute("SELECT goal_id, revision, brief, updated_at FROM goals WHERE state='pending' AND reason=''"
                           " AND goal_id NOT IN (SELECT goal_id FROM typed UNION SELECT goal_id FROM goals WHERE state IN ('typing','delivered','uncertain'))"

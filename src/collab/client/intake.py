@@ -31,6 +31,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from ..private_dirs import private_open, private_text
 
 #: Intakes remembered locally per participant. The hub caps a requester's open
 #: intakes far below this; 64 keeps the file small and every live one in it.
@@ -43,6 +44,18 @@ _lock = threading.RLock()
 
 class IntakeError(RuntimeError):
     """A sentence for the person; nothing was sent."""
+
+
+class StillQueued(IntakeError):
+    """Not recorded YET: it is on this machine's disk, and goes out by itself. Whoever hears «not sent» sends it twice."""
+
+    def __init__(self, text: str, op_id: str = "") -> None:
+        super().__init__(text)
+        self.op_id = op_id
+
+
+class AnsweredAlready(IntakeError):
+    """The question had its answer when this one came: the hub kept that one."""
 
 
 class HadIt(IntakeError):
@@ -127,7 +140,7 @@ def _alone(profile: Any) -> Iterator[None]:
         if getattr(_inside, "held", False):
             yield
             return
-        with _path(profile).with_name("intakes.lock").open("a") as lock:
+        with private_open(_path(profile).with_name("intakes.lock"), "a") as lock:
             with contextlib.suppress(ImportError, OSError):
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX)            # the system's own: let go of when the file is closed, or its holder dies
@@ -154,8 +167,7 @@ def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
         path = _path(profile)
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -184,13 +196,13 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
         raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
                           f"{str(outcome.get('detail') or '')[:200]})")
     if outcome.get("reason") == "deferred":
-        raise IntakeError(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
-                          "it stays queued on this machine and is sent again then")
+        raise StillQueued(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
+                          "it stays queued on this machine and is sent again then", str(op.get("op_id") or ""))
     if outcome.get("error") == "WrongSession":
-        raise IntakeError(f"{outcome.get('detail')} – it stays queued on this machine and is sent "
-                          "again; `collab intake show` says when it has landed")
-    raise IntakeError("no answer from the hub yet – it stays queued on this machine and is "
-                      "sent again; `collab intake show` says when it has landed")
+        raise StillQueued(f"{outcome.get('detail')} – it stays queued on this machine and is sent "
+                          "again; `collab intake show` says when it has landed", str(op.get("op_id") or ""))
+    raise StillQueued("no answer from the hub yet – it stays queued on this machine and is "
+                      "sent again; `collab intake show` says when it has landed", str(op.get("op_id") or ""))
 
 
 #: How a reason says already that nothing left this machine: ours, and the client's own (`unreached.said`).
@@ -201,6 +213,14 @@ def unsent(said: str) -> str:
     """The end of a command that wanted to send something and could not read what it needed first. Without it whoever typed it
     could not tell whether to type it again; and said once, where the client's own reason has it already."""
     return said if any(ending in said.lower() for ending in UNSENT) else f"{said}; nothing was sent"
+
+
+def whom(name: str, exc: Exception) -> str:
+    """Why a name could not be made into somebody: THE ONE SENTENCE FOR EVERY COMMAND that asks the hub for a name (`HubClient.resolve_recipient`). Only
+    where the list was read does nobody have it: with the hub out of reach nobody was looked up, and whoever had typed the name right went looking for
+    the fault in it."""
+    from .hub_client import NoSuchMember
+    return str(exc) if isinstance(exc, NoSuchMember) else unsent(f"cannot look up {name} ({exc})")
 
 
 def _current(profile: Any, intake_id: str, *, to_send: bool = True) -> dict[str, Any]:
@@ -467,5 +487,5 @@ def listing(profile: Any) -> dict[str, Any]:
     return {"open": open_rows, "mine": known(profile)}
 
 
-__all__ = ["IntakeError", "MAX_KEPT", "answer", "ask", "build", "cancel", "change", "claim", "create",
+__all__ = ["AnsweredAlready", "IntakeError", "StillQueued", "MAX_KEPT", "answer", "ask", "build", "cancel", "change", "claim", "create",
            "known", "listing", "new_id", "ready", "remember", "show"]

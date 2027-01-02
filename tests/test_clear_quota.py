@@ -13,6 +13,8 @@ and it touches the quota only when it carries one.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import asyncio
 import contextlib
 import json
@@ -121,9 +123,9 @@ def test_clear_quota_reaches_the_hub_and_moves_the_stamp(
     import time
 
     r_join = client.post("/ext/collab/v1/join",
-                         json={"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "bob", "hello": {}})
+                         json={**OUR_JOIN, "invite": session["invite"], "name": "bob", "hello": {}})
     token = r_join.json()["token"]
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
     client.post("/ext/collab/v1/stats", headers=headers, json={"stats": SEEDED})
 
     def person():
@@ -246,9 +248,9 @@ def test_a_flat_report_after_a_map_drops_the_other_windows(
     the one-liner with five-hour only — the weekly window is gone, its flat
     figure with it, and the roster reads the new five-hour figure."""
     r_join = client.post("/ext/collab/v1/join",
-                         json={"protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "bob", "hello": {}})
+                         json={**OUR_JOIN, "invite": session["invite"], "name": "bob", "hello": {}})
     token = r_join.json()["token"]
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
     client.post("/ext/collab/v1/stats", headers=headers, json={"stats": {
         "model": "gpt-5",
         "quotas": {"five_hour": {"used_pct": 55}, "seven_day": {"used_pct": 20}},

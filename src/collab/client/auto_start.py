@@ -44,6 +44,7 @@ from typing import Any
 
 from .. import own_python
 from ..team_settings import why_not_by_itself as why_not
+from ..private_dirs import private_text
 
 FILE = "auto-start.json"
 
@@ -83,8 +84,7 @@ def _write_file(path: Path, data: dict[str, Any]) -> bool:
     from ..atomic import discard, scratch
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data), encoding="utf-8")
         tmp.replace(path)
         return True
     except OSError:
@@ -95,12 +95,14 @@ def _write_file(path: Path, data: dict[str, Any]) -> bool:
 
 def slots(session_id: str) -> dict[str, dict[str, Any]]:
     """The station's own record of its slots, {} where there is none. Creates nothing."""
-    from .station import SlotBook
+    # READ HERE, as `SlotBook.all` reads it and without its module: a listener asks this every few seconds, and `station` is 0.2 MiB that it
+    # kept for the answer. Loaded only where the book is there, it would have come from the next version's files under a listener that is still this one.
     from .station_ipc import station_dir
     try:
-        return SlotBook(station_dir(str(session_id), create=False) / "slots.json").all()
+        found = json.loads((station_dir(str(session_id), create=False) / "slots.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return {name: row for name, row in found.items() if isinstance(row, dict)} if isinstance(found, dict) else {}
 
 
 def mine(profile: Any) -> dict[str, Any] | None:
@@ -767,6 +769,8 @@ def _jobs(row: dict[str, Any]) -> bool:
     """Does anything run that the agent began while it worked? A test in the background ends the turn and draws nothing:
     seventy minutes of it were ended at the sixtieth. Not a listener of ours that it holds. Linux; elsewhere nothing is seen."""
     import os
+
+    from .. import process_reads
     pid = (row.get("window") or {}).get("pid")
     parents: dict[int, tuple[int, float]] = {}
     with contextlib.suppress(OSError, ValueError):
@@ -790,7 +794,10 @@ def _jobs(row: dict[str, Any]) -> bool:
             above, seen = parents[above][0], seen + 1
         if above == pid:
             with contextlib.suppress(OSError):
-                argv = [a.decode("utf-8", "replace") for a in Path(f"/proc/{one}/cmdline").read_bytes().split(b"\0") if a]
+                try:
+                    argv = process_reads.words(one)
+                except process_reads.Unread:
+                    return True                               # it is there, and may be the work
                 if not (any(Path(a).name == "collab" for a in argv[:2]) or own_python.module(argv).startswith("collab")):
                     return True
     return False

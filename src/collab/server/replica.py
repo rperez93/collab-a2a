@@ -41,6 +41,7 @@ and its tunnel's credentials are not in the file at all.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -52,7 +53,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder
 
 #: Bytes of one block. Sixteen of SQLite's pages: small enough that a message
 #: moves a few of them, large enough that a big session's list stays short.
@@ -102,6 +103,28 @@ def fingerprint(public: str, signing: str) -> str:
     host (`collab.succession`); compared apart, the second would be forgotten."""
     digest = hashlib.sha256(base64.b64decode(public) + base64.b64decode(signing)).hexdigest()[:32]
     return " ".join(digest[i:i + 4] for i in range(0, 32, 4))
+
+
+#: The errors that are THE HUB'S OWN LACK, by the system's numbers: the same file is read a moment later. EVERY OTHER is the file's. The list was the other way
+#: round for a day: an error that it did not name (ESTALE, a network disk) ended every round with «busy», for good, with the good files behind it.
+OF_THE_HUB = frozenset((errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EINTR, errno.EAGAIN))
+
+#: What is wrong with a file at the host: its bytes; that the hub may not read it, which says nothing of its bytes; or that it cannot be read.
+WRONG_BYTES, NOT_ALLOWED, UNREADABLE = "wrong_bytes", "not_allowed", "unreadable"
+
+
+def enter(files: Path) -> None:
+    """That the folder of shared files can be entered, or why not; asked only where files are on record. NOT THERE AT ALL is its trouble too, as with an outer
+    disk that is away: a file that is not there is lost, and a folder that is not there says nothing of its files. ONE TROUBLE AND NOT MANY: each file in it counted as «no longer there», and a handoff went
+    through, with 0 and not a word, and left every file behind that the standby did not have (2026-12-29; 2.5.1 as well)."""
+    try:
+        os.stat(f"{files}/.")                   # not `files / "."`: pathlib takes the dot away, and the folder itself can be asked from outside
+    except FileNotFoundError:
+        raise ReplicaError("files_unreachable", "the host's folder of shared files is not there – is its disk?") from None
+    except OSError as exc:
+        if exc.errno in OF_THE_HUB:
+            raise ReplicaError("busy", f"this host cannot read its files just now ({exc.strerror})") from None
+        raise ReplicaError("files_unreachable", f"the host cannot get into its folder of shared files ({exc.strerror})") from None
 
 
 class Seal:
@@ -241,6 +264,11 @@ class Snapshot:
         # may already be another file's, whose bytes would then be sent.
         self._reading = threading.Lock()
         self._sizes = {f["id"]: f["size"] for f in manifest["files"] if f["state"] == "present"}
+        #: The files that are damaged HERE: they went out whole and are not what is on record, or cannot be read. No round brings those.
+        #: By id, what it is and why, in the system's words.
+        self.damaged: dict[str, tuple[str, str]] = {}
+        self._digests = {f["id"]: f["sha256"] for f in manifest["files"]}
+        self._sending, self._sent = threading.Lock(), ("", 0, hashlib.sha256())
 
     def close(self) -> None:
         with self._reading:
@@ -279,10 +307,88 @@ class Snapshot:
             with open(self.files / file_id, "rb") as f:
                 f.seek(part * BLOCK)
                 raw = f.read(BLOCK)
-        except OSError:
+        except FileNotFoundError:
+            enter(self.files)
             # Collected or expired since the snapshot: the next one says so.
             raise ReplicaError("file_gone", f"{file_id} is no longer kept") from None
+        except OSError as exc:
+            enter(self.files)
+            if exc.errno in OF_THE_HUB:
+                raise ReplicaError("busy", f"this host cannot read its files just now ({exc.strerror})") from None
+            # A BAD SECTOR: the size is there, so each list has it as present, and it was «no longer kept» here. A handoff stood frozen for its whole
+            # limit, `sync` said «run it again» for ever, and nobody was told which file.
+            why = exc.strerror or "no reason given"
+            said = f"{file_id} cannot be read here ({why})"
+            allowed = exc.errno not in (errno.EACCES, errno.EPERM)
+            with self._sending:
+                self.damaged[file_id] = UNREADABLE if allowed else NOT_ALLOWED, why
+            raise (ReplicaError("file_unreadable", said) if allowed else ReplicaError("file_not_allowed", said)) from None
+        self._weigh(file_id, part, raw, size)
         return self.seal.close(f"file {file_id} {part}", raw)
+
+
+    def _weigh(self, file_id: str, part: int, raw: bytes, size: int) -> None:
+        """TAKEN AS IT IS SENT, and so a standby that says «I lack one» makes this host read nothing: its word has a number and no names, and a hundred
+        gigabytes may be kept here. What it lacks it has just asked for, one part after the other. Asked in another order, nothing is known of it.
+        Of another size than on record it is not «damaged»: the next list has it as lost."""
+        with self._sending:
+            of, following, digest = self._sent if part else (file_id, 0, hashlib.sha256())
+            if of != file_id or part != following:
+                return
+            digest.update(raw)
+            self._sent = (file_id, part + 1, digest)
+            if part * BLOCK + len(raw) == size and digest.hexdigest() != self._digests[file_id]:
+                self.damaged[file_id] = WRONG_BYTES, ""
+
+
+def named(files: list[str]) -> str:
+    return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+
+
+def left_behind(count: int, all_of: int) -> str:
+    """What the host's person reads before they say yes, of the files that will not be at the new host; "" for none. `all_of`: how many are on record, where the
+    host has not one of them (`Enrolment.holds`)."""
+    if not count:
+        return ""
+    it = "it" if count == 1 else "them"
+    # AN EMPTY MOUNT in the disk's place looks just so.
+    every = f"all {all_of} shared files of this session are gone from this host at once: is its disk where it should be? " if all_of > 1 else ""
+    return (f"{every}{count} shared file{'' if count == 1 else 's'} will not be there: this host no longer has {it}, or not whole, and the standby's copy has {it} not "
+            f"either, as of its last sync. If nobody took {it} away, do not hand over yet: look at the folder `files` in this session's directory. "
+            f"`collab standby sync` on the standby's machine names {it}")
+
+
+def gone_since(count: int) -> str:
+    one = count == 1
+    it = "it" if one else "them"
+    return (f"since the standby's last sync {count} more shared file{' is' if one else 's are'} gone from this host, or not whole, and nobody had said yes to leaving {it} "
+            f"behind. If nobody took {it} away, look at the folder `files` in this session's directory; then `collab standby sync` on the standby's machine, "
+            f"which names {it}, and the handoff again")
+
+
+def damage(files: dict[str, Any], then: str = "`collab standby sync` again", where: str = "there") -> str:
+    """What is said of files that are damaged at the host or cannot be read there (`Snapshot.damaged`), and THE WAY OUT, by id: a handoff is refused while it keeps
+    such a file, and that refusal said only «run `collab standby sync` again», which said the same. AND THE LAST STEP: the host goes by what the
+    standby told it last, and a file taken out is no event that a listener would make a round for.
+
+    A FILE THAT THE HUB MAY NOT READ IS NOT TO BE REMOVED for it: after a restore by another user it is whole, and `collab file rm` deletes it."""
+    said = []
+    for kind, what in ((NOT_ALLOWED, "the host may not read {}"), (WRONG_BYTES, "the host's own copy of {} is damaged"), (UNREADABLE, "the host cannot read {}")):
+        some = sorted(one for one, (k, _) in files.items() if k == kind)
+        if not some:
+            continue
+        one = len(some) == 1
+        it, they = ("it", "It is") if one else ("them", "They are")
+        words = f"{what.format('a shared file' if one else f'{len(some)} shared files')}: {named([f'{f} ({files[f][1]})' if files[f][1] else f for f in some])}. "
+        words += f"{they} not in the standby's copy, and no handoff is possible while the host keeps {it}"
+        remove = f"`collab file rm {some[0] if one else 'ID'}`"
+        if kind == NOT_ALLOWED:
+            words += (f" so. {'It' if one else 'They'} may well be whole: the host's owner makes {it} readable for the user that the hub runs as (`files/{some[0] if one else 'ID'}` "
+                      f"in the session's directory {where}); then {then}. Only if that does not help: {remove} deletes {it}, and whoever has {it} shares {it} again")
+        else:
+            words += f" – whoever shared {it if one else 'one'}, or the host's owner, runs {remove}, and shares {it} again; then {then}"
+        said.append(words)
+    return ". And ".join(said)
 
 
 class Host:
@@ -327,7 +433,7 @@ class Host:
     def _copy(self, making: Path) -> None:
         os.close(os.open(making, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         source = sqlite3.connect(uri(self.database, mode="ro"), uri=True, timeout=10)
-        copy = sqlite3.connect(making, isolation_level=None)
+        copy = sqlite3.connect(private_db(making), isolation_level=None)
         try:
             # NOTHING WAITS FOR THE DISK HERE. This copy is read back at once and
             # made again after a crash; it is the standby's that must be on its
@@ -354,6 +460,8 @@ class Host:
             db.close()
         if len(listed) > MAX_FILES:
             raise ReplicaError("too_many_files", f"more than {MAX_FILES} shared files are kept")
+        if listed:
+            enter(self.files)
         return {"term": int(row["term"]), "authority": row["state"], "seq": int(seq[0]) if seq else 0,
                 "files": [{"id": f["id"], "size": int(f["size"]), "sha256": f["sha256"],
                            "state": "present" if self._kept(f["id"], int(f["size"])) else "missing"}
@@ -362,8 +470,10 @@ class Host:
     def _kept(self, file_id: str, size: int) -> bool:
         try:
             return (self.files / file_id).stat().st_size == size
-        except OSError:
+        except FileNotFoundError:
             return False
+        except OSError:
+            return True                         # not lost: the read of it says what is wrong
 
 
 __all__ = ["BLOCK", "Host", "MAX_BLOCKS", "MAX_FILES", "MAX_REQUEST", "ReplicaError", "SPARE_BYTES",

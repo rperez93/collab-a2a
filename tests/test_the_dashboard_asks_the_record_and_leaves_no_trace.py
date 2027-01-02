@@ -33,7 +33,8 @@ def _viewer(profile, base, token="ann-token"):
     model.profile = SimpleNamespace(**{**vars(profile), "url": base, "token": token, "session_id": "s_test", "name": "ann"})
     viewer = T.Tui(model, view="dashboard")
     viewer.dash.local_machine = HERE
-    viewer.dash.station_at = viewer.dash.intakes_at = viewer.dash.goals_at = time.monotonic() + 3600
+    # What the dashboard asks by itself, each at its own pace, is not what is counted here.
+    viewer.dash.station_at = viewer.dash.intakes_at = viewer.dash.goals_at = viewer.dash.standing_at = time.monotonic() + 3600
     return viewer
 
 
@@ -62,7 +63,11 @@ def viewer(decided, live_server):  # noqa: F811
     return made
 
 
-def test_the_rows_are_those_the_command_prints_and_take_the_whole_body(viewer, capsys):
+def test_the_rows_are_those_the_command_prints_and_take_the_whole_body(viewer, capsys, monkeypatch):
+    # THE CLOCK STANDS STILL for the two screens that are compared: on GitHub, 2026-12-28, a minute turned over between them, «updated 23m
+    # ago» was 24, and it read as a trace that the question had left.
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
     assert _ask(viewer.world, WHY) == 0
     printed = [x.strip() for x in capsys.readouterr().out.splitlines() if "[seq " in x]
     before = _screen(viewer)

@@ -40,9 +40,9 @@ and the receiver still reviews and approves it.
 
 Everybody else gets one refusal, in the same words whatever the reason, so that
 it gives away neither the name nor anything more than the roster already shows.
-It does not hide whether a machine is open: every member can read that, and
-whether its owner approves each launch, in what that machine's listener
-publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
+It does not hide whether a machine is open from whoever may ask for a launch:
+they can read that, and whether its owner approves each one, in what that
+machine's listener publishes (see [security](security.md#starting-agents-and-shared-orchestration-250)).
 The reasons are: the machine is closed or set to `ask`, the session does not let you ask for launches
 (with one orchestrator, only that one may; a pause of the session does not
 count), nobody there is listening, the listener is of
@@ -108,6 +108,19 @@ offer was seen or is being reviewed.
 **The receiver's agent is told that a request waits**, when its wake is armed,
 and asked to tell its person. The notice carries the request's id and nothing
 the sender wrote; the person reads the request with `collab remote show`.
+**It can come too late.** While an earlier notice stands unread there is no bell for a request, and most are over after fifteen minutes. The
+dashboard names it meanwhile, in NEEDS YOU, and so do `collab status` and `collab check`, which ring for nothing:
+
+```text
+$ collab check
+  ! remote     a remote request is waiting for your user's decision, until 22:14: rq_5f0c…
+    Tell your user, once. They read it with `collab remote show ID`, then run `collab remote accept ID` or `collab remote decline ID`; `collab remote pending` lists all. Do not accept, decline or act on it yourself
+```
+
+Neither command changes the store by looking. One that is over, was declined or is being approved is not named. While the hub's time is not
+known here a request is named for as long as it would have lasted since it came in, with «whether it has run out is not known here». Where the store
+cannot be read, `collab status`, `collab check --verbose` and both `--json` say that.
+`--json` has them as `remote_requests`: `waiting` with `id`, `sender_id`, `kind` and `expires_at`, by this machine's clock as on the dashboard, and `more`, how many beyond four.
 
 **If an accept is interrupted** after the approval but before the approval is
 spent at the hub, accept the request again. It asks for a new gesture: the first
@@ -178,6 +191,15 @@ Expired records are compacted after another hour, except ambiguous in-flight
 records, which remain non-replayable. Pending/show expose current states and
 hashes without terminal control sequences from peer content.
 
+**When one ends is judged by the hub's time**, on every machine, up to the last look before your agent is given it: the listener
+takes it from the body of the roster and keeps it in `hub-time.json`, and a clock that is wrong here ends none early and lets none
+through late. **Where the hub's time is not known, a request is kept and shown, and none is approved, claimed or run**: before the first
+roster, after a restart of this machine, five minutes after the last roster, and where this machine's date and its uptime disagree on how
+long it has been, as after a sleep. The next roster ends that; `collab remote accept` asks the hub itself. If the queue is full then, the
+oldest request that waits gives way, and `daemon.log` says so. One that was over as it was heard is named there with both times.
+The approval window still goes by this machine's clock: with that more than 30 s behind the hub's or 115 s ahead, `collab remote accept` says by how much and opens no window. Nothing is approved, and the request waits.
+`collab remote pending` and `show`, and `status.json`, give the times of a request as the hub gave them; the dashboard holds them against this machine's clock.
+
 The private shared consent audit records offer receipt and quota refusal,
 local decline, strong attempt and consumption, requested acceptance and
 dispatch, observed adapter results, and revocation reasons (expiry, changed
@@ -192,6 +214,74 @@ queue commit may still leave the queue dispatching. Audit failure prevents
 new dispatch. Revocation is committed even if its audit write fails, so an
 unavailable audit cannot restore permission; that failure is reported to the
 caller. A crash after dispatch reservation remains non-replayable.
+
+## An agent on another member's machine
+
+This is not a remote offer: nothing is delivered to an agent that runs. It asks
+for a NEW one, on the machine another member is on.
+
+```sh
+collab bring --on NAME --slot SLOT "Review the open pull requests"
+collab bring --on NAME --agent codex "Review the open pull requests"
+collab bring --on NAME --request OP          # how it stands; starts nothing twice
+collab bring --take-back OP                  # no longer wanted; a yes that comes later starts nothing
+```
+
+NAME is a member, never an address or a machine's id. `--slot` and `--agent`
+mean there what they mean here, and one of them is needed: the slots of that
+machine's team are not known on yours. What runs is that machine's own setting
+for it, in its folders and on its owner's accounts; the request carries no
+command, path or program. A name that is nobody's, or whose listener is away or
+[not heard from](concepts.md#online-not-heard-from-offline), sends nothing. A member whose listener runs on your own machine: the agent starts
+here, and the first line says so. **Which machine is NAME's** is taken from the
+key that opened it, by the hub's record, and not from what NAME says of itself: a
+machine that no key has opened yet, or that somebody else's opened, sends
+nothing. `--on` goes with neither `--wake` nor `--to`.
+
+**Whether anything starts is that machine's owner's to say:** `collab
+remote-launch ask` there (each request waits for their yes) or `collab
+remote-launch allow`, each with their enrolled key; it is off until then. See
+[what holds it](security.md#starting-agents-and-shared-orchestration-250). In
+a single-orchestrator session only the orchestrator may ask.
+
+One line says what is asked for, of whom and on whose accounts, before anything
+is sent, and another which way that machine is open, where you may read that. Then each state is a line with the hub's time, as it happens:
+
+| Line | What it means |
+|---|---|
+| `requested` | the hub has recorded it, under the id shown |
+| `waiting for their person's yes, until HH:MM` | the machine is set to `ask`; the line has the command its owner types |
+| `taken by their station`, `started there` | under way there |
+| `joined as NAME` | the agent is in the session |
+| `the brief handed over` | your listener has sent it your brief, once |
+| `failed there`, `unavailable there`, `needs somebody at that machine` | the end, with the class and the reason that came, and what that machine's owner can type |
+| `not known` | an agent may have been started: let somebody look before you ask for another |
+
+**Nothing starts on your machine instead**, whatever the answer. The command
+waits as long as the request lives, five minutes, and up to 25 seconds more for
+the word of how it ended.
+
+**Where their person is asked (`ask`), the request lives an hour.** The command
+watches for one minute and then ends with the request still open; it says until
+when that person can say yes. `--request OP` looks again. How it came out is told
+once, as a line that begins «Collab request:», on `collab listen` or by your
+agent's wake. `--take-back OP` ends the request while their station has not
+taken it. Whoever is asked sees how long ago you asked, beside your brief. A yes
+starts nothing that you have taken back, nor while the session is paused, nor
+when its policy has changed since: that machine's station asks again as it
+starts.
+
+Stopping the command with Ctrl-C takes back a request that has not gone out, and
+does not stop one that has: it says the id, with how to take it back. It leaves by:
+
+| Status | Meaning |
+|---|---|
+| 0 | the agent has joined |
+| 1 | any other end, or nothing was sent; also an agent that ran there already, where your brief was not delivered |
+| 2 | the command was written wrongly |
+| 3 | their person's yes is still waited for |
+
+The brief is part of the request, and everybody in the session can read it.
 
 ## Delivery to an agent that holds a monitor
 

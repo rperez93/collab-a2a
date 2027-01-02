@@ -6,6 +6,8 @@ not true: that the task queries work on the shared board, and nothing about the 
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import re
 from pathlib import Path
 
@@ -69,7 +71,8 @@ def test_the_card_offers_what_there_is_and_names_what_is_needed(live_server):
     (extension,) = card["capabilities"]["extensions"]
     assert extension["required"] is True
     needed = extension["params"]["headers"]
-    assert needed == {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"} and all(f"`{h}: {v}`" in SPEC for h, v in needed.items())
+    assert needed == OUR_HEADERS
+    assert all(f"`{h}: {v}`" in SPEC for h, v in needed.items())
     message = {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "by the card alone"}]}}
     assert _call(live_server, "SendMessage", message, Authorization=f"Bearer {live_server['host_token']}", **needed).status_code == 200
     assert extension["params"]["path"] == V1 and extension["params"]["join"] == f"{V1}/join"
@@ -113,7 +116,7 @@ def test_what_it_says_of_the_task_calls_is_so(live_server):
 @pytest.mark.parametrize("missing", ["Collab-Protocol-Major", "Collab-Version", "Authorization", ""])
 def test_the_three_headers_it_names_are_the_ones_needed(live_server, missing):
     message = {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "from a stock client"}]}}
-    headers = {"Authorization": f"Bearer {live_server['host_token']}", "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"}
+    headers = {"Authorization": f"Bearer {live_server['host_token']}", **OUR_HEADERS}
     headers.pop(missing, None)
     status = _call(live_server, "SendMessage", message, **headers).status_code
     assert status == (200 if not missing else 401 if missing == "Authorization" else 426)

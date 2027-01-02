@@ -15,10 +15,16 @@ with the reason, never a bent assertion.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+import pty
 import re
 import secrets
+import struct
 import subprocess
+import termios
+import threading
 import time
 
 import pytest
@@ -38,10 +44,33 @@ OBJECTIVE = "fix the q3 report " + secrets.token_hex(3)
 CHECKS = ("q3 totals unchanged", "no new warnings")
 
 
+def _look(w) -> subprocess.Popen:
+    """The person, at their terminal: a client attached to the session, as large as its window and the status line.
+
+    WITHOUT ONE THE PANE IS NOT THEIR DASHBOARD but one that nobody sees, and it reads and paints once a minute (`client/looked_at.py`):
+    the question and the pause were waited for there for 60 and 30 seconds."""
+    near, far = pty.openpty()
+    fcntl.ioctl(far, termios.TIOCSWINSZ, struct.pack("HHHH", 46, 160, 0, 0))
+    client = subprocess.Popen(["tmux", "-L", w.name, "attach", "-t", "main"], env=w.env, stdin=far, stdout=far, stderr=far,
+                              start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    os.close(far)
+
+    def drain() -> None:
+        try:
+            while os.read(near, 65536):
+                pass
+        except OSError:
+            pass
+        os.close(near)
+    threading.Thread(target=drain, daemon=True).start()
+    w.wait(lambda: w.tmux("display-message", "-p", "-t", "main:0", "#{session_attached}").strip() == "1", "the person's terminal", 10)
+    return client
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     w = _world(tmp_path_factory, "loop", TEAM)
-    w.people = {}
+    w.people, client = {}, None
     # THE TRY STARTS HERE, before the first thing that can fail: a setup that
     # failed waiting for the dashboard left the World's tmux server, its hub,
     # station and daemons running – four processes, found by the second
@@ -51,6 +80,7 @@ def world(tmp_path_factory):
         settings.update(follow_agent=False)       # case 6 replaces the holder's process in its pane
         (w.root / "config.json").write_text(json.dumps(settings))
         w._cmd = w.window("cmd", "/bin/sh")
+        client = _look(w)
         w.facts = {}
         w.type("main:0", "collab")
         w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
@@ -78,6 +108,8 @@ def world(tmp_path_factory):
                                    env=env, cwd=w.repo, capture_output=True, timeout=60,
                                    stdin=subprocess.DEVNULL)
         left = w.teardown()
+        if client is not None:
+            client.wait(10)                 # its server is gone, and it with it
         assert not left, f"processes outlived the test: {left}"
 
 
@@ -176,9 +208,13 @@ def test_2_the_handlers_question_reaches_the_requester_once_and_as_data(world):
     question = re.search(r"asked (\S+) on", said)
     assert question, said
     world.facts["question"] = question.group(1)
-    world.wait(lambda: QUESTION in world.screen("main:0"), "the question on the person's dashboard", 60)
-    assert world.screen("main:0").count(QUESTION) == 1, world.screen("main:0")
-    assert "builder asks:" in world.screen("main:0")
+    # ONCE WHERE IT IS TO BE ANSWERED, under NEEDS YOU; CONVERSATION has it as well, as something that was said.
+    def strip() -> str:
+        rows = world.screen("main:0").splitlines()
+        top = next((n for n, row in enumerate(rows) if " TEAM " in row), 0)
+        return " ".join(" ".join(rows[2:top]).split())
+    world.wait(lambda: "builder asks:" in strip(), "the question under NEEDS YOU of the person's dashboard", 60)
+    assert strip().count("which repository?") == 1, world.screen("main:0")
     shown = run(world, "intake", "show", intake)
     assert shown.returncode == 0 and QUESTION in shown.stdout, shown.stdout + shown.stderr
     assert QUESTION not in seen_by_bob(world)
@@ -314,7 +350,7 @@ def test_5_a_pause_refuses_a_goal_says_who_and_why_to_everybody_and_lifts(world)
     paused = run(world, "pause", "release freeze")
     assert paused.returncode == 0, paused.stdout + paused.stderr
     name = json.loads((world.me / "sessions" / world.session / "profile.json").read_text())["name"]
-    world.wait(lambda: f"paused by {name}: release freeze" in world.screen("main:0"),
+    world.wait(lambda: f"paused by {name}: “release freeze”" in world.screen("main:0"),
                "the pause on the person's dashboard", 30)
     done, goal = commit(world, world.facts["second"])
     world.facts["paused_said"] = done.stdout + done.stderr
@@ -475,3 +511,67 @@ def test_6c_a_goal_issued_after_the_newcomer_bound_itself_is_typed_into_it_once(
     world.wait(lambda: told(world, f"Collab goal {goal}"), "the goal, read by the newcomer", 150)
     assert len(told(world, f"Collab goal {goal}")) == 1
     assert f"Collab goal {goal}" in world.stub_logs().get(new_pid, "")
+
+
+def test_6d_a_newcomer_does_not_wait_out_the_failure_of_the_one_before(world):
+    """A message came while the pane had a process that nobody had armed the wake on: refused, and the listener rested two minutes. The newcomer armed it on
+    itself in the meantime, and its first request lay for the rest of them all the same: 121 s, and up to half an hour after more failures."""
+    new_pid = respawn_builder(world, start=False)
+    home, session = _home_of(world, "builder")
+    state = home / "sessions" / session / "wake" / "state.json"
+    assert run(world, "send", "--to", "builder", "are you there?", who="ann").returncode == 0
+    world.wait(lambda: state.exists() and json.loads(state.read_text()).get("failed_at"), "the wake refused by the process before", 150)
+    before = binding(world).get("generation", 0)
+    assert builder_runs(world, "collab start").startswith("0")
+    world.wait(lambda: binding(world).get("generation", 0) > before and binding(world).get("target", {}).get("pid") == new_pid,
+               "the newcomer bound as the next generation", 60)
+    began = time.monotonic()
+    ready_request(world, "a sixth request", "sixth")
+    # Fifteen seconds lie between any two attempts, and the message goes along with one.
+    assert time.monotonic() - began < 60, "it waited for a pause that was not its own"
+
+
+def test_6e_nor_does_one_that_is_typed_again_at_the_prompt_of_its_shell(world):
+    """THE COMMON WAY: a shell in the pane, and the agent typed at its prompt. The wake is armed on the shell, which outlives the agent, so that the next one
+    is reached by the same command to the letter: nothing told the two apart, and its first request lay for the rest of the two minutes."""
+    respawn_builder(world, start=False)
+    pane = world.marked()["builder"]["pane"]
+    home, session = _home_of(world, "builder")
+    folder = home / "sessions" / session / "wake"
+    shell_pid = int(world.tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+    inherited = dict(item.split("=", 1) for item in
+                     open(f"/proc/{shell_pid}/environ", "rb").read().decode(errors="replace").split("\0") if "=" in item)
+    keep = [f"{k}={v}" for k, v in inherited.items() if k.startswith(("COLLAB_", "CODEX_")) or k in ("PATH", "HOME", "PYTHONPATH", "STUB_LOG_DIR")]
+    world.tmux("respawn-pane", "-k", "-t", pane, *[a for kv in keep for a in ("-e", kv)], "/bin/sh")
+
+    def typed():
+        """The agent typed at the prompt: the log of its process, which is not the pane's."""
+        there = set(world.stub_logs())
+        world.type(pane, str(world.stubs / "codex"))
+        return world.wait(lambda: next(iter(set(world.stub_logs()) - there), None), "the agent typed at the prompt", 30)
+
+    def runs(pid, command):
+        before = world.stub_logs()[pid].count("RAN rc=")
+        world.type(pane, "!run " + command)
+        log = world.wait(lambda: (text := world.stub_logs()[pid]).count("RAN rc=") > before and text, f"the builder to run {command!r}", 60)
+        assert log.split("RAN rc=")[-1].startswith("0"), log[-600:]
+    first = typed()
+    runs(first, "collab wake set --agent tmux")
+    armed = (folder / "config.json").read_text()
+    world.type(pane, "!quit")
+    world.wait(lambda: first not in world.processes(), "the first to have quit", 15)
+    failed = json.loads((folder / "state.json").read_text()).get("failed_at") if (folder / "state.json").exists() else 0
+    assert run(world, "send", "--to", "builder", "are you there?", who="ann").returncode == 0
+    world.wait(lambda: (folder / "state.json").exists() and json.loads((folder / "state.json").read_text()).get("failed_at") not in (0, 0.0, None, failed),
+               "the wake put off, with nobody but a shell there", 150)
+    second = typed()
+    runs(second, "collab start")
+    # And what came meanwhile is said in the output of its own command.
+    assert re.search(r"collab: \d+ messages? waits? unread, the oldest since [0-9: -]+: read with `collab recv`", world.stub_logs()[second]), world.stub_logs()[second][-1500:]
+    assert (folder / "config.json").read_text() == armed, "the command was to be the same"
+    began = time.monotonic()
+    made = re.search(r"request (\S+) recorded", run(world, "intake", "new", "a seventh request", "--to", "builder").stdout)[1]
+    world.wait(lambda: f"Collab intake {made}:" in world.stub_logs()[second], "'a seventh request', read by the builder", 150)
+    took = time.monotonic() - began
+    print(f"\nread after {took:.1f} s")
+    assert took < 60, f"it waited for a pause that was not its own: {took:.0f} s"

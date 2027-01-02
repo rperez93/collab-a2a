@@ -7,6 +7,7 @@ can be reached in:
     pins(target)     that target with what proves later that it is still the same one
     exited(target)   why nothing can be bound to it, "" where there is somebody
     replaced(target) why it is not the one that was bound any more, "" where it is. Asked as the goal is given, never as it is queued
+    history(cli)     what of its conversation can be read here: «not available», of every one
     own_goal         does this CLI take a goal as an operation of its own? Else it is a line to read, and is labelled so.
                      TRUE IS NOT ENOUGH for a second one: `native_goal` looks for the program `claude` as it types, by name
 
@@ -59,10 +60,16 @@ def of(target: dict[str, Any]) -> Any:
     return _IN_A_PANE.get(program, generic.PANE) if isinstance(program, str) else generic.PANE
 
 
+def history(cli: str) -> str:
+    """What collab can read of the conversation of an agent of that kind, in the plan's own words."""
+    adapter = codex.THREAD if cli == "codex" else _IN_A_PANE.get({"claude-code": "claude", "antigravity": "agy"}.get(cli, cli), generic.PANE)
+    return adapter.history(cli if cli.replace("-", "").isalnum() else "unknown")
+
+
 def takes_own_goal(target: dict[str, Any]) -> bool:
     """Is a goal given to it as the CLI's own, where all else allows that (`native_goal`)? Not known is no."""
     adapter = of(target)
     return adapter is not None and adapter.own_goal
 
 
-__all__ = ["SUPPORTED", "Unsupported", "of", "read", "takes_own_goal"]
+__all__ = ["SUPPORTED", "Unsupported", "history", "of", "read", "takes_own_goal"]

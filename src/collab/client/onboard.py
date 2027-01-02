@@ -31,7 +31,7 @@ from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
 from .hub_client import HubClient, HubError, StaleHost, WrongSession
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -54,6 +54,19 @@ def split_join_url(raw: str) -> tuple[str, str]:
     return base, invite
 
 
+def split_link(raw: str) -> tuple[str, str, str]:
+    """`split_join_url`, and the pin of a link that carries one: `https://192.168.1.20:43577#INVITE.PIN` (`collab url --pinned`). It stands behind the `#`,
+    so it is sent to nobody. NO INVITE HAS A DOT IN IT; a link with one that is followed by something else was cut or mistyped, and is not joined by half of it."""
+    base, code = split_join_url(raw)
+    invite, dot, pin = code.partition(".")
+    if not dot:
+        return base, code, ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", pin) or not invite or not base.startswith("https://"):
+        raise ValueError("that link was not copied whole: it names a certificate, as `https://ADDRESS:PORT#INVITE.PIN` does, and the last part of it is not one. "
+                         "Copy the whole line again")
+    return base, invite, pin
+
+
 def _retire_status(profile: SessionProfile) -> None:
     """Take back what the listener before this one last said of itself.
 
@@ -74,7 +87,7 @@ def _retire_status(profile: SessionProfile) -> None:
     with contextlib.suppress(OSError):          # a listener that cannot write either says so itself, in its log
         tmp = scratch(status)
         try:
-            tmp.write_text(json.dumps({**said, "state": "starting"}))
+            private_text(tmp, json.dumps({**{k: v for k, v in said.items() if k not in ("ended", "waits")}, "state": "starting"}))
             tmp.replace(status)
         finally:
             discard(tmp)
@@ -281,7 +294,7 @@ def _recorded(profile: SessionProfile) -> tuple[str, ...]:
     from .. import routes
     known = routes.load(profile)
     return tuple(one for one in (profile.url, *(known.get(key) for key in (
-        "original_user_url", "public_url", "local_url", "secure_local_url"))) if one)
+        "original_user_url", "public_url", "local_url", "secure_local_url", "entrance_url"))) if one)
 
 
 def _resume_tokens(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -517,8 +530,7 @@ def _hold(kept: Path, result: dict[str, Any]) -> None:
     data = {**json.loads(path.read_text()), "token": result["token"], "name": result["name"], "participant_id": result.get("id", "")}
     temporary = scratch(path)
     try:
-        temporary.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(temporary, 0o600)
+        private_text(temporary, json.dumps(data, indent=2) + "\n")
         temporary.replace(path)
     finally:
         discard(temporary)
@@ -723,7 +735,7 @@ def _keyed(where: Path) -> Path | None:
     from . import host_term
     for folder in (where, *_kept_in(where)):
         known = host_term.known(folder)
-        if known.key or known.unread:
+        if known.key or known.unread or known.pinned:
             return folder
     return None
 
@@ -744,8 +756,7 @@ def _note_invite(profile: SessionProfile, invite: str) -> None:
     with contextlib.suppress(OSError):                  # without it a join is held by the address alone, as one of before is
         temporary = scratch(path)
         try:
-            temporary.write_text(json.dumps({"invite": _mark(invite)}) + "\n")
-            os.chmod(temporary, 0o600)
+            private_text(temporary, json.dumps({"invite": _mark(invite)}) + "\n")
             temporary.replace(path)
         finally:
             discard(temporary)
@@ -836,7 +847,7 @@ def _held_to_its_key(client: HubClient, named: str) -> None:
     for where in _folders():
         for folder in (where, *_kept_in(where)):
             known, one = host_term.known(folder), SessionProfile.load_from(folder)
-            if known.key or known.unread:
+            if known.key or known.unread or known.pinned:
                 # BY THE KEY, AND NOT BY THE PROFILE: with that one gone, a damaged one say, the key stood beside it and nobody was held to it.
                 recorded = (*_recorded(SimpleNamespace(dir=folder, session_id=where.name, url=one.url if one else "")), host_term.proved_at(folder))
                 found.append((where.name, folder, here is not None and any(_same_place(address, here) for address in recorded if address)))
@@ -951,13 +962,14 @@ def _one_at_a_time():
 
 
 def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: dict[str, Any] | None, room: str,
-            cwd: Path | None, another: str = "") -> tuple[SessionProfile, dict[str, Any], str]:
-    """The part of a join that is done by one at a time: from what is saved here to the new profile saved."""
+            cwd: Path | None, another: str = "", certificate: str = "") -> tuple[SessionProfile, dict[str, Any], str]:
+    """The part of a join that is done by one at a time: from what is saved here to the new profile saved. `certificate`: the one that is trusted at `base`."""
+    from .. import routes
     from ..config import session_dir
     for folder in _folders():
         _make_whole(folder)
     _takes(session_dir("probe").parent)
-    with HubClient(base) as client:
+    with HubClient(base, **({"verify": routes.tls_context(certificate)} if certificate else {})) as client:
         back, room_for_it = None, None
         held = _held_from_the_start(client, invite, hinted, another)
         with _nothing_joined(client, held):
@@ -978,6 +990,10 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
                     raise _another_there(client.base_url, client.session, held, by_link=True)
                 # AND WITH WHAT IS KEPT OF ITS HOST: without it the connection that carries the join was asked which session it is, and no more.
                 client.state_dir = back if back is not None else session_dir(client.session)
+                if certificate and routes.certificate_kept(client.state_dir) not in ("", certificate):
+                    # ANOTHER CERTIFICATE THAN THE ONE KEPT, by a link that names it: the host made a new one, or somebody has its address and wrote the
+                    # link. The saved token is for a host that shows the key we know it by, whatever a link vouches for.
+                    client.demands_the_key = True
                 if back is None:
                     _not_over_one_that_hears(client, client.session, wanted)        # before the saved token is shown there
                     _takes(session_dir(client.session))
@@ -1015,7 +1031,7 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         if back is None:
             _not_over_one_that_hears(client, session, result["name"])
         try:
-            kept = _keep_beside(client, session, back, (result.get("snapshot") or {}).get("seq"), room_for_it)
+            kept = _keep_beside(client, session, back, result.get("seq"), room_for_it)
         except (HubError, OSError) as exc:
             if back is None:
                 raise exc if isinstance(exc, HubError) else HubError(f"nothing was saved: {exc}") from exc
@@ -1080,18 +1096,40 @@ def join_session(
     """Join, announce, and come up listening. `another_session`: the id of a new session that the person says is meant at an address where a
     membership of ours was (`_held_to_its_key`).
 
-    Returns ``(profile, snapshot, daemon_status)``.
+    Returns ``(profile, answer, daemon_status)``; `answer` has where the record stood (``seq``) and no snapshot. Who is here is asked by
+    whoever wants it, once this is done and saved.
     """
     with _one_at_a_time():
         return _join(url, name, focus, room, start_daemon, follow, cwd, another_session)
 
 
+def _memberships_there(base: str, invite: str, hinted: dict[str, Any]) -> list[Path]:
+    """The folders of the memberships that this link may be for: of its session, where it names one or its invite is known, and else those from its address."""
+    session, here = hinted.get("session_id", "") or _joined_by(invite), _place(base)
+    from types import SimpleNamespace
+    found = []
+    for where in _folders():
+        for folder in (where, *_kept_in(where)):
+            one = SessionProfile.load_from(folder)
+            if session and where.name == session or not session and here is not None and any(_same_place(address, here) for address in _recorded(
+                    SimpleNamespace(dir=folder, session_id=where.name, url=one.url if one else ""))):
+                found.append(folder)
+    return found
+
+
 def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool, follow: bool,
           cwd: Path | None, another: str = "") -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
-    base, invite = split_join_url(url)
+    base, invite, pin = split_link(url)
     from .. import routes
-    original = base
-    base, hinted = routes.join_route(url, original, invite)
+    from ..compatibility import in_the_open
+    original, certificate = base, ""
+    if pin:
+        # FROM THE FIRST BYTE to the certificate that the link names. Whoever stood in between at a join by a plain link had the invite, the first token, and chose the pin.
+        certificate, hinted = routes.fetch_pinned(base, pin), routes.hints(url)
+    else:
+        base, hinted = routes.join_route(url, original, invite)
+        if in_the_open(base) and not another and (found := routes.by_the_entrance(_memberships_there(base, invite, hinted), base)):
+            base, certificate = found                       # we were in there before, and hold its certificate: by a plain link too, it is joined by the entrance
     hello = ctx.gather(focus, cwd=cwd)
     if os.environ.get("COLLAB_AGENT_ID", "").startswith("station:") and os.environ.get("COLLAB_AGENT_KIND"):
         # An invite given for one launch is for one kind of agent (S2.6), and the
@@ -1099,14 +1137,22 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
-    profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another)
+    try:
+        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another, certificate)
+    except HubError as exc:
+        from ..compatibility import ENTRANCE_ONLY
+        if certificate or ENTRANCE_ONLY not in str(exc) or (found := routes.by_the_entrance(_memberships_there(base, invite, hinted), base)) is None:
+            raise
+        # A MEMBER FROM BEFORE, by its old plain link: its host has just said, signed, that it has an entrance (`HostProof`), and nothing of ours has gone out yet.
+        base, certificate = found
+        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd, another, certificate)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected
     # here. A discovered localhost address must never become the legacy trust
     # fallback after its TLS pin disappears or changes.
     metadata = result.get("routes") or {"session_id": profile.session_id, "public_url": original}
-    routes.remember(profile, metadata, original_url=original)
+    routes.remember(profile, metadata, original_url=original, entrance=(base, certificate) if certificate else None)
     selected = routes.after_join(profile)
     if selected and selected != profile.url:
         profile.url = selected
@@ -1145,4 +1191,4 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         status["remote_goal_pending"] = pending_goal
     if goal_refusal or result.get('remote_goal_refusal'):
         status['remote_goal_refusal'] = goal_refusal or 'connection goal withheld: remote offer rate exceeded'
-    return profile, result.get("snapshot", {}), status
+    return profile, {"seq": result.get("seq")}, status

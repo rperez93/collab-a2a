@@ -37,6 +37,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from ..private_dirs import private_open, private_text
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,30 @@ def _lock_for(key: str) -> threading.Lock:
 
 
 ALREADY_RUNNING = "already running"
+#: A machine that takes launches and has no window left to start one in.
+NO_WINDOW = "no window to start in on that machine; its owner opens one with `collab remote-launch allow`"
+#: What whoever asked says to end a request of their own (`bring_on.take_back`).
+TAKEN_BACK = "taken back by whoever asked for it"
+#: The hub's own, of a launch that nobody spoke of (`server/remote_launch.expire`).
+NO_WORD = "it ended with no word from the machine it was given to"
+NO_WORD_BEGUN = NO_WORD + "; an agent may have been started there"
+
+#: EVERY SENTENCE THAT MAY STAND BESIDE A STATE ON ITS WAY BETWEEN MACHINES. A station's own detail names programs, folders
+#: and panes, and stays where it is (`status_operation`). Held on the reading side as well: a machine that sends words of
+#: its own would have them shown to the asker, and typed into the asker's agent's window in Collab's voice.
+SENTENCES = {"already_running": ALREADY_RUNNING, "no_window": NO_WINDOW, "taken_back": TAKEN_BACK, "no_word": NO_WORD,
+             "no_word_begun": NO_WORD_BEGUN}
+
+
+def sentence_key(said: dict[str, Any]) -> str:
+    """Which of ours a status carries; "" for any other words. WHAT IS KEPT AND SHOWN IS TAKEN FROM THE LIST BY THIS, and is
+    never the text that came: one that only looks the same is another text."""
+    detail = said.get("detail")
+    return next((key for key, ours in SENTENCES.items() if ours == detail), "")
+
+
+def sentence(said: dict[str, Any]) -> str:
+    return SENTENCES.get(sentence_key(said), "")
 
 
 def status_op_id(request_op_id: str, state: str = "") -> str:
@@ -92,6 +117,10 @@ def status_operation(op: dict[str, Any], result: dict[str, Any]) -> dict[str, An
         # It started nobody: whoever asked from another machine is not to brief an
         # agent that was at work already as though it had come for this (L7).
         body["detail"] = ALREADY_RUNNING
+    if body["state"] == "needs_local_action" and result.get("sentence") == "no_window":
+        # BY A MARK, never by the station's own detail, which may name a pane, a folder or a program: every member can
+        # read this. The sentence says what its owner types; «needs_local_action» alone had whoever asked guess at it.
+        body["detail"] = NO_WINDOW
     if body["state"] not in ("reserved", "started", "joined") and result.get("class") in schema.ERROR_CLASSES:
         body["class"] = result["class"]
     return schema.validate({"op_id": status_op_id(op["op_id"], body["state"]),
@@ -136,8 +165,7 @@ def _save(profile, data: dict[str, Any]) -> None:
     path = _state_path(profile)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data))
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps(data))
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -246,6 +274,11 @@ def _away(profile, env) -> None:
             _update(profile, lambda d: d["away"].setdefault(op["op_id"], {"op": op}))
     elif op.get("kind") == "launch.status" and issuer != profile.participant_id:
         of, state = said.get("of"), said.get("state")
+        if isinstance(of, str) and (state in ENDED or state == "uncertain" and not issuer):
+            from .operations import Outbox
+            # `uncertain` only by the hub's own word, which it gives once the request is over: the station's may be settled yet.
+            with contextlib.suppress(sqlite3.Error, OSError):
+                Outbox(profile.dir).ended_away(of, {"state": state, "class": said.get("class"), "sentence": sentence_key(said)})
         if of not in _load(profile)["away"] or state not in ENDED:
             return
         joined = state == "joined" and said.get("detail") != ALREADY_RUNNING and isinstance(said.get("participant"), str)
@@ -367,7 +400,7 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
     from .station_ipc import StationError
     if not (result := station.execute(op, **fields)).get("needs_invite"):
         return result
-    with (Path(profile.dir) / "launch-invite.lock").open("a") as lock:
+    with private_open(Path(profile.dir) / "launch-invite.lock", "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -396,7 +429,7 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
                     "state": "needs_local_action" if no.code == "agents_not_admitted" else "unavailable"}
         except HubError as exc:
             raise StationError(f"the hub gave no invite for the launch ({type(exc).__name__})", "no_invite") from exc
-        return station.execute(op, **fields, route={"url": address, "invite": given, "name": name, "repo": str(repo_for_home(profile.home))})
+        return station.execute(op, **fields, route={"url": address, "pin": routes.newcomers_pin(profile, address), "invite": given, "name": name, "repo": str(repo_for_home(profile.home))})
 
 
 def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,
@@ -545,8 +578,7 @@ def session_policy(profile) -> dict[str, Any]:
         from ..atomic import discard, scratch
         tmp = scratch(kept)
         try:
-            tmp.write_text(json.dumps(current))
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(current))
             tmp.replace(kept)
         finally:
             discard(tmp)

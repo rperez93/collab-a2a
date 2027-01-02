@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 from .unheard import give_up_on_silence
+from ..ended import cancelled
 from ..private_dirs import private_folder
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,16 @@ CHUNK_BYTES = 64 * 1024
 # The hub emits SSE keepalives every 15s. A 60s idle deadline tolerates delayed
 # keepalives without putting a lifetime limit on a healthy, long-lived feed.
 IDLE_SECONDS = 60.0
+#: How soon another try is made where no connection could be taken, and how soon after it was said it may be said of another time.
+ACCEPT_AGAIN, SAID_AGAIN = 0.2, 60.0
+#: For how long a client may take over its handshake.
+HANDSHAKE_SECONDS = 3.0
+#: For how long the end of an answer may be on its way to a client that reads slowly, and the client may take to answer the farewell, before it is cut off.
+#: Set against the last 64 KiB at 8 KiB/s, which take 8.0 s: with 2 s here 38 KiB of them came. NO LONGER, for whoever never answers has a place in the cap meanwhile, where
+#: it had one for 2 s and a descriptor beside the cap for 30: with 256 of them at once others are turned away for these 15.
+FAREWELL_SECONDS = 15.0
+#: What it means. «Using the public route» was untrue for a member on the network that holds the certificate: it goes nowhere else, and is out.
+WITHOUT = "members on your network that hold its certificate stay out until it is up again; everybody else comes by the other addresses"
 MAX_CERT_BYTES = 8192
 
 
@@ -138,7 +149,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
     try:
         existing_cert, existing_key = _read_record(cert), _read_record(key)
     except OSError:
-        logger.warning("local TLS unavailable: unsafe certificate/key file; using the public route")
+        logger.warning("local TLS unavailable: unsafe certificate/key file; %s", WITHOUT)
         return None
     if existing_cert is not None and existing_key is not None:
         try:
@@ -147,7 +158,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
             logger.warning("local TLS certificate is unusable; creating a replacement")
     executable = shutil.which("openssl")
     if not executable:
-        logger.warning("local TLS unavailable: openssl is missing; using the public route")
+        logger.warning("local TLS unavailable: openssl is missing; %s", WITHOUT)
         return None
     private_folder(directory)
     paths: list[Path] = []
@@ -165,7 +176,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
             if re.fullmatch(r"[A-Za-z0-9.-]{1,253}", hostname):
                 names.append("DNS:" + hostname)
         proc = subprocess.Popen([executable, "req", "-x509", "-newkey", "ed25519",
-            "-nodes", "-days", "365", "-subj", "/CN=collab-local",
+            "-nodes", "-days", "3650", "-subj", "/CN=collab-local",
             "-addext", "subjectAltName=" + ",".join(names),
             "-addext", "basicConstraints=critical,CA:FALSE",
             "-addext", "keyUsage=critical,digitalSignature",
@@ -187,7 +198,7 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
         paths[0].replace(cert)
         return context
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        logger.warning("local TLS unavailable: certificate generation failed; using the public route")
+        logger.warning("local TLS unavailable: certificate generation failed; %s", WITHOUT)
         return None
     finally:
         if proc is not None and proc.poll() is None:
@@ -200,6 +211,28 @@ def server_context(directory: Path, hostname: str) -> ssl.SSLContext | None:
         for path in paths:
             with contextlib.suppress(OSError):
                 path.unlink()
+
+
+def _without_its_frames(failed: BaseException | None) -> None:
+    """AN ERROR THAT A CONNECTION KEEPS CLOSES A RING: the connection has it for whoever asks how it ended, it has its traceback, that the frames it went through, and those the connection.
+    No count of references ends that, only a full collection, which a hub makes once in an hour or two, and asyncio's 256 KiB for each connection lie in it: 200 that said one more
+    thing as they were told farewell left 55 MiB, and 200 that only looked whether the port is open as much (2026-12-28). The error stays; nobody reads its frames."""
+    for _ in range(8):                                          # AND WHAT IT CAME FROM: Python 3.10 makes a TimeoutError out of a CancelledError, with frames of its own
+        if failed is None:
+            return
+        failed.__traceback__ = None
+        failed = failed.__cause__ or failed.__context__
+
+
+class _Accepted(asyncio.StreamReaderProtocol):
+    """The end of a connection whose handshake is through, so that it can be let go also where whoever waited for it has given up. asyncio has it by then
+    and hands it to nobody: it closes it politely, and holds its socket until the other side has answered, or for 30 s, or on Python 3.10 without an end."""
+
+    transport: asyncio.Transport | None = None
+
+    def connection_made(self, transport: asyncio.Transport) -> None:
+        self.transport = transport
+        super().connection_made(transport)
 
 
 class LocalTLS:
@@ -217,6 +250,8 @@ class LocalTLS:
         self._accept_task: asyncio.Task | None = None
         self.tasks: set[asyncio.Task] = set()
         self._closing = False
+        #: Until when no other refused connection is spoken of.
+        self._refused_until = float("-inf")
 
     async def start(self) -> None:
         family = socket.AF_INET6 if ":" in self.bind else socket.AF_INET
@@ -230,8 +265,21 @@ class LocalTLS:
 
     async def _accept_loop(self) -> None:
         loop = asyncio.get_running_loop()
+        said, silent_until = False, float("-inf")
         while not self._closing:
-            connection, _ = await loop.sock_accept(self._socket)
+            try:
+                connection, _ = await loop.sock_accept(self._socket)
+            except OSError as exc:
+                # NO DESCRIPTOR LEFT FOR IT, say: that ended this loop, and nobody came in until the hub was started again. Whoever knocks waits
+                # in the system's own queue meanwhile. ONE LINE, not one for each try, and none for a hub that stands at its limit and goes over it by turns.
+                if not said and loop.time() >= silent_until:
+                    said, silent_until = True, loop.time() + SAID_AGAIN
+                    logger.warning("the TLS entrance cannot take a connection just now (%s); it goes on trying", exc.strerror or exc)
+                await asyncio.sleep(ACCEPT_AGAIN)
+                continue
+            if said:
+                said = False
+                logger.warning("the TLS entrance takes connections again")
             # Admission happens BEFORE TLS. start_server(ssl=...) calls the
             # application only after handshaking, leaving a silent raw-socket
             # flood outside the apparent connection cap.
@@ -243,6 +291,7 @@ class LocalTLS:
             task.add_done_callback(self.tasks.discard)
 
     async def _from_socket(self, connection: socket.socket) -> None:
+        protocol, loop = None, asyncio.get_running_loop()
         try:
             # Manual accepts retain proto=0, bypassing asyncio's automatic
             # _set_nodelay guard (which requires IPPROTO_TCP). In an owned
@@ -251,19 +300,41 @@ class LocalTLS:
             # unreadable 21 ms after the notification write. Set it before TLS
             # handoff; this does not eliminate every keep-alive close race.
             connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            loop = asyncio.get_running_loop()
             reader = asyncio.StreamReader(limit=CHUNK_BYTES)
-            protocol = asyncio.StreamReaderProtocol(reader)
-            transport, _ = await asyncio.wait_for(loop.connect_accepted_socket(
-                lambda: protocol, connection, ssl=self.context,
-                ssl_handshake_timeout=3), timeout=3.1)
+            protocol = _Accepted(reader)
+            # NO SECOND CLOCK AROUND IT: asyncio ends a handshake that is over its time itself, socket and all. One of 3.1 s stood here, and with the loop late just then it
+            # gave up a handshake that had that moment come through (2026-12-27: 37 connections turned away within 29 s).
+            transport, _ = await loop.connect_accepted_socket(
+                lambda: protocol, connection, ssl=self.context, ssl_handshake_timeout=HANDSHAKE_SECONDS)
+            # THE END OF AN ANSWER IS KEPT SHORT, for there is a time for it (`FAREWELL_SECONDS`). asyncio takes 512 KiB from the hub ahead of the client: of so large an
+            # answer 131 KiB came at 8 KiB/s and 486 at 32; with this 376 and all of it, and 248 and all when asyncio itself gave the end 30 s.
+            transport.set_write_buffer_limits(high=CHUNK_BYTES)
             writer = asyncio.StreamWriter(transport, protocol, reader, loop)
             await self._forward(reader, writer)
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
-            connection.close()
+            # WHOEVER HAS NOT ANSWERED THE FAREWELL IS CUT OFF, while it has its place in the cap still. Left to asyncio it kept its descriptor beside the cap, for 30 s
+            # and on Python 3.10 for as long as it liked: 2,400 such clients within 28 s had 2,409 descriptors. Nothing, where the connection has ended.
+            transport.abort()
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            _without_its_frames(exc)
+            self._let_go(connection, protocol)
+        except RuntimeError as exc:
+            # asyncio refuses one so whose number it holds for another. NOT WITHOUT A WORD: that is a fault of ours, and this line would be all that is seen of it.
+            if (now := loop.time()) >= self._refused_until:
+                self._refused_until = now + SAID_AGAIN
+                logger.warning("the TLS entrance refused a connection and closed it: %s", str(exc)[:300])
+            self._let_go(connection, protocol)
         except asyncio.CancelledError:
-            connection.close()
+            self._let_go(connection, protocol)
             raise
+
+    @staticmethod
+    def _let_go(connection: socket.socket, protocol: _Accepted | None) -> None:
+        """NEVER THE NUMBER OF A SOCKET THAT ASYNCIO HOLDS: closed underneath it, the number went to the next connection, asyncio refused that one, and the
+        next, for as long as it still waited for the first (30 s, and without an end on Python 3.10). What has no transport of ours yet asyncio has ended already, or never had."""
+        if protocol is not None and protocol.transport is not None:
+            protocol.transport.abort()
+        else:
+            connection.close()
 
     async def _forward(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream = None
@@ -271,6 +342,8 @@ class LocalTLS:
         try:
             remote, upstream = await asyncio.wait_for(asyncio.open_connection(
                 self.target_host, self.target_port, limit=CHUNK_BYTES), timeout=1)
+            if self._closing:
+                return                      # `close` has cancelled this one, and the wait above may not have heard it (`ended`)
             # Each direction gets a fixed read buffer and honors write-side
             # backpressure. FIRST_COMPLETED also closes an abandoned opposite
             # direction instead of leaving an idle task after disconnect.
@@ -297,12 +370,16 @@ class LocalTLS:
                      asyncio.create_task(copy(remote, writer)),
                      asyncio.create_task(idle_deadline())]
             await asyncio.wait(pipes, return_when=asyncio.FIRST_COMPLETED)
-        except (OSError, asyncio.TimeoutError, ssl.SSLError):
-            pass
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+            _without_its_frames(exc)
         finally:
+            # NOT ONCE: a pump that is just done with a piece may not hear it (`ended`), and then waited for the client's next one, with nothing left that counts the time.
+            await cancelled(*pipes)
             for task in pipes:
-                task.cancel()
-            await asyncio.gather(*pipes, return_exceptions=True)
+                try:
+                    task.result()                               # ASKED FOR: since Python 3.11 a task keeps the traceback beside its error until then
+                except (asyncio.CancelledError, Exception) as failed:  # noqa: BLE001
+                    _without_its_frames(failed)
             connections = [connection for connection in (upstream, writer) if connection is not None]
             # Publish closure to both peers before waiting for either transport
             # to reap. Waiting on the upstream first left TLS apparently open
@@ -310,9 +387,15 @@ class LocalTLS:
             # accepted into that dead entrance and receive no response.
             for connection in connections:
                 connection.close()
+            loop = asyncio.get_running_loop()
+            until = loop.time() + (2 if self._closing else FAREWELL_SECONDS)
             for connection in connections:
-                with contextlib.suppress(OSError, asyncio.TimeoutError, ssl.SSLError):
-                    await asyncio.wait_for(connection.wait_closed(), timeout=2)
+                try:
+                    await asyncio.wait_for(connection.wait_closed(), timeout=max(0, until - loop.time()))
+                except (OSError, asyncio.TimeoutError, ssl.SSLError) as failed:
+                    _without_its_frames(failed)
+            if upstream is not None:
+                upstream.transport.abort()                      # a hub that no longer reads kept this end, with what it had not taken, for good
 
     async def close(self) -> None:
         self._closing = True

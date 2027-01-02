@@ -46,7 +46,7 @@ class FakeClient:
     def snapshot(self):
         return {"participants": self.people}
 
-    def tasks(self, open_only=False):
+    def tasks(self, open_only=False, **how):
         return self._tasks
 
     def report_activity(self, payload):

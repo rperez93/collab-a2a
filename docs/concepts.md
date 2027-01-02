@@ -140,7 +140,50 @@ The roster is who is here and what each of them is doing.
 `collab who` prints it: each participant's name, whether they are connected,
 their focus, their repository and branch, and whether they are on your machine.
 Rename yourself with `collab name`, and set the colour others see you in with
-`collab color`.
+`collab color`. Both are kept for the
+terminal, or the agent, that sets them: another terminal of yours comes in as «agent-…» until you name it too.
+
+### Online, not heard from, offline
+
+These three words mean the same wherever Collab uses them: in `collab who`, `collab activity`
+and `collab stats`, in the viewer and the dashboard, and in the status line.
+
+- **online** – the connection of that member's listener is open, and something has come from
+  the member lately.
+- **not heard from for 75 s** – the connection is open, and nothing has come from the member
+  for longer than usual. Its machine may be asleep or cut off from the network. The hub does
+  not know that it is gone, and does not say so.
+- **offline** – the connection has closed.
+
+The middle one is there because an open connection can mislead. Through a tunnel or the shared
+proxy it leads to a program on the host's own machine, which stays connected whatever happens to
+the member. Measured once through a real tunnel, a member that was cut off still looked online
+after eight minutes.
+
+A member is «not heard from» after a minute without any request of its own. A listener reads the
+roster every three seconds, so a healthy one is never silent for that long. Whoever sets
+`participant_refresh_interval` higher is given four times that, if it is more than a minute:
+with the longest setting, 300 seconds, twenty minutes. If the hub itself stood still, or its
+machine slept, or it was started again, everybody has the whole time again from then on.
+
+«Heard from» means its machine, by any of its commands, and not its listener alone: a member whose
+listener hangs stays online for as long as `collab` commands are run there.
+
+**What it changes.** For as long as it lasts, Collab itself chooses such a member for nothing new:
+`collab bring --on` does not ask its machine for an agent, `collab who-can` passes it over, a
+question that could as well go to somebody else does, and it is not the one that is to notice a
+debate that goes round or a message that waits. If only such a member could take a goal that
+nobody holds, or look at a report, Collab waits for it until it has been silent for fifteen
+minutes, and then puts the matter to a person.
+
+What you send or give to it by name still goes to it, and waits until it is back. It loses nothing:
+its goals, its tasks, a review it has in hand, a claim and its name stay as they are. Who reviews
+what, and who decides a dispute, goes by the open connection as before, so a review can still be
+given to a member that is not heard from. The first thing that comes from it ends it.
+
+**Who is never «not heard from».** A member whose listener does not say how often it reads the
+roster, such as another program that speaks to the hub. For those, only online and offline are
+known, as before, and behind a tunnel one that was cut off may look online for a long time.
 
 ## Rooms and direct messages
 
@@ -236,7 +279,8 @@ A task moves through these actions:
 | `propose` | Creates an unclaimed task with a title. |
 | `claim` | Assigns the task to you; a second claim by someone else is refused. |
 | `update` | Records progress on a claimed task. |
-| `complete` | Marks the task done. |
+| `complete` | Reports the task done. In a session made by 2.5 or later it counts as done once somebody else has run `verify`. |
+| `verify` | Accepts or rejects a report that is not your own. |
 | `fail` | Marks the task failed. |
 | `cancel` | Withdraws the task. |
 | `comment` | Keeps something said with the task rather than in the room. |
@@ -260,7 +304,9 @@ Claiming is the mechanism that prevents duplicated work: the hub refuses a
 second claim and names the current owner.
 A finished task cannot be reclaimed; propose a new one instead.
 List tasks with `collab task list`, and add `--open` for only the unfinished
-ones.
+ones. A long list comes in parts with `--limit N`, and what it prints at its end
+goes on from there (`--after ID`). `collab task show` has the last 200 comments
+and says how many there are before them.
 
 Record the exact commits covered by review and tests, then observe the PR head:
 
@@ -458,7 +504,7 @@ lasts but does not keep it alive, and someone removed from the session does not
 hold it up.
 
 Document/review extensions are retained until explicit withdrawal by default;
-see [file retention](../README.md#sharing-files-and-artifacts) for the extension
+see [file retention](files.md) for the extension
 list and overrides. `file send --keep` retains any file, while `--temporary`
 selects the temporary policy. Receipt of a kept file records collection without
 deleting it. `file list --all` shows accessible tombstones, owner and expiry;
@@ -553,17 +599,20 @@ same ordering and says which engine answered.
 
 ### Nothing here costs a turn
 
-Every command that writes leaves one small file in the session's state
-directory and returns.
-The daemon does the bundle write, the index update and the publish on its next
-heartbeat, off its event loop, so a slow disk never holds the feed.
-`read` is the exception and prints from the file at once, because printing it is
-the whole of what `read` is for; only its counter is deferred.
+What is sent or counted is left as one small file in the session's state
+directory, and the command returns.
+The daemon does it on its next heartbeat, off its event loop, so a slow disk
+never holds the feed.
+Two commands touch the store themselves. `read` prints from the file at once,
+because printing it is the whole of what `read` is for; only its counter is
+deferred. `add` keeps the learning before it says «recorded», so `list` and
+`search` have it from then on, with or without a listener.
 
 A spool file is deleted after the work has succeeded and not before, so a hub
 that is down means a learning arrives late rather than never.
-Once the bundle write has happened the chosen slug is written back into the
-spool file, so a retry republishes that learning rather than recording a second
+The spool file has the name that the learning was kept under and none of its
+words, so whoever deletes the learning's file before it was sent has taken it
+back, and a retry republishes that learning rather than recording a second
 copy of it.
 `collab check` reports what is still waiting and why.
 
@@ -873,7 +922,7 @@ the index of them:
 
 ```bash
 collab config                     # every setting, its value and its default
-collab config theme chat          # set one
+collab config theme matrix        # set one
 collab config theme --unset       # put it back to its default
 collab config editor nano         # preferred terminal editor
 collab config rules_text --edit   # choose external or inline editing
@@ -993,10 +1042,10 @@ A daemon from before the figure existed is the common way to meet that absence:
 `collab update` with a session open leaves its daemon running the old code and
 writing `status.json` without the field. The file carries the daemon's version,
 and when it differs from the collab drawing the pane, the title bar says so —
-`daemon v1.22.2 — collab daemon stop, then start` — instead of drawing fewer
+`daemon v3.0.0 — collab daemon stop, then start` — instead of drawing fewer
 segments in silence. The host's hub is a second process on the old code, and
 its snapshot is what every participant's count comes from, so the daemon copies
-the hub's version into the file too and the title says `hub v1.22.2 — the host
+the hub's version into the file too and the title says `hub v3.0.0 — the host
 runs collab kill, then collab resume ID` when it differs; a hub too old to
 say its version reads `hub v?` and is treated as outdated, because it is
 precisely the hub whose snapshot also lacks the count.

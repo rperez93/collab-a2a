@@ -24,7 +24,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .private_dirs import private_folder
+from . import half_updated
+
+half_updated.look()                     # FIRST OF ALL, AND HERE: the first of our files that `host` and `join` load after they have updated collab
+
+from .private_dirs import private_folder, private_text  # noqa: E402
 
 IDENTITY_FILE = "identity.json"
 
@@ -93,7 +97,7 @@ def save(home: Path, **fields: Any) -> dict[str, Any]:
             data[key] = value
     private_folder(home)
     tmp = path(home).with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    private_text(tmp, json.dumps(data, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path(home))
     _CACHE.pop(str(path(home)), None)   # so the writer sees its own change
     return data

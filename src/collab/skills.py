@@ -500,7 +500,7 @@ relevant skill below; no skill needs to be loaded merely because it is listed.
 {executable} check                      # task-boundary/recovery check
 ```
 
-Never host because joining failed. Both ends need stable Collab 2.x. Preserve
+Never host because joining failed. Both ends need stable Collab 3.x. Preserve
 the selected participant identity; state is outside the repo per workspace and
 agent session. After connecting, open `watch --tmux` inside tmux or suggest
 `collab watch` in a separate terminal for the human.

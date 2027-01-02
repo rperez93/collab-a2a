@@ -152,9 +152,10 @@ def detect(env: dict[str, str] | None = None, *,
 def agents_above() -> list[str]:
     """The kinds of the agent processes above us, nearest first, or [] on error."""
     from . import lockfile, owner
+    from .process_reads import Unread
     try:
         return owner.kinds_in(lockfile.ancestry())
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError, Unread):
         return []
 
 

@@ -271,8 +271,21 @@ def test_the_host_is_told_what_the_key_chose_and_nothing_where_it_was_not_presse
     cfg = create_session("me", 9000)
     update_fields(cfg.dir, no_tunnel=kept_local)
     hosting.ngrok = ngrok
-    # Said of the session that was on the screen, or of none.
-    assert hosting.press(*keys) == (says, cfg.session_id if says else None)
+    # OF THE SESSION THAT WAS ON THE SCREEN, always: `collab host` chooses anew otherwise, and may choose another.
+    assert hosting.press(*keys) == (says, cfg.session_id)
+
+
+@pytest.mark.parametrize("bind, says", [
+    ("127.0.0.1", "none – this session stays on this machine"), ("127.0.0.2", "none – this session stays on this machine"),
+    ("::1", "none – this session stays on this machine"), ("0.0.0.0", "none – but open to your network, on 0.0.0.0"),
+    ("10.9.8.7", "none – but open to your network, on 10.9.8.7")])
+def test_the_plan_names_the_address_on_which_enter_opens_it_to_a_network(hosting, bind, says):
+    """«This session stays on this machine», and Enter opened it on 0.0.0.0, where it had been hosted."""
+    from collab.server.session import create_session
+    cfg, hosting.ngrok = create_session("the-host", 9000, bind=bind), False
+    assert hosting.press("") == ("", cfg.session_id) and hosting.hosted[0].name == "the-host"
+    [line] = [one for one in hosting.said[0].splitlines() if "Public access" in one]
+    assert line.split(":", 1)[1].strip() == says
 
 
 def _drawn(world):
@@ -286,7 +299,7 @@ def test_a_guests_terminal_shows_the_session_that_enter_would_bring_back(hosting
     cfg = create_session("me", 9000)
     update_fields(cfg.dir, no_tunnel=True)
     hosting.current = SimpleNamespace(session_id="s_guest", participant_id="p", name="me", home=str(cfg.home), is_host=False)
-    assert hosting.press("") == ("", None)
+    assert hosting.press("") == ("", cfg.session_id)
     assert cfg.session_id in _drawn(hosting) and "s_guest" not in _drawn(hosting)
     assert "none – this session stays on this machine" in _drawn(hosting)
 
@@ -299,7 +312,7 @@ def test_the_host_of_one_session_is_shown_the_newer_one_that_enter_would_bring_b
     update_fields(local.dir, no_tunnel=True)
     os.utime(public.dir / "hub.json", (1, 1))
     hosting.current = SimpleNamespace(session_id=public.session_id, participant_id="p", name="me", home=str(public.home), is_host=True)
-    assert hosting.press("") == ("", None)
+    assert hosting.press("") == ("", local.session_id)
     assert local.session_id in _drawn(hosting) and "none – this session stays on this machine" in _drawn(hosting)
 
 
@@ -323,7 +336,7 @@ def test_the_plan_is_of_the_folder_that_collab_host_will_use(hosting, monkeypatc
     update_fields(sessions[0].dir, no_tunnel=True)
     used = []
     monkeypatch.setattr(cli, "cmd_host", lambda args: hosting.hosted.append(args) or used.append(os.environ.get("COLLAB_HOME")) or 0)
-    assert hosting.press("") == ("", None) and used == [str(mine)]
+    assert hosting.press("") == ("", sessions[1].session_id if theirs_too else None) and used == [str(mine)]
     assert sessions[0].session_id not in _drawn(hosting) and "makes the session reachable" in _drawn(hosting)
     assert (sessions[1].session_id if theirs_too else "no session yet") in _drawn(hosting)
 
@@ -413,3 +426,34 @@ def test_a_session_taken_back_that_is_still_running_proceeds(arriving, monkeypat
     assert arriving.run("") == 0
     assert looked["n"] == 2                       # looked before the plan, and again under the lock
     assert arriving.hosted == [] and arriving.joined == []
+
+
+def _slots(*names):
+    return tuple(launch_cli.SlotPlan(name, "claude-code", "launch", starts=True) for name in names)
+
+
+@pytest.mark.parametrize("over, slots, line", [
+    ({}, ("claude-1", "codex-1"), "  Starting the session, then claude-1 and codex-1 …"),
+    ({}, ("a", "b", "c"), "  Starting the session, then a, b and c …"), ({}, (), "  Starting the session …"),
+    ({"live": True, "session": "s_1"}, ("codex-1",), "  Starting codex-1 …"), ({"live": True, "session": "s_1"}, (), ""),
+    ({"live": True, "session": "s_1", "joining": True}, ("codex-1",), "  Joining the session, then codex-1 …")])
+def test_what_enter_has_begun_is_said_by_name(over, slots, line):
+    import dataclasses
+    assert launch_cli.being_started(dataclasses.replace(plan(**over), slots=_slots(*slots))) == line
+
+
+@pytest.mark.parametrize("columns, up", [(120, 2), (50, 3)])
+def test_the_word_that_nothing_has_started_goes_when_enter_is_pressed(monkeypatch, capsys, columns, up):
+    """It stood on the screen for as long as the session took to come up, 32 and 52 seconds on a slow disk, and nothing else moved. The
+    row with the keys is taken away, however many lines it had wrapped to; into a pipe the new line goes under it."""
+    import dataclasses
+    import os as system
+    made = dataclasses.replace(plan(), slots=_slots("claude-1"))
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(launch_cli.shutil, "get_terminal_size", lambda *a: system.terminal_size((columns, 40)))
+    monkeypatch.setattr(launch_cli.sys.stdout, "isatty", lambda: True, raising=False)
+    launch_cli._say_what_begins(made, print)
+    assert capsys.readouterr().out == f"\x1b[{up}A\x1b[J  Starting the session, then claude-1 …\n"
+    said = []
+    launch_cli._say_what_begins(made, said.append)
+    assert said == ["  Starting the session, then claude-1 …"]

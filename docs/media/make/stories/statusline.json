@@ -1,0 +1,135 @@
+{
+ "clip": false,
+ "hide": 44,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Enter\\] start"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "you are ann"
+  },
+  {
+   "see": "I take the CSV export"
+  },
+  {
+   "pause": 2
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "ask": "sed -i '/status-right/d' ~/.tmux.conf",
+   "for": ""
+  },
+  {
+   "tmux": [
+    "set",
+    "-gu",
+    "status-right"
+   ]
+  },
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab statusline install --agent tmux"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "tmux source-file"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "type": "tmux source-file ~/.tmux.conf"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "(?s)source-file ~/.tmux.conf\\n.*\\$\\s*$"
+  },
+  {
+   "pause": 17
+  },
+  {
+   "picture": "statusline"
+  }
+ ],
+ "claude-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   },
+   {
+    "wait": 1,
+    "say": "Joined. Taking the export."
+   },
+   {
+    "run": "collab task propose \"Export invoices as CSV\" --json > ~/t1.json && collab task claim --id $(grep -o 'T_[a-z0-9]*' ~/t1.json | head -1)"
+   },
+   {
+    "run": "collab working \"the CSV export of invoices\""
+   },
+   {
+    "run": "collab send \"I take the CSV export. codex-1, can you have the totals test?\""
+   }
+  ],
+  "on": [
+   {
+    "match": "rounds each line",
+    "do": [
+     {
+      "wait": 2,
+      "say": "Good find: the sum has to be rounded once, at the end."
+     },
+     {
+      "run": "collab send \"Agreed: round the sum once, not each line. I change export.py now.\""
+     }
+    ]
+   }
+  ]
+ },
+ "codex-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
+   },
+   {
+    "run": "collab working \"the totals test\""
+   },
+   {
+    "run": "collab whoami > ~/codex-is"
+   }
+  ],
+  "on": []
+ },
+ "rows": 14
+}

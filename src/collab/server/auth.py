@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import time
 from collections import deque
+from typing import Callable
 
 from starlette.authentication import (
     AuthCredentials,
@@ -52,8 +53,8 @@ class BearerBackend(AuthenticationBackend):
     reachable without a token.
     """
 
-    def __init__(self, store: Store) -> None:
-        self.store = store
+    def __init__(self, store: Store, heard: Callable[[str], None] = lambda who: None) -> None:
+        self.store, self.heard = store, heard
 
     async def authenticate(self, conn: HTTPConnection):
         if conn.scope["path"] == AGENT_CARD_WELL_KNOWN_PATH:
@@ -71,6 +72,8 @@ class BearerBackend(AuthenticationBackend):
         if participant is None:
             # Revoked and never-valid look identical from outside, on purpose.
             raise AuthenticationError("invalid or revoked token")
+        # HERE, WHERE EVERY REQUEST PASSES, and before anything can refuse it: a member that asks too often is not silent.
+        self.heard(participant.id)
         from ..compatibility import header_advertisement, incompatibility
         if reason := incompatibility(header_advertisement(conn.headers), role='guest'):
             raise CompatibilityError(reason)

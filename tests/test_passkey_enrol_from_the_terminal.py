@@ -23,7 +23,7 @@ from test_passkey_enrol import SyntheticHub, encoded
 def _profile(tmp_path):
     return SessionProfile(session_id="s_enrol", name="Original label", host_name="synthetic-host",
                           participant_id="p_original", token="synthetic-bearer",
-                          url="http://synthetic-hub", home=str(tmp_path / "profile"))
+                          url="https://synthetic-hub", home=str(tmp_path / "profile"))
 
 
 def _browser(url, *, finish=True):

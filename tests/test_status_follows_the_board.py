@@ -254,7 +254,7 @@ def test_collab_working_sends_restate_on_the_wire(monkeypatch, tmp_path):
             return payload
     profile = SimpleNamespace(dir=tmp_path, home="", session_id="s")
     monkeypatch.setattr(cli, "_client", lambda p: Hub())
-    monkeypatch.setattr(activity, "write_local", lambda profile, stored: None)
+    monkeypatch.setattr(activity, "write_local", lambda profile, stored, **kw: None)
     monkeypatch.setattr(activity, "read_local", lambda profile: {})
     cli._publish_activity(profile, "working", what="x")
     assert sent and sent[0].get("restate") is True

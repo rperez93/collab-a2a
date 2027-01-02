@@ -81,7 +81,7 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool], int | None]:
     """(the policy, may this participant ask for launches, how many an hour), or a refusal: the session's own say.
     Takes the store's lock, so it is asked before a transaction, and its revision again inside."""
     from .permissions import OPERATION_ACTIONS, Actor, allowed
-    from .policy import narrowest, session_layer
+    from .policy import narrowest, said_of_the_pause, session_layer
     policy, env = store.policy(), narrowest(session_layer(store))
     if policy.mode == "legacy":
         raise _refused(403, "agents_not_admitted", "this session was created by an earlier version and keeps its rules, "
@@ -90,7 +90,7 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool], int | None]:
         raise _refused(403, "agents_not_admitted", "agents from other machines are denied in this session; "
                                                    "the host's human can allow them again with `collab mode agents allow`")
     if env["paused"]:
-        raise _refused(409, "paused", "new work is paused; running work continues")
+        raise _refused(409, "paused", said_of_the_pause(store))
     if env["kinds"] is not None and "launch.request" not in env["kinds"]:
         raise _refused(403, "kind_not_permitted", "launch.request is not permitted here")
     return (policy, lambda who: bool(allowed(OPERATION_ACTIONS["launch.request"], Actor(who), policy)),

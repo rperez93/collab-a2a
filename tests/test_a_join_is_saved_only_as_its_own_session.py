@@ -7,6 +7,8 @@ over that member's profile, or over the host's own, and locked them out of their
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import http.server
 import json
 import time
@@ -39,7 +41,7 @@ def stranger():
                 said = advertisement()
             elif self.path.endswith("/join"):
                 Hub.joins += 1
-                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": Hub.snapshot}
+                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", **Hub.snapshot}
             else:
                 said = {"status": "ok", "session_id": Hub.health}
             body = json.dumps(said).encode()
@@ -410,7 +412,7 @@ class _Hub:
     def say(self, text):
         import httpx
         r = httpx.post(f"{self.url}/ext/collab/v1/messages", json={"text": text}, timeout=20, headers={
-            "Authorization": "Bearer host-token", "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"})
+            "Authorization": "Bearer host-token", **OUR_HEADERS})
         assert r.status_code == 200, r.text
 
     def texts(self):
@@ -635,7 +637,7 @@ def test_an_armed_wake_goes_on_in_the_new_membership_from_where_its_log_stands(h
     now = wake.read_config(old.dir)
     if seq == 41:
         assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too, for this hub" in said and "collab wake off" in said
-        assert [p.name for p in (old.dir / "wake").iterdir()] == ["config.json"], "its setting, and nothing that waited"
+        assert sorted(p.name for p in (old.dir / "wake").iterdir()) == ["armed", "config.json"], "its setting and that it was armed, and nothing that waited"
     else:
         assert not now.enabled and "arm it again with `collab wake set`" in said
 

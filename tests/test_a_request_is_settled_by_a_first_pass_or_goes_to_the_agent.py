@@ -9,6 +9,7 @@ set that goal; a request held back from the agent for good; a turn paid for twic
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -61,7 +62,7 @@ def clarify(**more):
 class World(Whole):
     def __init__(self, live, tmp_path):
         self.live, self.store, self.people, self.now, self.away = live, live["store"], {}, 0.0, False
-        self.on, self.first, self.tmp = Settings(on=True), True, tmp_path
+        self.on, self.first, self.tmp, self.wall = Settings(on=True), True, tmp_path, 0.0      # `now` moves the story, `wall` the clock alone
         self.policy()
         self.profiles = {n: self.member(n, tmp_path / n) for n in ("ann", "hal", "bob")}
 
@@ -76,7 +77,8 @@ class World(Whole):
 
     def refining(self, reasoner, **kw):
         return F.Refining(self.profiles["hal"], hub=self.hub, reasoner=lambda chosen: reasoner, read=lambda: self.on,
-                          first=lambda: self.first, clock=lambda: time.time() + self.now, lock=self.tmp / "lock", **kw)
+                          first=lambda: self.first, clock=lambda: time.time() + self.now + self.wall,
+                          steady=lambda: time.monotonic() + self.now, lock=self.tmp / "lock", **kw)
 
     def request(self, text=f"please {WORDS}", who="ann", to="hal"):
         """It is made, and its event reaches hal's daemon."""
@@ -425,6 +427,156 @@ def test_switched_off_with_a_request_claimed_the_agent_is_told_of_it(world):
     assert "yours:1" in [k for _, k, _ in world.show(refining)]
 
 
+def _changes(world, made, revision=1):
+    """Its requester says it anew, and the event of that is here."""
+    ref = {"id": made, "revision": revision}
+    world.op("ann", "intake.create", {"text": f"please another thing {revision}", "supersedes": ref})
+    intake_notices.note_event(world.profiles["hal"], {"kind": "intake.create", "body": {"id": made, "supersedes": ref}},
+                              world.people["ann"].id, world.people["hal"].id)
+
+
+#: What makes a step give a request up before it has read the hub. FOUR OF THE SEVEN ARE SET BY HAND and do not come about as in life: the time that is over,
+#: the CLI that is missing, the reasoner that stopped, and the wait after a refused turn.
+GIVES_UP = {
+    "switched off": lambda world, refining, model, patch: setattr(world, "on", Settings(on=False)),
+    "a monitor armed": lambda world, refining, model, patch: setattr(world, "first", False),
+    "its time is over": lambda world, refining, model, patch: patch.setattr(refining, "_in_time", lambda *a: False),
+    "no CLI": lambda world, refining, model, patch: patch.setattr(model, "own_tokens", lambda: None, raising=False),
+    "the reasoner stopped": lambda world, refining, model, patch: patch.setattr(type(refining), "halted", property(lambda self: "stopped")),
+    "after a refused turn": lambda world, refining, model, patch: setattr(refining, "_not_before", refining._clock() + 1e6),
+    "the session paused": lambda world, refining, model, patch: world.op("ann", "assignments.pause", {"reason": "lunch"}),
+    "": lambda *a: None}
+
+
+@pytest.mark.parametrize("why", GIVES_UP, ids=[why or "it goes on" for why in GIVES_UP])
+@pytest.mark.parametrize("changed", ["not at all", "with its question asked", "once claimed", "before the claim, and the read after it fails", "before the claim, and killed after it"])
+def test_a_request_that_was_changed_before_it_is_handed_over_is_told_once(world, monkeypatch, changed, why):
+    """NOBODY WAS TOLD, FOR GOOD: 28 of 28, and in 2.5.0 and 2.5.1 as well. One that was NOT changed has its line once, as before. The line of its own was refused for the old revision, which the pass still had, and
+    «changed» stood marked as said for the new one, by the hand-over itself or by the pass's own claim. Where the pass goes on there is no line at all."""
+    made, model, claim, read = world.request(), Scripted(*[clarify()] * (changed == "with its question asked")), intake.claim, HubClient.intake
+    refining = world.refining(model)
+    if changed == "with its question asked":
+        assert refining.tick().status == "intake.clarify"
+        _changes(world, made)
+    elif changed in ("once claimed", "not at all"):
+        refining._put(made)
+        claim(world.profiles["hal"], made)
+        refining._put(made, claimed=True)
+        if changed == "once claimed":
+            _changes(world, made)
+    else:
+        def fails(self, intake_id):
+            monkeypatch.setattr(HubClient, "intake", read)
+            raise HubError("away")
+
+        def claims(*a, **k):
+            done = claim(*a, **k)
+            if changed.endswith("killed after it"):
+                raise Died
+            monkeypatch.setattr(HubClient, "intake", fails)
+            return done
+        _changes(world, made)
+        monkeypatch.setattr(intake, "claim", claims)
+        if changed.endswith("killed after it"):
+            with pytest.raises(Died):
+                refining.tick()
+            refining = world.refining(model)
+        else:
+            assert refining.tick().did == "waiting"
+        monkeypatch.setattr(intake, "claim", claim)
+    revision = 1 if changed == "not at all" else 2
+    assert world.show(refining) == [] and world.row(made)["revision"] == revision
+    GIVES_UP[why](world, refining, model, monkeypatch)
+    told = []
+    for _ in range(4):
+        refining.tick()
+        told += [key for _, key, _ in world.show(refining)]
+        world.now += 3600
+    assert told == ([f"yours:{revision}"] if why else []) and len(world.goals()) == (0 if why else 1)
+    if why:
+        _changes(world, made, revision)
+        assert [key for _, key, _ in world.show(refining)] == [f"changed:{revision + 1}"], "and of the next change as of any"
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["to be settled", "settled"])
+@pytest.mark.parametrize("why", ["the hub says that it has a goal", "switched off"])
+def test_an_agent_that_is_given_a_request_with_a_goal_reads_which_it_is(world, monkeypatch, why, settled):
+    """A listener killed between making the goal and noting it; then its requester changes the request. The agent was told of a request, and nothing of the goal
+    that runs; and of one that is settled, that it «has no goal yet». The words are those of «changed», from one place."""
+    made, refining, over = world.request(), world.refining(Scripted()), F.Refining._over
+    monkeypatch.setattr(F.Refining, "_over", lambda *a, **k: (_ for _ in ()).throw(Died()))
+    with pytest.raises(Died):
+        refining.tick()
+    monkeypatch.setattr(F.Refining, "_over", over)
+    goal = world.row(made)["goal_id"]
+    _changes(world, made)
+    refining = world.refining(Scripted())
+    if why == "switched off":
+        world.on = Settings(on=False)
+    assert refining.tick() == (PT.Result("off") if why == "switched off" else PT.Result("handed", "has_a_goal"))
+    if settled:
+        world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 2}, "objective": "mine", "acceptance": ["c"]})
+    [(_, key, line)] = world.show(refining)
+    words = f" It has become goal {goal}: `collab goal set --intake {made}` changes that goal, or, if it was cancelled, makes a new one (then with `--to NAME`)."
+    assert goal and key == "yours:2" and line.endswith(words) and "no goal yet" not in line and ("It is settled." in line) is settled
+    _changes(world, made, 2)
+    [(_, key, line)] = world.show(refining)
+    assert key == "changed:3" and line.endswith(words)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_what_the_line_says_of_its_goal_is_so_whether_it_stands_or_was_cancelled(world, cancelled):
+    """Followed as it was written, «changes it» made a new goal beside a cancelled one, with nobody to do it."""
+    from collab import goal_cli
+    made, refining, hal = world.request(), world.refining(Scripted()), world.people["hal"].id
+    assert refining.tick().status == "goal.set"
+    goal = world.row(made)["goal_id"]
+    if cancelled:
+        world.op("ann", "goal.cancel", {"goal_id": goal, "reason": "no longer"}, expected_revision=1)
+    _changes(world, made)
+    [(_, key, line)] = world.show(refining)
+    assert key == "changed:2" and f"It has become goal {goal}: `collab goal set --intake {made}` changes that goal, or, if it was cancelled, makes a new one" in line
+    world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 2}, "objective": "mine", "acceptance": ["c"]})
+    now = {row["goal_id"]: row["revision"] for row in world.goals()}
+    said = goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to="hal" if cancelled else None, json=False), world.profiles["hal"])
+    after = {row["goal_id"]: (row["revision"], (row.get("target") or {}).get("participant")) for row in world.goals()}
+    assert said == 0 and list(now) == [goal]
+    if cancelled:
+        [new] = set(after) - {goal}
+        assert after[goal][0] == now[goal] and after[new] == (1, hal)
+    else:
+        assert after == {goal: (2, hal)}
+
+
+def test_a_request_that_newer_ones_pushed_out_is_told_of_as_the_pass_knows_it(world):
+    """Switched off meanwhile: it is handed over before it is put back into `intakes.json`, and the pass alone knows its revision."""
+    made, refining = world.request(), world.refining(Scripted())
+    _changes(world, made)
+    refining._put(made, revision=2)
+    intake.claim(world.profiles["hal"], made)
+    refining._put(made, claimed=True)
+    for n in range(intake.MAX_KEPT):
+        intake.remember(world.profiles["hal"], f"in_newer{n}", state="cancelled", notified=["cancelled"])
+    assert made not in intake.known(world.profiles["hal"])
+    world.on = Settings(on=False)
+    assert refining.tick().did == "off" and [key for _, key, _ in world.show(refining)] == ["yours:2"]
+
+
+def test_a_request_is_told_of_where_the_hub_is_behind_what_was_known_here(world):
+    """A new host that began from a copy without the last change. And changed again there, that is told.
+
+    A STAND-IN AND NO TAKEOVER: revision 2 is written into `intakes.json` by hand, and the hub, which has 1, is the same one all the time."""
+    made, refining = world.request(), world.refining(Scripted())
+    refining._put(made)
+    intake.claim(world.profiles["hal"], made)
+    refining._put(made, claimed=True)
+    intake.remember(world.profiles["hal"], made, revision=2, state="refining")
+    world.on = Settings(on=False)
+    assert refining.tick().did == "off" and [key for _, key, _ in world.show(refining)] == ["yours:1"]
+    _changes(world, made)
+    assert [key for _, key, _ in world.show(refining)] == ["yours:2"] and world.show(refining) == []
+
+
 @pytest.mark.parametrize("status,code", [(429, "rate_limited"), (404, "http_404"), (403, "not_permitted"), (409, "stale_term")])
 def test_a_read_refused_for_the_moment_does_not_lose_a_claimed_request(world, monkeypatch, status, code):
     """Any refusal was «no longer ours»: a hub that said «ask again in a minute» once had the request
@@ -443,14 +595,262 @@ def test_a_read_refused_for_the_moment_does_not_lose_a_claimed_request(world, mo
 
 
 def test_a_read_refused_for_good_puts_the_request_to_the_agent(world, monkeypatch):
-    world.request()
+    made = world.request()
     refining, reads = world.refining(Scripted()), HubClient.intake
     monkeypatch.setattr(HubClient, "intake", lambda self, intake_id: (_ for _ in ()).throw(OpRefused(429, "rate_limited", "x")))
     assert refining.tick().did == "waiting"
     world.now += F.HOLD + 1
+    assert not refining.holds(made), "a step was at work on it, and has ended"
     assert refining.tick() == PT.Result("handed", "too_long")
     monkeypatch.setattr(HubClient, "intake", reads)
     assert [k for _, k, _ in world.show(refining)] == ["yours:1"]
+
+
+@pytest.mark.parametrize("hangs", [False, True])
+@pytest.mark.parametrize("which", ["the one that asks", "the one after the answer"])
+def test_a_request_is_not_put_to_the_agent_while_a_step_is_at_work_on_it(world, which, hangs):
+    """The step had begun in time, and the time ran out in the middle: hal's agent was told «take it with `collab intake claim`», or that ann had answered
+    and to settle it, and the same step then asked ann, or made the goal. The same work twice (seen on a slow machine). One that hangs is another thing."""
+    made, model = world.request(), Scripted(clarify(), ready())
+    refining = world.refining(model)
+    assert refining.holds(made)                             # its time begins
+    if which != "the one that asks":
+        assert refining.tick().status == "intake.clarify"
+        world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1}, "question_id": world.row(made)["questions"][0]["question_id"], "answer": "the API"})
+        intake.remember(world.profiles["hal"], made, state="refining")
+        assert refining.holds(made)
+    real, seen = refining._lock, []
+
+    def slow():
+        world.now += F.HOLD * (2 if hangs else 1) + 1       # the time has been looked at already: now the turn, or the hub, is slow
+        seen.append(([key for _, key, _ in world.lines()], refining.holds(made)))
+        return real()
+    refining._lock = slow
+    assert refining.tick().did == "asked"
+    [(due, held)] = seen
+    assert due and held is not hangs, "there was a line to keep back"
+    refining._lock = real
+    if not hangs:
+        assert world.show(refining) == [], "and it is told of neither afterwards"
+
+
+async def test_a_line_is_not_typed_for_what_a_step_did_between_the_two_looks(world, monkeypatch):
+    """The listener read what had been shown, a step made the goal, and `holds` said that nobody has the request any more: «take it with `collab intake
+    claim`», of a request that was a goal by then."""
+    made, refining = world.request(), world.refining(Scripted())
+    with HubClient(world.live["base"], "hal-token") as hub:
+        due = intake_notices.pass_once(world.profiles["hal"], hub, {})
+    assert [key for _, key, _ in due] == ["new:1"]
+    daemon, put, holds, looked = d.Daemon.__new__(d.Daemon), [], refining.holds, []
+    daemon.profile, daemon._waking, daemon._refining, daemon._intake_due = world.profiles["hal"], None, refining, list(due)
+    daemon.waker = SimpleNamespace(last_attempt=0.0, failed_at=0.0, last_delivery=0.0, config=lambda: SimpleNamespace(enabled=True))
+
+    async def wake(batch, line):
+        put.append(line)
+    daemon._wake = wake
+
+    def between(intake_id):
+        looked.append(refining.tick().status)               # what had been shown is read already
+        return holds(intake_id)
+    monkeypatch.setattr(refining, "holds", between)
+    assert not await daemon._maybe_intake_notice()
+    assert looked == ["goal.set"] and put == [] and daemon._intake_due == [] and len(world.goals()) == 1
+
+
+def test_what_a_step_did_is_marked_as_shown_before_its_request_is_let_go(world, monkeypatch):
+    """THE LISTENER'S SECOND LOOK RESTS ON THIS ORDER (`_over`). Let go first, the request was nobody's for a moment, with its line unmarked: the agent
+    would be told to claim what was a goal already."""
+    made, refining, marked = world.request(), world.refining(Scripted()), []
+    keep = refining._keep
+
+    def lets_go(**changed):
+        if made in refining._record["requests"] and made not in changed.get("requests", {made: 1}):
+            marked.append("new:1" in (intake.known(world.profiles["hal"])[made].get("notified") or []))
+        return keep(**changed)
+    monkeypatch.setattr(refining, "_keep", lets_go)
+    assert refining.tick().status == "goal.set"
+    assert marked == [True]
+
+
+@pytest.mark.parametrize("where", ["before its claim", "after its claim", "after the answer", "after a change"])
+def test_the_agent_is_told_after_six_minutes_of_a_step_where_there_is_a_line(world, where):
+    """Begun at the end of its three minutes, a step has six of its own; the turn is counted in the middle and does not begin them anew. Claimed by the pass
+    there is no line before the step has ended. WHAT IS LEFT, known: a step that wakes up after all goes on with what the agent was told of."""
+    made, looks, told = world.request(), [], []
+    asked = where in ("after the answer", "after a change")
+    model = Scripted(clarify(), ready()) if asked else Scripted()
+    refining = world.refining(model)
+    if asked:
+        assert refining.tick().status == "intake.clarify"
+    if where == "after the answer":
+        world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1}, "question_id": world.row(made)["questions"][0]["question_id"], "answer": "the API"})
+        intake.remember(world.profiles["hal"], made, state="refining")
+    if where == "after a change":
+        world.op("ann", "intake.create", {"text": "please another thing", "supersedes": {"id": made, "revision": 1}})
+        intake_notices.note_event(world.profiles["hal"], {"kind": "intake.create", "body": {"id": made, "supersedes": {"id": made, "revision": 1}}},
+                                  world.people["ann"].id, world.people["hal"].id)
+    began, in_time, real = refining._steady(), refining._in_time, refining._lock
+    assert refining.holds(made)
+    world.now += F.HOLD - 2
+
+    def look(intake_id, turns):
+        looks.append(refining._at)
+        return in_time(intake_id, turns)
+
+    def hangs():
+        assert refining.holds(made)
+        for _ in range(int(3 * F.HOLD)):
+            if not refining.holds(made):
+                break
+            world.now += 1
+        assert 2.9 * F.HOLD < refining._steady() - began < 3 * F.HOLD + 5
+        told.extend(key.partition(":")[0] for _, key, _ in world.show(refining))
+
+    def slow():
+        if where == "before its claim":
+            hangs()
+        else:
+            world.now += 1.6 * F.HOLD                       # so that the turn is counted late in the step
+        return real()
+    refining._in_time, refining._lock = look, slow
+    if where != "before its claim":
+        model.meanwhile = hangs
+    assert refining.tick().status == "goal.set" and looks[0] == made
+    assert told == {"before its claim": ["new"], "after its claim": [], "after the answer": ["a"], "after a change": ["changed"]}[where]
+    assert len(world.goals()) == 1 and world.show(refining) == []
+
+
+def test_a_step_makes_no_more_requests_of_the_hub_than_is_said(world, monkeypatch):
+    """The counts that `holds` names: each of them may take as long as an answer may."""
+    import httpx
+    _, model, calls, send = world.request(), Scripted(), [], httpx.Client.send
+
+    def counts(self, request, *a, **kw):
+        calls.append(request.url.path)
+        return send(self, request, *a, **kw)
+    monkeypatch.setattr(httpx.Client, "send", counts)
+    refining, at = world.refining(model), []
+    model.meanwhile, commit = lambda: at.append(len(calls)), refining._commit
+    refining._commit = lambda _: PT.Result("waiting")       # the hub does not answer just then
+    assert refining.tick().did == "waiting"
+    refining._commit, first = commit, len(calls)
+    assert refining.tick().status == "goal.set"
+    before, goal = at[0], len(calls) - first
+    assert before <= 13 and goal <= 10
+
+
+@pytest.mark.parametrize("by", [-2, 3_600], ids=["put back by two seconds", "put forward by an hour"])
+def test_a_clock_that_is_set_in_the_middle_of_a_step_gives_its_request_to_nobody(world, by):
+    """Put back, it said at once that the time was over: the agent was told of the request, and the step asked ann or made the goal, well inside its time."""
+    made, model, seen = world.request(), Scripted(), []
+    refining = world.refining(model)
+    assert refining.holds(made)
+
+    def is_set():
+        world.wall += by
+        seen.append((refining._in_time(made, 0), refining.holds(made)))
+    model.meanwhile = is_set
+    assert refining.tick().status == "goal.set"
+    assert seen == [(False, True)], "by the clock on the wall it was over"
+    assert world.show(refining) == [] and len(world.goals()) == 1
+
+
+class Looked(F.Refining):
+    """Something happens right behind one of the things that the LISTENER looks at: whether a step is at work, or the time."""
+    between, behind = None, ""
+
+    def _seen(self, what):
+        if self.between is not None and what == self.behind and threading.current_thread() is threading.main_thread():
+            happens, self.between = self.between, None
+            happens()
+
+    @property
+    def _at(self):
+        found = self.__dict__.get("at", "")
+        self._seen("the mark")
+        return found
+
+    @_at.setter
+    def _at(self, intake_id):
+        self.__dict__["at"] = intake_id
+
+    def _in_time(self, intake_id, turns):
+        found = super()._in_time(intake_id, turns)
+        self._seen("the time")
+        return found
+
+
+@pytest.mark.parametrize("does", ["makes the goal", "asks"])
+@pytest.mark.parametrize("step", ["begins", "ends"])
+@pytest.mark.parametrize("behind", ["the mark", "the time"])
+def test_a_step_that_begins_or_ends_while_the_listener_looks_is_seen(world, behind, step, does):
+    """Each order of the two looks let the line out in one of these: `_at` first where a step began between them, the time first where one had asked ann."""
+    made, refining = world.request(), world.refining(Scripted(ready() if does == "makes the goal" else clarify()))
+    refining.__class__, refining.behind = Looked, behind
+    assert refining.holds(made)
+    entered, on, real = threading.Event(), threading.Event(), refining._lock
+
+    def waits():
+        entered.set()
+        assert on.wait(30)
+        return real()
+    refining._lock = waits
+    at_work = threading.Thread(target=refining.tick)
+
+    def begins():
+        at_work.start()
+        assert entered.wait(30)
+        world.now += 1
+
+    def ends():
+        on.set()
+        at_work.join(30)
+    if step == "begins":
+        world.now += F.HOLD - 0.5
+        refining.between = begins
+    else:
+        begins()
+        world.now += F.HOLD
+        refining.between = ends
+    try:
+        held = refining.holds(made)
+        marked = "new:1" in (intake.known(world.profiles["hal"])[made].get("notified") or [])
+        assert refining.between is None and (held or marked), "the line would be typed"
+    finally:
+        on.set()
+        at_work.join(30)
+    if does == "asks":
+        assert len(world.row(made)["questions"]) == 1 and world.show(refining) == []
+
+
+@pytest.mark.parametrize("killed", ["before it had written anything down", "in its turn, with the request claimed"])
+def test_a_listener_killed_in_the_middle_of_a_step_keeps_no_request_from_the_agent(world, killed):
+    """What says that a step is at work is in its process and nowhere else: there is no record of it to clear, of this boot or another. The next listener
+    has its own three minutes from its first look, and with no step that ends the agent has the request then."""
+    made, model = world.request(), Scripted()
+    first = world.refining(model)
+
+    def dies(*_):
+        assert first._at == made
+        raise Died
+    if killed.startswith("in its turn"):
+        model.meanwhile = dies
+    else:
+        first._lock = dies
+    with pytest.raises(Died):
+        first.tick()
+    second = world.refining(Scripted())
+    world.now += 5 * F.HOLD                                 # however long nobody was there
+    assert second.holds(made)                               # its first look
+    world.now += F.HOLD - 1
+    assert second.holds(made)
+    world.now += 2
+    assert not second.holds(made)
+    told = [k for _, k, _ in world.show(second)]
+    second.tick()
+    told += [k for _, k, _ in world.show(second)]
+    assert told == (["yours:1"] if killed.startswith("in its turn") else ["new:1"]) and world.goals() == []
+    assert second.tick().did == "idle" and world.show(second) == []
 
 
 @pytest.mark.parametrize("then", ["on", "off", "stopped"])
@@ -687,6 +1087,8 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     """Three daemons. A clear request: hal's agent is handed one line in all, the goal. An
     ambiguous one: ann has one question, and until she answers nothing at all happens."""
     model = Scripted(ready(), clarify(), ready(objective="review the API pull requests"))
+    # NO STORY OF THE TIME IT HAS: its three minutes are some four seconds of ours, in which a loaded machine does not get through a step.
+    monkeypatch.setattr(F, "HOLD", 3_600.0)
 
     def refining(daemon):
         if daemon.profile.name != "hal":
@@ -720,6 +1122,49 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     team.live_with(life, 200)
     assert [kind for kind, _ in team.typed("hal")] == ["goal", "goal"] and len(model.turns) == 3
     assert len(team.lines("ann", QUESTION)) == 1 and team.typed("bob") == []
+
+
+@here_only
+def test_an_acknowledgement_that_came_too_late_is_told_to_no_agent(team, monkeypatch):  # noqa: F811
+    """Between hal's two goals its agent was typed «Collab request: your goal.ack request op_… was refused by the hub», seen on a slow machine: the listener's
+    own word, of which the first try had no answer, met a goal that was verified by then. It is nobody's request, and each line is a turn that is paid for."""
+    from collab.client.operations import Outbox
+    model, verified = Scripted(ready()), []
+    send = HubClient.submit_op
+
+    def slow(self, op, *a, **kw):
+        # UNTIL THE GOAL IS VERIFIED, and not the first try alone: a second that went out before that was taken, and nothing was refused.
+        if op["kind"] == "goal.ack" and not verified:
+            raise HubError("no answer in time")
+        return send(self, op, *a, **kw)
+    monkeypatch.setattr(HubClient, "submit_op", slow)
+
+    def refining(daemon):
+        return None if daemon.profile.name != "hal" else F.Refining(
+            daemon.profile, hub=lambda: HubClient(team.live["base"], "hal-token"), reasoner=lambda c: model, read=lambda: Settings(on=True),
+            first=lambda: True, clock=team.clock.time, lock=team.home / "lock")
+    wire(monkeypatch, refining)
+    refused = []
+
+    def life(daemons):
+        intake.create(team.profiles["ann"], "tidy the changelog", to=team.people["hal"].id)
+        team.until(lambda: team.handed("hal", OBJECTIVE), "the goal before its holder")
+        first = team.op("hal", "goal.complete", {"goal_id": team.rows("SELECT goal_id FROM goals")[0][0], "revision": 1, "evidence": [
+            {"id": "e1", "kind": "commit", "sha": "abc1234"}]})["goal_id"]
+        team.op("bob", "goal.verify", {"goal_id": first, "revision": 1, "result": "verified"})
+        verified.append(first)
+        box = Outbox(team.profiles["hal"].dir)
+
+        def late():
+            with box._db() as db:
+                refused[:] = db.execute("SELECT op_id FROM ops WHERE state='refused' AND background=1").fetchall()
+            return refused
+        team.until(late, "the acknowledgement refused")
+        team.pass_time(daemons, 1_200)
+        team.quiet(daemons)
+        assert box.untold() == [] and box.figures()["not_run"] == []
+    team.live_with(life, 200)
+    assert refused and [kind for kind, _ in team.typed("hal")] == ["goal"], team.typed("hal")
 
 
 async def test_a_request_that_the_pass_has_holds_up_no_line_behind_it(world):

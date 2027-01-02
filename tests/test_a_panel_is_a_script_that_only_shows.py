@@ -353,7 +353,7 @@ def test_a_failure_stands_before_the_title_and_the_time_is_that_of_what_is_shown
     runner = running()
     runner._panels["my:burn"] = P.Shown((20, 3), P.Drawing("T" * 90), "exit 1", good_at=time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
     runner._one("my:burn")                                  # there is no such file: one failure more
-    assert runner.heading("my:burn")[:26] == "my:burn · old, from 09:00 "
+    assert runner.heading("my:burn")[:37] == "my:burn · old, from 2026-12-24 09:00 "
 
 
 def test_a_panel_cannot_pass_for_one_of_collabs_own(folder, running):
@@ -694,3 +694,11 @@ def test_a_panels_output_goes_to_the_screen_and_nowhere_else():
     assert not any(word in source for word in ("pane_typing", "send_keys", "operations", "hub_client", "composer", "tmux"))
     typing = Path(P.__file__).with_name("pane_typing.py")
     assert not typing.exists() or "script_panels" not in typing.read_text()
+
+
+def test_the_example_says_of_a_quota_that_it_is_used():
+    """Every percentage of a quota in collab is what is USED. «How much quota they have left», over the same figure, had 90% read as plenty."""
+    from collab.panel_cli import EXAMPLE
+    from collab.stats import quota_summary
+    assert "quota_summary" in EXAMPLE and "how much of their quota they have used" in EXAMPLE and " left" not in EXAMPLE
+    assert "90%" in quota_summary({"quotas": {"five_hour": {"used_pct": 90}}, "reported_at": 1}), "the figure as it was reported: what is used"

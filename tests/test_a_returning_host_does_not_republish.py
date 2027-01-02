@@ -7,6 +7,8 @@ chain of grants, as in test_a_backup_route_expires_and_is_revocable.py.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import asyncio
 import json
 import os
@@ -87,7 +89,7 @@ class Machine:
 
     def ask(self, path):
         return httpx.get(f"{self.now().local_url}/ext/collab/v1{path}", timeout=10, headers={
-            "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+            **OUR_HEADERS,
             "Authorization": f"Bearer {self.cfg.host_token}"})
 
     def close(self):
@@ -222,7 +224,7 @@ def test_a_restored_host_that_met_silence_goes_on_asking_and_then_lets_go_for_go
     p = machine.start()
     say = lambda: httpx.post(f"{machine.now().local_url}/ext/collab/v1/messages", timeout=10,  # noqa: E731
                              json={"text": "x", "room": "general"}, headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+        **OUR_HEADERS,
         "Authorization": f"Bearer {machine.cfg.host_token}"}).status_code
     assert p.poll() is None and say() == 200, "a host nobody contradicts goes on"
     new.key = proves

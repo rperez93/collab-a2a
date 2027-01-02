@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .. import unheard
 from .cli_reasoner import CliReasoner, prompt
 from .followup import Person
 from .paid_turn import AGAIN, AGAIN_AUTH, AGAIN_RATE, START_WITHIN, Paid, Result, Settings, settings
@@ -46,15 +47,21 @@ def read_state(hub: Any, cases: Iterable[Case]) -> State:
     """What the cases rest on, asked of the hub now. A goal that is refused is gone."""
     from .hub_client import OpRefused
     from .review_wiring import _present
-    goals = {}
+    goals, cases = {}, list(cases)
     for goal_id in dict.fromkeys(c.finding.subject for c in cases):
         try:
             goals[goal_id] = hub.goal(goal_id)
         except OpRefused:
             continue
     snapshot = hub.bounded_snapshot()
-    return State(goals, {t["id"]: t for t in snapshot.get("tasks") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)},
-                 {p["id"]: Person(_present(p)) for p in snapshot.get("participants") or []
+    tasks = {t["id"]: t for t in snapshot.get("tasks") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)}
+    if snapshot.get("tasks_more"):
+        # NOT LISTED IS NOT GONE: the roster has the last changed of a large board, and a hand-over of an older one was dropped.
+        for missing in dict.fromkeys(t["id"] for c in cases for t in c.tasks if t["id"] not in tasks):
+            if (found := hub.task(missing)) is not None:
+                tasks[missing] = found
+    return State(goals, tasks,
+                 {p["id"]: Person(_present(p), unheard=unheard.since(p)) for p in snapshot.get("participants") or []
                   if isinstance(p, dict) and isinstance(p.get("id"), str)})
 
 

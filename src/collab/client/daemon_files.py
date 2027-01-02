@@ -34,10 +34,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import lockfile, logcap
+from .. import __version__, lockfile, logcap
 from ..config import SessionProfile
 from . import exclusive
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_open, private_text, private_text_whole
 
 
 @dataclass
@@ -320,6 +320,13 @@ def _write_logs_on_a_thread() -> None:
     atexit.register(_listener.stop)
 
 
+def end_logging() -> None:
+    """Everything that was logged is on the disk, or its time is over: what `atexit` does, for a program that ends without it (`own_files.again`)."""
+    if _listener is not None:
+        _listener.stop()
+    logcap.flush()
+
+
 def capture_logging_into(path: Path) -> bool:
     """Write this process's `logging` into `path` through the write-time cap.
 
@@ -408,7 +415,7 @@ def open_log(path: Path, cap: int = LOG_CAP, *, trim: bool = True):
     private_folder(path.parent)
     if trim:
         logcap.trim(path, cap)  # never raises: a log that cannot be rolled is
-    return path.open("a")       # still appended to
+    return private_open(path, "a")       # still appended to
 
 
 def is_running(profile: SessionProfile) -> int | None:
@@ -468,9 +475,16 @@ def watching(profile: SessionProfile):
     quiet conversation from the inside. A file per reader, named by pid, is
     enough to answer it — and a reader that dies without cleaning up is found
     out by the same `kill(pid, 0)` that judges the daemon.
+
+    AND BESIDE IT, IN A FILE OF ITS OWN, WHICH COLLAB IT IS: a monitor that was started before an update runs on as the old one and keeps things from its agent
+    (`old_monitor`). NOT IN THE REGISTRATION: every release so far holds its whole content against the process's start time, and deletes the file where they differ. Six of
+    them, tried with a version in it, each counted nobody and took the file away; each passes over a name that is no number.
+
+    THE VERSION FIRST AND GONE LAST, so that no registration of ours ever stands without it. EACH WRITTEN WHOLE: a registration that was made empty and then filled had a
+    version beside it that did not fit, and a healthy monitor was named as old 60 times in 60,000 armings and ends.
     """
     directory = watchers_dir(profile)
-    mine = directory / str(os.getpid())
+    mine, version = directory / str(os.getpid()), directory / f"{os.getpid()}.version"
     try:
         private_folder(directory)
         # THE PROCESS'S OWN START TIME, not the wall clock. A watcher killed
@@ -479,7 +493,10 @@ def watching(profile: SessionProfile):
         # says yes and a session with nothing reading it looks perfectly
         # healthy. The start time makes the record answer «this exact process»
         # rather than «some process with this number».
-        mine.write_text(_started_at(os.getpid()))
+        began = _started_at(os.getpid())
+        with contextlib.suppress(OSError):          # a disk just full: named as old until it is armed anew. Unregistered, its agent would be told everything twice
+            private_text_whole(version, json.dumps({"began": began.strip(), "version": __version__}), encoding="utf-8")
+        private_text_whole(mine, began)
     except OSError:
         mine = None                       # unwritable state dir: still stream
     try:
@@ -488,6 +505,8 @@ def watching(profile: SessionProfile):
         if mine is not None:
             with contextlib.suppress(OSError):
                 mine.unlink()
+        with contextlib.suppress(OSError):
+            version.unlink()
 
 
 POLL_FILE = "last_poll"
@@ -504,7 +523,8 @@ def polled(profile: SessionProfile) -> None:
     and the difference between them is worth showing rather than flattening.
     """
     try:
-        (DaemonPaths(profile.dir).root / POLL_FILE).write_text(str(time.time()))
+        # WHOLE: read while it was empty it was «never polled», and an agent that was reading by itself was woken for what it was reading.
+        private_text_whole(DaemonPaths(profile.dir).root / POLL_FILE, str(time.time()))
     except OSError:
         pass
 
@@ -558,7 +578,56 @@ def watchers(profile: SessionProfile) -> list[int]:
         else:
             with contextlib.suppress(OSError):
                 entry.unlink()
+    for entry in entries:
+        # What stood beside a registration that is gone. ONLY OF A PROCESS THAT IS DEAD: a live one may be arming at this moment, its version there and its
+        # registration not yet.
+        pid, _, what = entry.name.partition(".")
+        if what in ("version", "told") and pid.isdecimal() and not (directory / pid).exists() and not _alive(int(pid)):
+            with contextlib.suppress(OSError):
+                entry.unlink()
     return sorted(live)
+
+
+def _registered(directory: Path, pid: str) -> tuple[Any, str] | None:
+    """Which registration stands under this number, and when its process began. None where there is none."""
+    try:
+        with (directory / pid).open(encoding="utf-8") as found:
+            one = os.fstat(found.fileno())
+            return (one.st_ino, one.st_mtime_ns), found.read().strip()
+    except (OSError, ValueError):
+        return None
+
+
+def began_of(profile: SessionProfile, pid: int) -> str | None:
+    """When the process of this registration began, as it wrote it."""
+    found = _registered(watchers_dir(profile), str(pid))
+    return found[1] if found else None
+
+
+def old_watchers(profile: SessionProfile) -> list[int]:
+    """Those of `watchers` that an older collab started: they write no version. A MONITOR OF THIS ONE IS NEVER AMONG THEM, whenever it arms or ends, but for one moment: a
+    number that comes round while `watchers` sweeps a dead one's version can cost the new one its own. Then it is named until it is armed anew.
+
+    ONE LOOK IS NOT ENOUGH: one that ends takes its registration away and then its version, and whoever had seen the first and not the second named it, 198 times in 60,000. So
+    the registration is looked at once more, and it has to be THE SAME ONE, by its file and not by its words: between the two looks a version of ours would have stood.
+
+    AND ONCE MORE BEHIND THE QUESTION WHO LIVES. Where a monitor was killed and one of ours gets its number, both looks can fall on what the dead one left; then ours arms, and
+    the number lives: named 270 and 346 times in 10,000 armings. The same registration from the first look until then is the living one's own."""
+    directory, doubtful = watchers_dir(profile), {}
+    try:
+        names = [entry.name for entry in directory.iterdir() if entry.name.isdecimal()]
+    except OSError:
+        return []
+    for name in names:
+        if (found := _registered(directory, name)) is None:
+            continue
+        began = None
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            began = json.loads((directory / f"{name}.version").read_text(encoding="utf-8")).get("began")
+        if began != found[1] and _registered(directory, name) == found:
+            doubtful[int(name)] = found
+    # THE LIVING ARE ASKED ONLY WHERE THERE IS ONE: without `/proc` that is a `ps` for each, at every command.
+    return [pid for pid in watchers(profile) if pid in doubtful and _registered(directory, str(pid)) == doubtful[pid]] if doubtful else []
 
 
 def read_status(profile: SessionProfile) -> dict[str, Any]:

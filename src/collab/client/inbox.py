@@ -13,10 +13,11 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from ..protocol import Envelope
-from ..private_dirs import private_folder
+from ..atomic import to_read
+from ..protocol import KIND_CHAT, Envelope
+from ..private_dirs import private_db, private_folder, private_open
 
 #: How many unread rows an agent keeps before old room chatter is aged out.
 #: A notice-mode monitor and a worker-driven agent never mark rows read, so
@@ -88,6 +89,14 @@ def _without(kinds: tuple[str, ...]) -> tuple[str, list[Any]]:
     return f" AND kind NOT IN ({','.join('?' * len(kinds))})", list(kinds)
 
 
+def _not_mine(name: str | None, participant_id: str | None) -> tuple[str, list[Any]]:
+    """The clause that leaves out what this participant sent itself (`Inbox.unread_count` says by what)."""
+    if participant_id:
+        return (" AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ?"
+                " ELSE sender = ? END)"), [participant_id, name or ""]
+    return (" AND sender <> ?", [name]) if name else ("", [])
+
+
 class Inbox:
     def __init__(self, directory: Path, *, readonly: bool = False) -> None:
         """Open the inbox. `readonly` opens it WITHOUT WRITING ANYTHING.
@@ -124,7 +133,7 @@ class Inbox:
         rather than of the file — because the daemon is writing while this
         reads, which is the whole reason the file is in WAL mode.
         """
-        db = sqlite3.connect(f"file:{self.dir / 'inbox.db'}?mode=ro",
+        db = sqlite3.connect(to_read(self.dir / 'inbox.db'),
                              uri=True, check_same_thread=False)
         db.row_factory = sqlite3.Row
         db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
@@ -136,7 +145,7 @@ class Inbox:
         In one place because there are two reasons to open it: starting up,
         and replacing a connection whose transaction could not be rolled back.
         """
-        db = sqlite3.connect(self.dir / "inbox.db", check_same_thread=False)
+        db = sqlite3.connect(private_db(self.dir / "inbox.db"), check_same_thread=False)
         db.row_factory = sqlite3.Row
         # WAL, because the readers are the point: `collab recv`, the viewer and
         # the status line all read this file while the daemon writes it, and
@@ -214,7 +223,7 @@ class Inbox:
                 # ask for again, so nothing may become unfetchable while the log
                 # a Monitor tails does not have it yet. Inside the lock because
                 # two writers appending at once interleave their lines.
-                with self.jsonl.open("a", encoding="utf-8") as fh:
+                with private_open(self.jsonl, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(env.to_dict(), ensure_ascii=False) + "\n")
                     fh.flush()
                 self._db.commit()
@@ -383,15 +392,8 @@ class Inbox:
         on, and counting them told an agent it had «1 unread — nobody has acted
         on them» because a colleague had walked in.
         """
-        sql = "SELECT COUNT(*) AS c FROM inbox WHERE read=0"
-        args: list[Any] = []
-        if exclude_sender_id:
-            sql += (" AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ?"
-                    " ELSE sender = ? END)")
-            args += [exclude_sender_id, exclude_sender or ""]
-        elif exclude_sender:
-            sql += " AND sender <> ?"
-            args.append(exclude_sender)
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        sql = f"SELECT COUNT(*) AS c FROM inbox WHERE read=0{others}"
         if kinds:
             sql += f" AND kind IN ({','.join('?' * len(kinds))})"
             args.extend(kinds)
@@ -399,9 +401,18 @@ class Inbox:
             row = self._db.execute(sql, tuple(args)).fetchone()
         return int(row["c"])
 
+    def unread_figures(self, *, exclude_sender: str | None = None, exclude_sender_id: str | None = None) -> tuple[int, int]:
+        """`unread_count` of everything and of what somebody said, in ONE pass over the rows: whoever writes the status wants both, often,
+        and every row that is unread is looked at each time."""
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        with self._lock:
+            row = self._db.execute(f"SELECT COUNT(*) AS c, COALESCE(SUM(kind = ?), 0) AS said FROM inbox WHERE read=0{others}",
+                                   (KIND_CHAT, *args)).fetchone()
+        return int(row["c"]), int(row["said"])
+
     def notice_events(self, *, limit: int = 100, room: str | None = None,
                       exclude_sender: str = "", exclude_sender_id: str = "",
-                      kinds: tuple[str, ...] = ()) -> list[Envelope]:
+                      kinds: tuple[str, ...] = (), after: int = 0) -> list[Envelope]:
         """Peek at relevant unread events; filter before applying the page limit.
 
         A hundred presence rows or own echoes must not conceal a request just
@@ -414,6 +425,9 @@ class Inbox:
                  "(kind='system' AND json_extract(payload, '$.body.event') IN "
                  "('approval-security','remote-outcome')))")
         params: list[Any] = []
+        if after:
+            query += " AND seq > ?"
+            params.append(after)
         if kinds:
             query += " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
             params.extend(kinds)
@@ -441,14 +455,42 @@ class Inbox:
                 (limit,)).fetchall()
         return [Envelope.from_dict(json.loads(row["payload"])) for row in reversed(rows)]
 
-    def take_unread(self, limit: int = 100, *, mark: bool = True) -> list[Envelope]:
+    def take_unread(self, limit: int = 100, *, mark: bool = True, exclude_sender: str | None = None,
+                    exclude_sender_id: str | None = None) -> list[Envelope]:
+        """The oldest unread. WITH A SENDER LEFT OUT IT IS LEFT OUT BEFORE THE PAGE IS CUT: a hundred of the reader's own words were a page of their own, and
+        it was shown nothing, with status 0, while others' messages lay behind them."""
+        others, args = _not_mine(exclude_sender, exclude_sender_id)
+        others = f" AND (kind='system' OR ({others.removeprefix(' AND ')}))" if others else ""
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq, payload FROM inbox WHERE read=0 ORDER BY seq LIMIT ?", (limit,)
+                f"SELECT seq, payload FROM inbox WHERE read=0{others} ORDER BY seq LIMIT ?", (*args, limit)
             ).fetchall()
-            if mark and rows:
-                self._mark_read([r["seq"] for r in rows])
+        if mark and rows:
+            self.mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
+
+    def mark_shown(self, seqs: list[int], *, own: str = "", own_id: str = "") -> str:
+        """Of what has been shown: "" once it is marked, and why not where it cannot be. Tried for some four seconds, since the listener may be writing. THEN
+        IT IS SAID AND NOT RAISED: the words are out already, and a traceback behind them, or before them, took them for lost. `own`: the reader's own words
+        up to there go with them; nobody is shown those."""
+        why = ""
+        for attempt in range(4):
+            try:
+                with self._lock:
+                    self._mark_read(seqs)
+                    if own or own_id:
+                        others, args = _not_mine(own, own_id)
+                        self._db.execute(f"UPDATE inbox SET read=1 WHERE read=0 AND seq <= ? AND kind<>'system' AND NOT ({others.removeprefix(' AND ')})",
+                                         (max(seqs), *args))
+                        self._db.commit()
+                return ""
+            except sqlite3.OperationalError as exc:
+                why = str(exc)
+                with self._lock, contextlib.suppress(sqlite3.Error):
+                    self._db.rollback()             # or this connection goes on holding what it had begun
+                if attempt < 3:
+                    time.sleep(0.05)
+        return why
 
     def mark_read(self, seqs: list[int]) -> int:
         """These events have been put in front of the agent. Says how many
@@ -485,11 +527,14 @@ class Inbox:
         return 0
 
     def notice_batch(self, seqs: list[int], *, limit: int = 100, mark: bool = True,
-                     exclude_sender_id: str = "", exclude_sender: str = "") -> list[Envelope]:
+                     exclude_sender_id: str = "", exclude_sender: str = "",
+                     until: int = 0, ours: Callable[[int, bool], bool] | None = None) -> list[Envelope]:
         """`collab recv --notice`: exactly the events the last notice named,
         plus relevant unread events that arrived after it, oldest first and
         at most `limit`; those are marked read and nothing older is touched.
-        Without a recorded notice it is the newest `limit` relevant unread."""
+        Without a recorded notice it is the newest `limit` relevant unread.
+        Before `until` only what is `ours(seq, addressed to the agent)`, and what
+        the hub says: the rest a worker has answered (`attention.answered_since`)."""
         relevant = ("(kind IN ('chat','task','project','request','response') OR "
                     "(kind='system' AND json_extract(payload, '$.body.event') IN "
                     "('approval-security','remote-outcome')))")
@@ -501,7 +546,13 @@ class Inbox:
             mine_args = [exclude_sender_id, exclude_sender]
         elif exclude_sender:
             mine, mine_args = " AND (kind='system' OR sender!=?)", [exclude_sender]
+        if ours is not None:
+            mine += (" AND (seq >= ? OR kind='system' OR ours(seq, coalesce(json_extract(payload, '$.toId'), '') || "
+                     "coalesce(json_extract(payload, '$.to'), '') <> ''))")
+            mine_args.append(until)
         with self._lock:
+            if ours is not None:
+                self._db.create_function("ours", 2, lambda seq, direct: bool(ours(seq, bool(direct))))
             if clean:
                 # FROM THE FIRST NAMED SEQ ON, not only the named ones: a notice
                 # keeps at most 40 seqs plus the newest (attention.Digest), so a
@@ -514,9 +565,20 @@ class Inbox:
                 rows = list(reversed(self._db.execute(
                     f"SELECT seq, payload FROM inbox WHERE read=0 AND {relevant}{mine} "
                     "ORDER BY seq DESC LIMIT ?", (*mine_args, limit)).fetchall()))
-            if rows and mark:
-                self._mark_read([r["seq"] for r in rows])
+        if rows and mark:
+            self.mark_shown([r["seq"] for r in rows])
         return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
+
+    def newest_to_ring_for(self, *, own_id: str = "", own_name: str = "") -> tuple[Envelope | None, bool]:
+        """The newest that a bell rings for, and whether nobody has read it. WHATEVER STANDS BEHIND IT: of the last row alone it was asked before, and a status
+        line of the listener's own hid a message, or hid that an alarm was rung for twice. Not this member's own words, by its id, or by its name where a row
+        has none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT payload, read FROM inbox WHERE (kind IN ('chat','task','project','excerpt','request','response') "
+                "AND NOT (CASE WHEN sender_id <> '' THEN sender_id = ? ELSE sender = ? END) OR kind='system' AND "
+                "json_extract(payload, '$.body.event') IN ('approval-security','remote-outcome')) ORDER BY seq DESC LIMIT 1", (own_id, own_name)).fetchone()
+        return (Envelope.from_dict(json.loads(row["payload"])), not row["read"]) if row else (None, False)
 
     def aged_count(self) -> int:
         with self._lock:
@@ -605,6 +667,16 @@ class Inbox:
                 (*extra, limit if limit > 0 else -1),
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
+
+    def holding(self, words: tuple[str, ...], limit: int) -> list[Envelope]:
+        """Those of the last ``limit`` events that have one of these words anywhere in them, oldest first. SOUGHT IN THE TEXT AS IT IS KEPT, and
+        only what is found is made into events: for whoever asks again and again for a kind of event that there is nearly never."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT payload FROM (SELECT seq, payload FROM inbox ORDER BY seq DESC LIMIT ?) "
+                f"WHERE {' OR '.join('instr(payload, ?)' for _ in words)} ORDER BY seq",
+                (limit, *words)).fetchall()
+        return [Envelope.from_dict(json.loads(r["payload"])) for r in rows]
 
     def missed(self, seq: int) -> bool:
         """Did the live feed pass over this event? Its cursor is beyond it and

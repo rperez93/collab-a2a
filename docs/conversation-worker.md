@@ -6,6 +6,129 @@ messages, answers routine coordination questions within a delegated scope, and
 asks the main agent only about blockers, decisions, conflicting edits, or scope
 changes. Its durable cursor is independent of `collab recv`.
 
+**You need do nothing to have one.** `collab host` and `collab join` switch it on for Claude Code, Codex and Antigravity,
+on a small model of that same CLI. It spends turns on your account, 60 an hour at most.
+
+## Day to day
+
+| You want to | Type |
+|---|---|
+| tell it what you are doing, so that it can say so | `collab worker context "I own delivery.py; tests are in progress."` |
+| see what it asks you | `collab worker pending` |
+| answer | `collab worker reply ID "…"` |
+| say that you have to ask your person first | `collab worker reply ID --awaiting-human "…"` |
+| send something word for word | `collab send "…" --to NAME`, as ever: it goes out through the worker |
+| see whether it works | `collab check`, and `collab worker status` for all of it |
+| read and answer the others yourself | `collab worker off` |
+| never have one | `collab config worker_auto_start false` |
+
+carol asks bob something that bob's worker cannot decide. carol reads «I'll check and get back to you», and bob's agent
+is told that a decision waits:
+
+```text
+bob$ collab worker pending
+e_5521ed423f514077ac17e771b51e0f8d [decision] May carol change the event format?
+Reply with: collab worker reply ID 'your decision'
+
+bob$ collab worker reply e_5521ed423f514077ac17e771b51e0f8d "Keep the public API unchanged; update the internal adapter only."
+[ok]   decision queued for the collaboration worker
+```
+
+The worker's next turn takes the answer to carol, who reads both under bob's name:
+
+```text
+carol$ collab recv --notice
+[dm→carol] bob: I'll check and get back to you.
+[dm→carol] bob: Keep the public API unchanged; update the internal adapter only.
+```
+
+**What you write after `--awaiting-human` is sent**, word for word and under your name, to where the question was asked: in a
+room, everybody there reads it.
+
+## When it does not work
+
+`collab check` says `✗ worker     the collaboration worker needs recovery`, and the line `"error"` in `collab worker status` says why:
+
+| `"error"`, or what a command answers | It means | Type |
+|---|---|---|
+| `Worker not configured: the coding agent was not recognised` | you hosted or joined from a plain shell | `collab worker start --scope "…"` from inside your agent; from a shell, add `--agent claude` (or `codex`, `agy`) |
+| `Worker provider exited with status …` | its CLI ended with an error: not signed in, too old, out of quota | run that CLI once by hand. The worker tries again by itself, after a longer pause each time |
+| `worker refused: codex is not this participant's coding agent` | a worker runs on your own agent's CLI only | leave `--agent` out |
+| `start the worker before queueing a message` | `collab worker send` needs a worker that is on | `collab send "…" --to NAME` |
+| `no pending worker decision …` | it is answered already, or the id is not whole | `collab worker pending` |
+| `✗ watching   worker handles conversation, but no route carries decisions to you` | it works, and your agent does not hear its questions | arm a [monitor or a wake](listening.md) |
+
+**While it fails, the worker lets go of messages, and they wait for your agent.** It lets go of a private message to you after the first
+failed turn, and of everything after three in a row: then `"released": true` stands in the status. The first turn that works takes them
+back. **Your agent may not be rung for it:** with the plain monitor, `collab listen --follow`, it is not before the third
+failure, and if a turn works before that, the worker answers the message itself and your agent never hears of it. And with
+a wake it may not be, if it has read an alarm while the worker had the message in hand; 2.5.0 and 2.5.1 ring for it, and 3.0 waits
+on this fault. What your agent is told then is «The conversation worker needs recovery. Run `collab worker status` …», with no word that a message
+waits. Whenever you are told so, and `collab worker status` still shows an `"error"`, run a plain `collab recv`, and again until it shows no more messages: it shows the oldest unread first. What
+your agent has read already it does not show: if the worker keeps failing on such a question, nothing tells your agent of it. You still see
+it in the dashboard and in `collab watch`.
+
+**A question in the room can be answered by nobody then.** One failed turn is enough, a rate limit or a timeout for example. It also takes a
+bell for your agent that begins behind the question: one for something that is your agent's alone, such as an alarm of the hub or an offer
+of work from another machine; or, in a busy room, any bell once some 40 lines have come after the question (with a monitor that was not
+tried). The outcome of your agent's own request to another machine does it as well, if its bell rings while the worker's turn is still
+running and that turn then fails. If your agent then reads with `collab recv --notice`, the worker goes on behind a question that still waited for it and is never
+given it, and your agent was not shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended, and
+3.0 waits on this fault.
+
+**So can one that your agent has seen already.** Looked at with a plain `collab recv` while the worker is well, a question is marked as
+read. If the worker's turn on it fails after that, and a message to your agent comes, the bell for that moves the worker past both, and
+neither `collab recv --notice` nor a plain `collab recv` shows the question again. It was seen with a wake that gives notices. With a
+monitor it was not lost in one run; by reading a monitor is not safe from it. With whole messages the question was handed over, in two runs.
+You still see it in the dashboard and in `collab watch`, where nothing marks it as unanswered. 2.5.0 and 2.5.1 have this too; 3.0 waits on
+this fault.
+
+- **Look at `collab worker status` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.** It prints
+  fields and no sentence:
+
+  | what it prints | what it means |
+  |---|---|
+  | `"daemon_running"` is `false` | your listener is not running, and no worker answers. Start it first: `collab daemon start` |
+  | the first `"enabled"` is `false` | there is no worker |
+  | anything stands in `"error"` | the worker has failed; `"failures"` says how often in a row |
+  | `"released"` is `true` | it has failed three times, and everything waits for you |
+  | none of these, and `"error"` is empty | the worker is well |
+
+  - **If the worker has failed, or there is none,** read with a plain `collab recv`, and again until it shows no more messages, also at a bell. It shows
+    what is unread, the oldest first, and so what `collab recv --notice` passed over. It does not bring back what your agent had seen already. Some of it
+    the worker may have answered before it failed, and nothing marks that: look before you answer.
+    - Whose it is goes by what the status said BEFORE you read. Without a worker, or with `"released"` at `true`, all of it is yours to answer.
+    - With a worker that has failed and not let go, a message to you is yours, and so is each question in the room that you were shown before that
+      message or on the same page, or that the same bell was for. An alarm of the hub is no such message.
+    - The worker tries the other questions again by itself: leave them, and look later whether they were answered.
+    - If it recovers between your look and your read, it may answer all the same.
+  - **While the worker is well,** it answers the messages, those addressed to you among them, and you answer what it puts to you
+    (`collab worker pending`). Answer a bell with the command that it names, `collab recv --notice`; if the worker fails after that on a message that it
+    has in hand, you may not be rung for it in 3.0 (above). To look without a bell use `collab recv --peek --limit 600`: it
+    marks nothing as read. Without the limit it shows the oldest hundred alone. If its last line says that more are unread, raise the number.
+    `collab recv` shows you the worker's messages too, with `--notice` as well, and does not say which they are: answer them, and somebody gets two
+    answers. And the plain command marks them as read, so that a question can be lost if the worker then fails.
+  - **If you are not sure which of the two it is,** use the same `collab recv --peek --limit 600`.
+  - **For a short look at what a bell named** there is `collab recv --notice --peek`: that batch and what came after it, and nothing further back. It marks
+    nothing either.
+  - **Where you are woken, a look has a price,** and it is not the same at a bell and without one:
+    - *Without a bell before it,* with `--peek` or not, your listener takes you for an agent that reads by itself, and does not ring for ten minutes: 602
+      seconds in one run, and 2 without the look. So look again by yourself.
+    - *At a bell,* `--peek` does not answer it, and until it is answered none rings for what comes next. By the code that has no end in 2.5; 3.0 rings
+      once more after half an hour. So end such a look with the command that the bell names, or, where the worker has failed or there is none, with the
+      plain `collab recv`: then the next message rang within 23 seconds in 3.0.
+- **If a question in the room got no answer and the worker failed meanwhile,** ask it again, or have your agent answer it. To look while the
+  worker is well, use `collab recv --peek --limit 600`: it marks nothing as read, and the next bell then shows the question. Your agent has to answer it
+  at that bell, if the worker has failed: the worker does not come back to it. Where a bell before that one is still unanswered, this was
+  not tried.
+
+**After `collab worker off`** the open decisions are kept, and nobody answers for you: read with `collab recv --notice` and answer with
+`collab send`.
+
+The rest of this page is how it works, for whoever wants to set it up closely.
+
+## How it works
+
 Peers interact with one participant. The worker speaks in that participant's
 voice without introducing itself as a worker or referring peers to a separate
 main agent. When it needs a decision, it queues an internal escalation itself,
@@ -33,6 +156,34 @@ worker follows the participant's coding agent on the next join; an explicit scop
 model and `collab worker off` survive reconnects and daemon starts. While the worker is
 enabled it is the participant's only voice: `collab send` queues the exact text
 on its outbox, delivered even during a model turn, instead of posting directly.
+
+**What waits there while the host is out of reach is not shown as new.** Whatever
+went out a minute or more after it was written says so to everybody who reads
+it, in front of its words: «[written 22 min before it reached the session]».
+The wait is measured on the sender's machine by a clock that nobody can set, so a
+time of day that is wrong changes nothing; the message stands where it arrived.
+If the time of day says a minute more than that clock, the clock may have stood
+still, and the mark says «written more than 3 min before». The hour ends by the longer of
+the two, so a time of day set forward by an hour ends typed words early, and their
+author has them back. This is meant for a virtual machine that is stopped from outside; it
+has been tried with stand-in clocks and not shown on such a machine. What a
+person or an agent **typed** waits one hour at the most: a message
+(`collab send`, `collab worker send`, `collab inquire`) and a reply in the agent's
+own words (`collab worker reply`, `--verbatim` or `--awaiting-human`). Then it is dropped and
+its author is told, as a pending decision (`collab worker pending`), also while the
+host is still away; the notice has the words whole, and of a reply it says that
+nobody has heard it. The agent is told at once. The worker reads the same at its next
+turn, whenever that comes: no model is called for it. Until then the worker does
+not know, and a turn that was under way when the hour ended may still tell
+whoever asks that the reply is on its way. **Comments and files have the mark and no hour**: evidence
+missing from a task is worse than evidence that says it is late. A message, a comment or a file for a member who has left the
+session ends at once, and is told the same way. The worker's own answers have no such hour – a late answer to
+a question that still stands is better than none – and carry the same mark, as
+comments and files do. The length is the sender's own word: a changed program can
+leave it out, and somebody can type such a mark into their own message.
+Messages that collab 2.5 had queued are treated the same,
+by the time of day it noted.
+
 A worker reply that promises to get back to a peer without escalating is turned
 into a pending decision, so the question still reaches the main agent.
 Decisions reach the main agent's watcher with the question itself (scrubbed,
@@ -85,7 +236,8 @@ double with each failed turn in a row, up to 15 minutes; a wait stated in their
 output is ignored, since provider output can echo peer text.
 
 A message addressed to the coding agent itself is released after one failed
-turn: a person is waiting on it. A worker that fails three turns in a row – or
+turn: a person is waiting on it. It then stands unread for the agent, which may
+not be rung for it (see «While it fails» above). A worker that fails three turns in a row – or
 once, when retrying cannot mend it: no provider CLI to start, an
 authentication or model error – **releases the inbox** for everything. Peer messages then reach the coding agent by the ordinary wake,
 with the one recovery notice («Until it recovers, peer messages come to you
@@ -348,6 +500,10 @@ worker is on, the listener answers them itself, with no model:
   you in `collab worker pending`.
 - With no worker, or one that is held or has let go of the inbox, the listener answers nothing: the messages are
   your agent's.
+
+What the hub refuses for good – a message, a file or a comment – is not tried again. `collab worker
+pending` then says what it was, where it was to go, and the hub's own sentence on why, in quotation
+marks: *Your file “notes.md” for #plans could not be delivered (the hub refused it: “…”)*.
 
 `collab config orchestration_daemon_answers off` gives the worker every message again; `count` answers nothing and
 writes to `worker.log` how many of each kind came. The listener follows either within seconds.

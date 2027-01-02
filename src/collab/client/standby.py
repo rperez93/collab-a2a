@@ -33,6 +33,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import time
@@ -43,7 +44,7 @@ from urllib.parse import quote
 
 from .. import succession
 from ..server import authority
-from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, ReplicaError, Seal,
+from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, WRONG_BYTES, ReplicaError, Seal,
                               block_hashes, identity, room_for)
 from ..private_dirs import private_folder
 
@@ -97,6 +98,11 @@ class Round:
     fetched: int = 0                # blocks that crossed the network
     reused: int = 0
     seconds: float = 0.0
+    #: Of the files owed, those whose bytes at the host are not the ones it recorded, or cannot be read there: no round brings them, and no handoff goes past them.
+    #: By id, what it is and why (`server.replica.Snapshot.damaged`).
+    damaged: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: How many shared files are on record at the host, whatever became of them.
+    on_record: int = 0
 
 
 class Replica:
@@ -235,7 +241,7 @@ class Replica:
         self._keep(state)           # the copy is in place; its files are not yet
         state.missing = self._files(source, seal, manifest, on_time)
         self._keep(state)
-        return Round(state, fetched, reused, clock() - began)
+        return Round(state, fetched, reused, clock() - began, dict(self._damaged), len(manifest["files"]))
 
     # --- the list -------------------------------------------------------------------
 
@@ -379,6 +385,7 @@ class Replica:
                on_time: Callable[[], None]) -> list[str]:
         """Fetch the files the session still keeps; those that are not here after."""
         private_folder(self.files)
+        self._damaged: dict[str, tuple[str, str]] = {}
         listed, missing = {f["id"]: f for f in manifest["files"]}, []
         for kept in list(self.files.iterdir()):
             if kept.name.removesuffix(authority.RECEIVING) not in listed:
@@ -406,7 +413,10 @@ class Replica:
                 try:
                     raw = seal.open(f"file {f['id']} {part}", source.file_part(snapshot, f["id"], part))
                 except ReplicaError as exc:
-                    if exc.code == "file_gone":
+                    if exc.code in ("file_gone", "file_not_allowed", "file_unreadable"):
+                        if exc.code != "file_gone":
+                            why = re.search(r"cannot be read here \(([^()\"]{1,80})\)", exc.detail)
+                            self._damaged[f["id"]] = exc.code.removeprefix("file_"), why[1] if why else "no reason given"
                         making.unlink(missing_ok=True)
                         return False
                     raise
@@ -415,6 +425,8 @@ class Replica:
             out.flush()
             os.fsync(out.fileno())
         if making.stat().st_size != f["size"] or digest.hexdigest() != f["sha256"]:
+            if making.stat().st_size == f["size"]:      # each part came sealed: they are the host's own bytes. Of another size it lists it as lost next time
+                self._damaged[f["id"]] = WRONG_BYTES, ""
             making.unlink(missing_ok=True)
             return False
         os.replace(making, path)
@@ -452,7 +464,7 @@ class HubSource:
                         timeout=QUIET, deadline=left)
         except light_http.LightError as exc:
             code = "unreachable"
-            for known in ("not_the_standby", "private_rooms_not_replicated", "snapshot_moved", "file_gone",
+            for known in ("not_the_standby", "private_rooms_not_replicated", "snapshot_moved", "file_gone", "file_not_allowed", "file_unreadable", "files_unreachable",
                           "rate_limited", "busy", "disk_full", "too_large"):
                 if exc.status and f'"{known}"' in str(exc):
                     code = known
@@ -493,7 +505,7 @@ class HubSource:
         say so takes nothing from the copy."""
         from .light_http import get_json
         try:
-            self._ask(get_json, "/held", {"snapshot": state.snapshot, "missing": len(state.owed)}, 4096)
+            self._ask(get_json, "/held", {"snapshot": state.snapshot, "missing": len(state.owed), "lost": len(set(state.missing) - set(state.owed))}, 4096)
         except ReplicaError:
             pass
 
@@ -641,9 +653,15 @@ def _status(profile: Any, seconds: float) -> dict[str, Any]:
     return said if isinstance(said, dict) else {}
 
 
-def keep_up(profile: Any, *, seconds: float = 600.0,
-            now: Callable[[], float] = time.time) -> Round | None:
-    """One round if one is due; None, cheaply, if not. What a daemon calls.
+def keep_up_apart(profile: Any) -> Any:
+    """`keep_up` as a listener calls it: the question here, and the round, if one is due, in a process that ends with it. Made here it left 12 MiB in the
+    listener for good (`collab.standby_round`)."""
+    from ..standby_round import apart
+    return keep_up(profile, made=apart)
+
+
+def keep_up(profile: Any, *, seconds: float = 600.0, now: Callable[[], float] = time.time, made: Callable[..., Any] | None = None) -> Any:
+    """One round if one is due; None, cheaply, if not. `made`: by what, `one_round` where nothing is said.
 
     Safe to call every minute: this machine never having offered costs one
     `stat`; too soon after the last round, one small file read; nothing new on
@@ -679,7 +697,7 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
         return None
     if age is not None and found.get("behind") == 0 and age < REFRESH:
         return None
-    return one_round(profile, seconds=seconds)
+    return (made or one_round)(profile, seconds=seconds)
 
 
 def one_round(profile: Any, *, seconds: float = 600.0, locked: bool = False) -> Round:

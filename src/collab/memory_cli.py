@@ -36,6 +36,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from .private_dirs import private_text
 
 #: The answer's excerpt budget: about 8,000 tokens at 4 bytes a token.
 EXCERPT_BYTES = 32 * 1024
@@ -103,7 +104,7 @@ def mark_visit(profile: Any, seq: int) -> None:
     path = Path(profile.dir) / VISIT_FILE
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"seq": int(seq), "at": time.time()}))
+        private_text(tmp, json.dumps({"seq": int(seq), "at": time.time()}))
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -226,7 +227,9 @@ def line(row: dict[str, Any], names: dict[str, str]) -> str:
     if d.get("notice"):
         bits.append("(the log went quiet after this)")
     rev = f" r{row['revision']}" if row.get("revision") else ""
-    text = (f"{str(row.get('at', ''))[:16]} {who(row.get('actor'))} {row.get('kind')} "
+    # OF THE HUB'S RECORD, and said to be: beside the local time that every other line of the dashboard has, 21:28 read as five hours on.
+    at = str(row.get("at", ""))[:16]
+    text = (f"{at + ' UTC' if at else ''} {who(row.get('actor'))} {row.get('kind')} "
             f"{row.get('subject')}{rev}: {' · '.join(bits)} [seq {row.get('seq')}]")
     return scrub(text)
 
@@ -282,7 +285,9 @@ def a_person() -> bool:
     half of the hour's reasoning turns (`client/explain.py`)."""
     from . import owner
     from .launch_cli import stdio_is_a_terminal
-    return all(stdio_is_a_terminal()) and owner.current() is None
+    # `nobody_above` AND NOT `current() is None`: that is also the answer where one above did not say what it is, and in a turn
+    # that a daemon of ours started.
+    return all(stdio_is_a_terminal()) and owner.nobody_above()
 
 
 def explain(question: str, found: dict[str, Any], profile: Any) -> Any:

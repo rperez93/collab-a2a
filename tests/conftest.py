@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import curses
+import logging
 import os
 import socket
 import threading
@@ -25,7 +28,18 @@ for _elsewhere in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COLLAB_AGENT_HOME", "ANTI
                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
     os.environ.pop(_elsewhere, None)          # each names a folder of theirs, whatever HOME says
 
-from collab import config, themes
+# A SOCKET'S PATH HAS ROOM FOR 107 CHARACTERS (103 on macOS), and the tests that start a tmux name its socket after themselves, their
+# process and a number: up to 33. In a folder that was named after a run and its seven-digit process that made 109, tmux said «File name too long»,
+# and the nine tests of one file that start one failed, twice in two long runs and in no run that was made to see it again: their folders had
+# shorter names (2026-12-28). So whoever hands the suite too long a folder for tmux has it put into a short one, once and for all files.
+if len(f"{os.environ.get('TMUX_TMPDIR') or '/tmp'}/tmux-{os.getuid()}/") + 40 > 103:
+    import atexit
+    import shutil
+    import tempfile
+    os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="collab-t-", dir="/tmp")
+    atexit.register(shutil.rmtree, os.environ["TMUX_TMPDIR"], ignore_errors=True)
+
+from collab import config, process_reads, themes
 from collab.client import tui
 from collab.config import SessionProfile
 from collab.server.app import create_app
@@ -40,6 +54,11 @@ from collab.server.store import Store
 # probe itself choose their ports explicitly.
 os.environ["COLLAB_NGROK_API_PORTS"] = ""
 
+# NO COMMAND OF A TEST LOOKS FOR A NEWER COLLAB. `collab host` and `collab join` ask GitHub as they start (`update.check`), and so did every test that
+# runs one, from each runner and from the owner's own machine, until the guard on other machines saw it (2026-12-30). By the product's own switch; a test that is ABOUT
+# that look takes it away again, or gives a program «0», and brings somebody in GitHub's place.
+os.environ["COLLAB_NO_UPDATE_CHECK"] = "1"
+
 # WHOEVER IMPORTS THIS FILE IS KEPT OUT OF THE OWNER'S CONFIG, FIXTURE OR NO FIXTURE.
 # The guard below (`_never_the_machines_own_config`) is an autouse fixture, and
 # a probe file outside this folder that borrowed the suite's fixtures with
@@ -51,6 +70,7 @@ os.environ["COLLAB_NGROK_API_PORTS"] = ""
 # the environment, inherited by every process it starts. The fixture still
 # gives each test its own on top of this; a value already set is left alone.
 import atexit as _atexit  # noqa: E402
+import importlib.util as _importlib_util  # noqa: E402
 import shutil as _shutil  # noqa: E402
 import subprocess as _subprocess  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
@@ -152,6 +172,37 @@ _CRASHES = os.environ["TESTS_LEAVE_CRASHES_IN"]
 _CRASH_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor")
 os.environ["PYTHONPATH"] = os.pathsep.join([_CRASH_FLOOR, *filter(None, [os.environ.get("PYTHONPATH")])])
 
+# NO TEST ASKS ANOTHER MACHINE: `crash_floor/no_other_machine.py`, which every Python that a test starts reads too.
+if not os.environ.get("TESTS_OTHER_MACHINES_ASKED"):
+    os.environ["TESTS_OTHER_MACHINES_ASKED"] = os.path.join(os.environ["TESTS_HOME"], "another-machine-was-asked")
+_OTHERS_ASKED = os.environ["TESTS_OTHER_MACHINES_ASKED"]
+_watcher = _importlib_util.spec_from_file_location("no_other_machine", os.path.join(_CRASH_FLOOR, "no_other_machine.py"))
+(_no_other_machine := _importlib_util.module_from_spec(_watcher)).__spec__.loader.exec_module(_no_other_machine)
+_no_other_machine.watch()
+
+
+#: Which notes a test was failed for, by their number in that file; and how many another run had written there before.
+_OTHERS_TOLD, _OTHERS_BEFORE = set(), []
+
+
+def _others_asked():
+    try:
+        with _open(_OTHERS_ASKED, encoding="utf-8", errors="replace") as said:
+            return said.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+@pytest.fixture(autouse=True)
+def _no_other_machine_was_asked():
+    before = len(_others_asked())
+    yield
+    asked = _others_asked()[before:]
+    _OTHERS_TOLD.update(range(before, before + len(asked)))
+    if asked:
+        pytest.fail("a test asked another machine than this one, and was refused: " + "; ".join(dict.fromkeys(asked)), pytrace=False)
+
+
 def _with_the_model_floor(path):
     """The floor just before the first folder that has one of the machine's own: a test's stand-ins stay in front of it."""
     folders = path.split(_SEP)
@@ -175,17 +226,75 @@ def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, std
     given = _ENVIRON if env is None else env
     if given.get("PATH") and any(_led_to(n, given["PATH"]) == real for n, real in THE_MACHINES_MODELS.items()):
         env = {**given, "PATH": _with_the_model_floor(given["PATH"]), "TESTS_MODEL_CLI_ASKED": given.get("TESTS_MODEL_CLI_ASKED") or _MODELS_ASKED}
+    if env is None and _ENVIRON.get("PYTHONPATH") and _CRASH_FLOOR not in _ENVIRON["PYTHONPATH"].split(_SEP):
+        env = dict(_ENVIRON)                                            # a test has put a PYTHONPATH of its own into this process's
     if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(_SEP):
         env = {**env, "PYTHONPATH": _CRASH_FLOOR + _SEP + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
                "TESTS_LEAVE_CRASHES_IN": _CRASHES}
+    if env is not None and env.get("PYTHONPATH") and not env.get("TESTS_OTHER_MACHINES_ASKED"):
+        env = {**env, "TESTS_OTHER_MACHINES_ASKED": _OTHERS_ASKED}      # one that has the floor, written out by hand, and not the file
+    if env is not None and env.get("PYTHONPATH") and "COLLAB_NO_UPDATE_CHECK" not in env:
+        env = {**env, "COLLAB_NO_UPDATE_CHECK": "1"}
     _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
 
 
 _subprocess.Popen.__init__ = _start_on_the_floor
 
 
+def _as_from_a_socket(answers):
+    """AN ANSWER OF `httpx.MockTransport` IS READ ALREADY where it was made from `json=` or `content=`, and cannot be read a piece at a time.
+    None is that comes from a socket, and collab reads its host's under a bound (`client/bounded_answer.py`).
+    IT COMES IN ONE PIECE, and no bound is held with it: `test_no_answer_of_the_hubs_is_read_without_a_bound` has a host of its own."""
+    import httpx
+
+    def unread(answer):
+        if not answer.is_stream_consumed or "content-encoding" in answer.headers:
+            return answer
+        return httpx.Response(answer.status_code, headers=answer.headers, stream=httpx.ByteStream(answer.content), extensions=answer.extensions)
+    return unread(answers)
+
+
+def _mocks_answer_as_sockets_do():
+    import httpx
+    now, later = httpx.MockTransport.handle_request, httpx.MockTransport.handle_async_request
+
+    async def handle_async_request(self, request):
+        return _as_from_a_socket(await later(self, request))
+    httpx.MockTransport.handle_request = lambda self, request: _as_from_a_socket(now(self, request))
+    httpx.MockTransport.handle_async_request = handle_async_request
+
+
+_mocks_answer_as_sockets_do()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """Says which file is being read, for a note that has no test to name."""
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    os.environ[_no_other_machine.READ] = collector.nodeid
+    try:
+        return (yield)
+    finally:
+        os.environ.pop(_no_other_machine.READ, None)
+
+
+def _asked_by_no_test():
+    """What was asked outside a test's own time: as a file is read, or by a fixture of a whole module."""
+    return [line for n, line in enumerate(_others_asked()) if n >= _OTHERS_BEFORE[0] and n not in _OTHERS_TOLD]
+
+
+def pytest_sessionfinish(session):
+    if _asked_by_no_test() and session.exitstatus in (0, 5):
+        session.exitstatus = 1
+
+
 def pytest_terminal_summary(terminalreporter):
     """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
+    if asked := _asked_by_no_test():
+        terminalreporter.section("ANOTHER MACHINE WAS ASKED outside a test's own time, and refused: this run has failed")
+        for note in dict.fromkeys(asked):       # each begins as an error does: by that GitHub's summary of a shard picks it up (`.github/workflows/tests.yml`)
+            terminalreporter.write_line(f"ERROR another machine was asked outside a test's own time: {note}")
     died = []
     for name in sorted(os.listdir(_CRASHES)) if os.path.isdir(_CRASHES) else ():
         with open(os.path.join(_CRASHES, name), encoding="utf-8", errors="replace") as kept:
@@ -231,6 +340,7 @@ LEFT_THREAD_DEADLINE = 2.0   # one deadline for the whole test, not one per thre
 
 
 def pytest_configure(config):
+    _OTHERS_BEFORE[:] = [len(_others_asked())]
     cut_off.watch()                             # a run that is ended from outside takes its fixtures down
     config.addinivalue_line(
         "markers", "leaves_collab_thread(reason): this test leaves a collab "
@@ -260,6 +370,8 @@ def pytest_runtest_setup(item):
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item, nextitem):
     result = yield
+    if died := _tasks_that_died_unheard():
+        pytest.fail("left a task whose error nobody took: " + "; ".join(died), pytrace=False)
     before = item.stash.get(_THREADS_BEFORE, None)
     marker = item.get_closest_marker("leaves_collab_thread")
     if marker is not None:
@@ -289,6 +401,37 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 _THREADS_BEFORE = pytest.StashKey[set]()
+
+
+# NOR A TASK THAT DIED AND NOBODY WAS TOLD. Python says so only as it clears the task away, which may be a thousand tests
+# later: a daemon made with `__new__` and without an inbox had its catch-up die in one test, and a test of the A2A calls, which
+# asks that nothing with a traceback is in the log, was red for it, on one Python, in one order of the files. Asked at the end of each
+# test, so that it names itself. No collection of rubbish is needed: asyncio knows every task that is there still, those that have
+# ended too, and what was cleared away in the meantime was said.
+_UNHEARD: list[str] = []
+
+
+class _Unheard(logging.Handler):
+    def emit(self, record):
+        # A TASK'S ALONE. On Python 3.10 asyncio leaves such a future of its own behind every program that ends without having read what it was given.
+        if (said := record.getMessage()).startswith("Task exception was never retrieved"):
+            _UNHEARD.append(f"{said.splitlines()[-1][:300]}")
+
+
+logging.getLogger("asyncio").addHandler(_Unheard())
+
+
+def _tasks_that_died_unheard():
+    """Each once: asked for here, its error counts as taken."""
+    import asyncio
+    known = getattr(asyncio.tasks, "_scheduled_tasks", None)             # 3.12 and later; before, one set for all
+    for task in list(getattr(asyncio.tasks, "_all_tasks", ()) if known is None else known):
+        if task.done() and not task.cancelled() and getattr(task, "_log_traceback", False):
+            _UNHEARD.append(repr(task)[:300])
+            task.exception()
+    found = _UNHEARD[:]
+    _UNHEARD.clear()
+    return found
 
 
 # AND THE TEST FILES' OWN THREADS – stand-in servers, mostly – gone when their
@@ -351,6 +494,9 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     # No automatic conversation worker in test sessions: real providers cost
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    # A test that writes a setting looks like a machine that had 2.x, and would be told so on
+    # stderr after a look at its sessions' hosts. The tests of that notice switch it on.
+    monkeypatch.setenv("COLLAB_FIRST_RUN", "0")
     # Nor a tunnel of this machine's (`_NGROK_FLOOR`): said at import for all, and again here for a test after one that wrote PATH anew.
     if _led_to("ngrok", _ENVIRON.get("PATH", "")) == THE_MACHINES_NGROK is not None:
         monkeypatch.setenv("PATH", _NGROK_FLOOR + os.pathsep + os.environ["PATH"])
@@ -368,6 +514,8 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     config._KIND_CACHE.clear()
     config.WRITE_MACHINE.update(on=False, key=None)
     config.WRITE_KIND.update(on=False, key=None, kind=None)
+    # A `ps` that did not answer in one test is not asked for five seconds, which the next test is not to notice.
+    process_reads._PS["until"], process_reads._LAST[0] = 0.0, (0.0, {})
     yield
     config._CACHE.clear()
     config._AGENT_CACHE.clear()
@@ -483,7 +631,7 @@ def client(session):
 
 @pytest.fixture()
 def host_headers(session):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {session['host_token']}"}
 
 
 @pytest.fixture()

@@ -72,11 +72,15 @@ def _board(snapshot):
         return None
     archived = {p['id'] for p in snapshot.get('projects', [])
                 if p.get('archived_at') is not None}
+    # A PROJECT THAT IS NOT LISTED IS NOT KNOWN TO BE OPEN, where the hub says that there are more than it lists.
+    listed = ({p['id'] for p in snapshot.get('projects', [])} | {None, ''}) if snapshot.get('projects_more') else None
     candidates = sorted(t['id'] for t in tasks if t.get('batch') == batch['id']
                         and t.get('state') == 'TASK_STATE_SUBMITTED'
-                        and not t.get('owner') and t.get('project') not in archived)
-    own_work = any(t.get('owner') == me and t.get('state') not in _TERMINAL
-                   for t in tasks)
+                        and not t.get('owner') and t.get('project') not in archived
+                        and (listed is None or t.get('project') in listed))
+    # THE HUB LISTS THE READER'S OWN FIRST, so of a board too large for the roster nothing is missing here but where it says so.
+    own_work = bool(snapshot.get('own_tasks_more')) or any(
+        t.get('owner') == me and t.get('state') not in _TERMINAL for t in tasks)
     return batch['id'], candidates, own_work
 
 

@@ -173,10 +173,12 @@ A guest on another machine cannot follow a local move.
 
 - The host shares the current link with `collab url`, and the guest rejoins.
 
-A hub that is brought back while something else has its port takes another one
-and stays there. `collab status` and `collab url` then say on the host «the hub
-is on port N now; it was M». A tunnel of your own or a firewall's rule to the
-old port has to be changed to the new one.
+A hub that is brought back while something else has its port takes another one.
+`collab status` and `collab url` then say on the host «the hub is on port N now;
+its guests look for M, which each start tries first». Free port M, then `collab kill`
+and `collab resume ID`: whoever has the old address is back without a new link. A
+guest who comes in with the new link meanwhile is refused the name they had, until
+the host runs `collab kick NAME`.
 
 ## collab will not start on Windows
 
@@ -231,17 +233,19 @@ collab never installs ngrok for you.
 
 ## A long-lived process is running old code after an update
 
-The hub and the daemon keep running the version they started with, and a listener ends at its next
-lost connection once its files were replaced. `collab update` says which sessions run on this
-machine, and what to type for each.
+Your listener goes on as the new version by itself, some ten seconds after that was installed. In a checkout, files that
+changed under the same version are taken when you start it again; `daemon.log` says when that is so. `collab check` says
+where new files do not load. The hub keeps running the version it was started with. `collab update` says which
+sessions on this machine have to be started again, and what to type for each.
 
-1. After updating, restart your listener:
+1. If the status line still names another version after that, restart your listener:
 
    ```bash
    collab daemon stop && collab daemon start
    ```
 
-2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`.
+2. If you are the host, restart the hub: `collab kill`, then `collab resume ID`. An answer that says that a part of it «was
+   not loaded in time» is the same matter.
 
 ## Another agent in this repository took my state
 
@@ -299,6 +303,22 @@ for each directory, `COLLAB_HOME=<dir> collab send …`; pick the one that is
 yours (`collab lock` in each directory says who claimed it). Commands that only
 show something keep answering from the default directory, and a single agent
 in a repository is never asked.
+
+## A command says it «cannot tell which agent runs this command»
+
+Collab looks at the processes above a command to know whose it is. One of them is there and did not say what it is within a second:
+the machine is very busy, or that process stands in the kernel and may never answer. The message names its number.
+
+- **A command that would have to guess whose state it uses stops.** Name the directory with `COLLAB_HOME=…` in front of the command, or
+  with `--home`; then nothing has to be told.
+- **One that says «It goes on as one that nobody runs» did its work.** Only a listener that it started does not follow your agent: stop
+  it yourself with `collab daemon stop` when you are done.
+- **An approval at your terminal is refused**, since what does not answer could be an agent. Open another terminal, and type it there.
+- **In a container that you entered from outside** (`docker exec`) an approval is refused, `collab ask --explain` gives the rows alone, and `collab held show` does not show what others said in private:
+  who entered it cannot be seen from inside, and it may have been an agent.
+
+If the same number is named again and again, that process is stuck. Restart the machine, or on Windows WSL (`wsl --shutdown`), once
+your work is saved.
 
 ## The second agent joined into the first agent's `.collab`
 
@@ -460,6 +480,7 @@ waiting mends them.
 | the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
 | something answers where the host was that does not prove to be this session's host | nothing at first: the host may be off. If it stays so, ask its person, by another way than that address ([more](#whoever-answers-at-the-saved-address--does-not-prove-to-be-the-host)) |
 | the host's plain address is reached through a proxy | if this machine reaches the host directly, add its address to `NO_PROXY` and start the listener again; else ask the host for an `https://` link |
+| the host's machine is there, and its protected entrance cannot be reached | a firewall may let the plain port through and not the entrance's ([more](#the-hosts-machine-is-there-and-its-protected-entrance-cannot-be-reached)) |
 | what this machine keeps of the host's key cannot be read | put right `host-term.json` in the session's folder; `daemon.log` there says what is wrong with it |
 | something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
 
@@ -479,10 +500,12 @@ if not, close the window and ask again – a new request, not the old id.
 ## A request said «no answer from the hub»
 
 **Read how the line ends.** «… This request was not sent», or «… nothing was sent», means just that: nothing was recorded and
-nothing waits on this machine. `collab goal complete`, `collab goal progress` and the
-other `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
+nothing waits on this machine. `collab goal` commands say it, `collab dispute` and `collab decide` too, when the hub
 does not answer the questions they ask before they make a request. Run the same command again when the host
-is back; until then your report is nowhere but on your screen.
+is back. A report on a goal of your own, `collab goal complete` or `collab goal progress`, is the exception: it is
+[kept](#a-goals-report-said-kept) where this machine knows the goal as yours.
+
+[What each command does while the host is out of reach](host-away.md) is on a page of its own.
 
 «… it stays queued» is the other case. The request may or may not have been recorded. It stays in this machine's outbox and
 the listener keeps sending it – the same id – until the hub answers, so it may
@@ -490,12 +513,63 @@ still start on its own. To find out now, repeat the SAME request with the
 `--request <id>` it printed: the same id never starts anything twice, and the
 answer tells you which it was.
 
+## The hub's log says «this hub stood still for … s»
+
+For that time it answered nobody, by any way in: commands waited or said that the hub gave no answer, and listeners may
+have connected anew. Nothing is lost by it, and nothing has to be done after a single one. The line is written for more
+than a second, at most once a minute, with the longest and the number of them.
+
+Read what it did meanwhile. If it computed for hardly any of the time, it was kept waiting: many pages from disk mean that
+the machine is short of memory, none that something else held it, a disk or a machine that was itself held.
+If it computed all the while, please report it, with the line.
+
+## A goal's report said «KEPT»
+
+The hub did not answer, and the report is on your machine. Whoever gave you the goal does not know of it yet, or,
+where the line says «not known to be reported», may not.
+Your listener makes it when the hub is back, however long that takes; `collab status` shows it as `report kept`
+until then. You need not run the command again. If the goal was changed, cancelled, given away or sent back
+meanwhile, the report is not made, and you are told which it was and what to run. If the work is not done after
+all, `collab goal complete ID --take-back` takes the report back. Where the command says that no listener runs,
+start one with `collab daemon start`: nothing else makes the report.
+
 ## A request said «not queued: … already waiting to reach the hub»
 
-The outbox is full: 256 requests, or 1 MiB of them, have not reached the hub
+The outbox is full: 1,000 requests, or 4 MiB of them, have not reached the hub
 yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
 age, and whether the hub asked to wait; once the hub is reachable they go, and
 a new request can be made.
+
+**Do not count on all of them arriving.** Most requests live for five minutes from when they were made, and the
+hub takes only so many a minute from one participant. In a trial with a thousand waiting reports about 480 arrived
+once the hub was back; the others ran out first. A request that has run out is not sent any more. Your agent is
+told, by `collab listen` or by its wake: each one by itself up to three, and one line for all of them where there
+are more, with how many there were of each kind and which may have run all the same. Until it has been told,
+`collab status` shows them as `NOT RUN`. Make anew only what you still want.
+A finished report on a goal, and a message sent with `--when-back`, are kept longer and do not need this.
+
+## My message was refused because the host is out of reach
+
+Nothing was sent, and nothing is kept unless you ask for it. If it will still be worth
+saying later, `collab send --when-back "…"` keeps it on this machine and answers
+«kept», never «sent». Your listener sends it to whoever hosts the session when
+that is back. An hour is the most it waits; then it is dropped, and you are told
+with your words whole. A time of day set forward meanwhile can end it early.
+`collab status` shows it, `collab send --kept` lists every one that waits, and
+`collab send --take-back ID` takes one back. If it was on its way at that moment
+you are told that it may be in the session.
+
+Whoever reads it is told how long it lay: «[written 22 min before it reached the
+session]». It is not delivered, and you are told why, if the member it was for has
+left or goes by another name by then, if the room is gone, or if you are not in
+the session or that room any more. Up to 1,000 messages and requests can wait
+together (4 MiB).
+
+With the conversation worker on, what you send is kept by the worker for the
+same hour, with the same words in front ([the worker](conversation-worker.md)).
+
+«Outcome unknown» is another thing: the connection was lost after your message had
+left. Look at the conversation before you say it again.
 
 ## «The saved address now answers for another session»
 
@@ -569,6 +643,29 @@ another way than that address**: by voice, or in another chat.
 A host that has a copy of `host-signing.json` stops the session, puts the file back
 and starts it again; then no member has to do anything.
 
+## «Does not say, signed by this session's host, whether the host has a protected entrance»
+
+You go to the host by a plain `http://` address on a network. Every host from 3.0 on proves itself there and says in the same proof whether it has a
+protected entrance. This answer has no such word, so nothing of yours was sent. Either the host still runs an older collab: ask its person for `collab --version`, by another
+way than that address, and have it updated. Or something in between changes its answers: then join by the link that `collab url --pinned` prints on the host's machine.
+
+## «The host's machine is there, and its protected entrance cannot be reached»
+
+You are in the session by a plain `http://` link on a network, and your collab
+holds the certificate of the host's protected entrance. It goes there and nowhere else: the host's plain port
+answers, and nothing of yours is sent to it. Your listener goes on trying and comes back by itself.
+
+**A command that is refused so says «The entrance did not answer just now: run the command once more».** Do that first. A command asks the entrance by itself, and a moment later it is often there. `collab status` says whether your listener has it. If the second try is refused as well, look here:
+
+- **A firewall** often lets the plain port through and not the entrance's. Ask the host's person which port
+  that is: it is the number before the `#` in what `collab url --pinned` prints there. It stays the same from one start to the next.
+- **A forwarded port** (a virtual machine, WSL, a container, a router) has to be forwarded for the entrance too.
+- **The host has another certificate now**, on a new machine or after its files were lost or out of date. A command then says that whoever answers shows another
+  certificate, and on the host's machine `collab status` says that it was made anew. Ask its person by another way than that network. If it was, join by a new link of
+  `collab url --pinned`, which names it. Have it given to you by another way than that address. Your saved name goes only to a host that also shows the key it was known by.
+- If nobody can say why it is shut on a network that others share, somebody may be shutting it. Do not join by a plain
+  link to get round it: that is the one join on which others can read along.
+
 ## «Says it holds this session now and does not prove it»
 
 The host at the saved address named a higher term than this machine knows, and
@@ -584,6 +681,9 @@ Nothing was recorded and the request waits. See
 [Which host may write a session](state-storage.md#which-host-may-write-a-session).
 
 ## I put a host's machine back from a backup
+
+**Members who were there before may not get what is said from now on,** and nobody is told. Go on in a new session: `collab host --fresh`, and send everybody its link.
+[Why, and what is not in the new one](state-storage.md#before-you-start-a-host-from-a-backup).
 
 **Do not start the host there while the machine that took the session over cannot be reached.** It would answer «stored» to
 messages that never reach the session, and whoever wrote them would not be told. If it has run already, `collab status` on that machine names the list of what it may
@@ -611,11 +711,15 @@ alone hold, once it has let go. [What happens then, and when nothing ends it](st
 
 ## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
 
-Each daemon can look over the participants assigned to it, once a minute by
-default (`collab config orchestration_review_interval_seconds`; `0` turns it
-off), and calls no model to do it. In this release a pass is written to the
-diagnostic trace and sends nothing to the session, so these lines are what you
-will see. They are not a fault.
+Neither is a fault by itself. Each daemon looks once a minute at the goals of those it reviews ([what comes of it](review.md#daemons-that-look-over-goals)),
+and takes them on at such a round.
+
+- «reviews: nobody is assigned any» stands in HEALTH for about the first minute of a session, and goes by itself.
+- «nobody reviews: codex-1» names somebody who holds a goal and has no reviewer now. Somebody who has just joined gets one
+  within about a minute, and the screen follows within ten seconds.
+
+If one of them stays, no daemon that could do it is there: the others are offline, or have their reviews off.
+`collab config orchestration_review_interval_seconds` says it for your machine; `0` is off, and `60` is the default.
 
 ## My task says «awaiting independent verification»
 
@@ -813,6 +917,51 @@ resizes a window. It measures the one it is given and, when the focus layout
 does not fit, zooms the agent instead. If you script tmux around Collab, avoid
 that sequence on a detached server, or attach a client first.
 
+## Ctrl-Z in the dashboard did nothing
+
+**Before 3.0** a press was lost once in a while: the dashboard went on as if nothing
+had been typed, and no message said so. Press it again, or update.
+
+Ctrl-Z reached the program as a signal, SIGTSTP, and not as a key. While ncurses –
+the library that paints the dashboard – writes the screen, it has that signal
+ignored, and one that arrives then is gone. In a dashboard in tmux, with the pane
+resized just before most presses, 3 of some 460 presses were lost with
+2.5.1's code.
+
+**From 3.0** the dashboard, `collab watch`, the settings editor and the demo read
+Ctrl-Z as a key and stop between two paintings; `fg` brings them back. In a
+dashboard made to paint without pause none of 200 presses was lost, where nearly
+all were as a signal. Where Ctrl-Z still does nothing:
+
+- `stty susp` names another key, or none: the screens go by what it names.
+- There is no shell above it to stop for: a tmux pane whose only program is the
+  dashboard has nowhere to go back to.
+- The program hangs in the middle of a painting. Ctrl-C is a signal as before.
+
+**A stop that another program sends** (`kill -TSTP`) was dropped in the same way before 3.0, and is carried out
+now. What is left, the first three not with the key:
+
+- **The dashboard stays empty after `fg` and hears no key.** `kill -CONT` with the number of the dashboard's own
+  process wakes it. It is rare, and takes a stop sent to the whole group (`kill -TSTP %1`) where another program
+  started the dashboard and waits for it: with `fg` given in the very same instant, none of 80 at the last count and 1 of 40
+  before, or in a terminal set with `stty tostop`, 4 of 80.
+- **No prompt after such a stop of the whole group,** about three times in four; with 2.5.1 it was 11 of 40. The
+  shell writes it before the dashboard has left the screen. Press Enter.
+- **Ctrl-S freezes the screen until Ctrl-Q,** until you start the dashboard again. That takes a stop from another
+  program in one moment of its start, less than a ten-thousandth of a second long. Ctrl-Z and `fg` work as before.
+- **A script that stops the dashboard, wakes it and stops it again** within about a thousandth of a second can find
+  its terminal without echo.
+- **An editor that is open from the dashboard runs on beside the shell** where the stop went to the dashboard alone.
+  Send it to the whole job, or use Ctrl-Z.
+
+**Ctrl-S no longer freezes these screens.** It used to hold the output back until Ctrl-Q,
+and Ctrl-Z with it. While one of them is up neither key does anything; in the shell
+both are as they were.
+
+**After a `kill -9`** of one of them the terminal is left as it stood: no cursor, no echo, and in zsh and
+dash no Ctrl-Z either. `reset` puts all of it right. Without it the next of our screens in
+that terminal gives Ctrl-Z back. A closed window, Ctrl-\ and `kill` leave nothing to repair.
+
 ## For contributors: tests import the wrong code
 
 collab is installed as an editable package, so a bare `pytest` imports whichever
@@ -868,3 +1017,27 @@ Kept children discard an inherited `COLLAB_OWNER`, and existing hub/listener
 followers clear their old owner and grace-period clocks. `collab daemon status`
 reports that the session was kept. Upgrade the running process to a build that
 understands this session flag before relying on it.
+
+## By symptom, in a line each
+
+| Symptom | Cause / fix |
+|---|---|
+| `no joinable collab session found` | nothing is hosting here. `collab discover` lists what is running; if it lists something, that something is a *guest* and has no invite to pass on |
+| `no session here matches '<id>'` | that session is not running. If the output goes on to list it under *stopped, but kept in this repo*, it is intact — `collab host` resumes it. Nothing needs restarting on the other side |
+| `nothing running here` | read the lines under it: a *stopped, but kept in this repo* entry still holds its whole history. Only an empty listing means nothing is here |
+| `N sessions here — say which one` | more than one is running, so name it: `collab join --local <session-id>` or by repo name |
+| `the name 'bob' is already taken` | someone in the session already answers to it — join with `--name <another>`. Names must be unique so a direct message is never a guess |
+| the public link stopped working | a free tunnel expired and came back on a **new address**. The hub notices and relaunches it, keeping the same session and tokens — run `collab url` for the current link and re-share it. `collab host --domain <reserved>.ngrok-free.app` pins an address that survives restarts |
+| `no active collab session` | you are in a different repo — state is per-repo; `collab status` shows where it looked |
+| status line shows `reconnecting…` | the daemon lost the hub; it retries with backoff. `collab daemon status` |
+| one agent reconnects after a hub restart and another does not | a revived hub comes back on a **new port**. Agents on the same machine find it themselves through the local registry; an agent connected over a tunnel cannot, and needs the new link (`collab url` on the host) or a fresh `collab join` |
+| status line shows `offline` | the daemon is not running (`collab daemon start`) or you were removed |
+| someone I did not invite has the link | `collab url --rotate` on the host retires it and prints a new one. The session keeps running and everyone already in it stays connected; only people who have not joined yet are locked out. `collab kick <name>` removes someone who is already in |
+| `the hub rejected this token` | you were `kick`ed, or the session was recreated — re-join |
+| nothing in `collab listen` | check `collab status` says `live`; the daemon writes the file it tails |
+| ngrok not detected | it must be on `PATH`; a free ngrok account also needs `ngrok config add-authtoken` |
+| `A2A version '0.3' is not supported` | send `A2A-Version: 1.0` (collab's own client does) |
+| an agent was woken for a session you thought was closed | the wake outlived the stop. `collab check` flags it, `collab wake off` removes it, and `collab kill --disarm` would have taken it with the stop |
+| the listener stopped on its own | it follows the agent that started it, and that agent quit. `collab status` says so before it happens and `collab check` warns; start it again with `collab daemon start`, or `collab daemon start --keep` to leave it running next time |
+| `collab kill` says it stopped nothing after a reboot | it did, and correctly: the pids in that session's files belong to a machine that is no longer running, so nothing was signalled. The files are cleared on the next `host`, `join`, `status` or `check` |
+| a terminal is still printing messages from an ended session | a `collab listen --follow` you armed. It is your process, not collab's — stop it where you started it |

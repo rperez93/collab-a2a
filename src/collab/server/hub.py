@@ -9,6 +9,7 @@ a correct answer.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -22,10 +23,11 @@ from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HE
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
                         public_stats, shown_color, shown_machine_id,
-                        sound, supports_orchestration, surroundings_refusal)
+                        no_such_room, sound, supports_orchestration, surroundings_refusal)
 from .store import Store
 from .policy import pause_state as _pause_state
 from .auth import RateLimiter
+from .last_heard import LastHeard
 
 QUEUE_MAXSIZE = 1000
 logger = logging.getLogger(__name__)
@@ -50,6 +52,106 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
 FEED_GRACE_SECONDS = 30.0
 
 
+#: WHAT A SNAPSHOT LISTS OF THE BOARD AT THE MOST, the reader's own and then the last changed first, and how many more there are is said beside
+#: it. Nobody sets how many tasks a session may have, and a client reads the roster to 2 MiB (`hub_client.ROSTER_MOST`): without a ceiling here a
+#: session with a large board had no roster at all. The bytes are for the tasks: 1,000 with titles of 200 characters of four bytes are 0.95 MB, and
+#: one with 20 pull requests can be 40 KB. MEASURED with a session's 1,000 members under names of 64 such characters, every list full and 1,000
+#: rooms: 1.94 MB; the snapshot, with its 20 messages, 2.59 MB.
+TASKS_LISTED, PROJECTS_LISTED, TASKS_BYTES = 1_000, 200, 1024 * 1024
+#: Characters of a task's last line in a snapshot: what the TASKS panel draws of it (`client/panels/tasks.py`).
+LAST_LINE = 60
+
+
+def _bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _listed(rows: list[dict[str, Any]], most: int, room: int = 0, whose: str | None = None) -> tuple[list[dict[str, Any]], int]:
+    """The rows that a snapshot has, in the order they came in, and how many it has not. The last changed stay, and BEFORE THEM THOSE OF `whose`,
+    who reads it: with its own old task not on the list, a listener said to whoever asked that it held none. `room`: the bytes for them,
+    where they were found to be too many (`Hub._board_fits`); weighed one by one here, and one that does not fit is PASSED OVER: the list ended
+    at it, and one task of a megabyte, changed last, was an empty board for everybody."""
+    if len(rows) <= most and not room:
+        return rows, 0
+    kept: set[int] = set()
+    for at in sorted(range(len(rows)), key=lambda n: (not whose or rows[n].get("owner_id") != whose, -(rows[n].get("updated_at") or 0))):
+        if len(kept) >= most:
+            break
+        if room:
+            if (size := _bytes(rows[at]) + 1) >= room:
+                continue
+            room -= size
+        kept.add(at)
+    return [row for at, row in enumerate(rows) if at in kept], len(rows) - len(kept)
+
+
+#: THE MEMBERS' SHARE OF THE ROSTER, AND THE ROOMS'. With the 1 MiB of the tasks and some 200 KB for the projects they leave a tenth of a
+#: client's 2 MiB for the goal, the batch and what is kept aside. A member with every field full, in characters of four bytes, is 25 KB, so
+#: 26 of them are the share; an ordinary one is 1.1 KB. Cut to who and whether they are there (`_people_within`) one is under 700 bytes.
+PEOPLE_BYTES, ROOMS_BYTES = 640 * 1024, 64 * 1024
+#: Members of one session, those away among them: as many as the share has room for when they are cut. A join past it is refused with the reason.
+MEMBERS_MOST = 1_000
+#: What is left of a member's own words where there is no room for all of them.
+SHORT = 80
+
+
+def _cut_member(row: dict[str, Any], how: int) -> dict[str, Any]:
+    """1: without what its worker and its machine cost. 2: and its words at `SHORT`. 3: neither figures nor words, and nothing of who it is less."""
+    row = {**row, "stats": {} if how > 2 else {k: v for k, v in row["stats"].items() if k not in ("worker", "subagents", "resources")}}
+    if how > 1:
+        most, activity = (0 if how > 2 else SHORT), row["activity"]
+        row.update({word: str(row[word] or "")[:most] for word in ("focus", "repo", "branch")})
+        row["activity"] = {} if how > 2 else {
+            **{k: v for k, v in activity.items() if k != "files"}, **({"what": str(activity.get("what") or "")[:most]} if activity else {})}
+    return row
+
+
+def _people_within(people: list[dict[str, Any]], viewer: str | None) -> tuple[list[dict[str, Any]], int]:
+    """The members' rows within `PEOPLE_BYTES`, and how much was cut of them (`_cut_member`; 0: nothing). NOBODY IS LEFT OUT: one who is not
+    listed cannot be written to. All alike, or it would be told of one that it says nothing and of the next what it says; the reader's own row
+    stays whole, from which its listener answers for it."""
+    if len(people) <= PEOPLE_BYTES // 32_768:
+        return people, 0                    # not weighed where they cannot be too large
+    for how in range(4):
+        rows = people if not how else [row if row["id"] == viewer else _cut_member(row, how) for row in people]
+        if how == 3 or _bytes(rows) <= PEOPLE_BYTES:
+            return rows, how
+    raise AssertionError("the last is returned")
+
+
+def _rooms_within(names: list[str], private: set[str]) -> tuple[list[str], int]:
+    """The rooms' names within `ROOMS_BYTES`, in the order they were made, and how many more there are. FIRST the open room, those that only
+    their members see, and then the newest: nobody limits how many a session has, and 9,000 were a roster that no client reads."""
+    if len(names) <= ROOMS_BYTES // 512:
+        return names, 0
+    room, kept = ROOMS_BYTES, set()
+    for name in sorted(reversed(names), key=lambda name: (name != DEFAULT_ROOM, name not in private)):
+        if (size := _bytes(name) + 1) <= room:
+            room -= size
+            kept.add(name)
+    return [name for name in names if name in kept], len(names) - len(kept)
+
+
+#: Of what is left of a batch, so many are named in a snapshot.
+HOLDING_LISTED = 50
+
+
+def _batch_shown(figures: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The batch's figures as everybody is sent them. WITH THE FIRST of who holds what, and how many more: all of them were in there, under their
+    titles, beside the list of tasks that has a limit; a batch of a few thousand was a roster that no client reads. `GET /batch` has them all."""
+    if figures is None or len(figures["holding"]) <= HOLDING_LISTED:
+        return figures
+    return {**figures, "holding": figures["holding"][:HOLDING_LISTED], "holding_more": len(figures["holding"]) - HOLDING_LISTED}
+
+
+def _on_the_board(task: dict[str, Any]) -> dict[str, Any]:
+    """One row of a snapshot: all of the task but its description, and `last_line`, where that has one."""
+    row = {k: v for k, v in task.items() if k != "detail"}
+    if lines := str(task.get("detail") or "").strip().splitlines():
+        row["last_line"] = lines[-1].strip()[:LAST_LINE]
+    return row
+
+
 class Question(dict):
     """Something put to one member's listener (`Hub.ask`), in the queue of its feed beside the events. NO EVENT: it has no
     number, and is in no history."""
@@ -69,6 +171,8 @@ class Hub:
         #: When each participant's last feed closed (`presence`): one entry a
         #: participant, gone while a feed of theirs is open.
         self._left: dict[str, float] = {}
+        #: When each member last sent anything: an open feed does not say that somebody is at its end.
+        self.last_heard = LastHeard()
         self._lock = asyncio.Lock()
         self._publish_lock = asyncio.Lock()
         #: participant id -> when they last sent a message or a task change.
@@ -131,6 +235,7 @@ class Hub:
                 subs.remove(sub)
             if not subs and self._subs.pop(sub.participant, None) is not None:
                 self._left[sub.participant] = time.time()
+                self.last_heard.left(sub.participant)
 
     def connected(self) -> set[str]:
         return {name for name, subs in self._subs.items() if subs}
@@ -152,6 +257,16 @@ class Hub:
         left = self._left.get(participant)
         return None if left is None else time.time() - left <= FEED_GRACE_SECONDS
 
+    def not_heard_since(self, participant: str) -> int | None:
+        """Since when nothing has come from a member whose feed is open, where that is longer than its patience
+        (`last_heard`); else None. BESIDE `presence` AND NOT IN IT: that one also says whose review, goal or name somebody else
+        may have, and nobody loses what they hold for having been quiet for a minute."""
+        return self.last_heard.not_since(participant) if self.is_connected(participant) else None
+
+    def reachable(self, participant: str) -> bool | None:
+        """`presence`, and False for one that was not heard from: for what BEGINS now, and for nothing that is held."""
+        return False if self.not_heard_since(participant) is not None else self.presence(participant)
+
     # --- publishing -----------------------------------------------------------
 
     async def publish(self, env: Envelope, *, connection_goal: bool = False) -> Envelope:
@@ -162,6 +277,11 @@ class Hub:
         # acted on in part, and the sender is the one person who can fix it.
         # AND WHAT NOBODY COULD BE SENT IS TAKEN OUT HERE, for A2A too: see `sound`.
         env.text, env.room, env.thread, env.body, env.stats = map(sound, (env.text, env.room, env.thread, env.body, env.stats))
+        # WHAT GOES TO ONE MEMBER HAS NO ROOM. No client of ours names one beside it; where another did, it was judged and kept: a private room of
+        # that name was a refusal and one that is not there was none, which told whoever asked that there is one; and to somebody outside the
+        # private room it was «sent» and never shown.
+        if env.kind in CLIENT_KINDS and env.to_id:
+            env.room = None
         expected_id = env.body.get("collab_expected_recipient_id")
         if expected_id is not None and (not isinstance(expected_id, str)
                                         or not expected_id or env.to_id != expected_id):
@@ -176,7 +296,13 @@ class Hub:
         # their KIND. Known by the missing id, words from nobody passed as one.
         if env.room and (env.sender_id or env.kind in CLIENT_KINDS) and not await asyncio.to_thread(
                 self.store.may_read_room, env.room, env.sender_id or ""):
-            raise RoomRefused(f"you are not in #{env.room}")
+            raise RoomRefused(no_such_room(env.room, "nothing was sent") if env.kind in CLIENT_KINDS
+                              else f"you are not in #{env.room}")
+        # NOR INTO A ROOM THAT NOBODY MADE, which was read by everybody: a private
+        # room's name with one letter wrong told them all. `collab send` looks for
+        # the room itself, but went on where the list of them did not come.
+        if env.kind in CLIENT_KINDS and env.room and not await asyncio.to_thread(self.store.has_room, env.room):
+            raise RoomRefused(no_such_room(env.room, "nothing was sent"))
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):
             recipient = self.store.participant_by_id(env.to_id) if env.to_id else None
@@ -268,6 +394,10 @@ class Hub:
                         continue
         return put
 
+    def hears(self, participant: str) -> bool:
+        """Is a feed of this member open?"""
+        return any(not sub.close_reason for sub in self._subs.get(participant, []))
+
     def waiting(self, participants: Any) -> bool:
         """Is there anything in the feeds of these that they have not taken yet?"""
         return any(not sub.queue.empty() for one in participants for sub in self._subs.get(one, []) if not sub.close_reason)
@@ -344,6 +474,11 @@ class Hub:
                 room=DEFAULT_ROOM,
                 body={"event": "removed from the session"},
             ))
+            # AND THE WORDS THEY GAVE, which nobody could take back after this (`excerpts.left`).
+            from .excerpts import left
+            async with self._publish_lock:
+                for event in await asyncio.to_thread(left, self.store, participant_id):
+                    await self._deliver(event)
         return ok
 
     def merge_hello(self, participant_id: str, hello: dict[str, Any]) -> None:
@@ -503,7 +638,7 @@ class Hub:
         # Every path in — /stats and a message's stats — is cleaned of what
         # names the machine before anything is folded into the roster.
         stats = public_stats(stats)
-        from ..stats import QUOTA_FIELDS, sanitise
+        from ..stats import QUOTA_FIELDS, sanitise, without_old_extras
 
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
@@ -606,7 +741,7 @@ class Hub:
                 merged.update(model_summary(dict(meta.get("stats") or {}), merged,
                                             merged["reported_at"]))
             if merged:
-                meta["stats"] = merged
+                meta["stats"] = without_old_extras(merged, incoming)
             # Only the id: the hostname and the account an older client sends
             # beside its figures are never written here. (Removing what an
             # older hub stored is `update_identity`'s, on every /stats post.)
@@ -677,6 +812,20 @@ class Hub:
 
     # --- snapshot -------------------------------------------------------------
 
+    #: At which change of the tasks the board was weighed, how many there were, and whether it fits.
+    _weighed: tuple[int, int, bool] = (-1, 0, False)
+
+    def _board_fits(self, every_open: list[dict[str, Any]], change: int) -> bool:
+        """Are ALL open tasks, whoever may read them, within `TASKS_BYTES`? Then what any member is shown of them is. ONCE FOR EACH CHANGE of a
+        task and not for each reader: everybody asks every few seconds, and at 1,000 tasks weighing them took as long as all the rest.
+
+        `change`: the number of the change as it was BEFORE they were read. Looked at here, it was that of a task that grew meanwhile, and the
+        weight without it stood for the board until a task changed again."""
+        at = (change, len(every_open))
+        if self._weighed[:2] != at:
+            self._weighed = (*at, _bytes([_on_the_board(task) for task in every_open]) <= TASKS_BYTES)
+        return self._weighed[2]
+
     def snapshot(self, viewer: str | None = None, *, history: int = 20,
                  remote_consent: bool = False) -> dict[str, Any]:
         """What a joining agent needs in order to say something useful at once.
@@ -693,7 +842,9 @@ class Hub:
         now = time.time()
         sees_ops = self.store._sees_operations(viewer) if viewer else False
         # A task in a private room is not on an outsider's board at all (S2.8).
-        open_list = [t for t in self.store.tasks(open_only=True)
+        change = self.store._task_rev
+        every_open = self.store.tasks(open_only=True)
+        open_list = [t for t in every_open
                      if self.store.may_read_room(t.get("room"), viewer)]
         open_tasks = {t["id"]: t for t in open_list}
         if self._last_spoke is None:
@@ -714,6 +865,8 @@ class Hub:
                 "connected": p.id in connected,
                 "present": is_present(self.presence(p.id),
                                       (cap_rows.get(p.id) or {}).get("updated_at"), now),
+                # ONLY WHILE IT LASTS, and the moment: see `last_heard`.
+                **({"not_heard_since": since} if (since := self.not_heard_since(p.id)) is not None else {}),
                 "focus": p.meta.get("focus", ""),
                 "repo": p.meta.get("repo", ""),
                 "branch": p.meta.get("branch", ""),
@@ -756,6 +909,18 @@ class Hub:
                 "joined_at": p.joined_at,
             })
         viewer_person = self.store.participant_by_id(viewer) if viewer else None
+        people, people_cut = _people_within(people, viewer)
+        rooms, rooms_more = _rooms_within(self.store.rooms(viewer or ""), set(self.store.private_rooms()))
+        rows = [_on_the_board(task) for task in open_list]
+        tasks, tasks_more = _listed(rows, TASKS_LISTED, 0 if self._board_fits(every_open, change) else TASKS_BYTES, viewer)
+        mine = [sum(1 for one in some if viewer and one.get("owner_id") == viewer) for some in (rows, tasks)]
+        # THOSE THAT THE LISTED TASKS NAME COME FIRST: the title behind a task's project id is what they are here for.
+        named = {task.get("project") for task in tasks}
+        every = [{k: v for k, v in one.items() if k != "detail"} for one in self.store.projects(include_archived=True)]
+        projects, _ = _listed([one for one in every if one["id"] in named], PROJECTS_LISTED)
+        if room := PROJECTS_LISTED - len(projects):
+            projects += _listed([one for one in every if one["id"] not in named], room)[0]
+        projects_more = len(every) - len(projects)
         return {
             "session_id": self.session_id,
             "title": self.title,
@@ -764,9 +929,16 @@ class Hub:
             "you_id": viewer,
             # THE READER'S OWN, as GET /rooms has them: a private room's name is
             # its members' too (review R14-9).
-            "rooms": self.store.rooms(viewer or "") or [DEFAULT_ROOM],
+            "rooms": rooms or [DEFAULT_ROOM],
+            **({"rooms_more": rooms_more} if rooms_more else {}),
             "participants": people,
-            "tasks": open_list,
+            **({"participants_cut": people_cut} if people_cut else {}),
+            # WITHOUT THEIR DESCRIPTIONS. Everybody is sent this every few seconds, and it was as large as the board: 12 MB for 500 tasks with
+            # long ones, of which a reader drew the last line. Whoever wants one reads the task (`GET /tasks`).
+            "tasks": tasks,
+            "tasks_more": tasks_more,
+            # THE READER'S OWN COME FIRST, so this is there only where even those are too many: whoever says what it holds then says «not known».
+            **({"own_tasks_more": mine[0] - mine[1]} if mine[0] > mine[1] else {}),
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
             # without this the title behind that id existed nowhere in the
             # payload every client renders from — so the level above the board
@@ -778,11 +950,12 @@ class Hub:
             # project — archiving with open work is allowed — and a payload
             # that carried live projects only broke the promise this key
             # exists for: the title behind every task's project id.
-            "projects": self.store.projects(include_archived=True),
+            "projects": projects,
+            "projects_more": projects_more,
             # Counted here rather than fetched separately, so the figure a
             # client's status line draws and the roster it draws it beside came
             # out of one read of the board and cannot disagree.
-            "batch": self.batch_figures(),
+            "batch": _batch_shown(self.batch_figures()),
             # THE SAME ROAD, for the same reason. Counted here, once, and
             # carried on the snapshot rather than fetched separately, so every
             # participant's viewer draws one number that came out of one read
@@ -802,7 +975,8 @@ class Hub:
             # only what is everybody's keeps both: identical, and silent about
             # what is not theirs.
             "messages": self.store.count_public(KIND_CHAT),
-            "recent": [e.to_dict() for e in self.store.history(viewer=viewer, limit=history)
+            # Shown as it is, by `collab who --json` too: a message that waited says so in its words.
+            "recent": [e.for_reader() for e in self.store.history(viewer=viewer, limit=history)
                        if event_visible_to_receiver(e, remote_consent)],
             "seq": self.store.max_seq(),
             # The session's roster revision (S2.1): a reader holding a lower

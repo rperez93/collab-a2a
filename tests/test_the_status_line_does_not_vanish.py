@@ -211,17 +211,17 @@ def test_the_keepsake_is_written_somewhere_else_and_renamed_into_place(
     """
     wrote: list[str] = []
     renamed: list[tuple[str, str]] = []
-    real_write, real_replace = Path.write_text, Path.replace
+    real_write, real_replace = r.private_text, Path.replace
 
-    def watched_write(self, *a, **k):
-        wrote.append(self.name)
-        return real_write(self, *a, **k)
+    def watched_write(path, *a, **k):
+        wrote.append(path.name)
+        return real_write(path, *a, **k)
 
     def watched_replace(self, target):
         renamed.append((self.name, Path(target).name))
         return real_replace(self, target)
 
-    monkeypatch.setattr(Path, "write_text", watched_write)
+    monkeypatch.setattr(r, "private_text", watched_write)
     monkeypatch.setattr(Path, "replace", watched_replace)
 
     r.remember_line(session, "a line worth keeping")
@@ -237,13 +237,13 @@ def test_two_prompts_writing_at_once_do_not_share_a_temporary(session):
     writer and needs no such thing; this file has as many writers as the user
     has prompts open on the session."""
     seen = set()
-    real = Path.write_text
+    real = r.private_text
 
-    def note(self, *a, **k):
-        seen.add(self.name)
-        return real(self, *a, **k)
+    def note(path, *a, **k):
+        seen.add(path.name)
+        return real(path, *a, **k)
 
-    with mock.patch.object(Path, "write_text", note):
+    with mock.patch.object(r, "private_text", note):
         with mock.patch("os.getpid", lambda: 111):
             r.remember_line(session, "from one shell")
         with mock.patch("os.getpid", lambda: 222):
@@ -259,13 +259,13 @@ def test_a_write_that_fails_leaves_the_previous_keepsake_and_no_litter(
     the scratch file goes: this runs on every redraw, so a directory filling
     with temporaries is a worse failure than the keepsake it came from."""
     r.remember_line(session, "the line before")
-    real = Path.write_text
+    real = r.private_text
 
-    def fails(self, *a, **k):
-        real(self, "{half of a js")          # a genuine partial write
+    def fails(path, *a, **k):
+        real(path, "{half of a js")          # a genuine partial write
         raise OSError("the disk went away")
 
-    monkeypatch.setattr(Path, "write_text", fails)
+    monkeypatch.setattr(r, "private_text", fails)
     r.remember_line(session, "the line that never lands")   # must not raise
 
     assert r.last_line(session) == "the line before"

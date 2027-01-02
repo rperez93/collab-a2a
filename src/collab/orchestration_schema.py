@@ -33,6 +33,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .held import HELD_MAX
+
 #: The wire version of the operation envelope. Bumped only for a change an
 #: older reader would misread; a new optional field is not one.
 OP_VERSION = 1
@@ -390,6 +392,13 @@ def record(fields: dict[str, Check], required: tuple[str, ...] = ()) -> Check:
 
 
 REVISION = integer(0, 2**31 - 1)
+
+#: HOW LONG A REPORT WAITED on its sender's machine before it was made (`held.py`), a length and not a time of day; `held_least`: that
+#: is a minimum. The sender's word, for whoever gives the goal and whoever verifies it.
+HELD: dict[str, Check] = {"held_s": integer(0, HELD_MAX), "held_least": flag,
+                          # HOW OFTEN reports on this revision had been sent back, as far as its agent knew when it typed this one. The hub refuses it
+                          # (`sent_back`) where there were more: nobody reports over a rejection that they have not read.
+                          "known_rejections": integer(0, 2**31 - 1)}
 GENERATION = integer(0, 2**31 - 1)
 
 #: Where an operation is aimed. `thread` is the SCOPED HANDLE the receiving
@@ -566,10 +575,10 @@ KINDS: dict[str, Spec] = {
     "goal.progress": Spec(_body({"goal_id": ident, "revision": REVISION,
                                  "stage": choice("started", "working", "blocked", "stopped",
                                                  "finished_anyway", "uncertain"),
-                                 "note": text(500), "evidence": many(EVIDENCE, 16)},
+                                 "note": text(500), "evidence": many(EVIDENCE, 16), **HELD},
                                 ("goal_id", "revision", "stage")), actor="target"),
     "goal.complete": Spec(_body({"goal_id": ident, "revision": REVISION,
-                                 "evidence": many(EVIDENCE, 16)},
+                                 "evidence": many(EVIDENCE, 16), **HELD},
                                 ("goal_id", "revision", "evidence")), actor="target"),
     # THE ASSIGNEE LETS GO. A goal changes hands only after whoever holds it
     # has released it, or has been removed; without a way to say «released»,
@@ -664,7 +673,9 @@ KINDS: dict[str, Spec] = {
     "mode.set": Spec(_body({"mode": choice("shared", "single"), "orchestrator": ident}, ("mode",)),
                      actor="human", revisioned=True),
     "assignments.pause": Spec(_body({"reason": text(300)})),
-    "assignments.resume": Spec(_body({"reason": text(300)})),
+    # `pause_at_ms`: the pause that is meant, by the time it was made. Another one that stands by then is not lifted by it: a yes to
+    # «lift ann's pause of 10:34» lifted the one that somebody made for «PROD IS DOWN» while the question stood.
+    "assignments.resume": Spec(_body({"reason": text(300), "pause_at_ms": integer(0, 10**14)})),
 
     # ---- the budget of reasoning turns (R3.7): its holder's business alone --
     # `account`: a label its owner sets, the same on every machine sharing one
@@ -842,7 +853,10 @@ CAPABILITIES = record({
     "binding": record({"handle": ident, "generation": GENERATION}, ("handle", "generation")),
     "conversation": record({"handler": choice("worker", "daemon", "none"),
                             "provider": choice("codex", "claude", "agy", "opencode", "cursor", "none")}),
-    "delegation": record({"native": flag, "max_children": integer(0, 64)}),
+    # R3.10: does its CLI start sub-agents of its own, as far as is known; and, where the session's policy or its machine
+    # states a bound on them, whether that bound holds for it (`client/own_agents.state`).
+    "delegation": record({"native": flag, "max_children": integer(0, 64),
+                          "bound": choice("applied", "unsupported", "not_applied")}),
     "limits": record({"goal_bytes": integer(0, MAX_OP_BYTES)}),
     "skills": record({"count": integer(0, 10_000), "rev": REVISION, "page_size": integer(1, 200)}),
     "share_threads": choice("none", "work", "excerpt"),

@@ -329,9 +329,10 @@ class Memory:
                             self._known[int(entry.name)] = fields[19]
 
     def _by_group(self) -> int:
+        from .. import process_reads
         try:
-            rows = subprocess.run(["ps", "-axo", "pgid=,rss="], capture_output=True, text=True, timeout=1.0, stdin=subprocess.DEVNULL).stdout
-        except (OSError, subprocess.SubprocessError):
+            rows = process_reads.ps("-axo", "pgid=,rss=", within=1.0, most=1024 * 1024).stdout
+        except (OSError, process_reads.Unread):
             return 0                                        # not known is not over: the seconds still hold
         return sum(int(parts[1]) * 1024 for row in rows.splitlines()
                    if len(parts := row.split()) == 2 and parts[0] == str(self.pid) and parts[1].isdigit())
@@ -616,6 +617,7 @@ class Runner:
         self._wanted: tuple[str, ...] = ()
         self._changed, self._cancel, self._lock = threading.Event(), threading.Event(), threading.Lock()
         self._thread: threading.Thread | None = None
+        self._resting = False
         #: Moves whenever something here would be drawn otherwise.
         self.revision = 0
 
@@ -636,6 +638,15 @@ class Runner:
                 self._thread = threading.Thread(target=self._go, daemon=True, name="collab-panels")
                 self._thread.start()
         if moved:
+            self._changed.set()
+
+    def rest(self, yes: bool) -> None:
+        """Start no script again while nobody is there to read it (`looked_at`); what has come due meanwhile runs when somebody is.
+
+        Said by the viewer's loop and not by `show`: that is reached only when a frame is laid out anew, and the frame of a dashboard
+        that somebody comes back to may be the one it had."""
+        if yes != self._resting:
+            self._resting = yes
             self._changed.set()
 
     def again(self, name: str) -> bool:
@@ -674,7 +685,10 @@ class Runner:
             kept = self._panels.get(name)
             if kept is None or kept.drawing is None:
                 return name
-            old = f"old, from {time.strftime('%H:%M', time.localtime(kept.good_at))} · {_clean(kept.why, 120)}" if kept.why else ""
+            made = time.localtime(kept.good_at)
+            # WITH ITS DAY WHERE THAT IS NOT TODAY: yesterday's «from 14:31» read as an hour ago.
+            when = time.strftime("%H:%M" if made[:3] == time.localtime()[:3] else "%Y-%m-%d %H:%M", made)
+            old = f"old, from {when} · {_clean(kept.why, 120)}" if kept.why else ""
             return " · ".join(part for part in (name, old, kept.drawing.title) if part)
 
     # -- on the thread -------------------------------------------------------------------
@@ -682,7 +696,9 @@ class Runner:
     def _next(self) -> tuple[str | None, float]:
         with self._lock:
             now = self._clock()
-            waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted))
+            # RESTING, ONE THAT NEVER RAN STILL RUNS ONCE: placed by an agent for a person who is away, it stood there as
+            # «running for the first time …» until they came.
+            waiting = sorted((self._panels[n].due, i, n) for i, n in enumerate(self._wanted) if not (self._resting and self._panels[n].times))
         if not waiting:
             return None, 3600.0
         due, _, name = waiting[0]

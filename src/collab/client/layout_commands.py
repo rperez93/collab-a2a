@@ -59,6 +59,7 @@ from typing import Any, Callable
 
 from . import layout
 from .layout import LayoutError, LayoutRecord, Node, Panel, Split
+from ..private_dirs import private_text
 
 OPS = ("place", "move", "resize", "stack", "hide", "restore", "remove", "undo", "reload", "merge")
 #: The target that is no panel: the whole of what is placed.
@@ -338,8 +339,7 @@ class History:
         from ..atomic import discard, scratch
         tmp = scratch(self.path)
         try:
-            tmp.write_text(json.dumps(self._rows), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(self._rows), encoding="utf-8")
             tmp.replace(self.path)
         except OSError:
             pass
@@ -358,9 +358,12 @@ class Commands:
     def __init__(self, *, read: Callable[[], Any] = _read_stored,
                  write: Callable[[Any], None] = _write_stored,
                  default: LayoutRecord | None = None, history: History | None = None,
-                 on_apply: Callable[[LayoutRecord | None], None] | None = None) -> None:
+                 on_apply: Callable[[LayoutRecord | None], None] | None = None,
+                 drawn: Callable[[], str | None] | None = None) -> None:
         self.read, self.write, self.on_apply = read, write, on_apply or (lambda record: None)
         self.default = default
+        #: The saved setting that the last painted frame was laid out from, as `repr`; None where there is no screen.
+        self.drawn = drawn
         self.baseline = self.read()
         self.session: LayoutRecord | None = None
         self.history = history or (_history() if read is _read_stored else History())
@@ -402,7 +405,18 @@ class Commands:
             pending, self.pending = self.pending, ()
             self.baseline, self.session = self.read(), None
             return self.execute(*pending)
+        # NOT AN UNDO, which would take back what somebody else did, and say «layout restored» as if it had been one's own.
+        if change.op != "undo" and self.session is None and self.drawn is not None and repr(now := self.read()) == self.drawn():
+            # IT IS ON THE SCREEN ALREADY, whoever saved it, and the change is made on what is saved: nothing of theirs is lost.
+            # Measured from this dashboard's own last change, a `collab layout` of the same person's agent, long since drawn, had
+            # the next `:` line refused until a `:reload`. One that is not drawn yet is refused as ever: nobody has seen it.
+            self.baseline = now
         if change.op == "undo":
+            if self.session is not None:
+                # THE LAST CHANGE WAS OF THIS SESSION ONLY, and saved nowhere: that one goes, and not the saved one under it as well.
+                self.baseline, self.session, self.pending = self.read(), None, ()
+                self.on_apply(None)
+                return "the change for this session is taken back: this is the saved layout"
             rows = self.history.rows()
             if not rows:
                 return "nothing to undo"

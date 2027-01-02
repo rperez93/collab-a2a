@@ -126,7 +126,7 @@ def test_a_process_that_says_nothing_about_itself_is_not_an_agent(monkeypatch):
 # --- carrying it to a process that cannot see its own ancestry -----------------
 
 def test_the_owner_travels_in_the_environment(monkeypatch, me):
-    monkeypatch.setattr(owner, "current", lambda: me)
+    monkeypatch.setattr(owner, "current", lambda **_: me)
     env = owner.spawn_env({"PATH": "/bin"})
     assert env["PATH"] == "/bin"
     assert owner.from_env(env) == me
@@ -134,7 +134,7 @@ def test_the_owner_travels_in_the_environment(monkeypatch, me):
 
 def test_no_owner_sets_no_variable(monkeypatch):
     """«No variable» and «a variable saying nothing» must not both be shapes to read."""
-    monkeypatch.setattr(owner, "current", lambda: None)
+    monkeypatch.setattr(owner, "current", lambda **_: None)
     assert owner.ENV_OWNER not in owner.spawn_env({})
     assert owner.from_env({}) is None
     assert owner.from_env({owner.ENV_OWNER: ""}) is None
@@ -252,7 +252,7 @@ def test_a_turn_the_daemon_started_does_not_become_the_owner(tmp_path, me,
                                    owner=me.encode()), tmp_path)
     listener = 4242
     monkeypatch.setattr(lockfile, "ancestry", lambda limit=12: [99, listener, 7])
-    monkeypatch.setattr(owner, "current", lambda: Stamp(pid=1234, started="x",
+    monkeypatch.setattr(owner, "current", lambda **_: Stamp(pid=1234, started="x",
                                                         boot="y"))
     assert cli._who_owns_this(profile, listener) == me.encode()
 
@@ -265,7 +265,7 @@ def test_an_ordinary_command_does_record_the_agent_it_ran_from(tmp_path, me,
     profile = SessionProfile(session_id="s1", url="http://h/", name="a",
                              host_name="h", token="t", home=str(tmp_path))
     monkeypatch.setattr(lockfile, "ancestry", lambda limit=12: [99, 7])
-    monkeypatch.setattr(owner, "current", lambda: me)
+    monkeypatch.setattr(owner, "current", lambda **_: me)
     assert cli._who_owns_this(profile, 4242) == me.encode()
 
 
@@ -281,7 +281,7 @@ def test_naming_nobody_leaves_the_recorded_owner_where_it_is(tmp_path, me,
     lockfile.acquire(lockfile.Lock(name="a", session_id="s1",
                                    owner=me.encode()), tmp_path)
     monkeypatch.setattr(lockfile, "ancestry", lambda limit=12: [99, 7])
-    monkeypatch.setattr(owner, "current", lambda: None)
+    monkeypatch.setattr(owner, "current", lambda **_: None)
     assert cli._who_owns_this(profile, 0) == me.encode()
 
 
@@ -294,7 +294,7 @@ def test_another_sessions_claim_is_not_inherited(tmp_path, me, monkeypatch):
     lockfile.acquire(lockfile.Lock(name="b", session_id="theirs",
                                    owner=me.encode()), tmp_path)
     monkeypatch.setattr(lockfile, "ancestry", lambda limit=12: [99, 7])
-    monkeypatch.setattr(owner, "current", lambda: None)
+    monkeypatch.setattr(owner, "current", lambda **_: None)
     assert cli._who_owns_this(profile, 0) == ""
 
 
@@ -338,7 +338,7 @@ def test_keep_starts_a_daemon_that_follows_nobody(tmp_path, me, monkeypatch):
 
     monkeypatch.setattr(onboard.subprocess, "Popen", Popen)
     monkeypatch.setattr(onboard.exclusive, "locking_available", lambda: True)
-    monkeypatch.setattr(owner, "current", lambda: me)
+    monkeypatch.setattr(owner, "current", lambda **_: me)
 
     onboard.spawn_daemon(profile, follow=False)
     assert owner.ENV_OWNER not in seen["env"]

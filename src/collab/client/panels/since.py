@@ -29,7 +29,8 @@ import os
 from pathlib import Path
 import time
 
-from . import Context, Line, private_to_others
+from . import Context, Line, flow, private_to_others
+from ...private_dirs import private_text
 
 CURSOR = "dashboard-seen.json"
 #: Events read for one recap. A week of a busy session is a few thousand; the
@@ -85,7 +86,7 @@ def _reset_mark(profile, seq: int) -> None:
     path = Path(profile.dir) / memory_cli.VISIT_FILE
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"seq": int(seq), "at": clock.time()}))
+        private_text(tmp, json.dumps({"seq": int(seq), "at": clock.time()}))
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -176,18 +177,18 @@ def write_cursor(directory: Path, seq: int, now: float | None = None) -> None:
     """Atomically: a crash mid-write must not leave a cursor that reads as «never»."""
     path = Path(directory) / CURSOR
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"seq": int(seq), "at": time.time() if now is None else now}))
+    private_text(tmp, json.dumps({"seq": int(seq), "at": time.time() if now is None else now}))
     os.replace(tmp, path)
 
 
 def recap(directory: Path, inbox, ctx_like) -> Recap:
     """Count what arrived after the cursor, without marking anything read."""
-    from ...protocol import KIND_CHAT, KIND_HELLO, KIND_TASK
+    from ...protocol import KIND_CHAT, KIND_HELLO, KIND_OP, KIND_TASK
     seq, at = read_cursor(directory)
     if seq is None:
         return Recap(None, None)
     events = inbox.after(seq, limit=MAX_EVENTS)
-    counts = {"messages": 0, "done": 0, "failed": 0, "claimed": 0, "new tasks": 0, "joined": 0}
+    counts = {"messages": 0, "done": 0, "failed": 0, "claimed": 0, "questions to you": 0, "new tasks": 0, "joined": 0}
     for env in events:
         if private_to_others(env, ctx_like):
             continue
@@ -195,6 +196,10 @@ def recap(directory: Path, inbox, ctx_like) -> Recap:
             counts["messages"] += 1
         elif env.kind == KIND_HELLO:
             counts["joined"] += 1
+        elif env.kind == KIND_OP:
+            op = env.body.get("op") if isinstance(env.body, dict) else None
+            if isinstance(op, dict) and op.get("kind") == "intake.clarify" and env.to_id and env.to_id == ctx_like.me_id:
+                counts["questions to you"] += 1
         elif env.kind == KIND_TASK:
             body = env.body or {}
             state = str(body.get("state", ""))
@@ -209,16 +214,26 @@ def recap(directory: Path, inbox, ctx_like) -> Recap:
     return Recap(seq, at, counts, truncated=len(events) >= MAX_EVENTS)
 
 
+#: One of each. The hub's labels are its own few, all in the plural («goals verified or rejected»).
+ONE = {"messages": "message", "questions": "question", "goals": "goal", "tasks": "task", "launches": "launch", "wakes": "wake",
+       "pauses": "pause", "decisions": "decision", "disputes": "dispute", "edits": "edit"}
+
+
+def counted(n: int, name: str) -> str:
+    """«1 question to you», «2 questions to you»: it said «1 questions to you»."""
+    return f"{n} " + (" ".join(ONE.get(word, word) for word in name.split(" ")) if n == 1 else name)
+
+
 def _record_words(rc: Recap | None) -> list[str]:
     if rc is None or rc.record is None or not rc.record_from:
         return []          # not read, or a first visit: the whole record is not «since» anything
-    return [f"{n} {label}" for label, n in rc.record.items() if n]
+    return [counted(n, label) for label, n in rc.record.items() if n]
 
 
 def summary(rc: Recap | None) -> str:
     if rc is None or rc.since_seq is None:
         return "first visit – nothing to compare with yet"
-    words = [f"{n} {name}" for name, n in rc.counts.items() if n] + _record_words(rc)
+    words = [counted(n, name) for name, n in rc.counts.items() if n] + _record_words(rc)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     body = " · ".join(words) if words else "nothing new"
     return f"since {when}: {'at least ' if rc.truncated else ''}{body}"
@@ -227,14 +242,16 @@ def summary(rc: Recap | None) -> str:
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     rc = ctx.recap
     if rc is None or rc.since_seq is None:
-        return [(summary(rc), "dim")]
+        return flow([(summary(rc), "dim")], width, height)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     lines: list[Line] = [(f"since {when}", "accent")]
-    shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
-    lines += shown or [("nothing new", "dim")]
+    shown = [(counted(n, name), "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
+    apart = rc.record_failed or bool(rc.record is not None and rc.record_from and (rc.record_note or _record_words(rc)))
+    # ONCE, where there is nothing in either: a heading over a second «nothing new» said it again.
+    lines += shown or ([] if apart and not rc.record_failed else [("nothing new", "dim")])
     if rc.record_failed:
         lines.append(("on the session's record: not read (hub did not answer)", "dim"))
-    elif rc.record is not None and rc.record_from:
+    elif apart:
         if rc.record_note:
             lines.append((rc.record_note, "warn"))
         record = _record_words(rc)
@@ -243,4 +260,4 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
             or [("nothing new", "dim")]
     if rc.truncated:
         lines.append((f"(at least: only the last {MAX_EVENTS} events were read)", "dim"))
-    return lines
+    return flow(lines, width, height)

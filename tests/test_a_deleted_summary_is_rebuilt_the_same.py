@@ -28,6 +28,8 @@ short fields; summaries are a cache over it. These tests hold:
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import json
 import threading
 import time
@@ -42,14 +44,14 @@ WORDS = ("zqREQwords", "zqQUESTIONwords", "zqANSWERwords")
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str, offered=True) -> dict:
     hello = {"machine_id": "m_00000000000000aa"} | ({"orchestration": 1} if offered else {})
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
+        **OUR_JOIN, "invite": session["invite"], "name": name,
         "hello": hello})
     assert r.status_code == 200, r.text
     return r.json()

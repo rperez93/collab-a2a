@@ -6,6 +6,8 @@ budget is spent; words where only pointers belong. No model and no process here.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import ast
 import json
 from dataclasses import replace
@@ -188,7 +190,7 @@ def test_a_handoff_of_a_task_as_the_hub_really_serves_it_is_one_the_contract_tak
     nothing but what the turn shows."""
     from collab.client.cli_reasoner import answer
     from collab.orchestration_schema import validate_reasoner_message
-    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+    headers = {**OUR_HEADERS, "Authorization": f"Bearer {session['host_token']}"}
     made_task = client.post("/ext/collab/v1/tasks", headers=headers, json={"title": "move refunds", "action": "propose"})
     assert made_task.status_code == 200, made_task.text
     task_id = made_task.json()["task"]["id"]

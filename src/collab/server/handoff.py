@@ -37,7 +37,8 @@ signature by the key the host's human approved.
 
 GIVING UP. Frozen and not relinquished, no grant exists anywhere, so the host may
 simply go on: after `WAIT` seconds in which the last round has not moved – or
-`LONGEST` in all – it thaws and says so. A hub that dies here is thawed when it
+`LONGEST` in all – it thaws and says so. AT ONCE where the standby lacks a file
+whose bytes are wrong HERE, or cannot be read: no round mends that. A hub that dies here is thawed when it
 starts (`host_role.settle`). What was voided stays void.
 
 THE ONE BAD MOMENT, said to the human before the gesture: relinquished, and the
@@ -65,6 +66,7 @@ from . import authority
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
+from .replica import MAX_FILES, ReplicaError, damage, enter, gone_since, left_behind
 
 logger = logging.getLogger("collab.hub")
 
@@ -122,6 +124,12 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
     enrolment = app.state.replica_enrolment
     changing = asyncio.Lock()
     app.state.handoff_task = None
+    #: Which handoff this is, counted from the hub's start: what waits for one ends with it.
+    app.state.handoff_number = 0
+    #: The files that the last handoff was given up for, damaged here. For the command of the host's human, which waits.
+    app.state.handoff_damaged = {}
+    #: How many shared files the person said yes to leaving behind, and for how many more the last handoff was given up.
+    app.state.handoff_left, app.state.handoff_gone = 0, 0
 
     async def told(event: str, text: str, **body: Any) -> None:
         await hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text,
@@ -147,7 +155,12 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         if held is None:
             raise Refused(409, "no_copy", "the standby holds no copy yet")
         if held["missing"]:
-            raise Refused(409, "copy_incomplete", f"the standby lacks {held['missing']} shared files this host has")
+            raise Refused(409, "copy_incomplete", f"the standby lacks {held['missing']} shared file{'' if held['missing'] == 1 else 's'} this host has")
+        if store.files():
+            try:
+                enter(directory / "files")              # before anybody is asked, and before the freeze: no round gets a list then
+            except ReplicaError as exc:
+                raise Refused(409, exc.code, exc.detail) from None
         if route is None:
             raise Refused(409, "no_route", "the standby has published no address, or it has ended")
         return person, found, route
@@ -162,12 +175,18 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         return sorted(p.name for p in store.participants() if not p.revoked and not p.is_host
                       and p.id != standby_id and (p.id not in seen or p.id not in here))
 
-    def operation(person: Any, found: dict[str, Any], route: dict[str, Any], links: list[str]) -> dict[str, Any]:
+    def left_now() -> tuple[int, int]:
+        """(how many files would stay behind, of how many where the host has none of them), as of the standby's last round."""
+        held = enrolment.held or {}
+        return int(held.get("lost") or 0), int(held.get("all_of") or 0)
+
+    def operation(person: Any, found: dict[str, Any], route: dict[str, Any], links: list[str], left: tuple[int, int]) -> dict[str, Any]:
         return {"subject": "session.handoff", "destination": f"{person.name} on machine {found['machine']}",
                 "authority": "that machine hosts this session from then on, and this one no longer does",
                 "payload": {"participant": person.id, "name": person.name, "machine": found["machine"],
                             "standby_signing_key": found["signing"], "address": route["url"],
                             "session": session_id, "members_who_will_need_a_fresh_link": links,
+                            "files_that_will_not_be_there": left_behind(*left) or "none",
                             "voided": "approvals not used yet and open reasoning reservations",
                             "if_something_fails": IF_THE_DISK_IS_LOST}}
 
@@ -198,13 +217,14 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                           "participant; enrol one with `collab consent enrol` on a machine with Windows "
                           "Hello or a passkey")
         links = await asyncio.to_thread(fresh_links, person.id)
-        what = operation(person, found, route, links)
+        left = left_now()
+        what = operation(person, found, route, links, left)
         try:
             made = await asyncio.to_thread(core.create_request, token, target_id=user.id, operation=what)
         except Rejected as exc:
             raise Refused(exc.status, exc.code) from None
         return {"request_id": made["request_id"], "approval_digest": made["digest"],
-                "expires_at": made["expires_at"], **what["payload"]}
+                "expires_at": made["expires_at"], "files_left_behind": left[0], "all_of": left[1], **what["payload"]}
 
     @app.post(f"{EXT_PREFIX}/handoff/start", tags=["collab"])
     async def start(request: Request) -> dict[str, Any]:
@@ -217,13 +237,18 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                     or type(links) is not list or not all(type(n) is str for n in links)):
                 raise Refused(400, "missing_field", "approval_request_id, receipt and "
                                                     "members_who_will_need_a_fresh_link")
+            left = raw.get("files_left_behind", 0), raw.get("all_of", 0)
+            if not all(type(n) is int and 0 <= n <= MAX_FILES for n in left):
+                raise Refused(400, "missing_field", "files_left_behind and all_of")
+            if left_now()[0] > left[0]:
+                raise Refused(409, "files_changed", "more shared files would stay behind than were approved")
             # ANOTHER ONE SINCE, and the human did not read it: ask again. One
             # fewer is no surprise to anybody.
             more = set(await asyncio.to_thread(fresh_links, person.id)) - set(links)
             if more:
                 raise Refused(409, "members_changed", "more members would need a fresh link than were approved: "
                               + ", ".join(sorted(more)))
-            review = challenges.review({**operation(person, found, route, links), "api_version": 1,
+            review = challenges.review({**operation(person, found, route, links, left), "api_version": 1,
                                         "session_id": session_id, "requester_id": user.id, "target_id": user.id})
             try:
                 await asyncio.to_thread(app.state.approvals.consume, _token(request), raw["approval_request_id"],
@@ -241,6 +266,9 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             # message the host had acknowledged – would have been left behind.
             # From here to the freeze a new one says «active».
             await asyncio.to_thread(app.state.replica_forget)
+            app.state.handoff_damaged = {}
+            app.state.handoff_left, app.state.handoff_gone = left[0], 0
+            app.state.handoff_number += 1                   # before the freeze: from here on the one before has nothing to wait for
             async with hub._publish_lock:
                 # TOLD, VOIDED AND FROZEN IN ONE TRANSACTION: `remember` runs
                 # after the event and is the last thing before the commit.
@@ -248,25 +276,29 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                     store._append_keyed, env, remember=lambda db, seq: authority.void_and_freeze(
                         db, f"handoff to {person.id}", lambda d: void(d, time.time())) and env)
                 await hub._deliver(env)
-            app.state.handoff_task = asyncio.create_task(give_up())
+            app.state.handoff_task = asyncio.create_task(give_up(app.state.handoff_number))
             await asyncio.to_thread(standby_main.ask, route["url"], session_id, found["signing"], wake=True)
         return {"state": "frozen", "address": route["url"]}
 
-    async def give_up() -> None:
-        """Thaw a handoff that stopped moving."""
+    async def give_up(mine: int) -> None:
+        """Thaw a handoff that stopped moving. ITS OWN, by its number: «frozen» alone was also the next one, begun in the second between two looks,
+        which then ran on the clock of the first and was cut short by as long as that had lasted."""
         began = time.monotonic()
         while True:
             await asyncio.sleep(1.0)
             held = await asyncio.to_thread(store.authority)
-            if held["state"] != authority.FROZEN:
+            if held["state"] != authority.FROZEN or app.state.handoff_number != mine:
                 return
             now, moved = time.monotonic(), max(began, app.state.replica_touched)
             if now - moved < WAIT and now - began < LONGEST:
                 continue
-            try:
-                await asyncio.to_thread(store.move_authority, "thaw")
-            except authority.WrongState:
-                return                      # it was finished in this very second
+            async with changing:            # a handoff begins and ends under it: none can begin between this look and the thaw
+                if app.state.handoff_number != mine:
+                    return
+                try:
+                    await asyncio.to_thread(store.move_authority, "thaw")
+                except authority.WrongState:
+                    return                  # it was finished in this very second
             await told("handoff-abandoned", "the handoff was not finished in time; this host holds the session "
                                             "again. Approvals asked for before it have to be asked for again")
             return
@@ -281,12 +313,14 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
     @app.get(f"{EXT_PREFIX}/handoff", tags=["collab"])
     async def status(request: Request) -> dict[str, Any]:
         """Where a handoff stands, to every member: they were told it began."""
-        require(request)
+        user = require(request)
         held, found = await asyncio.to_thread(store.authority), enrolment.standby
         to = found["participant"] if held["state"] == authority.FROZEN and found else None
         if held["state"] == authority.RELINQUISHED and held["grant"]:
             to = json.loads(held["grant"])["details"]["participant"]
-        return {"state": held["state"], "term": held["term"], "participant": to}
+        # WHAT BECAME OF THE LAST ONE, for the command of the host's human, which waits.
+        own = {"damaged": app.state.handoff_damaged, "gone_since": app.state.handoff_gone, "files_left_behind": app.state.handoff_left} if user.is_host else {}
+        return {"state": held["state"], "term": held["term"], "participant": to, **{key: value for key, value in own.items() if value}}
 
     @app.get(f"{EXT_PREFIX}/handoff/finish", tags=["collab"])
     async def finish(request: Request) -> dict[str, Any]:
@@ -302,14 +336,17 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             found = {"signing": granted["link"]["grant"]["key"]}
         else:
             found = await asyncio.to_thread(app.state.replica_standby_of, user)
-        snapshot_id, missing = asked_for.get("snapshot") or "", asked_for.get("missing") or ""
+        snapshot_id, missing, lost = (asked_for.get(name) or "" for name in ("snapshot", "missing", "lost"))
         claim = asked_for.get("claim") or ""
-        if (len(snapshot_id) > 128 or not missing.isascii() or not missing.isdigit() or len(missing) > 9
+        if (len(snapshot_id) > 128 or not all(n.isascii() and n.isdigit() and len(n) <= 9 for n in (missing, lost))
                 or not 32 <= len(claim) <= 128):
-            raise Refused(400, "bad_request", "snapshot, missing and claim")
+            raise Refused(400, "bad_request", "snapshot, missing, lost and claim")
         if not succession.signed_by(found["signing"], "holds", {
-                "session": session_id, "snapshot": snapshot_id, "missing": int(missing), "claim": claim}, asked_for.get("signature")):
+                "session": session_id, "snapshot": snapshot_id, "missing": int(missing), "lost": int(lost), "claim": claim}, asked_for.get("signature")):
             raise Refused(403, "bad_signature", "this is not signed with the key the host approved")
+
+        not_whole = Refused(409, "not_the_last_round", "that is not a whole copy of the frozen session; "
+                                                       "bring it up to date and ask again")
 
         def give() -> dict[str, Any]:
             held = store.authority()
@@ -328,9 +365,32 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                 raise Refused(409, "not_frozen", "no handoff is under way")
             snapshot = app.state.replica_current()
             if (snapshot is None or snapshot.id != snapshot_id or snapshot.manifest["authority"] != authority.FROZEN
-                    or snapshot.manifest["seq"] != store.max_seq() or int(missing)):
-                raise Refused(409, "not_the_last_round", "that is not a whole copy of the frozen session; "
-                                                         "bring it up to date and ask again")
+                    or snapshot.manifest["seq"] != store.max_seq()):
+                raise not_whole
+            if int(missing):
+                # IT HAS ALL THAT CAN BE HAD, and this host's own bytes of a file are wrong: no other round mends that. Each try counted as movement, and
+                # the session stood frozen for the whole of `LONGEST`, with nobody told which file (2026-12-29; 2.5.1 as well).
+                if not (hurt := dict(snapshot.damaged)):
+                    raise not_whole
+                app.state.handoff_damaged = hurt            # before the state: the command that waits goes by the state, and reads both at once
+                try:
+                    store.move_authority("thaw")
+                except authority.WrongState as exc:
+                    app.state.handoff_damaged = {}
+                    raise Refused(409, exc.code, "the handoff ended before this arrived") from None
+                raise Refused(409, "file_damaged", damage(hurt))
+            # NOT MORE THAN THE PERSON SAID YES TO. What was shared since the standby's last round, and went from here since, was in no count: three good files stayed
+            # behind an empty folder, every command ended with 0, and this host had it on record as it gave the session away (2026-12-29). Never more than
+            # its own list has as gone: the standby's word alone gives no handoff up.
+            gone = min(int(lost), sum(f["state"] == "missing" for f in snapshot.manifest["files"]))
+            if gone > app.state.handoff_left:
+                app.state.handoff_gone = gone - app.state.handoff_left
+                try:
+                    store.move_authority("thaw")
+                except authority.WrongState as exc:
+                    app.state.handoff_gone = 0
+                    raise Refused(409, exc.code, "the handoff ended before this arrived") from None
+                raise Refused(409, "files_gone", gone_since(app.state.handoff_gone))
             private, _ = succession.host_key(directory)
             details = {"salt": succession.encode(os.urandom(16)), "participant": found["participant"],
                        "machine": found["machine"], "snapshot": snapshot_id, "claim": claim,
@@ -341,6 +401,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                      "key": found["signing"], "details": succession.digest(details)}
             given = {"link": {"grant": grant, "signature": succession.sign(private, "grant", grant)},
                      "details": details}
+            app.state.handoff_left = gone                   # what truly stays; before the state, by which the command goes
             try:
                 store.move_authority("relinquish", found["signing"], None, json.dumps(given))
             except authority.WrongState as exc:
@@ -348,7 +409,14 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             logger.warning("the session was handed to %s under term %s", found["participant"], grant["term"])
             return given
         async with changing:
-            given = await asyncio.to_thread(give)
+            try:
+                given = await asyncio.to_thread(give)
+            except Refused as exc:
+                if why := {"file_damaged": "a shared file is damaged on this host or cannot be read there",
+                           "files_gone": "shared files are gone from this host that nobody had said yes to leaving behind"}.get(exc.detail["code"]):
+                    await told("handoff-abandoned", f"the handoff was given up, since {why}; it holds the session again. "
+                                                    "Approvals asked for before it have to be asked for again")
+                raise
         # EVERY FEED ENDS, so that each listener looks for the session again
         # and finds it at its new host instead of reading here for ever.
         await _end_feeds(hub)

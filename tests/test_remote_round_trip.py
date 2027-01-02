@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import attention, remote_delivery
+from collab import attention, hub_time, remote_delivery
 from collab import remote_requests as remote
 from collab.client import approval as strong
 from collab.protocol import Envelope, KIND_SYSTEM
@@ -101,6 +101,17 @@ def test_an_answer_is_shown_as_peer_data_under_a_label_it_cannot_forge(hub, sign
     assert event.body['remote_outcome']['answer'] == forged
 
 
+def test_an_answer_that_waited_for_the_host_says_so_after_the_hubs_label(hub, signer):
+    """It lies beside its request until the hub has it. After a cut it reached whoever asked as though it was said then."""
+    adapter, offer = consumed(hub, signer)
+    for absurd in (-1, 1e300, True):
+        with pytest.raises(Rejected, match='invalid_field'):
+            adapter.reply('test-bob', offer['id'], answer='pass', key='r' * 24, held_s=absurd)
+    adapter.reply('test-bob', offer['id'], answer='pass', key='r' * 24, held_s=1325)
+    line = _events(hub)[-1].render_line()
+    assert line.startswith('[COLLAB HUB] ! [written 22 min before it reached the session] ') and 'pass' in line
+
+
 def test_an_answer_is_bounded_and_needs_a_consumed_request_inside_its_window(hub, signer):
     adapter, env, offer, request, approved = ready(hub, signer)
     with pytest.raises(Rejected, match='unknown_remote_approval'):
@@ -134,6 +145,7 @@ def _delivered(tmp_path, *, deliver=True):
     command = ['local-adapter', '--session', 'coding']
     inbox.bind('coding', command, tmp_path)
     now = time.time()
+    hub_time.note(tmp_path, {'server_time': now})           # nothing is approved or claimed where it is not known
     offer = remote.make_offer(session_id='s_test', sender_id='p_sender', recipient_id='p_local',
                               target='coding', kind='prompt', text='run the tests', now=now)
     inbox.receive(offer, session_id='s_test', sender_id='p_sender', recipient_id='p_local', source_seq=7)
@@ -328,6 +340,7 @@ def test_an_attempt_that_failed_after_the_hub_may_have_consumed_is_reported(tmp_
     offer = remote.make_offer(session_id='s_test', sender_id='p_sender', recipient_id='p_local',
                               target='coding', kind='prompt', text='x')
     inbox.receive(offer, session_id='s_test', sender_id='p_sender', recipient_id='p_local', source_seq=7)
+    hub_time.note(tmp_path, {'server_time': time.time()})
     inbox.begin_strong_attempt(offer['id'], reviewed_digest=remote.digest(offer), session_id='s_test',
                                recipient_id='p_local', target='coding', command=command, cwd=tmp_path)
     inbox.invalidate('consumption answer lost')

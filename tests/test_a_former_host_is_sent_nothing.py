@@ -9,6 +9,8 @@ received (the stand-in of test_a_token_never_reaches_another_sessions_hub).
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import asyncio
 import hashlib
 import json
@@ -231,7 +233,7 @@ def test_another_503_is_still_an_unknown_outcome(tmp_path, host):
 def test_a_real_hub_that_is_frozen_keeps_the_op_and_takes_it_once_thawed(tmp_path, live_server):
     """The hub's half and this one, over HTTP: refused while frozen, recorded after, term kept."""
     r = httpx.post(f"{live_server['base']}/ext/collab/v1/join", timeout=10, json={
-        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "ann",
+        **OUR_JOIN, "invite": live_server["invite"], "name": "ann",
         "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}}).json()
     profile = _profile(tmp_path, live_server["base"], session=r["session_id"])
     profile.token = r["token"]

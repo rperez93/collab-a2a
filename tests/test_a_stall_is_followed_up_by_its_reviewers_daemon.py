@@ -397,3 +397,69 @@ def test_a_machine_that_said_off_and_an_agent_that_reads_no_goals_are_not_chosen
     choice = ladder._choice(_stall(), ladder._candidates(), ladder.at, {})
     refused = {row.id for row in choice.others if "not_allowed" in {r.code for r in row.reasons}}
     assert refused == {"off", "old"} and {row.id for row in choice.unsure} == {"on", "silent"}
+
+
+def _raised_by_another(ladder, finding, ago=0.0):
+    """Whoever raised it is here and reviews; and why ever that is, this one finds it now."""
+    ladder.answer = _answer(ladder, _row(condition=finding.condition, subject=finding.subject, subject_kind=finding.subject_kind, evidence_revision=finding.evidence_revision,
+                                         about=finding.about.holder or None, reviewer=None, handler="p_rev", at=ladder.at - ago))
+    return {**PEOPLE, "p_rev": Person(True, reviews=True)}
+
+
+UNHELD = _stall(condition="goal_unheld", holder="")
+
+
+@pytest.mark.parametrize("finding, ours", [(UNHELD, True), (_stall(), False)], ids=["a goal nobody holds", "a goal with a holder"])
+def test_a_goal_nobody_holds_is_not_another_reviewers_for_more_than_a_quarter_of_an_hour(ladder, finding, ours):
+    """Whoever raised it finds it no more, for whatever reason: held to be that one's for good, no person was told. One that has a holder
+    has a reviewer by the hub's word, and stays with that one."""
+    people = _raised_by_another(ladder, finding)
+    for minute in range(14):
+        _pass(ladder, finding, people=people, later=60.0)
+        assert ladder.lines() == [] and ladder.ops == [], minute
+    _pass(ladder, finding, people=people, later=60.0)
+    assert bool(ladder.lines()) is ours and ladder.ops == []
+
+
+@pytest.mark.parametrize("what", ["it is not found in one minute of fourteen", "its listener starts again every fourteen minutes", "the hub's clock goes back an hour"])
+def test_nothing_puts_off_that_quarter_of_an_hour(ladder, what):
+    """COUNTED BY WHAT THE HUB HOLDS. Kept here, it began anew with every start and every minute without the finding, and in 240 minutes nobody was told."""
+    from collab.client.review_followup import FollowUps
+    people, other = _raised_by_another(ladder, UNHELD), _stall("g_2")
+    ladder.answer["issues"].append(_row(subject="g_2", reviewer="p_rev", handler="p_rev"))        # so that there is a round in every minute
+    if what.startswith("the hub's"):
+        _pass(ladder, UNHELD, other, people=people, later=60.0)
+        ladder.at -= 3_600.0
+    for minute in range(1, 40):
+        if what.startswith("its listener") and minute % 14 == 13:
+            fresh = FollowUps(ladder.profile, ladder.sender)           # what a start has: what is on disk, and nothing else
+            for name in ("taken", "_since", "_put", "_said", "_why", "_goals", "_threads"):
+                setattr(ladder, name, getattr(fresh, name))
+        _pass(ladder, *(() if what.startswith("it is not") and minute % 14 == 13 else (UNHELD,)), other, people=people, later=60.0)
+        if ladder.lines():
+            break
+    assert minute == (1 if what.startswith("the hub's") else 15)
+
+
+def test_one_that_is_found_again_after_an_hour_waits_as_long_as_the_hub_has_it(ladder):
+    """And no longer or shorter for having been found here once before: raised anew, it has its quarter of an hour."""
+    people = _raised_by_another(ladder, UNHELD)
+    _pass(ladder, UNHELD, people=people, later=60.0)
+    ladder.at += 3_600.0
+    people = _raised_by_another(ladder, UNHELD)
+    _pass(ladder, UNHELD, people=people, later=60.0)
+    assert ladder.lines() == []
+
+
+def test_a_message_that_waits_is_not_another_reviewers_for_more_than_that_either(ladder):
+    """The hub lets only the one who raised it ask, while that one is here. So the question may be refused; what comes after it is a person."""
+    waits = _stall("t_1", "thread", "debate_unanswered", 3, holder="", parties=("p_bob", "p_cal"), waiting_for="p_bob", seq=5)
+    people = _raised_by_another(ladder, waits)
+    for minute in range(14):
+        _pass(ladder, waits, looked=("t_1",), people=people, later=60.0)
+        assert ladder.lines() == [] and ladder.ops == [], minute
+    ladder.outcome = {"state": "refused", "code": "issue_held"}
+    _pass(ladder, waits, looked=("t_1",), people=people, later=60.0)
+    assert [op["kind"] for op in ladder.ops] == ["followup.sent"] and ladder.lines() == []
+    _pass(ladder, waits, looked=("t_1",), people=people, later=901.0)
+    assert len(ladder.lines()) == 1 and len(ladder.ops) == 1

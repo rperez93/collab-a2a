@@ -6,6 +6,8 @@ The routes the A2A SDK adds asked for none: whoever had a hub's address could wr
 
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import re
 
 import httpx
@@ -116,7 +118,7 @@ def test_a_member_outside_a_private_room_is_refused_there_by_every_door(live_ser
             else {"text": "let me in", "room": "secret"} if path.startswith(V1) else body)
     r = httpx.post(live_server["base"] + path, json=body, timeout=20,
                    headers={**request_headers("bob-token"), "A2A-Version": "1.0"})
-    assert "you are not in #secret" in r.text and "\"ack\"" not in r.text and store.max_seq() == before
+    assert "no room called 'secret' that you are in; nothing was sent" in r.text and "\"ack\"" not in r.text and store.max_seq() == before
 
 
 def test_words_from_nobody_are_refused_in_a_private_room_and_the_hubs_own_notice_is_not(session):
@@ -198,7 +200,7 @@ def test_what_a_stranger_needs_is_still_open(live_server):
     for path in OPEN - {f"{V1}/join"}:
         assert httpx.get(base + path, timeout=20, headers=request_headers()).status_code == 200, path
     r = httpx.post(f"{base}{V1}/join", timeout=20, headers=request_headers(), json={
-        "invite": live_server["invite"], "name": "newcomer", "protocol_major": 2, "version": "2.0.0"})
+        "invite": live_server["invite"], "name": "newcomer", **OUR_JOIN})
     assert r.status_code == 200, r.text
 
 
@@ -281,8 +283,8 @@ def test_a_join_as_large_as_its_sender_likes_is_not_read(process, declared):
 
 def _join(live_server, **hello):
     return httpx.post(f"{live_server['base']}{V1}/join", timeout=20, headers=request_headers(), json={
-        "invite": live_server["invite"], "name": hello.pop("name", "newcomer"), "hello": hello, "protocol_major": 2,
-        "version": "2.0.0"})
+        "invite": live_server["invite"], "name": hello.pop("name", "newcomer"), "hello": hello,
+        **OUR_JOIN})
 
 
 def test_the_largest_join_the_hub_keeps_anything_of_is_let_in(live_server):
@@ -315,7 +317,7 @@ def test_half_a_character_in_a_join_is_an_answer_and_not_a_fault(live_server, wh
     """Review R11b-2: a stranger drew a 500 with it."""
     import json
     before, half = _rows(live_server["store"]), "\ud800"
-    body = {"invite": live_server["invite"], "name": "newcomer", "protocol_major": 2, "version": "2.0.0", "hello": {},
+    body = {"invite": live_server["invite"], "name": "newcomer", **OUR_JOIN, "hello": {},
             where: {"focus": half} if where == "hello" else half}
     r = httpx.post(f"{live_server['base']}{V1}/join", content=json.dumps(body).encode(), timeout=20,
                    headers={**request_headers(), "Content-Type": "application/json"})

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import threading
@@ -31,12 +32,18 @@ from typing import Any, Callable, Iterable
 
 from .. import instant
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
+from ..protocol import DEFAULT_ROOM, KIND_ACTIVITY, KIND_CHAT, KIND_OP, LABEL_MOST, Envelope, sound, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
-from ..private_dirs import private_folder
+from ..private_dirs import private_db, private_folder
 
+
+logger = logging.getLogger(__name__)
+
+#: Where a page of the log ends, whatever its number of events, in bytes as they are stored. A reader takes 8 MiB of `/replay` and 32 of `/history`;
+#: the largest message is 200 KB stored and 113 KB sent.
+PAGE_BYTES = 4 * 1024 * 1024
 
 #: How long after an operation expires its record still answers a retry. The
 #: longest an operation may live (`orchestration_schema.TTL_MAX`, one hour):
@@ -75,7 +82,7 @@ UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_ready", "already_reported", "replay", "coalesced",
                        "already_promised", "already_assigned", "already_resolved",
                        "already_reserved", "already_settled", "already_released",
-                       "already_open"})
+                       "already_open", "another_pause"})
 
 
 class OperationExpired(Exception):
@@ -284,6 +291,14 @@ CREATE TABLE IF NOT EXISTS invites (
     uses       INTEGER NOT NULL DEFAULT 0
 );
 
+-- Up to which row the rooms were made that a hub before 3.0 took words, tasks
+-- and files for without there being one (`_make_the_rooms_in_use`).
+CREATE TABLE IF NOT EXISTS rooms_in_use (
+    one    INTEGER PRIMARY KEY CHECK (one = 1),
+    events INTEGER NOT NULL,
+    tasks  INTEGER NOT NULL,
+    files  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rooms (
     name       TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
@@ -511,7 +526,10 @@ class Store:
     #: Set where the session is another host's and this file could not be marked so (`host_role.let_go`).
     gave_up = False
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, record: Any = None) -> None:
+        """`record`: an `ordered.Record`, whose machines then have each write before it is one. Nothing in collab gives it
+        (H6.5); without it the connection is SQLite's own, as ever."""
+        self._record = record
         self.path = str(path)
         if self.path != ":memory:":
             private_folder(Path(self.path).parent)
@@ -527,8 +545,13 @@ class Store:
         # (`PRAGMA data_version`, which SQLite moves for exactly that).
         self._task_rev = 0
         self._task_rows: dict[tuple, tuple[tuple[int, int], list[dict[str, Any]]]] = {}
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db = sqlite3.connect(private_db(self.path), check_same_thread=False) if record is None else record.connect(self.path)
         self._db.row_factory = sqlite3.Row
+        # A FILE THAT IS BEING MADE IS MADE IN NINE COMMITS. Each table, column and trigger had one of its own, 286 of them with 552
+        # calls to fsync, and `collab host` stood still for them, once for each session: 1.4 s on an ordinary disk, 14 s on
+        # a slow one (2026-12-27), behind a screen that said «nothing has started». ONLY OF A NEW FILE. One that has tables may be another
+        # host's, whose fence refuses part of what follows and must keep the columns it was given before that; and somebody may be writing to it.
+        new = record is None and self._db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone() is None
         with self._lock:
             # Goals (S2.3) keep their schema beside the code that writes them;
             # imported here, at first use, because that module imports this one.
@@ -544,17 +567,22 @@ class Store:
             from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
             from .thread_disputes import SCHEMA as THREADS_SCHEMA
+            from .excerpts import SCHEMA as EXCERPTS_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")} and \
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
+            # 3.0: how long a report waited before it was made. WITH A DEFAULT, for a 2.5 that opens this file again and names no such column.
+            if (reports := self._columns("goal_reports")) and "held_s" not in reports:
+                for column in ("held_s", "held_least"):
+                    self._db.execute(f"ALTER TABLE goal_reports ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            self._db.executescript(("BEGIN IMMEDIATE;" if new else "") + SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
-                                   + THREADS_SCHEMA)
+                                   + THREADS_SCHEMA + EXCERPTS_SCHEMA + (";COMMIT;" if new else ""))
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):
@@ -596,23 +624,42 @@ class Store:
             # nothing changed, instead of failing to open a session that can
             # still be read.
             try:
+                if new:
+                    self._db.execute("BEGIN IMMEDIATE")
                 self._migrate_and_backfill()
+                if new:
+                    self._db.commit()
             except sqlite3.IntegrityError as exc:
                 from . import authority
                 if not authority.refused(exc):
                     raise
                 self._db.rollback()
+            except BaseException:
+                if new:                 # held open, it kept everybody else out of the file
+                    self._db.rollback()
+                raise
             # The row that says which term this file is and whether it may be
             # written, and the triggers that hold every table to it. LAST, so
             # every table made above is covered; `fence()` covers the ones
             # other modules make after the store is open.
             from . import authority
-            authority.install(self._db)
+            authority.install(self._db, new=new)
             self._db.commit()
             #: The file's term, kept for readers that must not wait on the
             #: lock (`GET /identity`). Set here and in `move_authority`, the
             #: only place it moves.
             self.term = authority.read(self._db)["term"]
+        if record is not None:
+            record.attach(self)
+
+    def forget_what_was_read(self) -> None:
+        """Drop what is kept from one read to the next, under the lock: rows came into this file by this connection and by no
+        method of this class. `PRAGMA data_version` does not move for one's own commits, and the counters below move where a
+        method writes: a private room that came in that way was readable by everybody until the next one was made."""
+        self._task_rev += 1
+        self._task_rows.clear()
+        self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+        self._rooms_cache = None
 
     def _migrate_and_backfill(self) -> None:
         self._migrate()
@@ -622,6 +669,7 @@ class Store:
         # here and not where it is read: a dozen readers and the answers to those who
         # work on it carry the row. No room has such a name, so none is lost.
         self._db.execute("UPDATE tasks SET room=substr(room,1,?) WHERE length(room)>?", (LABEL_MOST, LABEL_MOST))
+        self._make_the_rooms_in_use()
         # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
         # from before capabilities has participants and no rows, and a
         # late arrival paging from 0 would see nobody — so the missing
@@ -638,6 +686,54 @@ class Store:
         self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
         self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
         self._db.commit()
+
+    def _make_the_rooms_in_use(self) -> None:
+        """An open room for each name that something stands in and that nobody made.
+
+        UP TO 2.5.1 A ROOM WAS THERE BY BEING NAMED, and everybody read it. None is
+        any more, so a kept session's own «adhoc» would have been refused as one
+        that there is not, with its tasks and files still on the board.
+
+        EACH ROW IS LOOKED AT ONCE: the marks say how far. They are marks and no
+        flag, for a session may go back to an older hub, which takes such names
+        again, and come here once more.
+
+        NOT MADE: a name longer than one may be, and one that differs from a PRIVATE
+        room's in nothing but its case or the spaces around it. That one is a
+        mistyped name, and stood from then on in everybody's list looking like the
+        private room. And never by a message to one member: a name beside it was
+        nobody's business but theirs.
+
+        THE HOST IS TOLD WHICH (`rooms_in_use`): a slip from before is among them."""
+        row = self._db.execute("SELECT events, tasks, files FROM rooms_in_use").fetchone()
+        seen = tuple(row) if row is not None else (0, 0, 0)
+        now = tuple(self._db.execute(f"SELECT COALESCE(MAX({key}), 0) FROM {table}").fetchone()[0]
+                    for table, key in (("events", "seq"), ("tasks", "rowid"), ("files", "rowid")))
+        if seen == now:
+            return
+        found: list[str] = []
+        made = {r[0] for r in self._db.execute("SELECT name FROM rooms")}
+        private = {r[0].strip().casefold() for r in self._db.execute("SELECT name FROM rooms WHERE private=1")}
+        to_all = "recipient IS NULL AND recipient_id IS NULL"
+        for table, key, after, only in (("events", "seq", seen[0], to_all), ("tasks", "rowid", seen[1], "1"), ("files", "rowid", seen[2], to_all)):
+            # The names first, off the index where there is one, and only of a new one whether it was said to all.
+            for (name,) in self._db.execute(f"SELECT DISTINCT room FROM {table} WHERE {key} > ?", (after,)).fetchall():
+                if (not isinstance(name, str) or not name or name in made or len(name) > LABEL_MOST or name.strip().casefold() in private
+                        or self._db.execute(f"SELECT 1 FROM {table} WHERE room=? AND {key} > ? AND {only} LIMIT 1", (name, after)).fetchone() is None):
+                    continue
+                self._db.execute("INSERT OR IGNORE INTO rooms (name, created_at, created_by, private, creator_id) VALUES (?,?,'',0,'')", (name, time.time()))
+                made.add(name)
+                found.append(name)
+        if (named := [name for name in found if name != DEFAULT_ROOM]) and self.path != ":memory:":
+            # TOLD TO THE HOST, once: before the commit, so that an end between the two writes it again and not never.
+            from .. import rooms_in_use
+            try:
+                rooms_in_use.note(Path(self.path).parent, named)
+            except OSError as exc:
+                logger.warning("%s (this could not be kept for the next command: %s)", rooms_in_use.words(named), exc.strerror or exc)
+        # WRITTEN WHERE IT SAVES A LOOK, and not at each open: `collab url` opens this file beside a running hub, and only read it.
+        if found or row is None or now[0] - seen[0] > 10_000:
+            self._db.execute("INSERT OR REPLACE INTO rooms_in_use (one, events, tasks, files) VALUES (1,?,?,?)", now)
 
     def _columns(self, table: str) -> set[str]:
         return {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -955,6 +1051,8 @@ class Store:
         return bool(removed)
 
     def close(self) -> None:
+        if self._record is not None:
+            self._record.close()                # it writes in this file by threads of its own
         with self._lock:
             self._db.close()
 
@@ -977,20 +1075,7 @@ class Store:
             return self._append_keyed(env)
 
         def recorded(db: sqlite3.Connection) -> Envelope | None:
-            row = db.execute(
-                "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
-                "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
-            ).fetchone()
-            if not row:
-                return None
-            # The ORIGINAL as stored — perhaps by a hub before this
-            # release, with the sender's machine in its stats. The
-            # acknowledgements send only seq and ts, but whatever a
-            # caller does with this object, it is the clean copy
-            # (review of #178, friday).
-            stored = Envelope.from_dict(json.loads(row[0]))
-            stored.stats = public_stats(stored.stats)
-            return stored
+            return self._delivered(db, env.sender_id, key)
 
         def remember(db: sqlite3.Connection, seq: int) -> Envelope:
             db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
@@ -998,6 +1083,28 @@ class Store:
             return env
 
         return self._append_keyed(env, recorded=recorded, remember=remember)
+
+    @staticmethod
+    def _delivered(db: sqlite3.Connection, sender_id: str, key: str) -> Envelope | None:
+        row = db.execute(
+            "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
+            "WHERE d.sender_id=? AND d.delivery_key=?", (sender_id, key),
+        ).fetchone()
+        if not row:
+            return None
+        # The ORIGINAL as stored — perhaps by a hub before this
+        # release, with the sender's machine in its stats. The
+        # acknowledgements send only seq and ts, but whatever a
+        # caller does with this object, it is the clean copy
+        # (review of #178, friday).
+        stored = Envelope.from_dict(json.loads(row[0]))
+        stored.stats = public_stats(stored.stats)
+        return stored
+
+    def delivered(self, sender_id: str, key: str) -> Envelope | None:
+        """What this sender delivered under this key, or None if nothing yet."""
+        with self._lock:
+            return self._delivered(self._db, sender_id, key)
 
     def _append_keyed(self, env: Envelope, *,
                       recorded: Callable[[sqlite3.Connection], Any] | None = None,
@@ -1191,7 +1298,9 @@ class Store:
                                             # holder's side; and whose the checks are that somebody verified by.
                                             "was", "checks_changed", "by_holder", "checks_by",
                                             # What is settled otherwise now; and whose report a goal's giving on took back.
-                                            "altered", "taken_from")
+                                            "altered", "taken_from",
+                                            # That its holder's CLI is not known to have the sub-agents it asks for: one closed word.
+                                            "subagents")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
@@ -1381,23 +1490,41 @@ class Store:
 
     def since(self, seq: int, *, viewer: str | None = None, limit: int = 500) -> list[Envelope]:
         """Events after ``seq`` that ``viewer`` (a participant id) may see."""
-        return self.since_page(seq, viewer=viewer, limit=limit)[0]
+        return self.since_page(seq, viewer=viewer, limit=limit, max_bytes=0)[0]
+
+    def _so_many(self, sql: str, args: Any, max_bytes: int) -> tuple[list[Any], bool]:
+        """The rows of a page until they are `max_bytes` (0: all), the first one in any case, and whether that ended it. READ ONE BY ONE and not
+        fetched whole: five hundred learnings at their limit took 129 MiB
+        here, and 323 for a history, which reads three rows for one, each time somebody asked. Hidden rows count, since they are held as well."""
+        rows, size = [], 0
+        with self._lock:
+            found = self._db.execute(sql, args)
+            try:
+                for row in found:
+                    size += len(row["payload"])
+                    if max_bytes and rows and size > max_bytes:
+                        return rows, True
+                    rows.append(row)
+            finally:
+                found.close()                                   # one left open keeps the log of writes from being taken in
+        return rows, False
 
     def since_page(self, seq: int, *, viewer: str | None = None,
-                   limit: int = 500, through: int | None = None) -> tuple[list[Envelope], int]:
+                   limit: int = 500, through: int | None = None, max_bytes: int = PAGE_BYTES) -> tuple[list[Envelope], int]:
         """One page of ``since``, plus how far the read actually got.
 
         The cursor is the last seq READ, not the last one returned. They differ
         whenever a page is filtered — a run of somebody else's direct messages
         comes back empty — and paging by what was returned would then ask for
         the same page for ever, or stop early and leave a hole.
+
+        AND IT ENDS AT `max_bytes` TOO: two hundred learnings at their limit were
+        14 MB, a reader takes 8, and it was refused the same page each time.
         """
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
-                " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
-                (seq, through, through, limit),
-            ).fetchall()
+        rows, _ = self._so_many(
+            "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
+            " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
+            (seq, through, through, limit), max_bytes)
         visible = self._reader(viewer)
         out = [Envelope.from_dict(json.loads(r["payload"])) for r in rows if visible(r)]
         return out, int(rows[-1]["seq"]) if rows else seq
@@ -1497,12 +1624,21 @@ class Store:
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
+        return self.history_page(room=room, viewer=viewer, limit=limit, max_bytes=0)[0]
+
+    def history_page(self, *, room: str | None = None, viewer: str | None = None, limit: int = 50, before: int = 0,
+                     max_bytes: int = PAGE_BYTES) -> tuple[list[Envelope], int]:
+        """The newest `limit` events (older than `before`), oldest first, and 0 – or, where `max_bytes` ended it, how far back it
+        got: the `before` of the page that follows."""
         sql = "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events e"
         args: list[Any] = []
         clauses = []
         if room:
             clauses.append("room = ?")
             args.append(room)
+        if before:
+            clauses.append("seq < ?")
+            args.append(before)
         if viewer is not None:
             # A private room's lines, only to its members and only from the
             # moment each joined. In the query, so the over-fetch below is not
@@ -1515,8 +1651,7 @@ class Store:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY seq DESC LIMIT ?"
         args.append(limit * 3)  # over-fetch, then filter for visibility
-        with self._lock:
-            rows = self._db.execute(sql, args).fetchall()
+        rows, cut = self._so_many(sql, args, max_bytes)
         # THE ONE PREDICATE decides (review V2); the SQL clause above only
         # keeps the over-fetch from being eaten by rows nobody here may read.
         visible = self._reader(viewer)
@@ -1526,8 +1661,9 @@ class Store:
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
             if len(out) >= limit:
+                cut = False
                 break
-        return list(reversed(out))
+        return list(reversed(out)), int(rows[-1]["seq"]) if cut else 0
 
     def _sees_operations(self, viewer: str | None) -> bool:
         """Whether `viewer` may be handed operation events at all.
@@ -2157,6 +2293,13 @@ class Store:
                         rooms[row["room"]][row["participant_id"]] = int(row["since_seq"])
                 cached = self._rooms_cache = (stamp, rooms)
         return {room: dict(members) for room, members in cached[1].items()}
+
+    def has_room(self, room: str) -> bool:
+        """Is there one of that name? `may_read_room` says yes of one that nobody made: what stands in it is nobody's secret."""
+        if room == DEFAULT_ROOM:
+            return True
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM rooms WHERE name=?", (room,)).fetchone() is not None
 
     def may_read_room(self, room: str | None, viewer: str | None, seq: int | None = None) -> bool:
         """Whether `viewer` may see `room` (at log position `seq`, if given)."""

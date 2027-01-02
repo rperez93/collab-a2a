@@ -122,8 +122,8 @@ def _python(code, *, before=None):
 def test_the_cleaning_is_not_interrupted_by_the_same_signal_again():
     """`timeout` signals the process and then its group. A signal that a child of the run gets is not the run's."""
     run = _python('''
-print("up", flush=True)
 try:
+    print("up", flush=True)         # INSIDE: the signal comes as soon as this is read, and met the child still in this line
     time.sleep(60)
 except KeyboardInterrupt as why:
     os.kill(os.getpid(), signal.SIGTERM); os.kill(os.getpid(), signal.SIGHUP)

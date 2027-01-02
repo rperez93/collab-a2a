@@ -232,7 +232,10 @@ def test_the_same_colour_is_not_allocated_twice(monkeypatch):
     monkeypatch.setattr(tui.curses, "init_pair",
                         lambda *a: calls.append(a) or None)
     monkeypatch.setattr(tui, "_colour_index", lambda v: 123)
-    tui._PAIRS_BY_COLOUR.pop(123, None)
+    # A COUNTER OF ITS OWN: the viewers that other tests drew without a terminal had used up all the pairs there are, once some
+    # hundreds of them ran before this in one process, and it was given none.
+    monkeypatch.setattr(tui, "_PAIRS_BY_COLOUR", {})
+    monkeypatch.setattr(tui, "_NEXT_PAIR", [tui.C_SPEAKER_BASE + 40])
     for _ in range(20):
         tui._pair_for("#123456")
     assert len(calls) == 1, f"allocated {len(calls)} pairs for one colour"

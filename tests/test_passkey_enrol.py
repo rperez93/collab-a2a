@@ -83,7 +83,7 @@ class SyntheticHub:
 @pytest.fixture
 async def subject(tmp_path):
     profile = SessionProfile(session_id="s_enrol", name="Original label", host_name="synthetic-host", participant_id="p_original",
-        token="synthetic-bearer", url="http://synthetic-hub", home=str(tmp_path / "profile"))
+        token="synthetic-bearer", url="https://synthetic-hub", home=str(tmp_path / "profile"))
     hub = SyntheticHub()
     transport = ApprovalTransport(profile, transport=hub_transport(hub, profile.session_id))
     urls = []

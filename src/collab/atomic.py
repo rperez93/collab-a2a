@@ -72,3 +72,11 @@ def discard(tmp: Path) -> None:
     """
     with contextlib.suppress(OSError):
         tmp.unlink()
+
+
+def to_read(path: Path | str) -> str:
+    """The address by which SQLite opens a file to read it and makes none (`uri=True`). QUOTED: in a home called «c#» the rest of the path
+    was a fragment, SQLite looked for another file, and whoever asked was told that nothing waits, each time and without a word (`?` and `%25`
+    likewise). Fourteen places had written it out, and none of them had the quotes."""
+    from urllib.parse import quote
+    return f"file:{quote(str(path))}?mode=ro"

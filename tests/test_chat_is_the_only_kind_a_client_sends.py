@@ -17,6 +17,8 @@ roster at will. Refusing the kind closes all three.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab import protocol
@@ -31,12 +33,12 @@ NOT_FOR_A_CLIENT = sorted(ALL_KINDS - {KIND_CHAT}) + ["banana"]
 
 
 def _join(client, session, name="bob"):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"], "name": name, "hello": {"focus": "guest"},
     })
     assert r.status_code == 200, r.text
     joined = r.json()
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {joined['token']}"}, joined
+    return {**OUR_HEADERS, "Authorization": f"Bearer {joined['token']}"}, joined
 
 
 def _rpc(client, headers, data):

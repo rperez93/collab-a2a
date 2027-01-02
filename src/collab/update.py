@@ -9,6 +9,7 @@ on".
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from typing import Any
 from . import own_python
 from . import __version__
 from .config import collab_executable, global_config_path
-from .private_dirs import private_folder
+from .private_dirs import private_folder, text_a_person_named
 
 RELEASES_API = "https://api.github.com/repos/rperez93/collab-a2a/releases/latest"
 #: Every tag that begins so. Asked only when the newest release is another major: by then
@@ -81,9 +82,10 @@ def major(version: str) -> int:
 def crosses_major(candidate: str, current: str = __version__) -> bool:
     """Would going to `candidate` leave everybody who stays on `current`?
 
-    A MAJOR IS NOT ONE MORE RELEASE. The package's major is the protocol's
-    (`compatibility.PROTOCOL_MAJOR`), and hosts and guests of two majors refuse
-    each other. Every 2.x up to 2.5.0 took the newest release as it came –
+    A MAJOR IS NOT ONE MORE RELEASE. It may speak another protocol
+    (`compatibility.PROTOCOL_MAJOR`), as 3.0 did after 2.x, and hosts and guests of
+    two protocols refuse each other. This one cannot know that of a release that is not made
+    yet, so it says «may» and asks. Every 2.x up to 2.5.0 took the newest release as it came –
     a package without a question, at the start of `collab host` or `collab
     join` – so the first 3.x would have carried people out of the session
     they were joining. From 2.5.1 on that step is taken only when asked for.
@@ -142,7 +144,7 @@ def _write_cache(info: UpdateInfo) -> None:
     p = cache_path()
     try:
         private_folder(p.parent)
-        p.write_text(json.dumps(info.to_dict()))
+        text_a_person_named(p, json.dumps(info.to_dict()))
     except OSError:
         pass
 
@@ -324,6 +326,31 @@ def _within_major() -> str:
     return f"{PACKAGE}<{major(__version__) + 1}"
 
 
+#: The 2.x that somebody goes back to, for a checkout, which goes to a tag. The last there is, and THE FIRST THAT
+#: STAYS WHERE IT IS PUT: 2.5.0 and older take the newest release at the next `collab
+#: join` – 3.x, again, by the very command that was to join the 2.x session.
+LAST_BEFORE = "2.5.1"
+
+
+def back_to(old: int) -> str:
+    """The command that puts this install on the newest release that speaks protocol `old`.
+    Known for 2 alone, whose releases are the 2.x."""
+    if old == major(LAST_BEFORE) and (how := installed_as()).kind == "checkout":
+        return f"cd {shlex.quote(str(how.where))} && git checkout v{LAST_BEFORE} && ./install.sh"
+    return _package_at(f"{PACKAGE}<{old + 1}")
+
+
+def _package_at(wanted: str, how: Install | None = None) -> str:
+    how, spec = how or installed_as(), shlex.quote(wanted)
+    if how.kind == "pipx":
+        return f"pipx install --force {spec}"
+    if how.kind == "uv":
+        return f"uv tool install --force {spec}"
+    # OUT OF THE REPOSITORY FIRST, for whoever types it in one: `python -m pip` looks for its modules there. Not by `-P`,
+    # which Python 3.10 does not know, and which leaves an empty entry of `PYTHONPATH` meaning that folder.
+    return f"cd / && {shlex.quote(sys.executable)} -m pip install {spec}"
+
+
 def _package_step(how: Install, across: bool, held: str) -> tuple[list[str], dict[str, str]]:
     """The command that upgrades a package, and its environment.
 
@@ -364,14 +391,7 @@ def way_back(how: Install | None = None) -> str:
     if how.kind == "checkout":
         # ITS OWN VERSION'S TAG: no branch is known to be of this major later. `ahead_of` takes it on from there.
         return f"cd {shlex.quote(str(how.where))} && git checkout v{__version__} && ./install.sh"
-    spec = shlex.quote(_within_major())
-    if how.kind == "pipx":
-        return f"pipx install --force {spec}"
-    if how.kind == "uv":
-        return f"uv tool install --force {spec}"
-    # OUT OF THE REPOSITORY FIRST, for whoever types it in one: `python -m pip` looks for its modules there. Not by `-P`,
-    # which Python 3.10 does not know, and which leaves an empty entry of `PYTHONPATH` meaning that folder.
-    return f"cd / && {shlex.quote(sys.executable)} -m pip install {spec}"
+    return _package_at(_within_major(), how)
 
 
 def apply_update(*, across: bool = False, target: str = "") -> tuple[bool, str]:
@@ -521,8 +541,7 @@ def refresh_installed(*, runner=None) -> list[str]:
     replacing them safe.
 
     THROUGH THE NEW EXECUTABLE, NOT THIS PROCESS. The running interpreter still
-    holds the version that was current when it started — `apply_update` says
-    «re-run your command to use it» for exactly that reason — so calling the
+    holds the version that was current when it started, so calling the
     installers in-process would carefully write the OLD skills out again and
     report success.
 
@@ -582,7 +601,9 @@ def _refreshable(exe: str) -> list[tuple[str, list[str]]]:
                               ("tmux", sli.status_tmux())):
             if state.get("installed"):
                 out.append((f"status line for {target}",
-                            [exe, "statusline", "install", "--agent", target]))
+                            [exe, "statusline", "install", "--agent", target,
+                             # Whose line tmux's is stays: this may be typed anywhere, by an agent too.
+                             *(["--refresh"] if target == "tmux" else [])]))
     except Exception:                                         # noqa: BLE001
         pass
     return out
@@ -602,34 +623,58 @@ def _running_here() -> list[str]:
 NAMED = 10
 
 
+def _records() -> list[tuple[Any, Path, str | None]]:
+    """Who is in a session on this machine: (its record, its session's folder, the package that its listener runs from). None for one that names no package:
+    2.x says nothing of it, and one whose status cannot be read is taken for such a one. EACH AGENT, and not each session as `discover` has them: two in
+    one session on one computer are folded into one there. A hub and its host's own listener are one."""
+    from . import peers
+    from .client.daemon_files import DaemonPaths
+    found = {}
+    for p in peers.live_records():
+        folder = Path(p.home) / "sessions" / p.session_id
+        try:
+            said = json.loads(DaemonPaths(folder).status.read_text(encoding="utf-8"))
+            package = said.get("package") if isinstance(said, dict) else None
+        except (OSError, ValueError):
+            package = None
+        found[p.session_id, p.role, p.home] = p, folder, None if package is None else str(package)
+    return list(found.values())
+
+
+def _from_here(package: str) -> bool:
+    from .client import own_files
+    return os.path.realpath(package) == os.path.realpath(own_files.HERE)
+
+
 def _start_again() -> list[str]:
-    """What is said when another version has been installed: which sessions run here, and how each is
-    started again. Empty where none does.
+    """What is said when another version has been installed: who goes on by itself, and what each other one is
+    started again with. Empty where nobody is in a session with this installation.
 
-    A LISTENER HOLDS THE MODULES IT HAS LOADED and takes the others from the disk when it first needs them. At its next lost
-    connection it needs one, finds the new file, and ends with an ImportError: 4 of 4 on 2026-12-27, and the same from
-    2.4.4 to 2.5.0. Nobody was told, and its agent heard nothing from there on.
+    A LISTENER FOLLOWS ITS FILES (`client/own_files`), and to be told to start it again was one errand more for each agent. A HUB DOES NOT: it runs the
+    version it was started with until its host starts it again, since everybody's connection goes with it. And a listener that names no package is from before
+    that, 2.5.1 or older: it holds the modules it has loaded, takes the others from the disk, and ends at its next lost connection.
 
-    EACH AGENT, and not each session as `discover` has them: two in one session on one computer are folded into one there,
-    and it is all who share the installation that lose their listener. A hub and its host's own listener are one line.
-
-    ASKED BEFORE THE FILES ARE REPLACED, for the same reason: this process is no other.
+    ASKED BEFORE THE FILES ARE REPLACED: what is loaded after that may be of the other version.
     """
     try:
-        from . import peers
         from .protocol import scrub
-        here = list({(p.session_id, p.role, p.home): p for p in peers.live_records()}.values())
-        if not here:
-            return []
-        said = ["These sessions run on this machine, with listeners that were started before the update. Each that uses this "
-                "installation still runs the version from before and ends at its next lost connection; nothing said in the "
-                "session reaches its agent then. Start them again now, each by its own agent and in its folder:"]
-        for p in here[:NAMED]:
+        here = [(p, package) for p, _, package in _records() if package is None or _from_here(package)]
+        lines = []
+        for p, package in here:
             session, name, folder = (scrub(str(one)) for one in (p.session_id, p.name, p.repo))
-            said.append(f"  {session}, hosted by {name}, in {folder}: `collab kill`, then `collab resume {session}`" if p.role == "host" else
-                        f"  {session}, as {name}, in {folder}: `collab daemon stop`, then `collab daemon start`")
-        if len(here) > NAMED:
-            said.append(f"  and {len(here) - NAMED} more: `collab discover` lists them")
+            if p.role == "host":
+                lines.append(f"  {session}, hosted by {name}, in {folder}: `collab kill`, then `collab resume {session}`")
+            elif package is None:
+                lines.append(f"  {session}, as {name}, in {folder}: `collab daemon stop`, then `collab daemon start`")
+        said = ["The listeners of this installation go on as the new version by themselves, within some ten seconds. `collab check` says where one did "
+                "not."] if any(package for _, package in here) else []
+        if lines:
+            said.append("These run the version from before until they are started again, each by its own agent and in its folder"
+                        + (". One that is not a host's ends at its next lost connection, and nothing said in the session reaches its agent then:"
+                           if any(package is None and p.role != "host" for p, package in here) else ":"))
+            said += lines[:NAMED]
+        if len(lines) > NAMED:
+            said.append(f"  and {len(lines) - NAMED} more: `collab discover` lists them")
         return said
     except Exception:                                         # noqa: BLE001 – words about an update stop no update
         return []
@@ -639,8 +684,8 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
     """Said before anybody is asked, and to whoever is not."""
     new, old = major(info.latest), major(info.current)
     lines = [f"collab {info.latest} is available (you have {info.current})",
-             f"{new}.x does not work with {old}.x: a {new}.x host refuses every {old}.x guest, "
-             f"and a {old}.x host every {new}.x one.",
+             f"{new}.x may not work with {old}.x: where the two speak different protocols, a host refuses "
+             "every guest of the other. Its release notes say.",
              "The host and every guest of a session have to move together; "
              f"while one of them stays on {old}.x, stay too."]
     if info.within:
@@ -648,16 +693,38 @@ def what_a_major_means(info: UpdateInfo) -> list[str]:
     if here := _running_here():
         lines.append(f"Running on this machine now: {', '.join(here[:5])}"
                      + (f" and {len(here) - 5} more" if len(here) > 5 else "")
-                     + ". After the update their listeners end at the next lost connection, and started again they meet "
-                     f"only {new}.x.")
+                     + f". Listeners have to be stopped before that step, and started again they meet only {new}.x.")
     lines.append(f"To come back to {old}.x afterwards: {way_back()}")
     return lines
 
 
 def held_back(info: UpdateInfo) -> str:
     """One line, for the start of a session: a new major is never taken there."""
-    return (f"collab {info.latest} is available and was not installed: {major(info.latest)}.x does not "
+    return (f"collab {info.latest} is available and was not installed: {major(info.latest)}.x may not "
             f"work with {major(info.current)}.x. `collab update` says what the step means")
+
+
+def _listening() -> list[str]:
+    """What has to be typed before the files are replaced by another major's: a line for each listener that runs from this
+    installation, or from one that it does not name (2.x says nothing of it).
+
+    A LISTENER FOLLOWS ITS FILES (`client/own_files`) as long as the protocol stays the same. Into another one it cannot, and
+    ends: so nobody is taken across with somebody listening, who would only find out by hearing nothing.
+    """
+    from .client.exclusive import taken
+    from .protocol import scrub
+    found = []
+    for p, folder, package in _records():
+        with contextlib.suppress(OSError):
+            if taken(folder) is False:                      # None is a folder that cannot be locked: the record lives, so it counts
+                continue
+        if package is None or _from_here(package):
+            # WITH ITS STATE FOLDER, since each agent has one of its own: typed by the person in a terminal of theirs, «collab daemon
+            # stop» in the same folder found no session, and this refused again for as long as that listener ran.
+            session, name, home = scrub(str(p.session_id)), scrub(str(p.name)), shlex.quote(str(p.home))
+            found.append(f"{session}, hosted by {name}: `COLLAB_HOME={home} collab kill`" if p.role == "host" else
+                         f"{session}, as {name}: `COLLAB_HOME={home} collab daemon stop`")
+    return found
 
 
 def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
@@ -670,6 +737,12 @@ def _go_across(info: UpdateInfo, *, assume_yes: bool, asked_for: bool) -> bool:
     """
     for line in what_a_major_means(info):
         print(f"  {line}")
+    if running := _listening():
+        print(f"  Nothing was installed. {len(running)} listener{'s run' if len(running) > 1 else ' runs'} from this installation, and "
+              "none can go on into another major version: its agent would hear nothing. Stop them first, and then run this again:")
+        for line in running:
+            print(f"    {line}")
+        return False
     here = sys.stdin.isatty() and sys.stdout.isatty()
     if here and not (asked_for and assume_yes):
         try:
@@ -702,26 +775,50 @@ def _version_now() -> str:
         return ""
 
 
+#: What a new process found after this one had an installer run; None while it ran none.
+_found_after: str | None = None
+
+#: Did that installer end as it should? A checkout is pulled first, and what the new version needs is put there by the installer.
+installed_whole = True
+
+
+def replaced_by() -> str | None:
+    """The version on the disk, where an update that THIS process ran put another one there; "" for one that nobody can read; None for no other.
+
+    BY THE DISK, and not by whether the update «went well»: a checkout is pulled and its installer fails, an index has 2.5.2
+    where 2.5.3 was announced. Both are «not installed», and the files are others all the same.
+    """
+    from .half_updated import there
+    if _found_after == __version__ or _found_after == "" and there() == __version__:     # asked too slowly, and the files are the same
+        return None
+    return _found_after
+
+
 def _install(info: UpdateInfo, *, across: bool, said: bool = False) -> bool:
     """Take it, and say what is there afterwards – not what was meant to be. The list of
     releases names a version before PyPI has it: «updated to 3.0.0» was said over an
     unchanged 2.5.1, to people who would then have moved their session."""
+    global _found_after, installed_whole
+    # BEFORE THE FILES ARE REPLACED: `refresh_installed` asks these two what is there, and would load the new ones.
+    from . import skills  # noqa: F401
+    from .statusline import install as _bars  # noqa: F401
     if not said:
         print("  updating…")
     again = _start_again()
     ok, output = apply_update(across=True, target=info.latest) if across else apply_update(target=info.latest)
+    now, installed_whole = _version_now(), ok
+    _found_after = now
     if not ok and said:
         print(f"  update failed, carrying on: {output.splitlines()[-1][:200]}" if output else "  update failed, carrying on")
         return False
     if not ok:
         print(f"  update failed: {output}")
         return False
-    now = _version_now()
     if not now or is_newer(info.latest, now):
         print(f"  {info.latest} was not installed: this is {now or 'not known now – run `collab --version`'}."
               + (" The place it is installed from may not have it yet; try again later" if now else ""))
         return False
-    print(f"  updated to {now} — re-run your command to use it")
+    print(f"  updated to {now}")
     for note in refresh_installed():
         print(f"  {note}")
     for line in again:                                        # LAST: it is what is left to do
@@ -741,6 +838,8 @@ def prompt_and_maybe_update(info: UpdateInfo, *, assume_yes: bool = False,
     A non-interactive caller — which is most agents — is told and left alone
     rather than having its session start blocked on a question nobody will see.
     """
+    global _found_after
+    _found_after = None
     if not info.available:
         return False
     how = installed_as()

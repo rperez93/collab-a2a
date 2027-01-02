@@ -11,6 +11,7 @@ import json
 import logging
 import secrets
 
+from ..ended import cancelled
 from ..protocol import DEFAULT_ROOM, Envelope, KIND_SYSTEM, scrub
 
 MAX_PENDING = 256
@@ -164,14 +165,19 @@ async def drain(hub, core, *, limit=BATCH_SIZE):
     except asyncio.CancelledError:
         # A normal request/shutdown cancellation must not release the ordering
         # lock while the persistence thread could still commit an older seq.
+        #
+        # AND THE CANCELLATION GOES ON WHATEVER BECAME OF THE DELIVERY: its
+        # failure was raised here in place of it, `loop` took the stop for one
+        # more alarm to try again, and the hub never shut down.
         while not task.done():
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 continue
-        # Retrieve any exception; safety cleanup has already completed while
-        # holding publication ordering. Preserve caller cancellation otherwise.
-        task.result()
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()                    # retrieved; its cleanup is done
         raise
 
 
@@ -204,7 +210,7 @@ def install(app, hub, core):
     async def stop():
         task = getattr(app.state, "approval_alarm_task", None)
         if task is not None:
-            task.cancel()
+            await cancelled(task)               # not once: `loop` may not hear it as an alarm is told (`ended`), and the hub never stopped
             try:
                 await task
             except asyncio.CancelledError:

@@ -17,6 +17,7 @@ import pty
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import sysconfig
@@ -71,7 +72,10 @@ def _wheel(folder: Path, version: str, package: Path | None = None) -> Path:
     files = {f"{info}/METADATA": f"Metadata-Version: 2.1\nName: collab-a2a\nVersion: {version}\n",
              f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
     if package is None:
-        files["collab/__init__.py"] = f'__version__ = "{version}"\n'
+        # NOTHING OF COLLAB'S IN IT, but that it says how it was started: one module of the old one's, loaded after the update, and there is a traceback.
+        files |= {"collab/__init__.py": f'__version__ = "{version}"\n', "collab/update.py": "", "collab/cli.py":
+                  f"import os, sys\ndef main(argv): print('STARTED', '{version}', os.environ.pop('COLLAB_WAS_UPDATED_FROM', ''), *argv)\n"
+                  "if __name__ == '__main__': main(sys.argv[1:])\n"}
     else:
         files |= {f"collab/{p.relative_to(package)}": p.read_bytes() for p in package.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts}
@@ -106,11 +110,15 @@ class Machine:
         self.root, self.url, self.python = root, url, python
         home = root / "home"
         home.mkdir()
+        # THE REPOSITORY IT STANDS IN IS ITS OWN. A process of collab's gets no PYTHONPATH out of the repository around it
+        # (`own_python.environment`), and that is the first `.git` upwards: one that somebody had in /tmp for a moment made
+        # everything here part of it, with `others`, where the pip is: «update failed, carrying on: … No module named pip».
+        (root / ".git").mkdir()
         kept = {k: v for k, v in os.environ.items() if not k.startswith(("COLLAB_", "PIP_", "CLAUDE", "ANTIGRAVITY"))}
         self.env = {**kept, "HOME": str(home), "PYTHONPATH": path, "COLLAB_CONFIG": str(root / "c/config.json"),
                     "COLLAB_STATE_DIR": str(root / "state"), "COLLAB_PEERS_DIR": str(root / "peers"),
                     "COLLAB_HOME": str(root / "c/home"), "COLLAB_NO_TUNNEL": "1", "COLLAB_NO_WORKER": "1",
-                    "NO_COLOR": "1", **env}
+                    "COLLAB_NO_UPDATE_CHECK": "0", "NO_COLOR": "1", **env}         # it looks for a newer one, and `releases` answers
 
     def _start(self, argv, **how):
         return subprocess.Popen([self.python, "-c", DRIVER, self.url, *argv], cwd=self.root, env=self.env, **how)
@@ -185,7 +193,7 @@ def test_a_script_or_an_agent_stays_in_its_major_until_it_says_both_words(packag
     code, out = package.run(*argv)
     assert (code, package.installed()) == (1, __version__), out
     assert f"collab {ACROSS} is available (you have {__version__})" in out
-    assert f"{NEXT}.x does not work with {NEXT - 1}.x" in out
+    assert f"{NEXT}.x may not work with {NEXT - 1}.x" in out
     assert "The host and every guest of a session have to move together" in out
     assert f"Nothing was installed: {lacks} missing" in out and "`collab update --major --yes`" in out
 
@@ -201,7 +209,7 @@ def test_joining_a_session_never_takes_the_next_major_not_even_with_update(packa
 def test_only_looking_says_what_the_step_means(package):
     code, out = package.run("update", "--check")
     assert (code, package.installed()) == (0, __version__)
-    assert f"{NEXT}.x does not work with {NEXT - 1}.x" in out and "To come back" in out
+    assert f"{NEXT}.x may not work with {NEXT - 1}.x" in out and "To come back" in out
 
 
 def test_told_to_it_goes_and_the_way_back_it_named_works(package):
@@ -221,7 +229,7 @@ def test_told_to_it_goes_and_the_way_back_it_named_works(package):
 def test_at_a_terminal_it_asks_and_no_answer_is_no(package, answer, argv, goes):
     code, out = package.type(answer, *argv)
     assert f"go to {ACROSS} now? [y/N]" in out
-    assert out.index("does not work with") < out.index("[y/N]"), "it asked before it said what it means"
+    assert out.index("may not work with") < out.index("[y/N]"), "it asked before it said what it means"
     assert (code, package.installed()) == ((0, ACROSS) if goes else (1, __version__)), out
 
 
@@ -236,7 +244,7 @@ def test_an_update_inside_the_major_goes_by_itself_and_stops_before_the_next(pac
     releases.latest = WITHIN
     code, out = package.run("update")
     assert (code, package.installed()) == (0, WITHIN), out
-    assert "does not work with" not in out
+    assert "may not work with" not in out
 
 
 def test_the_sessions_open_on_this_machine_are_named_before_the_question(package):
@@ -251,40 +259,61 @@ def test_the_sessions_open_on_this_machine_are_named_before_the_question(package
 
 
 def _in_sessions(machine, *who):
-    """Records as a hub and a listener leave them, of a process that lives."""
-    for (session, name, role), pid in zip(who, (os.getpid(), os.getppid(), os.getpid())):   # a record is one process's
+    """Records as a hub and a listener leave them, of a process that lives; and what a listener says of itself, which from 3.0 on has its package in it."""
+    for (session, name, role, package), pid in zip(who, (os.getpid(), os.getppid(), os.getpid(), os.getppid())):   # a record is one process's
+        home = machine.root / "agents" / name
+        (folder := home / "sessions" / session).mkdir(parents=True)
+        (folder / "status.json").write_text(json.dumps({"state": "live", **({"package": package} if package else {})}))
         done = subprocess.run(
             [machine.python, "-c", "import os; from collab import peers; peers.announce("
-             f"session_id={session!r}, name={name!r}, role={role!r}, url='http://127.0.0.1:9', repo='/work/{name}', home='/h/{name}', pid={pid})"],
+             f"session_id={session!r}, name={name!r}, role={role!r}, url='http://127.0.0.1:9', repo='/work/{name}', home={str(home)!r}, pid={pid})"],
             env=machine.env, capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stderr
 
 
-STILL_OLD = "still runs the version from before and ends at its next lost connection"
+FOLLOW = "The listeners of this installation go on as the new version by themselves, within some ten seconds"
+STILL_OLD = "These run the version from before until they are started again"
+ENDS = "ends at its next lost connection"
 
 
-def test_after_an_update_each_session_here_is_named_with_the_commands_that_start_it_again(package, releases):
-    """The listener of every agent that shared the installation ended at its next lost connection, with an ImportError in its log and
-    a word to nobody. Two agents in one session on one computer are two."""
+def _here(machine):
+    done = subprocess.run([machine.python, "-c", "from collab.client import own_files; print(own_files.HERE)"], env=machine.env, capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()
+
+
+def test_after_an_update_a_hub_and_an_old_listener_are_named_with_their_commands_and_nobody_who_goes_on_alone(package, releases):
+    """Each agent was told to start its listener again, which had gone on by then. A hub does not go on, and neither does a listener of 2.x, which ends
+    with a word to nobody. Two agents in one session on one computer are two. Whoever is on another installation is not concerned."""
     releases.latest = WITHIN
-    _in_sessions(package, ("s_guest", "ann", "guest"), ("s_guest", "cal", "guest"), ("s_host", "bob", "host"))
+    here = _here(package)
+    _in_sessions(package, ("s_guest", "ann", "guest", here), ("s_guest", "cal", "guest", None), ("s_host", "bob", "host", here), ("s_other", "dee", "host", "/another/collab"))
     code, out = package.run("update")
     assert (code, package.installed()) == (0, WITHIN), out
-    said = out[out.index("These sessions run on this machine"):]
-    assert STILL_OLD in said and out.index("updated to") < out.index(STILL_OLD)
-    assert sorted(said.strip().splitlines()[1:]) == [
-        "    s_guest, as ann, in /work/ann: `collab daemon stop`, then `collab daemon start`",
+    said = out[out.index(FOLLOW):]
+    assert out.index("updated to") < out.index(FOLLOW) < out.index(STILL_OLD) and ENDS in said
+    assert sorted(said.strip().splitlines()[2:]) == [
         "    s_guest, as cal, in /work/cal: `collab daemon stop`, then `collab daemon start`",
         "    s_host, hosted by bob, in /work/bob: `collab kill`, then `collab resume s_host`"], "and it is the last that is said"
 
 
-def test_after_the_step_to_the_next_major_it_is_said_too_and_the_question_before_agrees(package):
-    _in_sessions(package, ("s_guest", "ann", "guest"))
+def test_where_every_listener_goes_on_by_itself_nobody_is_told_to_start_anything(package, releases):
+    releases.latest = WITHIN
+    _in_sessions(package, ("s_guest", "ann", "guest", _here(package)))
+    code, out = package.run("update")
+    assert code == 0 and out.strip().splitlines()[-1].strip().startswith(FOLLOW) and STILL_OLD not in out and ENDS not in out, out
+
+
+def test_a_host_alone_is_told_nothing_of_a_listener_that_ends(package, releases):
+    releases.latest = WITHIN
+    _in_sessions(package, ("s_host", "bob", "host", _here(package)))
+    code, out = package.run("update")
+    assert code == 0 and STILL_OLD in out and ENDS not in out and "`collab kill`, then `collab resume s_host`" in out, out
+
+
+def test_before_the_step_to_the_next_major_it_is_said_that_listeners_are_stopped_first(package):
+    _in_sessions(package, ("s_guest", "ann", "guest", None))
     code, out = package.run("update", "--major", "--yes")
-    assert (code, package.installed()) == (0, ACROSS), out
-    before, after = out.split("updating…")
-    assert f"their listeners end at the next lost connection, and started again they meet only {NEXT}.x" in before
-    assert STILL_OLD in after and "`collab daemon stop`, then `collab daemon start`" in after
+    assert f"Listeners have to be stopped before that step, and started again they meet only {NEXT}.x" in out
 
 
 def test_where_nobody_is_in_a_session_an_update_says_nothing_of_one(package, releases):
@@ -296,7 +325,7 @@ def test_where_nobody_is_in_a_session_an_update_says_nothing_of_one(package, rel
 @pytest.mark.parametrize("why", ["the index has it not", "the installer fails"])
 def test_after_an_update_that_did_not_come_nobody_is_told_to_start_anything_again(package, releases, tmp_path, why):
     releases.latest = WITHIN
-    _in_sessions(package, ("s_guest", "ann", "guest"))
+    _in_sessions(package, ("s_guest", "ann", "guest", None))
     if why == "the index has it not":
         (empty := tmp_path / "empty").mkdir()
         package.env["PIP_FIND_LINKS"] = str(empty)
@@ -304,7 +333,7 @@ def test_after_an_update_that_did_not_come_nobody_is_told_to_start_anything_agai
         package.env["PIP_CONSTRAINT"] = str(tmp_path / "no such file")
     code, out = package.run("update")
     assert code == 1 and package.installed() == __version__ and ("failed" in out or "was not installed" in out), out
-    assert STILL_OLD not in out and "daemon stop" not in out, out
+    assert STILL_OLD not in out and FOLLOW not in out and "daemon stop" not in out, out
 
 
 def test_when_the_next_major_is_the_newest_release_the_newest_of_this_one_is_still_reached(package, releases):
@@ -314,7 +343,7 @@ def test_when_the_next_major_is_the_newest_release_the_newest_of_this_one_is_sti
     assert f"The newest {NEXT - 1}.x is {WITHIN}" in out and package.installed() == __version__
     code, out = package.run("update")
     assert (code, package.installed()) == (0, WITHIN), out
-    assert f"collab {ACROSS} is available" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out
+    assert f"collab {ACROSS} is available" in out and f"{NEXT}.x may not work with {NEXT - 1}.x" in out
 
 
 def test_a_join_takes_the_newest_of_this_major_and_names_the_next(package, releases):
@@ -331,6 +360,58 @@ def test_what_the_index_does_not_have_yet_is_not_said_to_be_installed(package, r
     code, out = package.run("update", *argv)
     assert code == 1 and f"{latest} was not installed: this is {package.installed()}" in out, out
     assert "updated to" not in out
+
+
+AGAIN = "nothing was started, and nothing was sent – run the same command again"
+
+
+def _nothing_done(machine, out):
+    assert "Traceback" not in out and not list(machine.root.rglob("hub.json")) and not list(machine.root.rglob("profile.json")), out
+
+
+@pytest.mark.parametrize("command", ["host", "join"])
+def test_a_command_that_updated_collab_starts_again_as_the_new_one(package, releases, command):
+    """It said «re-run your command» and went on, half old and half new. Now all of it is the new one, with the same words, and the old
+    one had done nothing."""
+    releases.latest = WITHIN
+    with socket.create_server(("127.0.0.1", 0)) as host:
+        host.settimeout(0.5)
+        argv = {"host": ("host", "--no-tunnel", "--name", "ann"), "join": ("join", f"http://127.0.0.1:{host.getsockname()[1]}#invite", "--name", "ann")}
+        code, out = package.run(*argv[command])
+        with pytest.raises(TimeoutError):
+            host.accept()                                           # and nobody was asked
+    assert (code, package.installed()) == (0, WITHIN), out
+    assert f"collab was updated from {__version__} to {WITHIN}: the command starts again as {WITHIN}" in out
+    assert out.count("STARTED") == 1 and f"STARTED {WITHIN} {__version__} {' '.join(argv[command])}" in out, out
+    _nothing_done(package, out)
+
+
+def test_it_goes_by_what_is_on_the_disk_and_not_by_what_was_announced(package, releases):
+    """The index had an older one than GitHub named. «Not installed», said the update, and the join went on over other files."""
+    releases.latest = f"{NEXT - 1}.99.5"
+    code, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
+    assert code == 0 and f"STARTED {WITHIN} {__version__} join" in out, out
+
+
+def test_an_update_that_changed_nothing_holds_no_command_up(package, releases, tmp_path):
+    """No network, no such release: the command is of one version still, and goes on as ever."""
+    releases.latest = WITHIN
+    (empty := tmp_path / "empty").mkdir()
+    package.env["PIP_FIND_LINKS"] = str(empty)
+    code, out = package.run("join", "http://127.0.0.1:9#nothing", "--name", "ann")
+    assert f"{WITHIN} was not installed" in out and "cannot reach" in out and AGAIN not in out and code == 1 and package.installed() == __version__, out
+
+
+def test_what_the_update_asks_afterwards_is_loaded_before_the_files_are_replaced(tmp_path):
+    """Which skills and status lines are installed is asked after it, by the process that is still the old one. The new files
+    under it would answer, or fail, and that is swallowed there: the skills stayed the old text without a word."""
+    code = ("import sys; from collab import update\n"
+            "def replaced(**_): print(*sorted(m for m in ('collab.skills', 'collab.statusline.install') if m in sys.modules)); return False, ''\n"
+            "update.apply_update = replaced; update._version_now = lambda: ''\n"
+            "print(*(m for m in ('collab.skills', 'collab.statusline.install') if m in sys.modules), 'at first')\n"
+            "update._install(update.UpdateInfo(current='1', latest='2', available=True), across=False, said=True)")
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(SRC.parent)}, capture_output=True, text=True, timeout=60)
+    assert done.stdout.splitlines()[:2] == ["at first", "collab.skills collab.statusline.install"], done.stdout + done.stderr
 
 
 # --- a checkout ----------------------------------------------------------------
@@ -388,11 +469,35 @@ def test_a_checkout_goes_across_when_told_to_and_inside_its_major_as_ever(checko
     assert (code, checkout.head(), checkout.ran()) == (0, checkout.there(), True), out
 
 
+@pytest.mark.parametrize("installer", ["runs", "fails"])
+def test_a_host_that_pulled_its_checkout_is_of_one_version_also_where_the_installer_failed(checkout, releases, installer):
+    """The files are pulled before the installer runs: «update failed» was said, and the session was hosted half by each. Where it failed
+    the command ends, so that this is read and not lost above a session."""
+    if installer == "fails":
+        (checkout.origin / "install.sh").write_text("#!/bin/sh\nexit 1\n")
+    checkout.branch_goes_to(WITHIN)
+    releases.latest = WITHIN
+    argv = ("host", "--no-tunnel", "--name", "ann", "--update", "--no-daemon")
+    try:                                    # from the first command on: its hub outlived the test
+        code, out = checkout.run(*argv)
+        assert checkout.head() == checkout.there(), out
+        if installer == "fails":
+            assert code == 75 and f"to {WITHIN}: {AGAIN}" in out, out
+            _nothing_done(checkout, out)
+            code, out = checkout.run(*argv)
+            assert AGAIN not in out, out
+        else:
+            assert f"the command starts again as {WITHIN}" in out, out
+        assert code == 0 and "starting as" in out and "Traceback" not in out, out
+    finally:
+        checkout.run("kill")
+
+
 def test_a_checkout_is_taken_to_the_next_major_only_by_both_words(checkout):
     checkout.branch_goes_to(ACROSS)
     before = checkout.head()
     code, out = checkout.run("update", "--yes")
-    assert (code, checkout.head()) == (1, before) and "does not work with" in out, out
+    assert (code, checkout.head()) == (1, before) and "may not work with" in out, out
     code, out = checkout.run("update", "--major")
     assert (code, checkout.head()) == (1, before) and "--yes missing" in out, out
     code, out = checkout.run("update", "--major", "--yes")
@@ -419,7 +524,7 @@ def test_the_major_of_the_branch_is_what_is_told_and_what_is_reported(checkout, 
     checkout.branch_goes_to(ACROSS)
     before = checkout.head()
     code, out = checkout.type("n", "update", "--major")
-    assert f"go to {ACROSS} now?" in out and f"{NEXT}.x does not work with {NEXT - 1}.x" in out, out
+    assert f"go to {ACROSS} now?" in out and f"{NEXT}.x may not work with {NEXT - 1}.x" in out, out
     assert (code, checkout.head()) == (1, before)
     code, out = checkout.run("update", "--major", "--yes")
     assert (code, checkout.head()) == (0, checkout.there()) and f"updated to {ACROSS}" in out, out

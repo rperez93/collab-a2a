@@ -109,8 +109,12 @@ def test_repair_caps_a_peer_that_keeps_offering_more_pages(profile):
     class Client:
         def replay_page(self, after, *, through=None, limit=200):
             return {'events': [], 'cursor': after + 1, 'through': 1_000_000}
+    box = Inbox(profile.dir)
+    box.record(Envelope(kind='chat', seq=1_000_000))        # the listener's place, where a repair ends
+    box.close()
     result = repair_inbox(profile, Client(), max_pages=3)
-    assert result == {'recovered': 0, 'cursor': 3, 'through': 1_000_000, 'complete': False, 'pages': 3, 'recovered_seqs': []}
+    assert result == {'recovered': 0, 'cursor': 3, 'through': 1_000_000, 'complete': False, 'pages': 3, 'recovered_seqs': [],
+                      'recovered_kinds': {}, 'place': 1_000_000, 'left_to_the_listener': 0}
 
 
 async def test_a_slow_subscriber_is_disconnected_before_a_higher_seq_can_hide_loss(tmp_path, monkeypatch):
@@ -218,6 +222,9 @@ def test_a_partial_repair_keeps_durable_notices_after_failure_and_retry(profile)
             if after:
                 raise HubError('disconnected on second page')
             return {'events': [Envelope(kind='chat', seq=1).to_dict()], 'cursor': 1, 'through': 2}
+    box = Inbox(profile.dir)
+    box.record(Envelope(kind='chat', seq=2))
+    box.close()
     with pytest.raises(HubError, match='second page'):
         repair_inbox(profile, Client())
     box = Inbox(profile.dir)

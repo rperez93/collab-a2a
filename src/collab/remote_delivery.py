@@ -131,7 +131,7 @@ async def deliver(profile, prepared):
         if (current != command or current_cwd != cwd
                 or inbox.bound_target(current, current_cwd) != offer['delivery_target']
                 or destination(current)['session_id'] != offer['delivery_target']
-                or time.time() >= offer['expires_at']):
+                or inbox.over(offer) is not False):              # by the hub's time, and not where that is not known
             raise ValueError('remote delivery binding changed or offer expired before launch')
         launched = True   # from here on, a failure may have reached the agent
         if destination(command)['adapter'] == 'listen':
@@ -154,6 +154,19 @@ async def deliver(profile, prepared):
                 inbox.finish, offer['id'], offer['receipt'], delivered=delivered, launched=launched))
         # Keep the private prompt file: notice-based adapters hand its path to
         # an existing session, which may open it only after the adapter exits.
+
+
+def _waited(row):
+    """How long an answer lay here, by now (`collab.held`): without it one kept through a cut read as given that minute."""
+    from .held import HELD_MAX
+    from .worker import held_for
+    try:
+        kept = json.loads(row['kept_at'] or 'null')
+    except ValueError:
+        kept = None
+    waited = held_for({'kept_at': kept, 'created_at': row['updated']})
+    # NO LONGER THAN THE HUB BELIEVES: refused for that, one answer would hold up every one behind it (`flush`).
+    return {'held_s': HELD_MAX, 'held_least': True} if waited.get('held_s', 0) > HELD_MAX else waited
 
 
 def flush(profile, client):
@@ -183,7 +196,7 @@ def flush(profile, client):
             source = {'source_seq': row['source_seq']} if table == 'outcomes' and row['source_seq'] else {}
             body = ({'state': row['state'], 'key': row['key'], **(source if declined else {})}
                     if table == 'outcomes'
-                    else {'answer': row['answer'], 'key': row['key']})
+                    else {'answer': row['answer'], 'key': row['key'], **_waited(row)})
             try:
                 try:
                     api._call('POST', to, body)

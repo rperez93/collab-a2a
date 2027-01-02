@@ -164,7 +164,9 @@ def test_both_ways_in_print_it(command):
     # satisfied by whichever function happens to carry the public name.
     body = {"host": "_cmd_host", "join": "cmd_join"}[command]
     source = inspect.getsource(getattr(cli, body))
-    assert "_monitor_hint(" in source
+    # Both hand it to `_arrival` now, which prints it for everybody but a person who pressed Enter on a plan
+    # (`test_the_plan_tells_a_person_and_the_briefing_an_agent` reads what is printed).
+    assert "_arrival(" in source and "_monitor_hint(" in inspect.getsource(cli._arrival)
     if body != f"cmd_{command}":
         # and the public name must still reach that body
         assert f"{body}(" in inspect.getsource(getattr(cli, f"cmd_{command}"))

@@ -10,6 +10,7 @@ import sys
 import time
 
 import pytest
+from listener_stand_ins import feed_of
 from collab import config, telemetry_setup as setup
 from collab.client import daemon as d
 from collab.config import SessionProfile
@@ -212,11 +213,7 @@ async def test_activity_refresh_does_not_hold_up_the_next_chat_message(profile, 
     events = [Envelope(seq=1,kind=KIND_ACTIVITY,sender='peer',body={'state':'working'}),
               Envelope(seq=2,kind='chat',sender='peer',text='delivered without waiting')]
     class Stream:
-        response = httpx.Response(200,request=httpx.Request('GET','https://test.invalid'))
-        async def aiter_sse(self):
-            for env in events:
-                yield types.SimpleNamespace(event='collab',data=json.dumps(env.to_dict()))
-                await asyncio.sleep(0)
+        response = feed_of([('collab', json.dumps(env.to_dict())) for env in events])
     @contextlib.asynccontextmanager
     async def connect(*args, **kwargs):
         yield Stream()

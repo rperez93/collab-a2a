@@ -35,8 +35,10 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [who-can](#who-can)
 - [inquire](#inquire)
 - [reasoning](#reasoning)
+- [held](#held)
 - [dispute](#dispute)
 - [decide](#decide)
+- [thread](#thread)
 - [standby](#standby)
 - [handoff](#handoff)
 - [remote-launch](#remote-launch)
@@ -92,7 +94,7 @@ options:
 usage: collab start [-h] [--bring BRIEF] [--slot SLOT]
                     [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
                     [--request OP_ID] [--no-tunnel]
-                    [--terminal {auto,tmux,ghostty,none}]
+                    [--terminal {auto,tmux,none}]
 
 options:
   -h, --help            show this help message and exit
@@ -104,17 +106,18 @@ options:
   --request OP_ID       repeat an earlier --bring: the same id starts nothing
                         twice
   --no-tunnel           keep a new session on this machine
-  --terminal {auto,tmux,ghostty,none}
+  --terminal {auto,tmux,none}
                         terminal to open agent windows in: auto detects a
-                        verified tmux pane; tmux/ghostty insist on that
-                        terminal and stop with the reason if it cannot be
-                        proven; none keeps everything in this terminal
+                        verified tmux pane; tmux insists on one and stops with
+                        the reason if it cannot be proven; none keeps
+                        everything in this terminal
 ```
 
 ## bring
 
 ```text
-usage: collab bring [-h] [--wake NAME] [--to NAME] [--slot SLOT]
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--on NAME]
+                    [--take-back OP_ID] [--slot SLOT]
                     [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
                     [--request OP_ID] [--session SESSION]
                     [text ...]
@@ -126,6 +129,13 @@ options:
   -h, --help            show this help message and exit
   --wake NAME           wake a participant who is already in the session
   --to NAME             give the brief to a participant already here
+  --on NAME             ask for the new agent on the machine of this member,
+                        if its owner lets others: it starts there, from their
+                        settings and on their accounts, and nothing starts
+                        here. Leaves by 0 when it has joined, 3 while that
+                        owner's yes is still waited for, 1 for any other end
+  --take-back OP_ID     end a request made with --on that still waits there: a
+                        yes that comes later starts nothing
   --slot SLOT           which team slot the new agent fills
   --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
                         which kind of agent to start when no slot is named
@@ -147,9 +157,11 @@ usage: collab host [-h] [--name NAME] [--port PORT] [--bind BIND]
 options:
   -h, --help            show this help message and exit
   --name NAME           your display name (default: your global collab name)
-  --port PORT           port to bind (default: a free one)
+  --port PORT           port to bind; 0 for any free one (default: the one
+                        that the session had, or a free one)
   --bind BIND           interface to bind; 0.0.0.0 exposes it on your LAN,
-                        unencrypted over an http:// link
+                        unencrypted over an http:// link (default: the one
+                        that the session had, or 127.0.0.1)
   --focus FOCUS         what you are working on, shown to others
   --home FOLDER         explicit state folder (default: private external
                         repo/agent namespace)
@@ -273,8 +285,8 @@ options:
 
 ```text
 usage: collab send [-h] [--room ROOM] [--to TO] [--thread THREAD]
-                   [--session SESSION]
-                   text [text ...]
+                   [--when-back] [--take-back ID] [--kept] [--session SESSION]
+                   [text ...]
 
 positional arguments:
   text
@@ -284,6 +296,10 @@ options:
   --room ROOM        room to post in (default: your current room)
   --to TO            send privately to one participant
   --thread THREAD    thread id to reply in
+  --when-back        if the host is out of reach, keep it here and send it
+                     when the host is back, an hour at most
+  --take-back ID     do not send a kept message any more
+  --kept             list the messages that wait here for the host
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -351,8 +367,8 @@ usage: collab recv [-h] [--repair] [--repair-after REPAIR_AFTER] [--wait WAIT]
 
 options:
   -h, --help            show this help message and exit
-  --repair              recover missing visible events from authenticated hub
-                        history
+  --repair              fill holes in the inbox from authenticated hub
+                        history; what is new comes by the listener
   --repair-after REPAIR_AFTER
                         resume a bounded repair after this sequence
   --wait WAIT           seconds to wait for a message
@@ -405,7 +421,8 @@ usage: collab task [-h] [--id ID] [--detail DETAIL] [--revision R]
                    [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
                    [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
                    [--files [PATH ...]] [--room ROOM] [--depends-on ID]
-                   [--open] [--json] [--session SESSION]
+                   [--open] [--limit N] [--after ID] [--json]
+                   [--session SESSION]
                    {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
@@ -445,6 +462,9 @@ options:
                         several. It shows as blocked until each is finished –
                         in a session with verification, until each is verified
   --open                list only open tasks
+  --limit N             with list: so many tasks at a time; with show: so many
+                        comments, from the first
+  --after ID            with list or show: go on behind this task or comment
   --json
   --session SESSION     act on this session id instead of the current one
 ```
@@ -752,7 +772,8 @@ options:
 ## goal progress
 
 ```text
-usage: collab goal progress [-h] [--note TEXT] [--json] [--session SESSION]
+usage: collab goal progress [-h] [--note TEXT] [--revision N] [--json]
+                            [--session SESSION]
                             ID
                             {started,working,blocked,stopped,finished_anyway,uncertain}
 
@@ -763,6 +784,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --note TEXT
+  --revision N          the revision it is about, where the hub does not
+                        answer and nothing here shows it
   --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
 ```
@@ -770,8 +793,8 @@ options:
 ## goal complete
 
 ```text
-usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--revision N]
-                            [--json] [--session SESSION]
+usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--take-back]
+                            [--revision N] [--json] [--session SESSION]
                             ID
 
 positional arguments:
@@ -782,6 +805,8 @@ options:
   --pr NUMBER        a pull request: its number (a URL is reduced to it);
                      repeatable
   --commit SHA       a commit's sha; repeatable
+  --take-back        a report kept here while the hub did not answer is not to
+                     be made after all
   --revision N       the revision the work is for, where the goal's words
                      changed while you worked
   --json             print the answer as JSON
@@ -936,13 +961,17 @@ options:
 ## again
 
 ```text
-usage: collab again [-h] [--session SESSION] REQUEST
+usage: collab again [-h] [--all] [--session SESSION] [REQUEST]
 
 positional arguments:
-  REQUEST            its id, op_…, as the notice names it
+  REQUEST            send this request, op_…, again as it was; without it, all
+                     of them are listed, and your own messages and comments
+                     whole, which nothing sends again
 
 options:
   -h, --help         show this help message and exit
+  --all              show every one of your messages and comments at once, and
+                     not the next fifty
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -1017,6 +1046,23 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
+  --json             print it as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## held
+
+```text
+usage: collab held [-h] [--all] [--json] [--session SESSION]
+                   [{list,show}] [ID ...]
+
+positional arguments:
+  {list,show}        list it (the default), or show the whole of some
+  ID                 which ones, by the id in the list
+
+options:
+  -h, --help         show this help message and exit
+  --all              every one of them
   --json             print it as JSON
   --session SESSION  act on this session id instead of the current one
 ```
@@ -1126,6 +1172,89 @@ options:
                         (default: the one there now)
   --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
+```
+
+## thread
+
+```text
+usage: collab thread [-h] {share,read,list,take-back} ...
+
+positional arguments:
+  {share,read,list,take-back}
+    share               show a text exactly as it would be stored, then give
+                        it to those named
+    read                print an excerpt that was given to you, or that you
+                        gave; nothing of it is kept here
+    list                the excerpts you gave and those given to you, or one
+                        member's
+    take-back           have the hub serve one of yours to nobody any more,
+                        and tell its readers
+
+options:
+  -h, --help            show this help message and exit
+```
+
+## thread share
+
+```text
+usage: collab thread share [-h] [--to NAME] [--room ROOM] [--about ID]
+                           [--yes DIGEST] [--json] [--session SESSION]
+                           FILE
+
+positional arguments:
+  FILE               the text, in a file; - reads the standard input
+
+options:
+  -h, --help         show this help message and exit
+  --to NAME          a member who may read it (repeat for several)
+  --room ROOM        or the members of one private room
+  --about ID         the task or goal it speaks of; never wider than that
+                     task's private room
+  --yes DIGEST       give it: the digest that the run without this printed
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread read
+
+```text
+usage: collab thread read [-h] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread list
+
+```text
+usage: collab thread list [-h] [--json] [--session SESSION] [NAME]
+
+positional arguments:
+  NAME               only this member's, and what they may share at all
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
+```
+
+## thread take-back
+
+```text
+usage: collab thread take-back [-h] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --json
+  --session SESSION  act on this session id instead of the current one
 ```
 
 ## standby
@@ -1350,11 +1479,11 @@ options:
 ## intake answer
 
 ```text
-usage: collab intake answer [-h] id question_id text
+usage: collab intake answer [-h] [id] [question_id] text
 
 positional arguments:
-  id
-  question_id
+  id           the request; not needed while one question of yours waits
+  question_id  the question; enough without the request
   text
 
 options:
@@ -1881,14 +2010,18 @@ options:
 ## url
 
 ```text
-usage: collab url [-h] [--rotate] [--session SESSION]
+usage: collab url [-h] [--pinned [ADDRESS]] [--rotate] [--session SESSION]
 
 options:
-  -h, --help         show this help message and exit
-  --rotate           retire every invite issued so far, mint a new one and
-                     print it — the session stays up and nobody already in it
-                     is disconnected
-  --session SESSION  act on this session id instead of the current one
+  -h, --help          show this help message and exit
+  --pinned [ADDRESS]  for a machine on your own network: the link of the
+                      protected entrance, with its certificate named in it;
+                      ADDRESS (HOST or HOST:PORT) where others reach this
+                      machine by another one than its own
+  --rotate            retire every invite issued so far, mint a new one and
+                      print it — the session stays up and nobody already in it
+                      is disconnected
+  --session SESSION   act on this session id instead of the current one
 ```
 
 ## kick
@@ -2289,6 +2422,7 @@ usage: collab statusline [-h]
                          [--agent {auto,claude-code,antigravity,agy,tmux,generic}]
                          [--scope {global,project}] [--plain] [--json]
                          [--cwd CWD] [--width WIDTH]
+                         [--bar CLIENT RIGHT BESIDE] [--refresh]
                          {install,uninstall,status,render}
 
 positional arguments:
@@ -2303,4 +2437,10 @@ options:
   --json                render structured output
   --cwd CWD             render the session for this directory
   --width WIDTH         truncate the rendered line
+  --bar CLIENT RIGHT BESIDE
+                        with render: as tmux's bar asks for it, with the
+                        columns of the client, of its right side and of what
+                        else stands there
+  --refresh             with install: leave tmux's line with the session whose
+                        it is, as `collab update` does
 ```

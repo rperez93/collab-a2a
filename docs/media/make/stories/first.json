@@ -1,0 +1,153 @@
+{
+ "hide": 32,
+ "person": [
+  {
+   "tmux": [
+    "split-window",
+    "-h",
+    "-d",
+    "-t",
+    "work:0"
+   ]
+  },
+  {
+   "at": 3
+  },
+  {
+   "type": "collab host --name ann"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "else you would otherwise|are counted in it"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "at": 33.5
+  },
+  {
+   "type": "collab url"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "(?P<L>http\\S+#[\\w.-]+)"
+  },
+  {
+   "pause": 2.5
+  },
+  {
+   "tmux": [
+    "select-pane",
+    "-t",
+    "work:0.1"
+   ]
+  },
+  {
+   "in": "work:0.1"
+  },
+  {
+   "type": "codex"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "stand-in"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "type": "join {L}"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "here now"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "tmux": [
+    "select-pane",
+    "-t",
+    "work:0.0"
+   ]
+  },
+  {
+   "in": "work:0.0"
+  },
+  {
+   "type": "collab send --to codex-1 \"Which test fails?\""
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "in": "work:0.1"
+  },
+  {
+   "see": "woken me"
+  },
+  {
+   "pause": 3
+  },
+  {
+   "in": "work:0.0"
+  },
+  {
+   "type": "collab recv"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "one cent"
+  },
+  {
+   "pause": 4
+  }
+ ],
+ "codex-1": {
+  "on": [
+   {
+    "match": "join (?P<L>http\\S+#\\S+)",
+    "do": [
+     {
+      "run": "collab join '{L}' --name codex-1"
+     },
+     {
+      "run": "collab wake set --agent tmux"
+     },
+     {
+      "say": "I am here now."
+     }
+    ]
+   },
+   {
+    "match": "Which test fails",
+    "do": [
+     {
+      "say": "ann's message has woken me."
+     },
+     {
+      "run": "collab send --to ann \"test_totals.py, by one cent.\""
+     }
+    ]
+   }
+  ]
+ }
+}

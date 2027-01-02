@@ -66,7 +66,8 @@ def refused(source: str) -> str:
 def test_every_file_can_be_read_by_the_oldest_python():
     files = sorted((ROOT / "src").rglob("*.py"))
     assert len(files) > 200, "it looked somewhere else"
-    assert not {str(f.relative_to(ROOT)): why for f in files if (why := refused(f.read_text(encoding="utf-8")))}
+    whys = {str(f.relative_to(ROOT)): refused(f.read_text(encoding="utf-8")) for f in files}
+    assert not {name: why for name, why in whys.items() if why}
 
 
 @pytest.mark.parametrize("source, readable", [
@@ -147,6 +148,15 @@ def test_every_reader_of_a_time_reads_one_that_ends_in_z(name, fraction, monkeyp
            "codex_usage, its tokens": lambda: codex_usage._token_usage(json.dumps(tokens).encode())["observed_at"],
            "daemon": lambda: daemon.Daemon._sent_at(said, at + 60), "skill_requests": pending}[name]()
     assert got == pytest.approx(at, abs=1e-5)
+
+
+def test_no_time_is_read_in_a_place_of_its_own():
+    """`datetime.fromisoformat` refuses the hub's «Z» on 3.10, and each who asked it took that for «no time». Written where the
+    tests run on a later one, the next such place is found by nobody: the words that a returning host gave back were all dropped."""
+    others = [f"{path.relative_to(ROOT)}:{node.lineno}" for path in sorted((ROOT / "src").rglob("*.py")) if path.name != "instant.py"
+              for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(node, ast.Attribute) and node.attr == "fromisoformat" and ast.unparse(node.value).endswith("datetime")]
+    assert not others
 
 
 def test_a_program_in_a_string_can_be_read_by_the_oldest_python_too():

@@ -42,22 +42,28 @@ def test_esc_closes_each_line_and_an_answer_and_an_arrow_closes_none(tmp_path):
         while (what in (screen := call("capture-pane", "-p"))) != there:
             assert time.monotonic() < until, (what, there, screen)
             time.sleep(.05)
+
+    def by_hand(*keys):
+        """A tenth of a second after the last, as a hand's."""
+        time.sleep(.1)
+        call("send-keys", *keys)
     try:
         call("new-session", "-d", "-x", "120", "-y", "40", shlex.join([sys.executable, str(script)]))
         see("NEEDS YOU")
         for key, opened in ((":", ":▏"), ("?", "no model · Esc cancels"), ("!", "feedback on seq")):
-            call("send-keys", "-l", key)
+            by_hand("-l", key)
             see(opened)
-            call("send-keys", "Up")
+            by_hand("Up")
             time.sleep(.3)
             see(opened)
-            call("send-keys", "Escape")
+            by_hand("Escape")
             see(opened, there=False)
-        call("send-keys", "-l", "?why")
+        for letter in "?why":
+            by_hand("-l", letter)
         see("?why▏")
-        call("send-keys", "Enter")
+        by_hand("Enter")
         see("THE ANSWER")
-        call("send-keys", "Escape")
+        by_hand("Escape")
         see("THE ANSWER", there=False)
         see("TEAM")
     finally:

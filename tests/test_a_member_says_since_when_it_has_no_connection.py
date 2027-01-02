@@ -69,6 +69,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
     import httpx
     from collab.client.asks_first import WrongHub
     from collab.client.hub_client import WRONG_SESSION
+    from collab.compatibility import PROTOCOL_MAJOR, OtherMajor
     ask = httpx.Request("GET", "http://127.0.0.1:1/")
 
     def status(code):
@@ -78,6 +79,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
     for fault, how in ((RuntimeError(WRONG_SESSION), "another_session"), (wrapped, "another_session"), (status(401), "refused"), (status(426), "unreadable"),
                        (RuntimeError("hub rejected our token (removed from the session?)"), "refused"),
                        (RuntimeError("host returned invalid health data"), "unreadable"),
+                       (OtherMajor("x", PROTOCOL_MAJOR - 1), "says_older"), (OtherMajor("x", PROTOCOL_MAJOR - 1, True), "older_host"), (OtherMajor("x", PROTOCOL_MAJOR + 1), "newer_host"),
                        (httpx.ConnectError("refused"), ""), (httpx.ReadTimeout("x"), ""), (status(502), ""), (KeyError("a fault of ours"), ""),
                        (d.NoRoute("no authenticated session route is reachable"), ""), (RuntimeError("the hub closed our feed"), "")):
         assert away.answered(fault) == how, fault
@@ -87,10 +89,17 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
         assert first.startswith(what) and "connected until" in first and "no connection" not in first
         assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
         said.add(first)
+        if how == "older_host":
+            assert "collab-a2a<3" in third or "git checkout v2.5.1" in third, "with the way back, as this install takes it"
+        else:
+            assert "collab-a2a<" not in third and "git checkout" not in third and "go back" not in third, "and nowhere else: nobody signed that word"
     assert len(said) == len(away.ANSWERS) and away.seen(_status(now, how="something else"))["how"] == ""
     one = _daemon(tmp_path, monkeypatch)
     one._away_how = "refused"
     assert one._away()["how"] == "refused"
+    # AT ONCE, not after a minute: this is no drop that mends itself.
+    for how, told in (("older_host", True), ("says_older", True), ("", False)):
+        assert (away.noted(tmp_path, gone=0.1, since=now, ever=False, seq=0, how=how) is not None) is told
 
 
 @pytest.mark.parametrize("head, body, how", [
@@ -227,3 +236,63 @@ def test_a_standbys_address_says_it_in_the_same_words_and_still_looks_like_no_hu
     assert "s_secret" not in json.dumps(said) and "1948" not in json.dumps(said)
     assert all("connection" not in ask(*how)[1] for how in (("/health", lambda: ""), ("/health", None), ("/identity", lambda: words)))
     assert ask("/identity", lambda: words)[0] == 503
+
+
+def _checked(tmp_path, monkeypatch, capsys, **said):
+    """(exit status, what is said of the listener) of `collab check`, as an agent reads it on its loop."""
+    from collab import cli
+    from collab.config import SessionProfile
+    profile = SessionProfile(session_id="s_1", url="http://10.0.0.7:1", name="bob", host_name="ann", token="t", home=str(tmp_path / "home"), participant_id="p_bob",
+                             working_path=str(tmp_path))
+    profile.dir.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    (profile.dir / "status.json").write_text(json.dumps({**_status(now, **said), "version": "3.0.0"}))
+    monkeypatch.setattr(SessionProfile, "current", classmethod(lambda cls: profile))
+    monkeypatch.setattr(cli, "is_running", lambda p: 4242)
+    monkeypatch.setattr(cli, "watchers", lambda p: [1])                 # somebody reads the feed: nothing else is wrong here
+    code = cli.main(["check", "--json"])
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    assert [one for one in checks if one["verdict"] == "fail" and one["check"] != "listener"] == []
+    return code, next(one for one in checks if one["check"] == "listener")
+
+
+@pytest.mark.parametrize("how", sorted({*away.ANSWERS, *away.AT_ONCE}))
+def test_an_agent_on_its_loop_is_told_what_no_waiting_mends(tmp_path, monkeypatch, capsys, how):
+    """«It retries on its own; if this persists the hub may be gone», with exit status 0, was said of each of them but the other major: of a host that is not updated yet, and of a firewall
+    that shuts the entrance. EVERY reason is walked here, so that the next one cannot fall through."""
+    code, said = _checked(tmp_path, monkeypatch, capsys, how=how)
+    assert "retries on its own" not in said["fix"] and "is reconnecting" not in said["detail"] and said["fix"]
+    if how in ("too_often", "not_shown"):
+        assert code == 0 and said["verdict"] == "warn", "these do come back by themselves"
+    else:
+        assert code == 1 and said["verdict"] == "fail"
+    if how not in away.OTHER_MAJOR:
+        what, remedy = away.ANSWERS[how]
+        assert said["detail"].startswith(what) and said["fix"] == remedy
+    assert ("waiting mends nothing" in said["detail"]) is (how not in ("too_often", "not_shown", "entrance"))
+
+
+def test_and_of_an_ordinary_drop_that_it_retries(tmp_path, monkeypatch, capsys):
+    code, said = _checked(tmp_path, monkeypatch, capsys)
+    assert code == 0 and said["detail"] == "the daemon is reconnecting" and "retries on its own" in said["fix"]
+
+
+@pytest.mark.parametrize("how", ["", *sorted({*away.ANSWERS, *away.AT_ONCE})])
+def test_the_start_of_a_listener_says_what_keeps_it_out(tmp_path, monkeypatch, capsys, how):
+    """It said «daemon reconnecting» of a firewall and of a host that is not updated yet, as every start says for a second, and more of another major version alone."""
+    from collab import cli
+    from collab.client import onboard
+    from collab.config import SessionProfile
+    profile = SessionProfile(session_id="s_1", url="http://10.0.0.7:1", name="bob", host_name="ann", token="t", home=str(tmp_path / "home"), participant_id="p_bob",
+                             working_path=str(tmp_path))
+    profile.dir.mkdir(parents=True)
+    status = _status(time.time(), gone=1.0, ever=False, how=how)
+    (profile.dir / "status.json").write_text(json.dumps(status))
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_effective", lambda *args: "reconnecting")
+    monkeypatch.setattr(onboard, "ensure_daemon", lambda *args, **more: status)
+    assert cli.main(["daemon", "start"]) == 0
+    said = capsys.readouterr().out
+    assert "daemon reconnecting" in said
+    words = away.lines(away.seen(status), time.time())
+    assert all(line in said for line in words) if how else not any(line in said for line in words), said

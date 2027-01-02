@@ -21,7 +21,7 @@ from ..client.exclusive import (Stamp, boot_id, decode, parse_stamp,
                                 stamp_for)
 from .store import Store
 from .tokens import new_secret
-from ..private_dirs import private_folder
+from ..private_dirs import private_folder, private_text
 
 
 #: How long an invite stays good for, and how many times it may be spent.
@@ -132,7 +132,8 @@ class HubConfig:
     proxy_claim_refused: str = ""
     pid: int = 0
     #: The port this session was on before its hub came back on another, that one being taken; 0 where it never moved.
-    #: For whoever has a tunnel of their own or a firewall's rule to it (`port_moved`). Each `collab host` begins anew.
+    #: For its guests, who know no other, and whoever has a tunnel of their own or a firewall's rule to it (`port_moved`). TRIED
+    #: FIRST AT EACH START (`hub_main.claim_port`), and 0 again once the hub is there. A port that is typed begins anew.
     port_was: int = 0
     #: `collab host` has just chosen `port` and told nobody: one that is taken now is no move, and nothing to tell.
     port_untold: bool = False
@@ -170,6 +171,11 @@ class HubConfig:
     #: Optional pinned-certificate entrance; HTTP/tunnel routes remain usable
     #: when local TLS setup is unavailable. Written only by the serving hub.
     secure_port: int = 0
+    #: The last one it listened on, written as it is bound and kept while no hub runs: the next hub asks for the same, since members hold that address.
+    secure_port_was: int = 0
+    #: The pin of the certificate that entrance had last (`routes.pin_of`), and when another took its place, 0 for never: who holds the first is out, and nobody had told the host.
+    entrance_pin: str = ""
+    entrance_renewed: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.home:
@@ -231,8 +237,7 @@ class HubConfig:
         p = self.dir / "hub.json"
         tmp = scratch(p)
         try:
-            tmp.write_text(json.dumps(asdict(self), indent=2) + "\n")
-            os.chmod(tmp, 0o600)  # holds the invite and the host token
+            private_text(tmp, json.dumps(asdict(self), indent=2) + "\n")
             tmp.replace(p)
         except OSError:
             discard(tmp)
@@ -342,6 +347,9 @@ class HubConfig:
         # The selected location owns this record, including old relative homes
         # and state moved to another folder. Never resolve it again after chdir.
         data["home"] = str(base.resolve())
+        # A build of 3.0 from before its release wrote the port of the TLS entrance by another name.
+        if not data.get("secure_port_was") and data.get("entrance_port"):
+            data["secure_port_was"] = data["entrance_port"]
         try:
             cfg = cls(**{k: v for k, v in data.items() if k in known})
         except TypeError:
@@ -399,6 +407,13 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # An unlimited-use invite, valid for a day; the host can always mint another
     # with `collab url --rotate`, without ending the session.
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
+    _seed(store, cfg, mode)
+    store.close()
+    return cfg
+
+
+def _seed(store: Store, cfg: HubConfig, mode: str) -> None:
+    """What a session has from its first moment: its host, the open room and a policy."""
     # THE HOST IS THIS BUILD, and its row says so from the start (review G-c).
     # The host never passes through /join: its marker used to come only from
     # the one best-effort hello `collab host` sends afterwards, and if that
@@ -422,8 +437,54 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
                      set_by=host.id,
                      body={"policy": {**DEFAULT_SESSION_POLICY,
                                       "permissions_profile": f"{mode}-v1"}})
-    store.close()
-    return cfg
+
+
+class StoreLost(InviteBusy):
+    """A session that somebody was in, whose store holds nobody any more. Printed by the same commands, for the same reason: it is not brought back."""
+
+
+def _was_in_use(folder: Path) -> bool:
+    """Was this session's host ever let in? TWO SIGNS, written by two programs at two moments, and either is enough: the id that the hub gave it, in the
+    profile that the command keeps, and the first line that its listener heard. The store is what is in question, and is not asked. A sign that cannot
+    be read is one."""
+    try:
+        if (inbox := folder / "inbox.jsonl").exists() and inbox.stat().st_size:
+            return True
+        profile = json.loads((folder / "profile.json").read_text(encoding="utf-8"))
+        return not isinstance(profile, dict) or bool(profile.get("participant_id"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def finish_making(cfg: HubConfig, mode: str | None = None) -> bool:
+    """Make a session whole that was never made to its end; True where it was one.
+
+    A COMMAND THAT UPDATED COLLAB UP TO 2.5.0 died between the record and the host's own row, and left a session that nobody
+    is in, its host neither: `collab host` brought that back as «resumed», every request of its host was «invalid or revoked token»,
+    and its listener was never live (2026-12-27, from 2.5.0 to 2.5.1, for whoever had no session there).
+
+    NOBODY HAS EVER BEEN IN IT, by the only thing that says so: there is no participant, not a removed one either. Whoever leaves
+    or is removed is marked and never deleted, and the host's row is written with the session: one that anybody was in has at least that, and is not touched.
+
+    BUT A STORE THAT WAS EMPTIED looks the same: a real session with nothing left in it came back as `live`, with no message and nobody,
+    and its members were never let in again. So what lies beside the store is asked too (`_was_in_use`), and that loss is said (`StoreLost`).
+    """
+    store = Store(cfg.db_path)
+    try:
+        if store.participants(include_revoked=True):
+            return False
+        if _was_in_use(cfg.dir):
+            raise StoreLost(f"session {cfg.session_id} was in use, and {cfg.db_path} holds nobody and nothing any more; nothing was started. If you "
+                            "have a copy of that file, put it back and try again. `collab host --fresh` begins a new session")
+        if mode is None:
+            from ..runtime_settings import get
+            mode = get("orchestration_mode")
+        _seed(store, cfg, mode)
+        return True
+    finally:
+        store.close()
 
 
 def hosted_sessions(home: Path | str | None = None) -> list[HubConfig]:
@@ -488,12 +549,18 @@ def is_ending(cfg: HubConfig) -> bool:
     return isinstance(cfg.stopped, dict) and cfg.hub_stamp().alive()
 
 
+def a_port(value: Any) -> int:
+    """`value` where it can be a port; 0 for anything else. A record is read as a guess: 70000 in it ended the hub."""
+    return value if type(value) is int and 0 < value < 65536 else 0
+
+
 def port_moved(cfg: HubConfig) -> str:
     """What `collab status` and `collab url` say of a hub that is not on the port it was on; "" for one that is.
 
-    A hub that is brought back takes another port where its own is taken, and stays there. What the host had leading to
-    the old one, a tunnel of theirs or a firewall's rule, leads nowhere from then on, and only the hub's log said so."""
-    return f"the hub is on port {cfg.port} now; it was {cfg.port_was}" if cfg.port_was and cfg.port_was != cfg.port else ""
+    A hub that is brought back takes another port where its own is taken. What the host had leading to the old one, a tunnel
+    of theirs or a firewall's rule, leads nowhere until it is back, and only the hub's log said so."""
+    was = a_port(cfg.port_was)
+    return f"the hub is on port {cfg.port} now; its guests look for {was}, which each start tries first" if was and was != cfg.port else ""
 
 
 def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
@@ -528,6 +595,7 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
         # so its invite – which its file could not record – stays as it is.
         cfg.save()
         return cfg
+    finish_making(cfg)
     rotate_invite(cfg)
     save_keeping_invite(cfg)                    # the port and the rest: no hub of this session runs, or it is not resumed
     return cfg
@@ -886,7 +954,7 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     for label, who in (("hub_stopped", cfg.hub_stamp()),
                        ("daemon_stopped", _daemon_pid(cfg)),
                        ("tunnel_stopped", cfg.tunnel_process())):
-        if not who.alive():
+        if not who.ours_to_signal():
             continue
         try:
             os.kill(who.pid, signal.SIGTERM)
@@ -898,7 +966,7 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     # themselves before either has the lock, so hub.json may name the one that
     # lost and is exiting; the lock names the one that runs.
     running = lock_holder(cfg)
-    if running is not None and running.pid not in (os.getpid(), cfg.hub_stamp().pid):
+    if running is not None and running.pid not in (os.getpid(), cfg.hub_stamp().pid) and running.ours_to_signal():
         try:
             os.kill(running.pid, signal.SIGTERM)
             result["hub_stopped"] = True
@@ -1031,8 +1099,7 @@ def _update(session_dir: Path, fields: dict[str, Any]) -> bool:
     data.update(fields)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.chmod(tmp, 0o600)        # it holds the invite and the host token
+        private_text(tmp, json.dumps(data, indent=2) + "\n")
         tmp.replace(path)
     except OSError:
         discard(tmp)
@@ -1052,6 +1119,45 @@ def _daemon_pid(cfg: HubConfig) -> Stamp:
         return parse_stamp((cfg.dir / "daemon.pid").read_text())
     except OSError:
         return Stamp()
+
+
+#: Where the protected entrance has another certificate than the one its members hold. Said in the hub's log, by `collab resume` and in `collab status` on the host's machine.
+ENTRANCE_RENEWED = ("the certificate of this session's protected entrance was made anew ({when}), because the one before was gone or could not be used any more. Every member on your "
+                    "network that held it is shut out, and refuses this host until it joins again. Bring each of them, by another way than this session, the link that "
+                    "`collab url --pinned` prints now, or `collab url --pinned ADDRESS` with the address they knew this machine by: they come back under their own names. If you have a copy of local-tls.crt and local-tls.key, stop the session and put both back instead")
+
+
+def entrance_renewed(cfg: HubConfig) -> str:
+    """That sentence, for two weeks after it happened; "" else."""
+    at = cfg.entrance_renewed
+    if type(at) not in (int, float) or not 0 < at <= time.time() + 60 or time.time() - at > 14 * 86400:
+        return ""
+    return ENTRANCE_RENEWED.format(when=time.strftime("%Y-%m-%d %H:%M", time.localtime(at)))
+
+
+def pinned_line(cfg: HubConfig, where: str = "") -> tuple[str, str]:
+    """`where`: the address, with its port if that is another, by which others reach this machine; "" for its own on the network. (the line that joins by this session's protected entrance on the network, ""), or ("", why there is none). It names the entrance's certificate, so whoever joins by
+    it speaks to this host alone from the first byte: `join_line`'s, on a network, has the invite and the first token cross it in the clear."""
+    from ..routes import _host_port, pin_of
+    from .local_tls import read_certificate
+    from .tunnel import local_ip
+    if cfg.bind in ("127.0.0.1", "localhost", "::1") and not where:
+        return "", "this hub listens on this machine alone, so no other can join by its address. Start it with `--bind 0.0.0.0` to open it to your network"
+    if not cfg.secure_port or not cfg.hub_stamp().alive():
+        return "", "its protected entrance is not up: the hub does not run, or could not make a certificate (`hub.log` in the session's folder says which)"
+    address = where or (local_ip() if cfg.bind in ("0.0.0.0", "::", "*") else cfg.bind)
+    if not where and address.startswith("127."):
+        return "", "this machine's own address on the network could not be found out. Name it: `collab url --pinned ADDRESS`"
+    pin = pin_of(read_certificate(cfg.dir))
+    if not pin:
+        return "", "the certificate of its protected entrance cannot be read"
+    from urllib.parse import urlsplit
+    from ..routes import url
+    # A forwarded port is somebody's own doing, and only they know it: the certificate vouches for the host whatever leads there.
+    given = url("https://" + (f"[{address}]" if address.count(":") > 1 and "[" not in address else address))
+    if not given or urlsplit(given).path:
+        return "", f"{address!r} is no address. It is HOST or HOST:PORT, as others reach this machine"
+    return f"collab join {given if urlsplit(given).port or address.endswith(':443') else _host_port(given, cfg.secure_port)}#{cfg.invite}.{pin}", ""
 
 
 def join_line(cfg: HubConfig) -> str:

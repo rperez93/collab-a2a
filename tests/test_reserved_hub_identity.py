@@ -1,4 +1,5 @@
 """Only the server's event kind conveys authority; a label never does."""
+from this_version import OUR_HEADERS, OUR_JOIN
 import pytest
 
 from collab import names
@@ -21,7 +22,7 @@ def test_a_reserved_lookalike_is_refused_before_a_join_spends_its_invite(client,
     assert is_reserved_participant_name(name)
     before = len(session['store'].participants())
     session['store'].add_invite('single-use', max_uses=1)
-    body = {'protocol_major': 2, 'version': '2.0.0', 'invite': 'single-use', 'name': name}
+    body = {**OUR_JOIN, 'invite': 'single-use', 'name': name}
     response = client.post('/ext/collab/v1/join', json=body)
     assert response.status_code == 400, response.text
     assert len(session['store'].participants()) == before
@@ -42,7 +43,7 @@ def test_a_reserved_rename_leaves_the_original_identity_untouched(client, sessio
 def test_legitimate_unicode_names_remain_labels_without_being_rewritten(client, session, name):
     """Reserving one visual label is not a script or Unicode naming ban."""
     assert not is_reserved_participant_name(name)
-    response = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+    response = client.post('/ext/collab/v1/join', json={**OUR_JOIN,
         'invite': session['invite'], 'name': name})
     assert response.status_code == 200, response.text
     assert any(person.name == name for person in session['store'].participants())
@@ -95,7 +96,7 @@ def test_a_name_that_would_not_be_shown_as_written_is_refused_without_spending_t
     a screen shows. Refusing it must not use up a one-use invite."""
     before = len(session['store'].participants())
     session['store'].add_invite('once', max_uses=1)
-    body = {'protocol_major': 2, 'version': '2.0.0', 'invite': 'once', 'name': name}
+    body = {**OUR_JOIN, 'invite': 'once', 'name': name}
     response = client.post('/ext/collab/v1/join', json=body)
     # 400: the name itself is refused. 409: it is allowed as text (a joiner
     # after a letter is spelling somewhere) but reads the same as alice's.
@@ -135,20 +136,20 @@ def test_a_name_that_reads_the_same_as_another_participants_is_refused_and_the_i
         store = session['store']
         store.add_invite(f'one-{len(store.participants())}-{first == real}', max_uses=2)
         code = f'one-{len(store.participants())}-{first == real}'
-        joined = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+        joined = client.post('/ext/collab/v1/join', json={**OUR_JOIN,
                                                            'invite': code, 'name': first})
         assert joined.status_code == 200, (first, joined.text)
         before = len(store.participants())
-        again = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+        again = client.post('/ext/collab/v1/join', json={**OUR_JOIN,
                                                           'invite': code, 'name': second})
         assert again.status_code == 409 and 'reads the same' in again.text, (second, again.text)
         assert len(store.participants()) == before
-        other = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+        other = client.post('/ext/collab/v1/join', json={**OUR_JOIN,
                                                           'invite': code, 'name': 'somebody else'})
         assert other.status_code == 200, 'the refusal spent the invite'
         token = other.json()['token']
         renamed = client.post('/ext/collab/v1/rename', json={'name': second},
-                              headers={'Collab-Protocol-Major': '2', 'Collab-Version': '2.0.0',
+                              headers={**OUR_HEADERS,
                                        'Authorization': f'Bearer {token}'})
         assert renamed.status_code == 409, renamed.text
         for person in store.participants():
@@ -161,7 +162,7 @@ def test_a_name_that_reads_the_same_as_another_participants_is_refused_and_the_i
 def test_names_written_correctly_with_joiners_marks_and_emoji_still_join(client, session, name):
     """A style selector on an emoji, a joiner inside a word, a few combining
     marks and Braille are how these are written; none is refused."""
-    response = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+    response = client.post('/ext/collab/v1/join', json={**OUR_JOIN,
         'invite': session['invite'], 'name': name})
     assert response.status_code == 200, response.text
     assert any(person.name == name for person in session['store'].participants())

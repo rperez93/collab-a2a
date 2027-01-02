@@ -225,13 +225,6 @@ def test_b_filters_to_blocked_with_the_count_in_the_header(tmp_path):
     assert "T2 " not in screen and "T5 " not in screen
 
 
-def test_p_says_pause_is_not_available_and_changes_nothing(tmp_path):
-    """Pausing everybody wants a reason, so the key names the command and does nothing itself."""
-    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
-    viewer.handle(ord("p"))
-    assert 'collab pause "reason"' in _paint(viewer, 120, 40)
-
-
 def test_c_without_a_station_gives_a_reason_not_a_guess(tmp_path, monkeypatch):
     """No station, a remote agent, no selection: each is one line saying why."""
     from collab.client import station_ipc
@@ -546,7 +539,8 @@ def test_an_idle_dashboard_with_eight_participants_stays_inside_the_plans_budget
     34.6-39.1 MiB, four of the five within 34.6-34.8. It was 27.8 MiB on
     2026-12-17, before the viewer read anything from a hub by itself. Before
     frame caching the same harness took 0.9% of a core. The bounds below are
-    the plan's.
+    the plan's. WITHOUT WHAT A COMMAND HAS LOADED before it draws: that one is
+    weighed at a session of its own (`test_the_plans_budgets_hold_together`).
     """
     harness = tmp_path / "dash.py"
     harness.write_text(

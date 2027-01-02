@@ -52,6 +52,7 @@ from typing import Any, Iterator
 
 from ..protocol import KIND_CHAT, KIND_OP
 from . import debate, followup
+from ..private_dirs import private_open, private_text
 
 FILE = "questions.json"
 
@@ -83,6 +84,9 @@ CANCELLED = "cancelled"
 
 #: And of one about a goal whose words this participant settled, or last changed, and somebody else changed.
 CHANGED = "changed"
+
+#: And of one about a report of this agent's that was typed while the hub did not answer, and was not made when it did (`kept_reports`).
+NOT_MADE = "report_not_made"
 
 #: A dispute over a thread that is open, as far as is known here. NOT A LINE: what the three below are made from.
 DISPUTE = "dispute"
@@ -116,7 +120,7 @@ def _rows(profile: Any) -> Iterator[dict[str, Any]]:
     `collab listen` both show lines."""
     from ..atomic import discard, scratch
     path = _path(profile)
-    with path.with_name(FILE + ".lock").open("a") as lock:
+    with private_open(path.with_name(FILE + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -135,8 +139,7 @@ def _rows(profile: Any) -> Iterator[dict[str, Any]]:
             return
         tmp = scratch(path)
         try:
-            tmp.write_text(after, encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, after, encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -382,14 +385,16 @@ def note(profile: Any, inbox: Any) -> bool:
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CHANGED, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CHANGED, CANCELLED, HOLD, DECIDES, DECIDED, NOT_MADE) and now - _at(r) > WAITS]:
             if data["rows"][key].get("held"):
                 # KEPT BACK BY THE SLOT'S LIST, and nothing brought it along (`wake_on`): over, and the person here is told.
                 data["rows"][key].update(shown=True, lost=now)
             else:
                 del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
-        over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown") or (
+        over = sorted((k for k, r in data["rows"].items() if r.get("shown") or r.get("kind") != NOT_MADE),
+                      # A report that was not made is never among them until it is shown: there are 512 at the most, each its agent's only word of it.
+                      key=lambda k: (not data["rows"][k].get("shown") or (
             data["rows"][k].get("kind") == DISPUTE and not data["rows"][k].get("over")), _at(data["rows"][k])))
         for key in over[:max(0, len(over) - KEPT)]:
             del data["rows"][key]
@@ -494,10 +499,55 @@ def next_line(profile: Any, inbox: Any = None, holds: Any = None) -> tuple[str, 
                              _moved_line(inbox, row) if row["kind"] == MOVED else
                              _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
                              _split_line(inbox, row) if row["kind"] == SPLIT else
+                             _not_made_line(row) if row["kind"] == NOT_MADE else
                              _changed_line(inbox, row) if row["kind"] == CHANGED else
                              _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq) + (
                                  _checks_line(profile, inbox, row["checks_by"]) if row["condition"] == "report_unverified" and "checks_by" in row else ""))
     return None
+
+
+def report_not_made(profile: Any, kept: dict[str, Any], why: str, stands: Any, code: str) -> None:
+    """Keep the line about it. The goal's id is one the hub gave and this machine's own command had; the code is the hub's, and is
+    said only where it is one word."""
+    body, now = kept["body"], time.time()
+    with _rows(profile) as data:
+        data["rows"][f"{NOT_MADE}:{kept['goal_id']}:{int(kept['at'])}"] = {
+            "kind": NOT_MADE, "subject": str(kept["goal_id"]), "condition": why, "evidence": int(kept["at"]), "seq": 0, "at": now,
+            "revision": int(body["revision"]), "stands": stands if type(stands) is int else None, "done": kept["kind"] == "goal.complete",
+            "stage": str(body.get("stage") or ""), "sent": bool(kept.get("sent")), "code": code if followup._ID.match(code) else ""}
+
+
+def unread_rejections(profile: Any, inbox: Any, goal: str, revision: int) -> int:
+    """How many rejections on this revision this machine has, and its agent has not been shown. ONE THAT CAME A MOMENT AGO has no row yet:
+    everything past the last operation looked at is unread too."""
+    if not _path(profile).exists():
+        return 0                            # no listener has run here, and none has heard of any
+    with _rows(profile) as data:
+        seq = data["seq"] if data["seq"] is not None else 0
+        waits = sum(r.get("kind") == SENT_BACK and r.get("subject") == goal and r.get("revision") == revision and not r.get("shown")
+                    for r in data["rows"].values())
+    return waits + sum(_rejects(env) and _goal_op(env)[1] == goal and (env.body["op"].get("body") or {}).get("revision") == revision
+                       for env in _ops_after(inbox, seq))
+
+
+def _not_made_line(row: dict[str, Any]) -> str:
+    goal, done, stands = row["subject"], row.get("done"), row.get("stands")
+    number = stands if stands else "N"
+    again = f"`collab goal complete {goal} --revision {number}` with your evidence" if done else f"`collab goal progress {goal}`"
+    look = f"`collab goal show {goal}`"
+    open_parts = "it is in parts, and not all of them are verified yet. Report the whole again when they are" if row.get("code") == "parts_open" else ""
+    why = {"changed": f"the goal was changed meanwhile{f' and is at revision {stands}' if stands else ''}. Read {look}; if what you did is what it asks for now, report again: {again}",
+           "cancelled": "the goal was cancelled meanwhile. Change nothing more for it. What you did stays as it is",
+           "verified": f"the goal is verified and over. {look} says on whose report",
+           "not_yours": f"the goal is not yours any more. Change nothing more for it, and tell whoever has it what you did: {look} says who that is",
+           "sent_back": f"a report on it was sent back meanwhile, and you had not read why. Read {look} and what its verifier says, and report again when that is settled",
+           "later": "something later was reported on it by then, and stands. Nothing is asked of you",
+           "refused": open_parts or f"the hub refuses it{' (' + row['code'] + ')' if row.get('code') else ''}. {look} says how the goal stands"}
+    said = "is done" if done else f"is «{row.get('stage')}»"
+    # ONE THAT WAS SENT may have arrived before this happened: «not made» would be more than is known.
+    fate = "may have been made, since a try had no answer, and is NOT made again" if row.get("sent") else "was NOT made"
+    return (f"Collab check: your report that goal {goal} {said} (revision {row['revision']}), which you typed while the hub did not answer, {fate}: "
+            f"{why.get(row['condition'], look + ' says how the goal stands')}.")
 
 
 def give_back(profile: Any, key: str) -> None:
@@ -674,6 +724,8 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
     me = str(profile.participant_id or "")
     if row.get("kind") == "thread":
         return _thread_waits(inbox, str(row["subject"]), me)
+    if row["kind"] == NOT_MADE:
+        return True, 0                      # whatever else is done about the goal: this was typed, and is not there
     if row["kind"] in (HOLD, DECIDES, DECIDED):
         return True, 0                      # one that is decided has marked the others as shown
     if row["kind"] == THANKED:

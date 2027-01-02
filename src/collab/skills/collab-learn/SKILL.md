@@ -97,8 +97,17 @@ that afternoon") is not a fact about the repository. And **never** a secret, a
 token, a customer name or anything personal: these files are synced to every
 other agent in the session.
 
-The command returns immediately. Your daemon writes the file and publishes it
-in the background, so recording something never costs you a turn.
+The command writes the file itself and returns at once, so it is in your own
+list straight away. Your listener sends it to the others in the background.
+
+**Taking one back.** Delete its file before it was sent, and nobody gets it: while the
+host is away, that is until the host is back. Once it was sent, the others have it,
+and nobody can take it back. There is no command for it. The file is
+`~/.config/collab/learnings/<repository>/<name>.md`, or where `learnings_dir` points.
+
+**What was not sent.** `collab check` says whether a learning still waits, and why;
+and when the host refused one for good: it is then in your own list alone, and the
+others get it by `collab learn sync`.
 
 
 ## 4. How to get the others'

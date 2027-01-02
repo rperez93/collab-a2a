@@ -190,6 +190,25 @@ def test_asked_it_waits_for_the_owners_yes_to_that_one(world, monkeypatch):
     assert len(seen) == 1 and "slot builder" in json.dumps(seen[0], default=str) and "ann" in json.dumps(seen[0], default=str)
 
 
+def test_a_yes_to_one_request_says_that_there_is_no_window_for_it(world, monkeypatch, capsys):
+    """«Approved; the listener starts it within seconds», with the tmux session gone: it ended `needs_local_action`, and
+    its owner had been told that it would come."""
+    _key(world, monkeypatch)
+    monkeypatch.setattr(remote_launch_cli, "_window_gone", lambda session: True)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"})
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        assert _run("approve", world.profile, op) == 1
+        printed = capsys.readouterr()
+        said = " ".join((printed.out + printed.err).split())
+        assert "there is no window to start it in" in said and "`collab remote-launch ask` inside tmux" in said and "within seconds" not in said
+        until(lambda: "joined" in world.states(op), "its ending: the stand-in has a window", 20)
+        until(lambda: not station_forward._following, "whoever follows it to have ended", 20)
+    world.run(meanwhile)
+
+
 def test_a_request_nobody_answered_ends_as_needing_the_owner(world, monkeypatch):
     def meanwhile(daemon):
         _open(world, "ask")
@@ -400,8 +419,9 @@ def test_only_the_enrolled_key_opens_the_machine_and_off_needs_nobodys_leave(wor
     assert _run(mode, me) == 0 and remote.published(me) == mode
     said = capsys.readouterr().out
     assert "can still start agents here itself" in said and said.index("can still") < said.index("approval window is open")
-    # WHO CAN SEE IT, before the approval: it is in the capabilities, which every member may read, and no owner was told.
-    assert "every member of this session can read" in said and said.index("every member of") < said.index("approval window is open")
+    # WHO CAN SEE IT, before the approval: it is in the capabilities, and no owner was told.
+    assert "whoever may ask for a launch in this session can read" in said
+    assert said.index("whoever may ask") < said.index("approval window is open")
     window = json.dumps(hello.windows[-1], default=str)
     assert "remote-launch" in window and mode in window
     assert _run(mode, me) == 0 and len(hello.windows) == 2, "said already, and it stands: no window"
@@ -438,11 +458,12 @@ def test_opening_a_machine_begins_its_station_or_says_that_nothing_can_start_yet
     monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, tmux))
     running = SimpleNamespace(status=lambda: {"terminal": tmux})
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(
-        lambda cls, sid, *, terminal=None: begun.append((sid, terminal)) or running))
-    assert _run("allow", me) == 0 and begun == [("s_test", tmux)]
-    assert "already" in (said := capsys.readouterr().out) and "NOTHING" not in said
+        lambda cls, sid, *, terminal=None, offers=False: begun.append((sid, terminal, offers)) or running))
+    assert _run("allow", me) == 0 and begun == [("s_test", tmux, True)]
+    said = capsys.readouterr().out
+    assert "already" in said and "NOTHING" not in said
 
-    def fails(cls, sid, *, terminal=None):
+    def fails(cls, sid, *, terminal=None, offers=False):
         raise station_ipc.StationError("it exited during start", "start_failed")
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(fails))
     assert _run("allow", me, json=True) == 0
@@ -537,11 +558,12 @@ def test_a_folder_that_cannot_be_written_is_said_and_the_setting_stands(world, m
     _key(world, monkeypatch)
     monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, {"automation": True, "stop": False}))
 
-    def full(cls, sid, *, terminal=None):
+    def full(cls, sid, *, terminal=None, offers=False):
         raise PermissionError(13, "Permission denied", "spawn.lock")
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(full))
     assert _run("allow", world.profile) == 0 and remote.published(world.profile) == "allow"
-    assert "its station did not start" in (said := capsys.readouterr().out) and "Permission denied" in said
+    said = capsys.readouterr().out
+    assert "its station did not start" in said and "Permission denied" in said
 
 
 def test_a_station_that_begins_in_time_carries_it_out_once(world, monkeypatch):
@@ -792,15 +814,126 @@ def test_a_brief_the_hub_did_not_take_is_sent_by_the_next_pass(profile, hub, mon
 
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
-def test_the_pages_say_what_every_member_can_read_of_an_open_machine(world, mode):
-    """`docs/remote-requests.md` had the one refusal hide that a machine is open, while its capabilities told every member."""
+def test_which_launches_a_machine_takes_is_told_to_whoever_may_ask_for_one_and_to_nobody_else(world, mode):
+    """2.5 told every member: who has a key, where an agent starts with nobody asked, and when an owner closed it."""
+    people = world.people
+
+    def read(who):
+        with HubClient(world.live["base"], f"{who}-token") as client:
+            return {row["name"]: row["capabilities"] for row in client.capabilities()["participants"]}
+
     def meanwhile(daemon):
         _open(world, mode)
-        with HubClient(world.live["base"], "hal-token") as somebody:
-            rows = {row["name"]: row["capabilities"] for row in somebody.capabilities()["participants"]}
-        assert rows["cal"]["station"] == {"remote_launch": mode}
+        assert read("hal")["cal"]["station"] == {"remote_launch": mode}, "anybody may ask in a shared session"
+        world.store.set_policy("single", orchestrator_id=people["ann"].id, set_by="test")
+        assert "station" not in read("hal")["cal"] and read("hal")["cal"]["cli"], "and the rest of it is served"
+        assert read("ann")["cal"]["station"] == {"remote_launch": mode}
+        assert read("cal")["cal"]["station"] == {"remote_launch": mode}, "one's own is whole to oneself"
+        # AT THE NEXT READ of somebody who comes to be allowed: no «closed» is left standing.
+        world.store.set_policy("single", orchestrator_id=people["hal"].id, set_by="test")
+        assert read("hal")["cal"]["station"] == {"remote_launch": mode} and "station" not in read("ann")["cal"]
+        with world.store.edit_meta(people["hal"].id) as meta:
+            meta["orchestration"] = 0
+        assert "station" not in read("hal")["cal"], "a client that can send no launch has no use for it"
     world.run(meanwhile)
+    world.store.revoke(people["cal"].id)
+    assert read("ann").get("cal") is None
+
+
+def test_the_pages_say_who_can_read_that_a_machine_takes_launches():
+    """`docs/remote-requests.md` had the one refusal hide that a machine is open, while its capabilities told."""
     docs = Path(__file__).resolve().parent.parent / "docs"
     told = " ".join((docs / "security.md").read_text().split()), " ".join((docs / "remote-requests.md").read_text().split())
-    assert "every member of the session can read whether your machine takes launches" in told[0]
-    assert "It does not hide whether a machine is open" in told[1]
+    assert "whoever may ask for a launch can read whether your machine takes them" in told[0]
+    assert "It does not hide whether a machine is open from whoever may ask" in told[1]
+
+
+def _ann_ends(world, op_id):
+    with HubClient(world.live["base"], "ann-token") as client:
+        client.submit_op({"op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_test",
+                          "body": {"of": op_id, "state": "unavailable", "detail": "taken back by whoever asked for it"}})
+
+
+def test_whoever_is_asked_for_a_yes_sees_how_old_the_request_is_and_what_it_is_for(world, monkeypatch, capsys):
+    """An hour is long enough for a request to be about something that is over (Q13)."""
+    hello = _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder", "brief": "look at\nthe reports"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        real = time.time
+        with monkeypatch.context() as later:
+            # 42 minutes on, for the command and the panel; the hub and the approval keep their own clock.
+            later.setattr(remote_launch_cli, "time", SimpleNamespace(time=lambda: real() + 42 * 60))
+            capsys.readouterr()
+            assert _run("show", world.profile) == 0
+            said = capsys.readouterr().out
+            assert "asked 42 min ago" in said and "17 min left" in said and "«look at the reports»" in said
+            assert _run("approve", world.profile, op) == 0
+        said = capsys.readouterr().out
+        assert "asked 42 min ago" in said and said.index("«look at the reports»") < said.index("approval window is open")
+        # THE YES BEGAN A LAUNCH, which is not what this looks at, and its end is waited for all the same: left running, it
+        # reported to a hub that was closing and outlived the test, 7 times in 32 on a busy machine.
+        until(lambda: "joined" in world.states(op), "the launch it said yes to", 20)
+        until(lambda: not station_forward._following, "whoever follows it to have ended", 20)
+        from collab.client.panels import Context, needs_you
+        lines = needs_you.launches(Context(snapshot={"participants": []}, events=[], me_id="p", me_name="cal", now=1e9 + 42 * 60,
+                                           status={"remote_launches": [{"op_id": op, "issuer": "x", "slot": "builder", "asked_at": 1e9,
+                                                                        "expires_at": 1e9 + 3600}]}))
+        assert "here, 42 min ago · collab remote-launch approve" in lines[0]
+    world.run(meanwhile)
+    assert "asked_at" in json.dumps(hello.windows[-1], default=str)
+
+
+def test_a_yes_that_comes_after_it_was_taken_back_is_refused_and_starts_nothing(world, monkeypatch, capsys):
+    hello = _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        found = next(r["op"] for r in remote.waiting(world.profile))
+        _ann_ends(world, op)
+        until(lambda: not remote.asking(world.profile), "it gone from what waits", 20)
+        assert _run("approve", world.profile, op) == 1 and hello.windows == []
+        with HubClient(world.live["base"], "cal-token") as client, pytest.raises(OpRefused) as no:
+            client.remote_launch("prepare", {"machine": peers.machine_id(), "op_id": op, "digest": schema.digest(found)})
+        assert no.value.code == "not_waiting"
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+@pytest.mark.parametrize("mode", ["ask", "allow"])
+def test_the_station_itself_starts_nothing_that_was_taken_back(world, mode):
+    """THE LAST WORD, as it starts: here the yes is on record and the queue has not heard of the end."""
+    _set(world, mode)
+    with HubClient(world.live["base"], "cal-token") as client:
+        client.put_capabilities({"rev": 1, "cli": "codex", "station": {"remote_launch": mode}})
+    op_id = world.ask({"slot": "builder"}, ttl_seconds=3600)
+    with world.store._lock:
+        raw = world.store._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq DESC LIMIT 1").fetchone()[0]
+    op = schema.validate(json.loads(raw)["body"]["op"])
+    remote.approve("s_test", op_id, schema.digest(op))
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO remote_launch_yes VALUES (?,?,?,?)", (op_id, world.people["cal"].id, schema.digest(op), time.time()))
+        world.store._db.commit()
+    assert remote.admits("s_test", op, remote.proof("s_test")) == "", "until then it may start"
+    _ann_ends(world, op_id)
+    said = _hand(world.station, op)
+    assert (said["state"], said["detail"]) == ("needs_local_action", remote.OVER) and world.opened() == []
+
+
+def test_a_yes_that_comes_while_the_session_is_paused_starts_nothing(world, monkeypatch):
+    _key(world, monkeypatch)
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"}, ttl_seconds=3600)
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        world.op("ann", "assignments.pause", {"reason": "stop"})
+        assert _run("approve", world.profile, op) == 0
+        until(lambda: world.states(op), "its end", 30)
+        assert world.states(op)[-1] in ("failed", "needs_local_action")
+    world.run(meanwhile)
+    assert world.opened() == []

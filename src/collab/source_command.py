@@ -58,7 +58,9 @@ def run(command: str, *, timeout: float = 20, max_bytes: int = 1024 * 1024, canc
         # Always remove descendants, even when the shell already exited.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        # NOT FOR EVER: one that stands in the kernel takes no signal, and the deadline above would have ended nothing.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=1)
         proc.stdout.close()
         proc.stderr.close()
 

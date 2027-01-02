@@ -53,7 +53,10 @@ by rewriting `agent.lock`, which the daemon reads on its next beat.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import re
+import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -89,7 +92,7 @@ ENV_OWNER = "COLLAB_OWNER"
 #: each vendor's own install page on 2026-09-07; every one matched what was
 #: already written, and none had to be changed. That is a check of the NAME and
 #: not of the process shape — how a particular install presents itself to
-#: `comm` and to argv is a separate question, and the one `_RUNNERS` and
+#: `comm` and to argv is a separate question, and the one `_RUNNER` and
 #: `_SCRIPT_SUFFIXES` exist for.
 #:
 #: Nothing here is destructive when it finds nothing: a name that is wrong costs
@@ -125,7 +128,12 @@ AGENTS: dict[str, tuple[str, ...]] = {
 #: Interpreters that run an agent rather than being one. A CLI shipped as a
 #: script shows up as its interpreter, and the name worth matching is then the
 #: first argument rather than the zeroth.
-_RUNNERS = ("node", "bun", "deno", "python", "python3", "ruby", "sh")
+_RUNNER = re.compile(r"node|nodejs|bun|deno|ruby|sh|python[\d.]*")
+#: Of their options, those whose value is the next word, and those after which no script comes: what follows is code, or a module.
+_WITH_A_VALUE = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "-W", "-X"})
+_NO_SCRIPT = frozenset({"-c", "-e", "--eval", "-p", "--print", "-m"})
+#: Where Claude Code lies by its version's number, or by the name of the script in its package.
+_CLAUDE_CODE = ("/claude/versions/", "/@anthropic-ai/claude-code/")
 
 #: What a script's name may end in and still be the agent.
 #:
@@ -135,7 +143,7 @@ _RUNNERS = ("node", "bun", "deno", "python", "python3", "ruby", "sh")
 #: the right file and fails to recognise it.
 #:
 #: `.py` was here too and was removed: no agent collab knows ships as a Python
-#: script, `python3` IS in `_RUNNERS`, and the pair made `python3 anything/
+#: script, `python3` IS in `_RUNNER`, and the pair made `python3 anything/
 #: codex.py` an agent — so a daemon would follow somebody's own helper script
 #: and stop when it exited. A suffix goes in this tuple when an agent that ships
 #: with it does, and not before.
@@ -149,6 +157,32 @@ def _bare(word: str) -> str:
         if name.endswith(suffix):
             return name[:-len(suffix)]
     return name
+
+
+def program_in(words: list[str]) -> str:
+    """The agent's program that this command line starts, "" for none.
+
+    THE ONE READING, for what is in front in a pane and for what is above a command. They were two: `node …/claude-code/cli.js`,
+    `…/claude/versions/2.1.358` and `node --max-old-space-size=8192 …/gemini` were agents to the first and nobody to the second,
+    so that a command below them was a person's."""
+    if not words:
+        return ""
+    what, runner = words[0], _RUNNER.fullmatch(os.path.basename(words[0]))
+    if runner:
+        rest = iter(words[1:])
+        for what in rest:
+            if what in _NO_SCRIPT:
+                return ""
+            if what in _WITH_A_VALUE:
+                next(rest, None)
+            elif not what.startswith("-"):
+                break
+        else:
+            return ""
+    name = _bare(what) if runner else os.path.basename(what)
+    if name in known_names():
+        return name
+    return "claude" if any(part in what for part in _CLAUDE_CODE) else ""
 
 
 def known_names() -> tuple[str, ...]:
@@ -187,15 +221,7 @@ def _wearing_the_name(pid: int, names: tuple[str, ...]) -> bool:
                 return True
     except OSError:
         pass
-    words = argv(pid)
-    if not words:
-        return False
-    head = os.path.basename(words[0])
-    if head in names:
-        return True
-    if head in _RUNNERS and len(words) > 1:
-        return _bare(words[1]) in names
-    return False
+    return program_in(argv(pid)) in names
 
 
 def _table(chain: list[int]) -> dict[int, list[str]]:
@@ -211,9 +237,7 @@ def _table(chain: list[int]) -> dict[int, list[str]]:
     Empty on failure, which sends the caller to the per-pid route rather than to
     a wrong answer. On Linux it is never called at all.
     """
-    import shlex
-    import subprocess
-    from .source_command import run
+    from . import process_reads
 
     if not chain:
         return {}
@@ -221,11 +245,9 @@ def _table(chain: list[int]) -> dict[int, list[str]]:
         # COLUMNS=80 also cut the shared ancestry table before -m/session
         # markers. Match the per-pid wide request and its bounded group runner;
         # a stalled/flooding ps must not retain unlimited stdout or children.
-        done = run("exec " + shlex.join(["ps", "-ww", "-o", "pid=,comm=,command=", "-p",
-                                       ",".join(str(p) for p in chain)]),
-                   timeout=2, max_bytes=64 * 1024)
-    except (OSError, subprocess.SubprocessError):
-        return {}
+        done = process_reads.ps("-ww", "-o", "pid=,comm=,command=", "-p", ",".join(str(p) for p in chain))
+    except (OSError, process_reads.Unread):
+        return {}                       # and the per-pid route is told at once that `ps` does not answer
     if done.returncode != 0:
         return {}  # partial output from a failed process proves no identity
     out: dict[int, list[str]] = {}
@@ -252,17 +274,8 @@ def _named_in(words: list[str], names: tuple[str, ...]) -> bool:
     matching word makes `grep claude notes.txt` an agent, and an agent it would
     then follow into oblivion the moment the grep finished.
     """
-    if not words:
-        return False
-    if os.path.basename(words[0]) in names:
-        return True
-    if len(words) < 2:
-        return False
-    program = os.path.basename(words[1])
-    if program in names:
-        return True
-    return (program in _RUNNERS and len(words) > 2
-            and _bare(words[2]) in names)
+    # `comm` is a whole path on macOS, and so is read as a command line of one word.
+    return bool(words) and (program_in(words[:1]) in names or program_in(words[1:]) in names)
 
 
 def owner_in(chain: list[int]) -> Stamp | None:
@@ -272,6 +285,9 @@ def owner_in(chain: list[int]) -> Stamp | None:
     above their own process and differ only in which they meet first — the same
     reasoning `lockfile.claimed_by` uses for its distance. Measured with three
     agents at once on 2026-09-07: each found itself, none found a sibling.
+
+    `process_reads.Unread` where a nearer one did not say what it is: it may
+    be the agent, and whoever is found above it is then another one.
     """
     from .client import exclusive
 
@@ -297,7 +313,13 @@ def kinds_in(chain: list[int]) -> list[str]:
     """
     from .client import exclusive
 
-    table = {} if exclusive._HAVE_PROC else _table(chain)
+    if exclusive._HAVE_PROC:
+        with _together(chain, SAME_COMMAND):
+            return _kinds(chain, {})
+    return _kinds(chain, _table(chain))
+
+
+def _kinds(chain: list[int], table: dict[int, list[str]]) -> list[str]:
     every = known_names()
 
     def wears(pid: int, names: tuple[str, ...]) -> bool:
@@ -357,7 +379,17 @@ def started_by_a_daemon(chain: list[int]) -> bool:
         # row in it looked like a complete answer — so a daemon in a missing row
         # read as «no daemon», which is the direction that costs a session.
         chain = [pid for pid in chain if pid not in table]
-    return any(_is_a_daemon(exclusive.argv(pid)) for pid in chain)
+    from .process_reads import Unread
+    silent: Unread | None = None
+    for pid in chain:
+        try:
+            if _is_a_daemon(exclusive.argv(pid)):
+                return True
+        except Unread as exc:
+            silent = silent or exc          # asked on: one further up that says it is a daemon settles it
+    if silent is not None:
+        raise silent
+    return False
 
 
 def _is_a_daemon(words: list[str]) -> bool:
@@ -389,14 +421,74 @@ def _is_a_daemon(words: list[str]) -> bool:
     return own_python.module(words) == DAEMON_ARGV
 
 
-def current() -> Stamp | None:
-    """The agent running this command, or None if none can be named."""
+def current(*, or_raise: bool = False) -> Stamp | None:
+    """The agent running this command, or None if none can be named.
+
+    WHERE ONE ABOVE US DOES NOT SAY WHAT IT IS, nobody is named, and that is
+    said once on this process's standard error: it may be the agent, or the
+    daemon whose turn this is. Following nobody costs a listener that is left
+    running; following the wrong one ends a session. `or_raise`: for a caller
+    to whom that is not nothing (`process_reads.Unread`).
+    """
     from . import lockfile
+    from .client import exclusive
+    from .process_reads import Unread
 
     chain = lockfile.ancestry()
-    if started_by_a_daemon(chain):
+    try:
+        with _together(chain, SAME_COMMAND):
+            # OURSELVES HAVE WORDS. Without them it is the asking that failed, a `ps` that was refused, and not that nobody is there.
+            if or_raise and chain and chain[0] == os.getpid() and not exclusive.argv(chain[0]):
+                raise Unread(0)
+            return None if started_by_a_daemon(chain) else owner_in(chain)
+    except Unread as exc:
+        if or_raise:
+            raise
+        _say_once(exc)
         return None
-    return owner_in(chain)
+
+
+_SAID: list[bool] = []
+
+
+def _say_once(why: Exception) -> None:
+    if not _SAID:
+        _SAID.append(True)
+        with contextlib.suppress(OSError, ValueError):
+            print(f"collab could not tell which agent runs this: {why}. It goes on as one that nobody runs", file=sys.stderr)
+
+
+#: For so long who runs this command is not asked again by it.
+SAME_COMMAND = 1.0
+
+
+def _together(chain: list[int], remembered: float = 0.0) -> contextlib.AbstractContextManager:
+    """One read of the whole chain for all that is asked of it here. Without /proc `_table` does the same by one `ps`."""
+    from . import process_reads
+    from .client import exclusive
+    return process_reads.together(chain, remembered=remembered) if exclusive._HAVE_PROC else contextlib.nullcontext()
+
+
+def nobody_above() -> bool:
+    """Is there no agent and no daemon of ours above this command, all the way up, by what each of them says? False where one
+    does not say, where one shows no command line at all, or where the way up ends early: that is not «nobody»."""
+    from . import lockfile
+    from .client import exclusive
+    from .process_reads import Unread
+
+    chain = lockfile.ancestry(64)
+    # UP TO PROCESS 1 AND THAT ONE TOO: in a container it may be the agent (`docker run -it image claude`). Where the way ends at
+    # 0 instead, this was put into the container from outside (`docker exec`), and by whom cannot be seen from here.
+    if not chain or lockfile._parent_of(chain[-1]) != 1:
+        return False
+    chain = [*chain, 1]
+    try:
+        # AN EMPTY ONE IS REFUSED TOO, as `consent` does: every process on the way up from a terminal was started with words, so
+        # none means that they could not be had (a `ps` that was refused, one that has just ended), and an agent has them too.
+        with _together(chain):
+            return all(exclusive.argv(pid) for pid in chain) and not started_by_a_daemon(chain) and owner_in(chain) is None
+    except Unread:
+        return False
 
 
 def spawn_env(base: dict[str, str] | None = None) -> dict[str, str]:

@@ -13,6 +13,8 @@ is the one the session runs.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS
+
 import argparse
 import base64
 import json
@@ -29,6 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from collab import cli, consent_hello
 from collab.client import approval as strong
 from collab.client.hub_client import HubClient
+from collab.config import SessionProfile
 from collab.protocol import KIND_CHAT, KIND_SYSTEM, Envelope
 
 PREFIX = "/ext/collab/v1/approval"
@@ -140,7 +143,7 @@ def _ask(w, *, request_id="sr_abcdef012345", skill="example", args=ARGS, strengt
     if strength is not None:
         ask["required_strength"] = strength
     r = httpx.post(w.base + "/ext/collab/v1/messages/by-id",
-                   headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+                   headers={**OUR_HEADERS,
                             "Authorization": f"Bearer {w.host_token}"},
                    json={"to_id": w.bob.id, "body": {"skill_request": ask}})
     assert r.status_code == 200, r.text
@@ -839,8 +842,9 @@ def _passkey_world(live_server, monkeypatch, *, native=False, outcome=None, meth
                             lambda self: {"api_version": 1, "available": True, "methods": methods,
                                           "supported_methods": methods})
     hub = HubClient(live_server["base"], "bob-token")
-    w = SimpleNamespace(profile=SimpleNamespace(name="bob", participant_id=bob.id, session_id="s_test"),
-                        bob_hub=hub, base=live_server["base"])
+    # A REAL PROFILE, whose folder is not there: the command reads it again from the disk before the page is opened, and goes on with this one.
+    profile = SessionProfile(session_id="s_test", url=live_server["base"], name="bob", host_name="alice", token="bob-token", home="/nowhere/at/all", participant_id=bob.id)
+    w = SimpleNamespace(profile=profile, bob_hub=hub, base=live_server["base"])
     return w, calls
 
 
@@ -878,7 +882,7 @@ def test_the_terminal_reports_exactly_what_the_page_ended_with(
     w, calls = _passkey_world(live_server, monkeypatch,
                               outcome={"status": status,
                                        "credential": {"credential_id": "abc"} if status == "enrolled" else None})
-    assert _consent(w, monkeypatch) == code and len(calls) == 1
+    assert _consent(w, monkeypatch) == code and calls == [w.profile]
     captured = capsys.readouterr()
     assert words in (captured.out if code == 0 else captured.err)
 

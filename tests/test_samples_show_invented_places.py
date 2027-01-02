@@ -18,6 +18,7 @@ HOME = re.compile(r"(?:/home/|/Users/|[A-Z]:\\+Users\\+)([\w.-]+)")
 def _published() -> list[Path]:
     return [*ROOT.glob("*.md"), *(ROOT / "knowledge").rglob("*.md"),
             *(p for p in (ROOT / "docs").rglob("*") if p.suffix in (".md", ".json", ".html")),
+            *(p for name in ("docs/media/make", "benchmarks", "scripts") for p in (ROOT / name).rglob("*.py")),
             *(p for name in ("skills", "rules") for p in (ROOT / "src" / "collab" / name).rglob("*.md"))]
 
 

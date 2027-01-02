@@ -236,7 +236,8 @@ reload at operation boundaries. Explicit worker model selections remain pinned.
 `collab skills publish|shared|show|withdraw` exchanges selected skill entrypoints
 as untrusted data, with no automatic installation. `collab capacity` exposes
 conditional delegation estimates. `collab recv --repair` performs bounded,
-authenticated visible-history repair. `listen --kind` and `--no-activity` filter
+authenticated visible-history repair of holes, up to the listener's own place.
+`listen --kind` and `--no-activity` filter
 full transcript consumers; compact notices remain the default.
 
 Later than the pin (2026-11-14): each participant's skill list — names and
@@ -331,8 +332,9 @@ list.
   optional now and which `collab resume` has too, or `--primary` publishes it; and
   a record from before 2.2.0, which does not say, is asked about. From 2.5.1:
   `collab resume <id>` also brings a hosted session back on the address, the port
-  and under the name it had, where `collab host` takes a free port, and `collab
-  kill` names it with the id. A hub that finds an older collab's shared proxy with
+  and under the name it had, and `collab
+  kill` names it with the id. (Until 2.5.1 `collab host --resume` took a free port;
+  from 3.0, later than the pin, it keeps the port as well.) A hub that finds an older collab's shared proxy with
   no other live session behind it ends that and starts its own build's.
 
 ## Remote consent (later than the pin)

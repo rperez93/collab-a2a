@@ -10,9 +10,9 @@ the list and not longer, whatever the list does: a host that stays because it co
 `host_role` is there to prevent.
 
 THE LIST IS SENT TO NOBODY. It is a file of this machine's, `held-here-only.json` in the session's folder, and `collab status`
-and the dashboard on this machine say that it is there. Those who are connected are told of their own requests besides, by
-their ids (`server/tell_authors.py`). Who wrote, what kind, its id and when; never the words, which stay
-in `hub.db` beside it.
+and the dashboard on this machine say that it is there; `collab held` shows what it names (`held_cli.py`). Those who are connected are told of their own requests besides, by
+their ids, and get their own messages and comments back (`server/tell_authors.py`). In the list: who wrote, what kind, its id and
+when; never the words, which stay in `hub.db` beside it.
 
 TOO MUCH RATHER THAN TOO LITTLE. It holds what was taken since this host last had reason to believe that the session is
 its own: since its standby last said, signed, that it is still waiting, and else since it was started. A host that is
@@ -28,7 +28,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import re
 import sqlite3
 import threading
@@ -39,6 +38,7 @@ from urllib.parse import quote
 
 from ..atomic import discard, scratch
 from ..protocol import KIND_ACTIVITY, KIND_HELLO, KIND_PRESENCE
+from ..private_dirs import private_open, private_text
 
 logger = logging.getLogger("collab.hub")
 
@@ -59,7 +59,7 @@ NAMED = 4
 AGAIN = (KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY)
 
 #: Routes whose write is an event or an operation, and so found in the file. Held by a test, one by one.
-IN_THE_RECORD = ("messages", "remote-messages", "tasks", "projects", "comments", "task-prs", "files", "ops", "join")
+IN_THE_RECORD = ("messages", "remote-messages", "tasks", "projects", "comments", "task-prs", "files", "ops", "join", "excerpts")
 #: Routes that change nothing a person did: figures that are sent again, and a listener's answer to «which targets may I
 #: name» (`remote_targets`), which is handed to whoever waits for it and kept nowhere. Noted, it stood in this host's file
 #: as something that member had written, and the hub had kept of the question what it says it does not.
@@ -98,7 +98,7 @@ class Answered:
                 self.more += 1
                 return
             self.rows.append(row)
-            with contextlib.suppress(OSError), open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+            with contextlib.suppress(OSError), private_open(self.path, "a", encoding="utf-8") as kept:
                 kept.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def __len__(self) -> int:
@@ -112,12 +112,8 @@ class Answered:
             with contextlib.suppress(OSError):
                 self.path.unlink(missing_ok=True)
                 if self.rows:
-                    with open(self.path, "a", encoding="utf-8", opener=_private) as kept:
+                    with private_open(self.path, "a", encoding="utf-8") as kept:
                         kept.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in self.rows)
-
-
-def _private(path: str, flags: int) -> int:
-    return os.open(path, flags, 0o600)
 
 
 def _others(directory: Path, answered: Answered | None) -> tuple[list[dict[str, Any]], int]:
@@ -149,8 +145,7 @@ def _read(path: Path) -> dict[str, Any]:
 def _write(path: Path, doc: dict[str, Any]) -> None:
     temporary = scratch(path)
     try:
-        temporary.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        temporary.chmod(0o600)
+        private_text(temporary, json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         temporary.replace(path)
     except BaseException:
         discard(temporary)
@@ -246,8 +241,8 @@ def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | 
     authors = _authors(rows)
     _write(path, {
         "what": "Taken by this host after the session may have gone to another one, so it may be held here only: this host "
-                "cannot know, and nothing was sent on. The words are in hub.db beside this file. Ask whoever wrote whether the "
-                "session has it; then delete this file.",
+                "cannot know, and nothing was sent on. The words are in hub.db beside this file. `collab held` shows "
+                "them. Ask whoever wrote whether the session has it; then delete this file.",
         "session": cfg.session_id, "session_is_served_at": successor, "since": begun["at"], "written_at": time.time(),
         "count": count, "authors": authors[:200], "more": more,
         **({"could_not_list": why} if why else {}), "writes": kept})
@@ -256,7 +251,7 @@ def _list(cfg: Any, successor: str, begun: dict[str, Any], answered: Answered | 
 
 def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answered | None = None,
          authors: Any = None) -> None:
-    """Write the list, if there is anything in it, and then have `authors(rows)` tell those who are connected. NEVER RAISES
+    """Write the list, if there is anything in it, and then have `authors(rows, since)` tell those who are connected. NEVER RAISES
     AND NEVER TAKES LONGER THAN `WITHIN`, both together: it runs on a thread that the process does not wait for."""
     if begun is None:
         return
@@ -274,7 +269,7 @@ def tell(cfg: Any, successor: str, begun: dict[str, Any] | None, answered: Answe
                            Path(cfg.dir) / FILE, type(exc).__name__, cfg.db_path, begun.get("seq"))
         if authors is not None and rows:                # it has a shorter limit of its own
             try:
-                authors(rows)
+                authors(rows, begun["seq"])
             except Exception as exc:                    # noqa: BLE001 – the list is written, and the host ends
                 logger.warning("those whose requests this host had recorded could not be told: %s", type(exc).__name__)
     try:
@@ -320,7 +315,7 @@ def said(directory: Path | str) -> str:
     else:
         number = held["count"] if held["count"] is not None else "some"
         what = f"{number} write{'' if held['count'] == 1 else 's'} by {who or 'somebody'} that may be held here only, taken after the session may have moved"
-    return f"{what} · ask them, then delete {held['path']}"
+    return f"{what} · `collab held` shows them; ask them, then delete {held['path']}"
 
 
 __all__ = ["Answered", "FILE", "OTHER", "SINCE", "WITHIN", "found", "said", "since", "taken", "tell", "unsure_from"]

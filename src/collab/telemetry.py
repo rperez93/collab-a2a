@@ -20,7 +20,7 @@ NESTED = {
 
 def number(value):
     try:
-        return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+        return value if type(value) in (int, float) and math.isfinite(value) and 0 <= value < 10 ** 20 else None
     except OverflowError:
         return None
 

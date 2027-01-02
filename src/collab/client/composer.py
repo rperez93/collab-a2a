@@ -82,6 +82,8 @@ TAB = 9
 CTRL_R = 18
 #: Types a draft all the same that was refused because something else had the keys: that one, once (`pane_typing`).
 CTRL_G = 7
+#: Has a draft kept until the host is back that was refused because it is out of reach: that one, once (`kept`).
+CTRL_K = 11
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,8 @@ class Receipt:
     detail: str = ""
     #: The request may have been stored: say so, and never call it «not sent».
     unknown: bool = False
+    #: The host is out of reach and nothing left: Ctrl-K has it kept here until the host is back (`kept`).
+    keepable: bool = False
     #: Not typed, because this would have read the words and not the agent; Ctrl-G has them typed to it all the same.
     anyway: str = ""
 
@@ -241,6 +245,15 @@ class _Unknown(Exception):
 class _Refused(Exception):
     """The hub answered and did not store it, or the request never left."""
 
+    #: The host is out of reach, and nothing else is wrong.
+    away = False
+
+
+def _out_of_reach(said: str) -> _Refused:
+    refused = _Refused(said)
+    refused.away = True
+    return refused
+
 
 def _post(client, path: str, body: dict) -> dict:
     """POST and read the answer under three bounds: size, total time, silence.
@@ -253,17 +266,19 @@ def _post(client, path: str, body: dict) -> dict:
     import json
     import time
     import httpx
+    from . import bounded_answer
     from .hub_client import HubError
     try:
         # The host compatibility check happens here, before any bearer or
         # message leaves; a failure in it is therefore «not sent».
         headers = client._headers({"Accept-Encoding": "identity"})
     except HubError as exc:
-        from .intake import unsent
-        raise _Refused(unsent(str(exc))) from exc
+        from .kept import away, not_sent
+        raise (_out_of_reach if away(exc) else _Refused)(not_sent(exc)) from exc
     deadline = time.monotonic() + SEND_SECONDS
     try:
-        with client._client.stream("POST", f"{client.base_url}{path}", json=body,
+        with bounded_answer.clocked(SEND_SECONDS, client._waited) as clock, client._client.stream(
+                                   "POST", f"{client.base_url}{path}", json=body,
                                    headers=headers,
                                    timeout=httpx.Timeout(READ_SECONDS, connect=READ_SECONDS),
                                    follow_redirects=False) as response:
@@ -271,14 +286,17 @@ def _post(client, path: str, body: dict) -> dict:
             for chunk in response.iter_raw():
                 if time.monotonic() > deadline:
                     raise _Unknown(f"the hub's answer took longer than {SEND_SECONDS:g} s")
+                clock.body += len(chunk)
                 if len(data) + len(chunk) > MAX_RECEIPT:
                     raise _Unknown(f"the hub's answer exceeded {MAX_RECEIPT // 1024} KiB")
                 data.extend(chunk)
             status = response.status_code
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-        raise _Refused(f"cannot reach the hub: {exc}") from exc
+        raise _out_of_reach(f"cannot reach the hub: {exc}; nothing was sent") from exc
     except httpx.HTTPError as exc:
         raise _Unknown(f"the connection failed after the request was sent: {exc}") from exc
+    except bounded_answer.Over as exc:
+        raise _Unknown(f"the hub's answer {exc}") from exc
     try:
         parsed = json.loads(data) if data else {}
     except (ValueError, UnicodeError, RecursionError):
@@ -304,8 +322,25 @@ def _post(client, path: str, body: dict) -> dict:
     return parsed
 
 
+def _keep(profile, text: str, to: str, to_id: str, room: str) -> Receipt:
+    """What its person chose for this one message, after it was refused for want of a host (`collab send --when-back`)."""
+    from . import kept, onboard
+    from .operations import Backpressure
+    try:
+        op = kept.message(text, to=to, to_id=to_id, room=room or profile.room or "general")
+        kept.keep(profile, op)
+    except (kept.CannotKeep, Backpressure, OSError) as exc:
+        return Receipt(False, "not kept", str(exc))
+    try:
+        onboard.ensure_daemon(profile, wait=False)
+    except Exception:  # noqa: BLE001 – on disk; the listener sends it when it runs again
+        pass
+    until = time.strftime("%H:%M", time.localtime(kept.shown(op, time.time())["until"]))
+    return Receipt(True, f"kept, NOT sent · waits here for the host until {until} · collab send --take-back {op['op_id']}")
+
+
 def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = "",
-              client=None) -> Receipt:
+              client=None, when_back: bool = False) -> Receipt:
     """Send one chat message the way `collab send` does, and say what was proven.
 
     Follows ``cli.cmd_send``: the local refusal first, in the hub's own words;
@@ -340,6 +375,8 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
         return Receipt(False, "not sent", "nothing to send")
     if reason := message_refusal(text):
         return Receipt(False, "not sent", reason)
+    if when_back:
+        return _keep(profile, text, to, to_id, room)
     from ..worker import Store
     try:
         store = Store(profile.dir)
@@ -385,7 +422,7 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
         else:
             answer = _post(client, path, body)
     except _Refused as exc:
-        return Receipt(False, "not sent", str(exc))
+        return Receipt(False, "not sent", str(exc), keepable=exc.away)
     except _Unknown as exc:
         return Receipt(False, "outcome unknown", str(exc), unknown=True)
     except Exception as exc:  # noqa: BLE001 – whatever it was, the request may have left
@@ -508,6 +545,8 @@ class Composer:
         self._typist = _Worker(job)
         #: The draft that Ctrl-G would type all the same, where, and what would read it. For THAT send alone.
         self._refused: tuple[Destination, str, str] | None = None
+        #: The draft that Ctrl-K would have kept until the host is back, and to whom. For THAT one alone.
+        self._keepable: tuple[Destination, str] | None = None
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._enter = False
 
@@ -563,7 +602,7 @@ class Composer:
     def close(self) -> None:
         """Esc: the draft, its destination and its cursor all stay for next time. Not the leave to type it all the same."""
         self.is_open = False
-        self._refused = None
+        self._refused = self._keepable = None
 
     def finish(self) -> None:
         """The viewer closes: words that are being typed get their Enter, which comes a moment after them."""
@@ -637,6 +676,10 @@ class Composer:
             refused, self._refused = self._refused, None
             if refused is not None and refused[:2] == (self.destination, self.text.strip()):
                 self.submit(anyway=refused[2])
+        elif key == CTRL_K:
+            keepable, self._keepable = self._keepable, None
+            if keepable == (self.destination, self.text.strip()):
+                self.submit(when_back=True)
         elif key == CTRL_R and self.unsent and not self.text:
             self.destination, self.text = self.unsent.pop(0)
             self.cursor = len(self.text)
@@ -651,9 +694,9 @@ class Composer:
 
     # -- sending ----------------------------------------------------------------------
 
-    def submit(self, *, anyway: str = "") -> bool:
+    def submit(self, *, anyway: str = "", when_back: bool = False) -> bool:
         """Hand the draft to the background thread, or say why not and keep it."""
-        self._refused = None
+        self._refused = self._keepable = None
         text = self.text.strip()
         if not text:
             return False
@@ -681,7 +724,7 @@ class Composer:
                 return False
             to, to_id = str(person.get("name") or ""), self.destination.key
         if self.destination.kind not in ("request", "pane"):
-            job = {"text": text, "to": to, "to_id": to_id, "room": room}
+            job = {"text": text, "to": to, "to_id": to_id, "room": room, **({"when_back": True} if when_back else {})}
         shown = label(self.destination, self.snapshot, self.local_machine)
         item = Sent(next(self._ids), self.destination, text, shown, since=time.monotonic())
         if not (self._typist if self.destination.kind == "pane" else self._worker).submit((item.id, job)):
@@ -723,8 +766,17 @@ class Composer:
             # about a refusal that may be overruled was the last thing it said: there it was the first to go.
             # `anyway` begins with the name of whatever would read the words (`pane_typing._look`).
             key = f"Ctrl-G types it into {receipt.anyway.split(':')[0]} all the same, this once · " if receipt.anyway else ""
-            self._give_back(item, receipt.state, key + receipt.detail, unknown=receipt.unknown)
-            if receipt.anyway and (self.destination, self.text) == (item.destination, item.text):
+            if receipt.keepable:
+                key = "Ctrl-K keeps it here until the host is back, an hour at most · "
+            took = self._give_back(item, receipt.state, key + receipt.detail, unknown=receipt.unknown)
+            if not took and item.unknown and not receipt.unknown:
+                # SETTLED AS «UNKNOWN» AND REFUSED AFTER ALL: that it did not go is news. The draft is back since then, and
+                # neither key that would act on a refusal is armed for it: what stands in the line may be another by now.
+                item.state, item.detail, item.unknown = receipt.state, receipt.detail, False
+                self.notice = f"the message settled as unknown was {receipt.state} after all: {receipt.detail} · it can be sent again"
+            if took and receipt.keepable and (self.destination, self.text) == (item.destination, item.text):
+                self._keepable = (item.destination, item.text)
+            if took and receipt.anyway and (self.destination, self.text) == (item.destination, item.text):
                 self._refused = (item.destination, item.text, receipt.anyway)
         now = time.monotonic()
         for item in self.items:
@@ -737,10 +789,10 @@ class Composer:
                 changed = True
         return changed
 
-    def _give_back(self, item: Sent, state: str, detail: str, *, unknown: bool) -> None:
-        """Mark a send as not proven, and return its draft without losing a newer one."""
+    def _give_back(self, item: Sent, state: str, detail: str, *, unknown: bool) -> bool:
+        """Mark a send as not proven, and return its draft without losing a newer one. False: it was settled before."""
         if item.state != "sending":
-            return      # already settled (a late failure after the backstop)
+            return False    # already settled (a late failure after the backstop)
         item.state, item.detail, item.failed, item.unknown = state, detail, True, unknown
         what = ("perhaps typed" if unknown else "not typed") if item.destination.kind == "pane" else (
             "outcome unknown – check the conversation before resending" if unknown else "not sent")
@@ -753,6 +805,7 @@ class Composer:
         else:
             self.unsent.append((item.destination, item.text))
             self.notice = f"{what}: {detail} · draft kept (Ctrl-R restores it)"
+        return True
 
     @property
     def busy(self) -> bool:
@@ -837,7 +890,7 @@ def _stranger() -> str:
         if len(held_homes()) >= 2:
             return ("two or more agents hold collab state here and nothing proves which one this "
                     "viewer is; reopen it with COLLAB_HOME set")
-    except (OSError, ValueError, HomeSelectionError):
+    except (OSError, ValueError, HomeSelectionError):       # the last: a process above did not say in time what it is
         return "cannot establish which agent this viewer speaks for"
     return ""
 

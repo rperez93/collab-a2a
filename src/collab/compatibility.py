@@ -3,12 +3,23 @@ from __future__ import annotations
 
 from typing import Any
 
-# Version 2 changes session ownership and recovery semantics. A2A 0.3/1.0
+# Protocol 2 changed session ownership and recovery semantics, and 3 breaks with it
+# altogether: nothing translates between them. A2A 0.3/1.0
 # describes the transport only and cannot prove a peer understands those
-# semantics. Both the protocol major and a stable package version are required:
+# semantics. Both the protocol and a stable package version are required:
 # a guessed protocol field must not make a pre-v2 package look compatible.
-PROTOCOL_MAJOR = 2
-MINIMUM_VERSION = '2.0.0'
+#
+# ITS OWN NUMBER, WRITTEN HERE, and compared as a number of the protocol alone. In 2.x the
+# package's major was the protocol's too, so a release could not have the one without the
+# other. It is raised by whoever changes what goes over the wire, and by no release.
+#
+# HOW IT IS SPELLED IS NOT FREE. In `/compatibility` it is a JSON integer: every tag from
+# v2.0.0 to v2.5.0 has, for an integer above 2, the sentence «this host requires a
+# newer Collab protocol (3)», which is true. For «"3"», or 2 beside a package 3.0.0, each says
+# instead that 2.x is required on both sides.
+PROTOCOL_MAJOR = 3
+#: The first package that speaks it as this one does. About the package, and read as that.
+MINIMUM_VERSION = '3.0.0'
 #: Where the step from 2.x to 3.0 is explained; every refusal between the two names it.
 UPGRADING = 'https://github.com/rperez93/collab-a2a/blob/main/docs/upgrading-to-3.md'
 PROTOCOL_HEADER = 'Collab-Protocol-Major'
@@ -122,8 +133,21 @@ KEY_UNREAD = ('the key of this session\'s host is kept in {file}, and that file 
               'the host is at that address now, since whoever answers next is then taken for it')
 
 
+#: No key is kept, and one is asked for (`Term.demanded`). NOT «put the file right»: whoever had deleted it, as `KEY_KEPT` says one may, was told of a file that is not there.
+NO_KEY = 'none is kept'
+KEY_NOT_KEPT = ('the link names another certificate than the one this machine holds for this session, and no key of its host is kept here (host-term.json) by which it could prove '
+                'to be the same one. The saved token was not sent. Join by that link under another name; or, once the host\'s person has run `collab kick` for yours, under yours')
+
+
 #: Said where that address is reached through a proxy (`by_a_proxy`).
 BY_A_PROXY = 'the saved address is a plain one on the network and is reached through a proxy'
+
+
+#: Said at a plain address of the network to a member that holds its host's certificate (`routes.pinned`). NOT «ask for a fresh link» FIRST: whoever can shut the entrance
+#: would have the person come back by a plain link, and that is the one way in that nobody can prove.
+ENTRANCE_ONLY = ('the saved address is a plain one on the network, and this machine holds the certificate of the host\'s protected entrance, so nothing is sent there any '
+                 'more. The entrance did not answer just now: run the command once more. The listener looks for it by itself too, and `collab status` says whether it has it. If it stays shut, a firewall in between may let the plain '
+                 'port through and not that one: its port is in the link that `collab url --pinned` prints on the host\'s machine')
 
 
 #: Said where that address ends each connection after one answer: there is none left then on which the host has proved itself.
@@ -134,6 +158,28 @@ ENDS_EACH = ('whoever answers at the saved address, a plain one on the network, 
 
 #: Said where the httpx that is installed has no place that collab knows for a question on each connection (`asks_first.install`).
 CANNOT_ASK = ('the saved address is a plain one on the network, and this collab cannot ask who answers on each connection')
+
+
+#: Said of an answer at a plain address of the network that names the session, and has not in it what the host signs of its protected entrance. NOT «ask for a fresh link»: whoever took it out would like that.
+NOT_WHOLE = ('whoever answers at the saved address, a plain one on the network, does not say, signed by this session\'s host, whether the host has a protected entrance, as every host from '
+             'collab 3.0 on does, so nothing was sent. The host may still run an older collab: ask its person, by another way than this address, for `collab --version` there. If it is 3.0 or newer, something in '
+             'between changes its answers: join by the link that `collab url --pinned` prints there')
+
+
+#: Beside it, where whoever answers there SAYS that it speaks an older protocol: the likelier reason of the two, right after an update. AS ITS WORD AND NO MORE. The protocol's own refusal offers to go
+#: back to the older collab for such a host, and a machine in between that says so would have the member do just that, where nothing holds it to a signed word.
+SAYS_OLDER = '. It says that it runs Collab {major}.x, which does not work with {ours}.x: '
+
+#: NO WAY BACK IS NAMED ON THE WORD OF WHOEVER ANSWERS. What a host says of its version is signed by nobody, and somebody in between who says «2.x» would have a member put a version with known faults on
+#: their machine, by the very command that collab printed. So the command is named only where the answer came over the pinned entrance (`routes.vouched`); no 2.x host signs its version, so there is no
+#: other proof of it. What `collab update` and the notice after an update print is of this machine's own installation.
+ON_THAT_WORD = ('if its person confirms that, by another way than this address, have it updated. Do not put an older collab on this machine on that word')
+
+
+def cannot_check_it(otherwise: str) -> str:
+    """`otherwise`, or that it is this machine that can check no signature."""
+    from .ed25519_check import cannot
+    return CANNOT_CHECK.format(why=why) if (why := cannot()) else otherwise
 
 
 def cannot_ask() -> str:
@@ -233,7 +279,7 @@ class HostProof:
         # A term without its host's key is one that was only ever claimed.
         self.session, self.base = session, base
         self.keep(known)
-        self.named, self.term, self.silent = '', None, False
+        self.named, self.term, self.silent, self.unsaid = '', None, False, False
         self.question, self.token, self.said = Question(token), token, {}
         #: The hub refused the question for its number, and in how many seconds it would answer, None where it did not say.
         self.refused_for_number, self.named_wait = False, None
@@ -244,8 +290,12 @@ class HostProof:
         """What is kept of the host. TOGETHER WITH WHAT IT ASKS FOR: a join learns the session's name first and puts the term in afterwards, and
         with the demand worked out before that, from 0, it gave the saved token to whoever named the session."""
         self.known = known if getattr(known, 'key', '') else 0
-        self.unread, self.file = getattr(known, 'unread', ''), getattr(known, 'file', '')
-        self.must_show = bool(self.known or self.unread) and in_the_open(self.base)
+        self.unread, self.file, self.pinned = getattr(known, 'unread', ''), getattr(known, 'file', ''), getattr(known, 'pinned', False)
+        self.must_show = bool(self.known or self.unread or self.pinned) and in_the_open(self.base)
+        if getattr(known, 'demanded', False):
+            # At a certificate that a link vouches for and not the one that is kept: by the key, or not at all.
+            self.must_show, self.pinned = True, False
+            self.unread = self.unread or ('' if self.known else NO_KEY)
 
     def asked(self, path: str) -> str:
         return path + self.question.query if path == '/identity' else path
@@ -291,6 +341,12 @@ class HostProof:
     @property
     def why(self) -> str:
         """The sentence for a fault that is neither «wrong» nor «stale»."""
+        if self.pinned and self.must_show:
+            return ENTRANCE_ONLY
+        if self.unsaid:
+            return cannot_check_it(NOT_WHOLE)
+        if self.unread == NO_KEY and self.must_show:
+            return KEY_NOT_KEPT
         if self.unread and self.must_show:
             return KEY_UNREAD.format(file=self.file, why=self.unread)
         if (refused := self if self.too_often else self.before if self.fault == 'unproven' else None) is not None:
@@ -307,25 +363,47 @@ class HostProof:
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
-        if self.unread and self.must_show:
+        if (self.unread or self.pinned) and self.must_show:
             return 'unproven'
         if self.silent and (not self.named or (self.term is None and self.known > 1)):
             return 'unproven'
         if self.term is None and self.must_show and self.known == 1:
             return 'claimed'                    # it gave us a key once, and says now that it knows of none
         if self.term is None:
-            return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named else ''
+            return 'stale' if self.known > 1 else 'unproven' if self.session and not self.named or self._speaks_of_its_entrance() else ''
         if self.term < self.known:
             return 'stale'
         if self.term > 1 and (self.known or self.token) and self.proved is None:
             return 'claimed'
         if self.must_show and not self.question.shown(self.said, self.session, self.term, self.known):
             return 'claimed'
+        if self._speaks_of_its_entrance():
+            return 'unproven'
         return ''
+
+    def _speaks_of_its_entrance(self) -> bool:
+        """Is there, at a plain address of the network, a reason in what the host says of its protected entrance there to send it nothing? A PROOF HAS TO SAY OF IT, «I have none» or which one,
+        signed: an answer without that word is no proof, whoever it came through (`unsaid`). And where it has one, NOTHING GOES TO THE PLAIN ONE, and it is written down, so that no
+        later request does either: `ENTRANCE_ONLY` from here on, and `routes` finds the way in. An updated member's listener sent its token to the plain address
+        by itself, up to five times, since that was where it asked by which certificate to come.
+
+        HERE, where every reader of the answer is judged, commands, the listener and what it does beside its feed. OF A MEMBER, by its host's key or by its own token where no
+        key is kept yet; a newcomer by a plain link has neither, and nobody to hold to anything."""
+        from pathlib import Path
+        if self.pinned or not self.file or not (self.known or self.token) or not in_the_open(self.base):
+            return self.pinned and self.must_show
+        found = self.question.entrance(self.said, self.session, self.term, self.known) if self.term is not None else None
+        self.unsaid = found is None
+        if not found:
+            return self.unsaid
+        from .client import host_term
+        host_term.keep_entrance(Path(self.file).parent, found['port'], found['pin'], joined_by=self.base)
+        self.pinned = self.must_show = True
+        return True
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
-                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None) -> int | None:
+                     stale_said: str = STALE_HOST, *, token: str = "", shown: Any = None, vouched: bool = False) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -372,9 +450,10 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     async def read():
         peer, status = await fetch('/compatibility', 65536)
         if status != 200:
-            raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab 2.x and restart the hub')
-        if reason := incompatibility(peer, role='host'):
-            raise RuntimeError(reason)
+            raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab '
+                               f'{MINIMUM_VERSION} or newer and restart the hub')
+        if reason := incompatibility(peer, role='host', vouched=vouched):
+            raise OtherMajor(reason, other_major(peer), vouched) if other_major(peer) else RuntimeError(reason)
         if not session:
             return None
         # PROVED ALREADY on the connection that this was asked on, at a plain address of the network (`asks_first`): not asked for again.
@@ -414,29 +493,103 @@ def advertisement() -> dict[str, Any]:
 
 
 def other_major(peer: Any) -> int:
-    """The peer's major where it is another than ours and plainly one, else 0."""
+    """The peer's protocol where it is another than ours and plainly one, else 0."""
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     return major if type(major) is int and 2 <= major < 1000 and major != PROTOCOL_MAJOR else 0
 
 
-def incompatibility(peer: Any, *, role: str) -> str:
+class OtherMajor(RuntimeError):
+    """The host answered, and speaks another protocol. By name in what a listener says of
+    its absence (`client/away.py`), where «no connection» would be the wrong half of it."""
+
+    def __init__(self, said: str, major: int = 0, vouched: bool = False) -> None:
+        super().__init__(said)
+        self.major, self.vouched = major, vouched
+
+
+def spoken_by(protocol: int) -> str:
+    """Which collab speaks it, for a person: they have a version and not a protocol. Only what is
+    known; one that is newer than ours is named by its number."""
+    return {2: 'Collab 2.x', 3: 'Collab 3.x'}.get(protocol, f'a newer Collab (protocol {protocol})')
+
+
+def own_hub(directory: Any) -> str:
+    """The way out for whoever hosts the session on this very machine, or "".
+
+    AN UPGRADE LEAVES THE HUB RUNNING, on the code it was started with. Its own person
+    was then told that «its host upgrades, or you go back»: they are the host, and have
+    upgraded. `directory` is the profile's; a machine that hosted once and is a member
+    now has the hub's record too, and no `is_host`.
+
+    `resume` WITH THE ID, and not `host --resume`: it names the one session, whichever was
+    used last. (Both keep the port. Before 3.0 `host --resume` took a free one, and every
+    guest's saved address was then wrong.)
+    """
+    import json
+    from pathlib import Path
+    try:
+        profile = json.loads((Path(directory) / 'profile.json').read_text(encoding='utf-8'))
+        if not (Path(directory) / 'hub.json').is_file() or profile.get('is_host') is not True:
+            return ''
+        session = str(profile.get('session_id') or 'ID')
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ''
+    from . import __version__
+    return (f'the hub of this session runs on this machine and does not speak the protocol of this collab '
+            f'({__version__}): it was started before the update. `collab kill`, then `collab resume {session}`, starts it as '
+            f'this one, on the address and port it had; nothing of the session is lost. {UPGRADING}')
+
+
+def refused_by_version(peer_said: str) -> str:
+    """For a 426 that came although the host had been asked first: it changed in between,
+    or what answers is not what was asked. The peer's words are given as the peer's."""
+    from . import __version__
+    said = ' '.join(peer_said.split())[:300]
+    return (f'the host refuses this collab ({__version__}) for its version. Ask whoever hosts which version it runs: '
+            f'the host and every guest need the same protocol. {UPGRADING}' + (f' – the host said: «{said}»' if said else ''))
+
+
+def _refusal(theirs: int, role: str, vouched: bool = False) -> str:
+    """The sentence for a peer that plainly speaks another protocol, SAID TO THE SIDE THAT CAN ACT ON IT.
+
+    OUR OWN, AND NOT THE PEER'S. What a released 2.x host says to a newer guest is wrong and
+    cannot be changed: 2.0.0 to 2.5.0 tell it to upgrade, or that it advertises no version. So a guest
+    asks the host first and says this, with the command, before anything is sent.
+    """
+    ours, other = spoken_by(PROTOCOL_MAJOR), spoken_by(theirs)
+    if role == 'guest':
+        if theirs < PROTOCOL_MAJOR:
+            return (f'this session is hosted with {ours} and this guest runs {other}, which do not work together; '
+                    f'upgrade this guest with `collab update`, or ask for a session hosted with {other}. {UPGRADING}')
+        return (f'this session is hosted with {ours} and this guest runs {other}, which do not work together; use {ours} '
+                f'for this session, or upgrade the host and every guest together. {UPGRADING}')
+    if theirs < PROTOCOL_MAJOR and not vouched:
+        return (f'whoever answers there says that this session is hosted with {other}; this machine runs {ours}, and the two do not work together. '
+                f'{ON_THAT_WORD[0].upper()}{ON_THAT_WORD[1:]}. {UPGRADING}')
+    if theirs < PROTOCOL_MAJOR:
+        from .update import back_to
+        return (f'this session is hosted with {other} and this machine runs {ours}, which do not work together; either its '
+                f'host and every guest upgrade to {ours}, or this machine goes back to {other} for it: '
+                f'{back_to(theirs)}  ({UPGRADING})')
+    # AN AGENT READS THIS after a join that failed, and has the command in its hands.
+    return (f'this host runs {other} and this machine {ours}, which do not work together; ask for a session hosted with '
+            f'{ours}, or upgrade this machine – sessions of {ours} are then out of reach, so an agent asks its person '
+            f'first – with `collab update --major`. {UPGRADING}')
+
+
+def incompatibility(peer: Any, *, role: str, vouched: bool = False) -> str:
+    """Why this peer and we cannot be in one session, or "". `vouched`: its answer came over the pinned entrance of the session's host (`routes.vouched`)."""
+    if role == 'host':
+        # BEFORE THE PEER IS LOOKED AT: a 2.x command that updated itself on its way is told to be typed again,
+        # whichever host it is at. HERE and not in `HubClient`, which is the old one in that process.
+        from . import half_updated
+        if was := half_updated.began_as():
+            return half_updated.sentence(was, f"{half_updated.FIRST[0]}.x")
+    if theirs := other_major(peer):
+        return _refusal(theirs, role, vouched)
     major = peer.get('protocol_major') if isinstance(peer, dict) else None
     # bool is an int subclass, and coercing strings/floats would accept a
     # malformed handshake as authoritative. Only the documented integer fits.
-    if type(major) is int and PROTOCOL_MAJOR < major < 1000:
-        # SAID TO THE SIDE THAT CAN ACT ON IT. A host said «this guest requires a
-        # newer protocol; upgrade your installation» – to the guest, the newer of
-        # the two. The major of the package is the protocol's, so both can be named
-        # without repeating anything else a stranger sent.
-        ours, theirs = f'{PROTOCOL_MAJOR}.x', f'{major}.x'
-        if role == 'guest':
-            return (f'this session is hosted with Collab {ours} and this guest runs {theirs}, which do not work '
-                    f"together; use {ours} for this session (the package is 'collab-a2a<{PROTOCOL_MAJOR + 1}'), or "
-                    f'upgrade the host and every guest to {theirs} together. {UPGRADING}')
-        # AN AGENT READS THIS after a join that failed, and has the command in its hands.
-        return (f'this host runs Collab {theirs} and this machine {ours}, which do not work together; ask for a session '
-                f'hosted with {ours}, or upgrade this machine – {ours} sessions are then out of reach, so an agent asks its '
-                f'person first – with `collab update --major`. {UPGRADING}')
     if type(major) is int and major == PROTOCOL_MAJOR:
         from packaging.version import InvalidVersion, Version
         try:
@@ -444,11 +597,11 @@ def incompatibility(peer: Any, *, role: str) -> str:
             version = Version(raw) if isinstance(raw, str) else None
         except InvalidVersion:
             version = None
+        # THE PACKAGE'S MAJOR IS NOT COMPARED. The protocol has just said that the two fit, and a
+        # 4.0 may still speak 3. Only the least version that speaks it as we do, and a stable one.
         if (version is not None and version >= Version(MINIMUM_VERSION)
-                and version.major == PROTOCOL_MAJOR
                 and not version.is_prerelease and not version.is_devrelease):
             return ''
-    return (f'this {role} does not advertise a supported stable Collab version '
-            f'and protocol {PROTOCOL_MAJOR}; '
-            f'Collab {MINIMUM_VERSION} or newer stable 2.x is required on both sides — '
+    return (f'this {role} does not advertise protocol {PROTOCOL_MAJOR} and a stable Collab version of at least '
+            f'{MINIMUM_VERSION}, which both sides need — '
             'upgrade the host and guest, then restart the host and join again')

@@ -248,5 +248,5 @@ def install(app, store, session_id):
     route("/remote/offers/{offer_id}/report", "POST", lambda token, path, body: remote.report(token, path["offer_id"], **body),
           {"state": str, "key": str}, {"source_seq": int})
     route("/remote/offers/{offer_id}/reply", "POST", lambda token, path, body: remote.reply(token, path["offer_id"], **body),
-          {"answer": str, "key": str})
+          {"answer": str, "key": str}, {"held_s": int, "held_least": bool})
     app.include_router(router)

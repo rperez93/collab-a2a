@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import own_python
+from ..private_dirs import private_open
 
 PROTOCOL = 1
 
@@ -547,8 +548,10 @@ class StationClient:
 
     @classmethod
     def ensure(cls, session_id: str, *, terminal: dict[str, Any] | None = None,
-               wait: float = START_WAIT) -> StationClient:
+               wait: float = START_WAIT, offers: bool = False) -> StationClient:
         """Start the station if absent, wait until it answers, hand it the terminal.
+
+        `offers`: typed as `collab remote-launch`, the one command that puts a machine back on offer (`Station.set_terminal`).
 
         `terminal` is the context the CLI decided in the FOREGROUND
         (`terminal_context.decide(...).to_dict()`), or None for «no terminal
@@ -574,7 +577,7 @@ class StationClient:
             finally:
                 os.close(fd)        # releases the flock
         if terminal is not None:
-            client._call("set_terminal", terminal=terminal)
+            client._call("set_terminal", terminal=terminal, **({"offers": True} if offers else {}))
         return client
 
     @classmethod
@@ -677,9 +680,8 @@ def spawn(session_id: str) -> int:
     directory = station_dir(session_id)
     env = scrubbed_environment(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
-    log = open(directory / "station.log", "ab", buffering=0)
+    log = private_open(directory / "station.log", "ab", buffering=0)
     try:
-        os.chmod(directory / "station.log", 0o600)
         argv, env = own_python.detached("-m", "collab.station_main", session_id, env=env, folder=directory)
         proc = subprocess.Popen(
             argv,

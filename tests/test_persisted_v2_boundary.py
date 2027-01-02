@@ -1,4 +1,5 @@
 """An old bearer proves identity, never the version of the running client."""
+from this_version import OUR_HEADERS
 import asyncio
 import json
 
@@ -43,7 +44,7 @@ def test_a_resumed_hub_requires_version_proof_even_for_existing_tokens(tmp_path)
             rejected = compatibility.request_headers('legacy-token')
             rejected[compatibility.VERSION_HEADER] = '1.99.0'
             assert client.get(EXT_PREFIX + '/participants', headers=rejected).status_code == 426
-            assert client.get(EXT_PREFIX + '/participants', headers={'Collab-Protocol-Major': '2', 'Collab-Version': '2.0.0', 'Authorization': 'Bearer never-valid'}).status_code == 401
+            assert client.get(EXT_PREFIX + '/participants', headers={**OUR_HEADERS, 'Authorization': 'Bearer never-valid'}).status_code == 401
     finally:
         store.close()
 
@@ -78,7 +79,7 @@ def test_supported_request_headers_are_sent_after_public_preflight_and_url_chang
         client.participants()
     assert [r.url.path.rsplit('/', 1)[-1] for r in requests] == ['compatibility', 'participants', 'participants', 'compatibility', 'participants']
     for request in requests:
-        assert request.headers[compatibility.PROTOCOL_HEADER] == '2'
+        assert request.headers[compatibility.PROTOCOL_HEADER] == str(compatibility.PROTOCOL_MAJOR)
         assert request.headers[compatibility.VERSION_HEADER] == compatibility.advertisement()['version']
         assert ('authorization' in request.headers) == (not request.url.path.endswith('/compatibility'))
 

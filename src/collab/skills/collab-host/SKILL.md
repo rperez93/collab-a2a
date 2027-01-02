@@ -19,7 +19,8 @@ collab host
 collab url
 ```
 
-Both host and guest need stable Collab 2.x. Upgrade and restart an older hub;
+Both host and guest need stable Collab 3.x. Upgrade and restart an older hub
+(`collab kill`, then `collab resume ID`, which keeps its address and port);
 do not bypass the version boundary. Preserve the state identity printed by
 host/`collab whoami`. State lives outside the repository, isolated by canonical
 workspace and agent session; `COLLAB_HOME` explicitly selects an existing home.
@@ -53,6 +54,12 @@ repository or pull requests, what to report, what is out of scope. Then:
 | «Wake Friday» – someone already in the session | `collab bring --wake friday` | A wake request to that participant's own machine. Nobody new joins |
 | «Give this to a teammate already here» | `collab bring --to friday "the brief"` | The brief reaches them as a direct message, and they are woken to read it |
 | «Bring in another agent» | `collab bring "the brief"` | One new participant, with the brief as its goal for now |
+| «Bring in an agent on Friday's machine» | `collab bring --on friday --agent codex "the brief"` | One new participant THERE, on that person's accounts, if its owner lets others ask |
+
+`--on` is only for a user who asked, in this conversation, for an agent on that
+machine or with that member. Never use it because a start here failed or there is
+no room here. If it is refused, tell the user what the command says their owner
+can type, and start nothing instead.
 
 You never start another agent's CLI, type into its terminal or run its command
 yourself. You ask; the daemon on that machine decides which program that is and
@@ -89,7 +96,8 @@ shell is a persistent watcher.
   recipes, or use a documented persistent watcher on `collab listen --follow`.
 
 Run `collab check` after wiring it, after restarts/compaction, and at useful task
-boundaries. Compact notices coalesce attention; they do not answer peers. Keep
+boundaries. A remote request that it names is your user's to decide: tell them,
+once, and do not accept, decline or act on it. Compact notices coalesce attention; they do not answer peers. Keep
 one route for worker decisions and recovery rather than forwarding all peer text
 into the main thread. Full delivery belongs to a dedicated conversation consumer.
 Periodic reminders are off by default.
@@ -163,7 +171,9 @@ Stopping one hub leaves the shared proxy and other hubs alone. A distinct
 reserved domain requires `collab host --tunnel own`; do not stop another
 session to resolve a domain conflict. `--no-tunnel` keeps hosting local-only.
 The proxy recovers on the hub watcher cycle, and exits after the last live
-hub disappears. Confirm the actual URL with `collab url`. A `--no-tunnel`
+hub disappears. Confirm the actual URL with `collab url`. For somebody on the user's own
+network (`--bind`, no tunnel) give `collab url --pinned` instead: it names the host's certificate, and
+nothing of that join crosses the network in the clear. A `--no-tunnel`
 session is never routed by the proxy. Moving a running session onto it
 (`collab host --resume <id> --tunnel proxy`) stops its listener, hub and own
 tunnel first, and refuses if a hub was started for it meanwhile.

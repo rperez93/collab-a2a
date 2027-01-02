@@ -5,13 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from collab import remote_requests as remote
+from collab import hub_time, remote_requests as remote
 from collab.protocol import Envelope
 
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(remote.time, 'time', lambda: 1000.0)
+    hub_time.note(tmp_path, {'server_time': 1000.0})        # nothing is approved or claimed where the hub's time is not known
     inbox = remote.Inbox(tmp_path)
     command = ['local-adapter', '--session', 'coding']
     inbox.bind('coding', command, tmp_path)
@@ -251,10 +252,12 @@ def test_concurrent_finish_and_claim_are_single_use(setup):
 
 @pytest.mark.parametrize('operation', ['receive', 'begin', 'finish', 'claim'])
 def test_writer_wait_cannot_extend_offer_expiry(setup, monkeypatch, operation):
+    """The time is read once the writer's lock is got. THE HUB'S: it is what moves here, and this machine's date stands still. It moved the date until the end of a request was
+    the hub's to time, and then nothing was over by it any more."""
     import threading
     s = setup
     clock = [1000.0]
-    monkeypatch.setattr(remote.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(hub_time, 'now', lambda directory: clock[0])
     attempt = begin(s) if operation in ('finish', 'claim') else None
     if operation == 'claim':
         finish(s, attempt)

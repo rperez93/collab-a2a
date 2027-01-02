@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import time
 from typing import Any
 
 #: An id as the schema defines it (`orchestration_schema._ID`). A hub id that
@@ -54,6 +55,17 @@ def _quoted(text: Any) -> str:
 def _name(names: dict[str, str], participant_id: Any) -> str:
     from ..names import quoted
     return quoted(names.get(str(participant_id or ""), ""))
+
+
+def _its_goal(row: dict[str, Any]) -> str:
+    """What stands from before a request was changed, for every line that has its handler settle it anew; nothing where there is none.
+
+    A CANCELLED GOAL IS NOT CHANGED: the hub takes a new one for it, and without `--to` that was nobody's. The request's record names the goal and not how it stands,
+    so the words hold for both."""
+    if not row.get("goal_id"):
+        return ""
+    return (f" It has become goal {safe_id(row['goal_id'])}: `collab goal set --intake {safe_id(row.get('id'))}` changes that goal, or, if it was cancelled, "
+            "makes a new one (then with `--to NAME`).")
 
 
 def due(row: dict[str, Any], me: str, notified: set[str],
@@ -95,13 +107,10 @@ def due(row: dict[str, Any], me: str, notified: set[str],
             # A CHANGED REQUEST WAITED FOR EVER: the hub took the change, and nobody told the
             # one who has to settle it again. Said until it is dealt with – asked about or
             # settled – so a change noticed late is not news of something already done.
-            goal = safe_id(row.get("goal_id")) if row.get("goal_id") else ""
-            then = (f" It has become goal {goal}, which stays as it is until you do; `collab goal set --intake {intake_id}` "
-                    "then changes that goal." if goal else "")
             out.append((key, f"{head}: {_name(names, requester)} changed the request you handle; what was settled or asked "
                              f"before is over. `collab intake show {intake_id}` has its words now: ask with `collab intake ask "
                              f"{intake_id} \"…\"`, or settle it with `collab intake ready {intake_id} --objective \"…\" "
-                             f"--check \"…\"`.{then}"))
+                             f"--check \"…\"`.{_its_goal(row)}"))
         for question in row.get("questions") or []:
             qid = safe_id(question.get("question_id"))
             key = f"a:{revision}:{qid}"
@@ -134,19 +143,23 @@ def addressed(row: dict[str, Any], names: dict[str, str], voice: str = "") -> tu
 def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict[str, str],
                 voice: str = "") -> tuple[str, str] | None:
     """A request that the first pass claimed for this agent and did not settle (`refine`): the
-    agent has not heard of it. Nothing of its words, as in the line for a new one."""
-    revision = int(row.get("revision") or 0)
-    if local.get("handed") != revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
+    agent has not heard of it. Nothing of its words, as in the line for a new one.
+
+    A LATER REVISION THAN THE HUB'S COUNTS TOO: a host that began from a copy without the last change is behind what was known here, and nobody was told."""
+    revision, handed = int(row.get("revision") or 0), local.get("handed")
+    if type(handed) is not int or handed < revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
         return None
     intake_id = safe_id(row.get("id"))
     # THE ROSTER as this daemon has it; with none read yet nobody is called gone.
     here = not names or row.get("requester_id") in names
-    then = (f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
+    goal = _its_goal(row)                                   # «has no goal yet» was said without a look, of one that had been changed since
+    then = (f"It is settled.{goal}" if row["state"] == "ready" and here and goal else
+            f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
             if row["state"] == "ready" and here else
             f"Whoever asked has left the session, so no goal comes from it: if the work is still wanted, somebody here asks "
             f"again with `collab intake new`; `collab intake cancel {intake_id}` closes this one."
             if not here else f"Ask with `collab intake ask {intake_id} \"…\"`, or settle it with "
-            f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.")
+            f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.{goal}")
     return (f"yours:{revision}", f"Collab intake {intake_id} (revision {revision}): {voice or _name(names, row.get('requester_id'))} "
                                  f"asks you to handle a request, and it is claimed for you. `collab intake show {intake_id}` "
                                  f"has its words and what was answered. {then}")
@@ -170,18 +183,61 @@ def _unsent(profile: Any, op_id: Any) -> bool:
     return row is not None and row["state"] not in FINISHED
 
 
+#: How long something that the first pass sent may still arrive with no answer here. The outbox begins no attempt after an operation's own 300 seconds
+#: (`TTL_DEFAULT`), and one that begins just before may need its time: 26 s was the longest measured, and a minute is allowed.
+ARRIVES = 360.0
+
+#: Seconds that the look at the outbox waits for a file that somebody holds.
+LOOKS = 1.0
+
+
+def on_its_way(profile: Any, local: dict[str, Any], unread: list[bool]) -> int:
+    """The revision for which the first pass sent a question, a brief or a goal that may still reach the hub with nobody here knowing (`refine`), or 0.
+
+    ONE LOST CONNECTION GAVE AN AGENT THE SAME WORK TWICE: the step took it for «not recorded» and handed the request over, and seconds later the outbox sent
+    the goal of it. Its line waits for as long as this says so, and THE TIME ALONE ENDS IT, whatever the outbox says or does not say. A time that lies in the
+    future is over too: the clock was put back, and nobody can say for how long.
+
+    ONLY «RECORDED» AND «REFUSED» ARE ANSWERS. «Expired» means that it is sent no more: the outbox lets go of an attempt after 20 s, and one that took 26 landed
+    after that.
+
+    A LOOK OF ITS OWN, FOR READING ONLY. By `Outbox.get` it waited ten seconds for a file that was held, and with one record that hung beside it a monitor's
+    twenty were gone, look after look, before any other request had its line. `unread`: it failed once in this pass, and is not asked again."""
+    import sqlite3
+    from .operations import Outbox
+    try:
+        sent = local["sent"]
+        op_id, at, revision = sent["op"], sent["at"], sent["revision"]
+        if type(op_id) is not str or type(revision) is not int or not 0 <= time.time() - at < ARRIVES:
+            return 0
+    except (KeyError, TypeError):                           # nothing was sent, or the note has another shape
+        return 0
+    if unread:
+        return revision
+    try:
+        path = Outbox(profile.dir).path.absolute()
+        if not path.exists():
+            return 0
+        with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=LOOKS)) as db:
+            row = db.execute("SELECT state FROM ops WHERE op_id=?", (op_id,)).fetchone()
+    except Exception:                                       # noqa: BLE001 – damaged, held, not to be opened: no other request waits for it
+        unread.append(True)
+        return revision
+    return revision if row is not None and row[0] in ("queued", "expired") else 0
+
+
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
               deadline: float | None = None) -> list[tuple[str, str, str]]:
     """(intake_id, key, line) for everything due now. Blocking: run on a
     thread. `deadline` (monotonic) ends the pass between reads: each read has
     its own bounds, and this bounds them all together."""
-    import time as clock
     from . import intake
     from .hub_client import HubError, OpRefused
     me = str(getattr(profile, "participant_id", "") or "")
     out: list[tuple[str, str, str]] = []
+    unread: list[bool] = []
     for intake_id, local in list(intake.known(profile).items())[-PASS_MAX:]:
-        if deadline is not None and clock.monotonic() > deadline:
+        if deadline is not None and time.monotonic() > deadline:
             break
         notified = set(local.get("notified") or [])
         roles = set(local.get("roles") or [])
@@ -200,7 +256,8 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             # Addressed to us and not claimed yet: the hub shows its words
             # only to its parties, so the line names who asked and how to
             # take it — from the event that addressed it, not the words.
-            if f"new:{int(local.get('revision') or 1)}" not in notified:
+            # Cancelled before anybody took it: there is nothing to take (`note_event`).
+            if local.get("state") != "cancelled" and f"new:{int(local.get('revision') or 1)}" not in notified:
                 key, line = addressed({"id": intake_id, "revision": local.get("revision") or 1,
                                        "requester_id": local.get("requester_id")}, names,
                                       _voice(profile, local.get("requester_id"), intake_id)[1])
@@ -214,11 +271,13 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             continue                        # nothing left to show from it
         # OURS AND NOT YET THERE. Asked BEFORE the hub is: recorded in between, it would be taken for one that is gone, and
         # the same command typed again after a lost answer would make a second request of it.
-        on_its_way = state == "queued" and _unsent(profile, local.get("op_id"))
+        own = state == "queued" and _unsent(profile, local.get("op_id"))
+        # AND SO WITH WHAT THE FIRST PASS SENT: asked behind the hub, what lands between the two looks leaves a line made from the record before it.
+        waits = on_its_way(profile, local, unread)
         try:
             row = hub.intake(intake_id)
         except HubError as exc:
-            if on_its_way:
+            if own:
                 continue
             if isinstance(exc, OpRefused) and exc.status == 404 and exc.code == "unknown_intake":
                 # NO LONGER OURS TO READ: the net stops asking (review C6). On
@@ -235,7 +294,8 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             intake.remember(profile, intake_id, state=str(row.get("state") or ""),
                             revision=int(row.get("revision") or 0))
         def said(speaker: Any = None, voice: str = "") -> list[tuple[str, str]]:
-            handed = handed_over(row, me, local, names, voice)
+            # LEFT OUT HERE, and the request not passed over before the hub is asked: each look keeps it among those that are remembered (`intake.MAX_KEPT`).
+            handed = handed_over(row, me, local, names, voice) if waits != int(row.get("revision") or 0) else None
             return [*([handed] if handed and handed[0] not in notified else []), *due(row, me, notified, names, speaker, profile)]
         lines = said()
         if lines and row.get("handler_id") == me:
@@ -246,10 +306,26 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
     return out
 
 
-def note_event(profile: Any, op: Any, issuer: str, to_id: str) -> bool:
+def _was_cancelled(profile: Any, intake_id: str) -> bool:
+    """Does the inbox hold the cancellation of this request? NOT KNOWN IS NO: a line too many can be looked up, and a request that nobody is told of cannot."""
+    import sqlite3
+    from .inbox import Inbox
+    try:
+        with contextlib.closing(Inbox(profile.dir, readonly=True)) as box:
+            for env in box.holding((intake_id,), 1_000_000):
+                op = env.body.get("op") if isinstance(env.body, dict) else None
+                if isinstance(op, dict) and op.get("kind") == "intake.cancel" and ((op.get("body") or {}).get("intake") or {}).get("id") == intake_id:
+                    return True
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+        pass
+    return False
+
+
+def note_event(profile: Any, op: Any, issuer: str, to_id: str, *, old: bool = False) -> bool:
     """An intake op addressed to this participant arrived on the feed: keep its
     id (never its words) so the next pass looks at it. True when there is
-    something to look at."""
+    something to look at. `old`: it comes out of a hole, and what came after it
+    may be here already."""
     from . import intake
     if not isinstance(op, dict) or not str(op.get("kind") or "").startswith("intake."):
         return False
@@ -261,9 +337,21 @@ def note_event(profile: Any, op: Any, issuer: str, to_id: str) -> bool:
     intake_id = str(ref.get("id") or body.get("id") or "")
     if not intake_id:
         return False
-    if op.get("kind") == "intake.create" and not body.get("supersedes") and intake_id not in intake.known(profile):
-        intake.remember(profile, intake_id, role="candidate", requester_id=issuer,
-                        revision=1, state="received")
+    row = intake.known(profile).get(intake_id)
+    # A ROW WITHOUT A ROLE IS NO KNOWLEDGE OF THE REQUEST: something was heard of it before its creation was, and the hub, which shows a request that nobody
+    # has taken to nobody, had it marked «gone». Its creation, come late, was passed over, and the agent told never.
+    if op.get("kind") == "intake.create" and not body.get("supersedes") and not (row or {}).get("roles"):
+        # What was heard may have been its end. Looked up only then: a scan of the inbox for each new request would stand in the feed's way.
+        if (old or row is not None) and _was_cancelled(profile, intake_id):
+            return False
+        revision = max(1, int((row or {}).get("revision") or 1))
+        # AND IT MAY BE THIS AGENT'S OWN, claimed long since, in a home whose record was lost: `handed` has the pass ask the hub before it says «Take it».
+        intake.remember(profile, intake_id, role="candidate", requester_id=issuer, revision=revision, state="received",
+                        **({"handed": revision} if old or row is not None else {}))
+    elif op.get("kind") == "intake.cancel" and set((row or {}).get("roles") or []) == {"candidate"}:
+        # OVER BEFORE ANYBODY TOOK IT. Left as it was, a request made and cancelled while no listener ran was told as open at the start, and claiming it was
+        # refused.
+        intake.remember(profile, intake_id, state="cancelled")
     elif op.get("kind") == "intake.create" and isinstance(body.get("supersedes"), dict):
         # CHANGED BY WHO ASKED. Over here it may be «committed», which the pass never reads
         # again. Not yet claimed, it is still only a request that waits: said once already.

@@ -39,6 +39,7 @@ from ..server import authority
 from ..server.replica import ReplicaError
 from . import standby
 from .standby import _sync
+from ..private_dirs import private_db
 
 #: The grant, from its arrival until the hub it is for has been started.
 PENDING = "grant.json"
@@ -130,7 +131,7 @@ def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen:
     # seconds, took that for «it was another», and stopped for good – the one
     # machine that had the session (review R9c-1).
     keys = standby.Keys(directory)
-    holds = {"snapshot": state.snapshot, "missing": len(state.owed),
+    holds = {"snapshot": state.snapshot, "missing": len(state.owed), "lost": len(set(state.missing) - set(state.owed)),
              "claim": _claim(directory, "" if said["state"] == authority.RELINQUISHED else state.snapshot)}
     said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
         keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
@@ -255,11 +256,13 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
     from ..server.session import INVITE_MAX_USES, INVITE_TTL
     from ..server.store import token_hash
     grant, now = doc["link"]["grant"], time.time()
-    db = sqlite3.connect(copy, isolation_level=None)
+    db = sqlite3.connect(private_db(copy), isolation_level=None)
     try:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("BEGIN IMMEDIATE")
         authority.adopt(db, int(grant["term"]), now)
+        # NO FILE'S RECORD IS TOUCHED, also of one that did not come: ended here, it was ended as well where the session went BACK to the machine that has its bytes,
+        # and the hub there unlinks what its record does not keep. The last good ones went (2026-12-29).
         db.execute("INSERT OR REPLACE INTO succession (term, link) VALUES (?,?)",
                    (int(grant["term"]), json.dumps(doc["link"])))
         name = db.execute("SELECT name FROM participants WHERE id=? AND revoked=0",
@@ -340,7 +343,7 @@ def start(profile: Any) -> int:
     started again by whoever comes by next, and nobody else would."""
     from ..server.session import HubConfig, lock_holder, spawn_hub
     from .daemon_files import DaemonPaths
-    from .exclusive import stamp_for
+    from .exclusive import NOT_SAID, stamp_for
     cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is None:
         return 0
@@ -350,7 +353,8 @@ def start(profile: Any) -> int:
         pid = running.pid
     until = time.monotonic() + READY
     while pid and (HubConfig.load(profile.session_id, profile.home) or cfg).ready_pid != pid:
-        if time.monotonic() >= until or not stamp_for(pid).started:
+        # NOT SAID IS NOT ENDED: a `ps` that did not answer was read as a hub that had died, and the start was given up.
+        if time.monotonic() >= until or not (began := stamp_for(pid).started) and began is not NOT_SAID:
             return 0
         time.sleep(0.1)
     if pid:

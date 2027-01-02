@@ -13,6 +13,8 @@ though it were current.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import asyncio
 import contextlib
 import json
@@ -28,7 +30,7 @@ from collab.statusline.render import (_batch_segment, _visible_len, render,
 
 
 def _join(client, session, name="bob"):
-    r = client.post("/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+    r = client.post("/ext/collab/v1/join", json={**OUR_JOIN,
         "invite": session["invite"], "name": name, "hello": {"focus": "the batch"},
     })
     assert r.status_code == 200, r.text
@@ -36,7 +38,7 @@ def _join(client, session, name="bob"):
 
 
 def _headers(token):
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
+    return {**OUR_HEADERS, "Authorization": f"Bearer {token}"}
 
 
 def _start(client, headers, name="the migration"):
@@ -195,7 +197,7 @@ def test_the_task_board_scrubs_what_it_prints(client, session, host_headers,
             "detail": HOSTILE, "updated_at": time.time()}
 
     class _Board(_FakeHub):
-        def tasks(self, open_only=False):
+        def tasks(self, open_only=False, **how):
             return [task]
 
     monkeypatch.setattr(cli, "_client", lambda p: _Board())
@@ -486,7 +488,7 @@ def _daemon_for(live_server, tmp_path, name):
     if name == "alice":
         token = live_server["host_token"]
     else:
-        joined = httpx.post(f"{live_server['base']}/ext/collab/v1/join", json={"protocol_major": 2, "version": "2.0.0",
+        joined = httpx.post(f"{live_server['base']}/ext/collab/v1/join", json={**OUR_JOIN,
             "invite": live_server["invite"], "name": name, "hello": {},
         }, timeout=10.0)
         assert joined.status_code == 200, joined.text

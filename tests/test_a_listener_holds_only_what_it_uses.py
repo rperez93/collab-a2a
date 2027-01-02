@@ -38,7 +38,7 @@ from collab.client import daemon_figures
 env = N(seq=1, ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), kind="chat", sender="bob", sender_id="p_b", to="ann",
         to_id="p_a", body={{"skill_request": {{"id": "sr_0123456789ab", "skill": "review", "args": ""}}}})
 me = N(name="ann", participant_id="p_a", dir={str(tmp_path)!r})
-found = daemon_figures.pending_for_you(me, N(all_events=lambda limit: [env]))
+found = daemon_figures.pending_for_you(me, N(holding=lambda words, limit: [env]))
 assert [(r["id"], r["state"], r["expires_at"] - r["asked_at"]) for r in found] == [("sr_0123456789ab", "pending", 86400)], found
 """, tmp_path)
     assert "collab.skill_requests" in held

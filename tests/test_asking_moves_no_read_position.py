@@ -111,6 +111,9 @@ def test_the_first_line_says_the_intent_and_cites_its_rows(world, capsys):
     out = capsys.readouterr().out
     assert "reading this as: why the plan changed" in out
     assert "goal.revise" in out and "reason: q4 is due too" in out and "[seq " in out
+    # WHOSE CLOCK: the dashboard shows these rows beside its own, which have the local time.
+    import re
+    assert re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d UTC ", out), out
     assert "cal" in out and world.people["cal"].id not in out, "today's names, not ids"
     assert "Coverage through seq" in out and "not in the timeline" in out
     assert _ask(world, "what is blocked?") == 0

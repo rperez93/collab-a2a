@@ -19,6 +19,7 @@ import time
 
 from . import lockfile, owner
 from .client import exclusive
+from .private_dirs import private_db
 
 
 class ConsentRefused(ValueError):
@@ -37,10 +38,18 @@ def _checked(value, label, maximum=200):
 
 
 def operator_chain():
-    """Fail closed when ancestry is hidden, truncated or agent-controlled."""
+    """Fail closed when ancestry is hidden, truncated, silent or agent-controlled."""
+    from .process_reads import Unread
+    try:
+        return _operator_chain()
+    except Unread as exc:
+        raise ConsentRefused(f'cannot verify the complete operator ancestry: {exc}') from exc
+
+
+def _operator_chain():
     chain = []
     pid = os.getpid()
-    while pid > 1:
+    while pid >= 1:                         # process 1 as well: in a container it may be the agent
         if pid in chain or len(chain) >= 64:
             raise ConsentRefused('cannot verify the complete operator ancestry')
         chain.append(pid)
@@ -56,6 +65,8 @@ def operator_chain():
         executable = Path(argv[0]).name.split(':', 1)[0]
         if executable in ('tmux', 'screen', 'script', 'expect', 'socat'):
             raise ConsentRefused('approval requires a standalone human terminal, outside PTY automation or multiplexers')
+        if pid == 1:
+            break
         parent = lockfile._parent_of(pid)
         if parent is None or parent < 1:
             raise ConsentRefused('cannot verify the complete operator ancestry')
@@ -72,10 +83,7 @@ def _database(root):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
     path = directory / 'audit.sqlite'
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    os.close(fd)
-    os.chmod(path, 0o600)
-    db = sqlite3.connect(path, timeout=5)
+    db = sqlite3.connect(private_db(path), timeout=5)
     db.row_factory = sqlite3.Row
     try:
         db.execute('CREATE TABLE IF NOT EXISTS events '

@@ -21,7 +21,7 @@ from typing import Any, Callable
 # every field assignment, and protocol depends on nothing here, so there is no
 # cycle to dodge.
 from .protocol import scrub
-from .private_dirs import private_folder
+from .private_dirs import open_a_person_named, private_folder, private_text, private_text_whole
 
 COLLAB_DIRNAME = ".collab"
 
@@ -105,12 +105,29 @@ AGENT_SESSION_KEYS = ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                       "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 
 
+def by_an_agent() -> bool:
+    """Is it an agent that runs this, by any mark there is: the tool that started it, or a kind or an id given to it?"""
+    return bool(current_kind() or os.environ.get("COLLAB_AGENT_KIND") or _stable_agent_session())
+
+
 class HomeSelectionError(RuntimeError):
     """State exists, but this caller cannot safely select an identity."""
 
 
 def _stable_agent_session() -> bool:
     return any(os.environ.get(key) for key in AGENT_SESSION_KEYS)
+
+
+def of_a_program(load: Callable[[], Any]) -> Any:
+    """What `load` finds, for a program that collab starts by itself (`python -m collab.hub_main` and the like), or the end of that
+    program with the reason in a sentence. Collab hands each of them its home; started by hand, or by something that lost the
+    variable, it ended in a traceback, in a log that a person is then sent to."""
+    import sys
+    try:
+        return load()
+    except HomeSelectionError as exc:
+        print(f"not started: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 def bind_home(home: Path | str, cwd: Path | None = None) -> bool:
@@ -137,8 +154,7 @@ def _bind_home(home: Path | str, cwd: Path | None = None) -> bool:
     path = namespace / "selection.json"
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"home": str(target)}) + "\n")
-        tmp.chmod(0o600)
+        private_text(tmp, json.dumps({"home": str(target)}) + "\n")
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -187,7 +203,13 @@ def agent_key() -> str:
             return hashlib.sha256(f"{key}:{value}".encode()).hexdigest()
     from . import owner
     from .client.exclusive import stamp_for
-    who = owner.current()
+    from .process_reads import Unread
+    try:
+        who = owner.current(or_raise=True)
+    except Unread as exc:
+        # NOT AS A PLAIN TERMINAL: that is another identity, and the command would act out of whatever state that one has.
+        raise HomeSelectionError(f"cannot tell which agent runs this command: {exc}. Name its state directory with "
+                                 "COLLAB_HOME, or with --home, and nothing has to be told") from exc
     if who is not None:
         identity = "owner:" + who.encode()
     else:
@@ -231,7 +253,7 @@ def _record_workspace(home: Path, cwd: Path | None = None) -> None:
         return
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps({"path": str(repo_root(cwd))}) + "\n")
+        private_text(tmp, json.dumps({"path": str(repo_root(cwd))}) + "\n")
         tmp.replace(path)
     finally:
         discard(tmp)
@@ -485,7 +507,7 @@ def ensure_home(cwd: Path | None = None, name: str = "") -> Path:
     the bearer token, the invite, the host token — but the message log is not: a
     hub's `hub.db` and a client's inbox are SQLite files that sqlite3 creates at
     the default umask, so on a shared machine the whole conversation, the roster
-    and everyone's usage figures were readable by any other local user. One
+    and everyone's usage figures were readable by any other local user (they are 0600 themselves since 3.0, `private_dirs`). One
     private directory over all of it is the same guard the peers registry
     already keeps for itself, and closing the traversal is what actually
     protects the files whose own mode was left open.
@@ -497,7 +519,7 @@ def ensure_home(cwd: Path | None = None, name: str = "") -> Path:
     _record_workspace(home, cwd)
     gitignore = home / ".gitignore"
     if not gitignore.exists():
-        gitignore.write_text(GITIGNORE_BODY)
+        private_text(gitignore, GITIGNORE_BODY)
     return home
 
 
@@ -819,7 +841,7 @@ def _write_json(p: Path, data: dict[str, Any]) -> None:
     from .atomic import scratch, discard
     tmp = scratch(p)
     try:
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        private_text(tmp, json.dumps(data, indent=2) + "\n")
         os.replace(tmp, p)
     finally:
         discard(tmp)
@@ -884,7 +906,7 @@ def settings_lock(machine_path: Path, timeout: float = 5.0):
     except ImportError:
         yield
         return
-    handle = open(machine_path.with_name(machine_path.name + ".lock"), "a")
+    handle = open_a_person_named(machine_path.with_name(machine_path.name + ".lock"), "a")
     deadline = time.monotonic() + timeout
     try:
         while True:
@@ -1037,7 +1059,7 @@ def adopt_legacy_name() -> str | None:
     _CACHE.clear()
     try:
         private_folder(own.parent)
-        own.with_name(LEGACY_NAME_ADOPTED).write_text(legacy)
+        private_text(own.with_name(LEGACY_NAME_ADOPTED), legacy)
     except OSError:
         pass
     return legacy
@@ -3226,7 +3248,7 @@ class SessionProfile:
             Path(self.home).chmod(0o700)
         gitignore = Path(self.home) / ".gitignore"
         if not gitignore.exists():
-            gitignore.write_text(GITIGNORE_BODY)
+            private_text(gitignore, GITIGNORE_BODY)
         d = self.dir
         private_folder(d)
         p = d / "profile.json"
@@ -3235,22 +3257,20 @@ class SessionProfile:
         from .atomic import scratch, discard
         profile_temp = scratch(p)
         try:
-            profile_temp.write_text(json.dumps(data, indent=2) + "\n")
-            os.chmod(profile_temp, 0o600)
+            private_text(profile_temp, json.dumps(data, indent=2) + "\n")
             profile_temp.replace(p)
         finally:
             discard(profile_temp)
         sidecar = d / "working-path.json"
         temporary = scratch(sidecar)
         try:
-            temporary.write_text(json.dumps(working_path) + "\n")
+            private_text(temporary, json.dumps(working_path) + "\n")
             temporary.replace(sidecar)
         finally:
             discard(temporary)
-        os.chmod(p, 0o600)  # contains the bearer token
         if make_current:
             pointer = Path(self.home) / "current"
-            pointer.write_text(self.session_id + "\n")
+            private_text_whole(pointer, self.session_id + "\n")
 
     @classmethod
     def load(cls, session_id: str, cwd: Path | None = None) -> SessionProfile | None:

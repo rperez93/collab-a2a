@@ -11,6 +11,7 @@ the network and keeps working through a reconnect.
 
 from __future__ import annotations
 
+import contextlib
 import curses
 import random
 import subprocess
@@ -27,6 +28,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ..config import SessionProfile
@@ -37,6 +39,7 @@ from ..protocol import (
     local_today,
     KIND_ACTIVITY,
     KIND_CHAT,
+    KIND_EXCERPT,
     KIND_FILE,
     KIND_HELLO,
     KIND_OP,
@@ -44,7 +47,9 @@ from ..protocol import (
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
+    excerpt_line,
     project_line,
+    named_in,
     op_line,
     task_line,
 )
@@ -57,7 +62,7 @@ from ..protocol import (
 # reported how many were still to collect, which is the exact disagreement
 # `protocol.file_outcome` exists to prevent.
 from ..protocol import file_outcome
-from .. import activity, parties, peers
+from .. import activity, parties, peers, unheard
 from .. import themes
 from ..config import watch_roster_settings, watch_status_settings
 from ..stats import is_stale, read_stats, reported_age
@@ -283,6 +288,7 @@ KIND_MARK = {
     KIND_TASK: "◆",
     KIND_PROJECT: "▤",
     KIND_FILE: "▣",
+    KIND_EXCERPT: "❝",
     # BOTH OF THESE WERE MISSING, and had been since their kinds were added.
     # `activity` is marked in the watch pane and was not here, so the same
     # event read differently in the two places that are supposed to agree; and
@@ -949,11 +955,8 @@ class Model:
         tail of the JSONL is read from. Left behind, everything between would
         arrive a second time.
         """
-        path = self.paths.root / "inbox.jsonl"
-        try:
-            self._seen = path.stat().st_size
-        except OSError:
-            self._seen = 0
+        from .whole_records import last_line_end
+        self._seen = last_line_end(self.paths.root / "inbox.jsonl")
 
     # -- the window ----------------------------------------------------------
     #
@@ -1144,16 +1147,9 @@ class Model:
             return 0
         added = 0
         try:
-            with path.open("r", encoding="utf-8") as fh:
-                fh.seek(self._seen)
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        env = Envelope.from_dict(json.loads(line))
-                    except ValueError:
-                        continue
+            from .whole_records import Records
+            with Records(path, self._seen) as records:
+                while (env := records.take()) is not None:
                     # The tail is read from the log FILE rather than through
                     # the queries above, so it needs the same rule applied by
                     # hand: without it a `collab working` landing while you
@@ -1163,7 +1159,7 @@ class Model:
                         continue
                     self.events.append(env)
                     added += 1
-                self._seen = fh.tell()
+                self._seen = records.at             # before half a line, if one stands there
         except OSError:
             return 0
         if added:
@@ -1399,11 +1395,15 @@ _TL, _TR, _BL, _BR, _H, _V = "╭", "╮", "╰", "╯", "─", "│"
 _SYSTEM = (KIND_HELLO, KIND_PRESENCE, KIND_SYSTEM)
 
 
-def _body_lines(env: Envelope, width: int) -> list[str]:
+def _body_lines(env: Envelope, width: int, say: "Callable[[Envelope], str | None] | None" = None) -> list[str]:
     """An event's text, already wrapped to the inside width of the bubble."""
     def wrap(value: object, size: int) -> list[str]:
+        # WHATEVER WAITED ON ITS SENDER'S MACHINE SAYS SO, before its words: a fold or a cut takes the end.
+        value = f"{waited} {value}" if (waited := env.mark()) else value
         return _wrap(display_text(value, peer=env.kind != KIND_SYSTEM), size)
 
+    if say is not None and (line := say(env)) is not None:      # the dashboard's own words for it (`panels/told.py`)
+        return wrap(display_label(line), width)
     if env.kind == KIND_CHAT:
         where = f"→{display_label(env.to)}" if env.to else ""
         head = f"{where}  " if where else ""
@@ -1420,7 +1420,9 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
     if env.kind == KIND_TASK:
         return wrap(task_line(env.body), width)
     if env.kind == KIND_OP:
-        return wrap(display_label(op_line(env.body)), width)
+        return wrap(display_label(op_line(env.body, named_in(env))), width)
+    if env.kind == KIND_EXCERPT:
+        return wrap(excerpt_line(env.body), width)
     if env.kind == KIND_PROJECT:
         return wrap(project_line(env.body), width)
     if env.kind == KIND_FILE:
@@ -1444,6 +1446,7 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
 # here drifted from it once already in wording, and two tables that can differ
 # are two calendars on one screen.
 from ..protocol import MONTHS
+from ..private_dirs import private_text
 
 
 def _local_date(ts: str) -> _dt.date | None:
@@ -1521,7 +1524,7 @@ def hub_rows(env: Envelope, width: int) -> list[Row]:
     """
     seq = int(getattr(env, "seq", 0) or 0)
     return [Row(_clip(line, width), C_INFO, curses.A_BOLD, seq, False)
-            for line in hub_lines(env.text or env.body, width)]
+            for line in hub_lines(env.words() or env.body, width)]
 
 
 
@@ -1529,7 +1532,7 @@ def event_rows(env: Envelope, width: int, me: str,
                expanded: set[int] | None = None,
                fold: int = FOLD_LINES,
                with_name: bool = True,
-               theme: dict | None = None) -> list[Row]:
+               theme: dict | None = None, say=None) -> list[Row]:
     """One event as a bubble, sided by who sent it.
 
     MINE ON THE RIGHT AND EVERYONE ELSE'S ON THE LEFT, with a gap on the
@@ -1556,7 +1559,7 @@ def event_rows(env: Envelope, width: int, me: str,
 
     # --- system events: one centred line, no bubble -------------------------
     if env.kind in _SYSTEM:
-        text = f"— {speaker} {' '.join(_body_lines(env, max(width - 20, 20)))} —"
+        text = f"— {speaker} {' '.join(_body_lines(env, max(width - 20, 20), say))} —"
         # With «…», not cut dead: at 60 columns it ate the end of the focus of
         # the session without a word, and that is where people say what they
         # are working on.
@@ -1588,7 +1591,7 @@ def event_rows(env: Envelope, width: int, me: str,
         bubble = min(width, max(floor, min(cap,
                                             int(width * float(T["bubble_share"])))))
     inner = max(1, bubble - 4)              # two borders and a space each side
-    lines = _body_lines(env, inner)
+    lines = _body_lines(env, inner, say)
 
     open_now = seq in expanded
     shown, hidden = _fold_lines_to(lines, fold, open_now)
@@ -1666,7 +1669,7 @@ def event_rows(env: Envelope, width: int, me: str,
 def classic_rows(env: Envelope, width: int, me: str,
                  expanded: set[int] | None = None,
                  fold: int = 0,
-                 theme: dict | None = None) -> list[Row]:
+                 theme: dict | None = None, say=None, name_width: int = 14) -> list[Row]:
     """The original look: time, name and running text, no bubbles.
 
     It is `main`'s, with two things the new theme brought that there was no
@@ -1691,7 +1694,8 @@ def classic_rows(env: Envelope, width: int, me: str,
     mark = KIND_MARK.get(env.kind, " ")
     speaker = display_label(env.sender or "?")
     label = f"{speaker}{' (you)' if _is_mine(speaker, me) else ''}"
-    head = f"{clock} {HEADER_SEPARATOR} {label:>14.14} {mark} "
+    pad = max(min(name_width, 14), 1)
+    head = f"{clock} {HEADER_SEPARATOR} {label:>{pad}.{pad}} {mark} "
     # EVERYTHING HERE IN COLUMNS.
     #
     # `{label:>14.14}` pads to fourteen CHARACTERS, which is up to twenty-eight
@@ -1721,7 +1725,7 @@ def classic_rows(env: Envelope, width: int, me: str,
         indent = ""
     body_width = max(width - (0 if cramped else head_width) - 1, 8)
 
-    lines = _body_lines(env, body_width)
+    lines = _body_lines(env, body_width, say)
     open_now = seq in expanded
     shown, hidden = _fold_lines_to(lines, fold, open_now)
 
@@ -1822,7 +1826,7 @@ def _is_mine(name: str, me: str) -> bool:
 def conversation_rows(events, width: int, me: str,
 
                       expanded: set[int] | None = None,
-                      fold: int = FOLD_LINES) -> list[Row]:
+                      fold: int = FOLD_LINES, say=None, name_width: int = 14) -> list[Row]:
     """The whole conversation, grouped the way a messaging app would group it.
 
     TWO THINGS THAT MAKE THE DIFFERENCE and cannot be decided from one message
@@ -1845,7 +1849,7 @@ def conversation_rows(events, width: int, me: str,
     if T["layout"] == "log":
         rows: list[Row] = []
         for env in events:
-            rows.extend(classic_rows(env, width, me, expanded, fold, T))
+            rows.extend(classic_rows(env, width, me, expanded, fold, T, say, name_width))
         return rows
 
     rows: list[Row] = []
@@ -1860,12 +1864,12 @@ def conversation_rows(events, width: int, me: str,
                             curses.A_DIM, 0, False))
             last_day, last_speaker = day, None
         if env.kind in _SYSTEM:
-            rows.extend(event_rows(env, width, me, expanded, fold, theme=T))
+            rows.extend(event_rows(env, width, me, expanded, fold, theme=T, say=say))
             last_speaker = None
             continue
         show_name = (env.sender != last_speaker) if T["group_by_author"] else True
         rows.extend(event_rows(env, width, me, expanded, fold,
-                               with_name=show_name, theme=T))
+                               with_name=show_name, theme=T, say=say))
         last_speaker = env.sender
     return rows
 
@@ -2057,12 +2061,14 @@ def roster_rows(model: Model, width: int, *,
     me = model.profile.name
     known = model.roster_is_current()
     stale_for = model.snapshot_age()
+    hub_time = unheard.hub_now(getattr(model, "snapshot", None))
     from ..terminal_text import display_line
     # A NAME IS CLEANED HERE. A hub refuses one with control or hidden characters on joining, but a
     # row is drawn from whatever an older one, or a hostile one, sent: a line break in it broke the row.
     names = {p["id"]: display_line(str(p.get("name") or "?")) for p in model.participants() if isinstance(p.get("id"), str)}
     for person in model.participants():
         online = person.get("connected") and known
+        quiet = unheard.said(person, hub_time) if online else ""
         name = display_line(str(person.get("name") or "?"))
         doing = person.get("activity") or {}
         # FILLED MEANS AT WORK, HOLLOW MEANS FREE — in the person's own colour
@@ -2074,7 +2080,7 @@ def roster_rows(model: Model, width: int, *,
         # something in it changes, and a spinner would mean rebuilding every
         # frame — which is what a redraw used to cost before it was fixed.
         glyph = ("◌" if not known else "×" if not online else
-                 "◌" if not doing or activity.is_stale(doing) else
+                 "◌" if quiet or not doing or activity.is_stale(doing) else
                  "●" if doing.get("state") == activity.WORKING else
                  "○" if doing.get("state") == activity.IDLE else "◌")
 
@@ -2099,6 +2105,8 @@ def roster_rows(model: Model, width: int, *,
             state = f"unknown · as of {stale_for}" if stale_for else "unknown"
         elif not online and (seen := ago(person.get("last_seen"))):
             state = f"offline · last seen {seen}"
+        elif quiet:
+            state = quiet
 
         # THE PERSON'S COLOUR ON THE DOT AND THE NAME, the neutral one on the
         # state. The colour is what tells people apart at a glance, and the list
@@ -2170,6 +2178,12 @@ def roster_rows(model: Model, width: int, *,
 
 
 class Tui:
+    #: Read older messages in until the pane is full (`_filled`): where nobody said how many to open with.
+    fill = False
+    #: A loop reads the keys, so the time between two of them says something (`answering.alone`); and this one was waiting
+    #: behind another.
+    timed = False
+    together = False
     """The viewer.
 
     ``view`` selects what this window shows: both panes, or just one of them.
@@ -2307,6 +2321,17 @@ class Tui:
                 if indices:
                     self.chat.offset = indices[min(old_offset - start, len(indices) - 1)]
         return self._chat_rows
+
+    def _filled(self, width: int) -> list[Row]:
+        """The conversation's rows, with older messages read in while the pane has room for them. It opens on five, which
+        stood over ten empty rows under «older above (keep scrolling, or g)». Not where somebody asked for so many
+        (`--limit`), nor above what a window holds: nothing is read once the pane is full, or there is no more."""
+        rows = self._conversation(width)
+        model = self.model
+        while (self.fill and self.chat.follow and len(rows) < self.chat.rows and 0 < len(model.events) < WINDOW
+               and model.more_above() and model.load_older(min(PAGE, WINDOW - len(model.events)))):
+            rows = self._conversation(width)
+        return rows
 
     def reach_back(self) -> int:
         """At the top of what is loaded, pull the page before it in.
@@ -2516,11 +2541,14 @@ class Tui:
             room = max(width - 1, 0)
             if room:
                 win.addnstr(0, 0, "window too small"[:room], room)
+            if self.dash is not None:
+                self.dash.in_sight = False
             win.refresh()
             return
 
         if self.view == "dashboard":
             from . import dashboard
+            self.dash.in_sight = True
             dashboard.draw(self, win, height, width)
             self._present(win)
             return
@@ -2588,8 +2616,8 @@ class Tui:
         # column from a badge reading «offline» — the same staleness, in the
         # place the eye lands first.
         if m.roster_is_current():
-            online = sum(1 for p in people if p.get("connected"))
-            summary = f"{online}/{len(people)} online"
+            online, quiet = unheard.counted(people)
+            summary = f"{online}/{len(people)} online" + (f", {quiet} not heard from" if quiet else "")
         else:
             summary = f"{len(people)} here, none confirmed"
         win.addnstr(1, len(badge) + 1, summary, max(width - len(badge) - 2, 0),
@@ -2751,7 +2779,7 @@ class Tui:
         # `total`, set below.
         self.chat.rows = height - chat_top - 1 - foot
         chat_gutter = self._gutter_width(self.chat)
-        chat_rows = self._conversation(width - 1 - chat_gutter * 2)
+        chat_rows = self._filled(width - 1 - chat_gutter * 2)
         self._chat_top = chat_top + 1
         self.chat.total = len(chat_rows)
         self.chat.settle()
@@ -3373,6 +3401,9 @@ class Tui:
             self.focus = "chat"
             if key == curses.KEY_MOUSE:
                 return True     # the dashboard has no mouse targets yet
+            # OF EVERY KEY, and so before the composer has it: it is measured from the one before.
+            from . import answering, dashboard
+            self.dash.alone = answering.alone(self)
         elif self.view != "both":
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
@@ -3400,7 +3431,6 @@ class Tui:
         if self.view == "dashboard":
             if key in (ord("q"), ord("Q")) and self.dash.prompt is None:
                 return False
-            from . import dashboard
             dashboard.handle(self, key)
             return True
         pane = self.roster if self.focus == "roster" else self.chat
@@ -3623,7 +3653,7 @@ class Tui:
             rows = self._roster(content)
             label = self._roster_label(people)
         else:
-            rows = self._conversation(content)
+            rows = self._filled(content)
             label = self._chat_label()
             self._chat_top = 1
 
@@ -3890,6 +3920,279 @@ class KeyWait:
         return False
 
 
+class FocusReports:
+    """«Tell me when you have the focus» (DECSET 1004), asked of a tmux that says it would (`looked_at`), and taken back.
+
+    TAKEN BACK WHEREVER THE SCREEN IS GIVEN UP, at the end and for a Ctrl-Z (`StopKey`): left on, each change of window types `^[[I`
+    into the shell that has the terminal next."""
+
+    ON, OFF = b"\x1b[?1004h", b"\x1b[?1004l"
+
+    def __init__(self, win) -> None:
+        self.win, self.on = win, False
+
+    def _say(self, what: bytes) -> None:
+        try:
+            os.write(1, what)
+        except OSError:
+            pass
+
+    def ask(self) -> None:
+        self.on = True
+        self._say(self.ON)
+
+    @contextlib.contextmanager
+    def held_back(self):
+        """While the shell has the terminal."""
+        if self.on:
+            with _though_the_shell_has_it():
+                self._say(self.OFF)
+        try:
+            yield
+        finally:
+            if self.on:
+                self._say(self.ON)
+
+    def end(self) -> None:
+        if self.on:
+            self.on = False
+            self._say(self.OFF)
+
+    def read(self, key: int) -> bool | None:
+        """True or False where this key begins the terminal's word on the focus; None for anything else, with nothing taken.
+
+        By name where this terminal's description has one (`kxIN`), and else as its three characters."""
+        if key > 255:
+            try:
+                return {b"kxIN": True, b"kxOUT": False}.get(curses.keyname(key))
+            except (curses.error, ValueError):
+                return None
+        if key != 27:
+            return None
+        taken = []
+        for wanted in ((91,), (73, 79)):                    # «[», then «I» or «O»
+            got = self.win.getch()
+            if got != -1:
+                taken.append(got)
+            if got not in wanted:
+                for one in reversed(taken):
+                    curses.ungetch(one)
+                return None
+        return taken[1] == 73
+
+
+class StopKey:
+    """Ctrl-Z as a key, by which the program stops itself between two paintings.
+
+    AS A SIGNAL IT WAS LOST NOW AND THEN. The terminal turns the key into SIGTSTP, and ncurses has that signal ignored for as long as it
+    writes the screen: one that comes then is gone, and nobody is told (in a small program that paints without pause 9 of 700; holding the
+    signal back meanwhile did not help, 3 of 600). So the terminal is told to leave the key alone, it is read like any other, and the
+    signal is sent from here – to the WHOLE GROUP, as the terminal does: a program that started us and waits would keep the shell waiting.
+
+    WHAT IT COSTS: a dashboard that hangs in a painting is not stopped by the key any more. Ctrl-C is a signal as before.
+
+    CTRL-S HOLDS NOTHING BACK WHILE THE SCREEN IS UP. It stops the terminal's output, and with it the painting in which the key would be
+    waited for: Ctrl-Z did nothing until somebody thought of Ctrl-Q. As a signal it had set the output going again. So the two are left
+    alone as well, and are keys that nobody acts on.
+
+    THE PERSON'S OWN CHARACTER, whichever `stty susp` names; where that is none, or the signal was ignored when we were started, nothing is
+    changed and no key stops anything.
+
+    WHOEVER DIES WITH THE SCREEN UP PUTS THE TERMINAL BACK. In zsh and dash it stays as it was left, and there Ctrl-Z was dead in the next
+    program too. A hangup and Ctrl-\\ are caught for that (ncurses does it itself at SIGTERM). SIGKILL cannot be: what was
+    changed is written down (`_left`), and the next of our screens on that terminal puts it back before it looks (`put_back`)."""
+
+    #: The one whose screen is up: `on_screen` ends it, whoever made it.
+    _now: "StopKey | None" = None
+
+    def __init__(self, win, focus: FocusReports | None = None, fd: int = 0) -> None:
+        import signal
+        import termios
+        self.win, self.focus, self.key, self.flow, self.fd = win, focus or FocusReports(win), -1, (), fd
+        self._before: dict[int, Any] = {}
+        self._changed: dict[str, Any] | None = None
+        try:
+            if signal.getsignal(signal.SIGTSTP) is signal.SIG_IGN:
+                return
+            modes, none = termios.tcgetattr(fd), _no_character(fd)
+            # FOR A STOP THAT SOMEBODY ELSE ASKS FOR (`kill -TSTP`), in place of the one that `on_screen` has there until now.
+            self._before[signal.SIGTSTP] = signal.signal(signal.SIGTSTP, self._told)
+        except (OSError, ValueError, termios.error):        # no terminal, or not the main thread: as it was
+            return
+        StopKey._now = self
+        key, flows = modes[6][termios.VSUSP], bool(modes[0] & termios.IXON)
+        if key == none:
+            return
+        self._changed = {"susp": key[0], "ixon": flows}
+        self._mark()
+        flow = tuple(modes[6][at][0] for at in (termios.VSTART, termios.VSTOP) if modes[6][at] != none) if flows else ()
+        modes[6][termios.VSUSP] = none
+        modes[0] &= ~termios.IXON
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, modes)
+            curses.def_prog_mode()                          # ncurses puts back what it knows, after a stop and after an editor
+        except (curses.error, termios.error):               # ncurses has no screen here, and nobody would put the terminal back
+            put_back(fd)
+            return
+        self.key, self.flow = key[0], flow
+        for number in (signal.SIGHUP, signal.SIGQUIT):
+            if signal.getsignal(number) is signal.SIG_DFL:  # and not under `nohup`
+                self._before[number] = signal.signal(number, self._dies)
+
+    def pressed(self, key: int | str) -> bool:
+        """Is this that key? Then the program has stopped, and somebody has brought it back. True as well for one that is nobody's (`flow`)."""
+        if self.key < 0:
+            return False
+        if key in self.flow or isinstance(key, str) and key in map(chr, self.flow):
+            return True
+        if key not in (self.key, chr(self.key)):
+            return False
+        self._stop(0)
+        return True
+
+    def _told(self, _number, _frame) -> None:
+        self._stop(os.getpid())
+
+    def _stop(self, whom: int) -> None:
+        """What ncurses does itself at that signal, which cannot be called from here."""
+        def stops() -> None:
+            _stopped_until_fg(whom, self._told)
+        if curses.isendwin():
+            # THE SCREEN IS GIVEN UP ALREADY, to an editor that is stopped with us, or for good. Given up again it raised: the settings
+            # ended under vi, and the words that were not saved yet went with them.
+            stops()
+            return
+        with self.focus.held_back():
+            _leave_the_screen()
+            stops()
+            curses.def_shell_mode()                         # what the person set there meanwhile (`stty`) is theirs to find again
+            self._mark()
+            # NOTHING BETWEEN THESE THREE: at a SIGTERM there ncurses finds the screen given up, and leaves the terminal in our modes.
+            curses.reset_prog_mode()
+            self.win.redrawwin()
+            self.win.refresh()
+
+    def _dies(self, number, _frame) -> None:
+        """By that signal all the same, with the terminal as it was. NO WORD OF OURS AFTER THAT, and no waiting: it may have gone."""
+        import signal
+        with contextlib.suppress(curses.error, OSError):
+            if not curses.isendwin():
+                self.focus.end()
+                curses.endwin()
+        self._unmark()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    def _mark(self) -> None:
+        if self._changed is None or (path := _left(self.fd)) is None:
+            return
+        from ..private_dirs import private_folder
+        from .exclusive import stamp_for
+        with contextlib.suppress(OSError):
+            private_folder(path.parent)             # `mkdir` with a mode gives it to the last folder alone, and ours begin above that one
+            private_text(path, json.dumps({**self._changed, "session": stamp_for(os.getsid(0)).encode()}), encoding="utf-8")
+
+    def _unmark(self) -> None:
+        if self._changed is not None and (path := _left(self.fd)) is not None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+    def end(self) -> None:
+        """With the screen: a stop after it would paint on the shell's."""
+        import signal
+        for number, before in self._before.items():
+            signal.signal(number, before)
+        self._before = {}
+        self._unmark()
+        if StopKey._now is self:
+            StopKey._now = None
+
+
+@contextlib.contextmanager
+def _though_the_shell_has_it():
+    """What is written or set here is so also where the terminal is not ours any more, and does not stop us (SIGTTOU, which the kernel sends then, blocked).
+
+    A STOP SENT TO THE WHOLE GROUP, `kill -TSTP %1`, with a program that started us and waits: that one stands at once, and the shell takes the terminal back
+    while we are still leaving the screen. The first thing that we set there stopped us; `fg` woke us in the middle of it, and then we stopped OURSELVES, as was
+    still to be done, with nobody left to bring us back: an empty screen that heard no key, 35 of 40 (2026-12-30; 0 of 40 in 2.5.1, whose ncurses did
+    this itself, in the same way). What we write lands on the shell's screen some milliseconds late: it is what gives that screen back.
+    BLOCKED AND NOT IGNORED: whoever started us with it ignored has it so afterwards. For no longer than the leaving: once we are back, one that is
+    brought back into the background (`bg`) is to be stopped by it."""
+    import signal
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+def _leave_the_screen() -> None:
+    """OUR MODES ARE NOT KEPT AGAIN HERE. They have been since the screen was set up, and nothing of ours changes them but the editor from the settings, which
+    keeps them itself. At a stop of the whole group the shell may have set its own by now: those were kept for ours, and every later `fg` set them again, also
+    where the terminal was asked for first, whose it is (once in some 900, 2026-12-30: between the answer and the keeping)."""
+    with _though_the_shell_has_it():
+        curses.endwin()
+
+
+def _stopped_until_fg(whom: int, told) -> None:
+    import signal
+    signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+    os.kill(whom, signal.SIGTSTP)                           # stopped here, until `fg`
+    signal.signal(signal.SIGTSTP, told)
+
+
+def _told_without_a_key(_number, _frame) -> None:
+    """A stop from outside while no `StopKey` is there: before the screen is open, before its loop has made one, and after the end. NCURSES DOES NOT DO IT ANY
+    MORE (`on_screen`), so a signal that is only caught here would stop nothing."""
+    try:
+        up = not curses.isendwin()
+    except curses.error:                                    # there has been no screen yet
+        up = False
+    if up:
+        _leave_the_screen()
+    _stopped_until_fg(os.getpid(), _told_without_a_key)
+    if up:
+        curses.def_shell_mode()                             # as in `StopKey._stop`
+        curses.reset_prog_mode()
+        curses.doupdate()
+
+
+def _no_character(fd: int) -> bytes:
+    """What stands for «no key does this» in that terminal's modes."""
+    return bytes([os.fpathconf(fd, "PC_VDISABLE") & 255])
+
+
+def _left(fd: int) -> Path | None:
+    """Where it stands what we changed of that terminal, while a screen of ours is up; None for no terminal."""
+    from ..config import state_root
+    try:
+        return state_root() / "terminals" / (os.ttyname(fd).strip("/").replace("/", "-") + ".json")
+    except OSError:
+        return None
+
+
+def put_back(fd: int = 0) -> None:
+    """What one of our screens that was killed left of that terminal. ONLY WHERE IT STANDS AS WE LEFT IT, and in the same session of a
+    shell: the terminal's number is given to another window later, and «no key» may be that person's wish."""
+    import termios
+    path = _left(fd)
+    if path is None or not path.exists():
+        return
+    from .exclusive import decode, stamp_for
+    try:
+        was = json.loads(path.read_bytes()[:4096])
+        modes = termios.tcgetattr(fd)
+        if (modes[6][termios.VSUSP] == _no_character(fd) and decode(str(was["session"])).same_as(stamp_for(os.getsid(0)))
+                and type(was["susp"]) is int and 0 < was["susp"] < 256):
+            modes[6][termios.VSUSP] = bytes([was["susp"]])
+            modes[0] |= termios.IXON if was["ixon"] is True else 0
+            termios.tcsetattr(fd, termios.TCSANOW, modes)
+    except (OSError, ValueError, KeyError, TypeError, termios.error):
+        pass
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
 #: What a loop answers when it ends because its terminal has gone, and not by a key. It is the exit too.
 GONE = 1
 
@@ -3898,18 +4201,34 @@ def on_screen(loop) -> int:
     """`curses.wrapper`, for a loop that may answer GONE.
 
     On a terminal that has gone the wrapper cannot put its modes back, and raises – which whoever opened the screen takes for «this terminal
-    cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed."""
-    said = []
+    cannot draw», and begins the plain viewer on a terminal that is not there. It ended only since a print before that failed.
+
+    WHO STOPS IT FROM OUTSIDE (`kill -TSTP`) IS HEARD, WHATEVER IT IS WRITING. ncurses has that signal ignored for as long as it writes the screen, and the
+    kernel drops one that comes then: 44 of 45 with a dashboard that paints without pause, and 15 of 15 in 2.5.1 (2026-12-30). BUT ONLY WHERE THE PROGRAM HAD
+    NO HANDLER OF ITS OWN WHEN THE SCREEN WAS OPENED: with one there it leaves the signal alone for good. So ours stands before it, until after the end.
+    IT RESTS ON THIS: Python runs a handler between two of its instructions, and so behind a write of ncurses and never in it. A terminal that takes
+    nothing (a full one, whose window hangs) holds the stop back until it does, where it was lost before."""
+    import signal
+    said, before = [], None
 
     def heard(win) -> int:
         said.append(loop(win))
         return said[-1]
+    with contextlib.suppress(ValueError):                   # not the main thread, which alone may set one: then as ncurses has it
+        if signal.getsignal(signal.SIGTSTP) is not signal.SIG_IGN:      # ignored from the start it stays so
+            before = signal.signal(signal.SIGTSTP, _told_without_a_key)
     try:
+        put_back()
         return curses.wrapper(heard)
     except curses.error:
         if said == [GONE]:
             return GONE
         raise
+    finally:
+        if StopKey._now is not None:
+            StopKey._now.end()
+        if before is not None:
+            signal.signal(signal.SIGTSTP, before)
 
 
 def say_gone(what: str) -> int:
@@ -3947,10 +4266,14 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         limit = max(limit, DASHBOARD_OPEN_WITH)
     model.load_initial(limit=limit)
     tui = Tui(model, view=view, follow_layout=follow_layout and view != "dashboard")
+    tui.fill = limit == OPEN_WITH
     if tui.dash is not None:
         tui.dash.recap = _dashboard_recap(model)
         from .panels import since as since_panel
         since_panel.start_hub_fetch(tui)       # M5.3: the hub's record, off the UI thread
+
+    from .window_name import call_it, give_back
+    named = call_it() if view == "dashboard" else ""
 
     def loop(win) -> int:
         _init_colors()
@@ -3987,16 +4310,38 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         # answers a keystroke the moment it arrives.
         win.nodelay(False)
         win.timeout(int(POLL_SECONDS * 1000))
+        tui.timed = True
         last_side = 0.0
         keys = KeyWait(POLL_SECONDS)
+        # The dashboard alone: `collab watch` is opened beside what one works in.
+        looked = None
+        if view == "dashboard":
+            from .looked_at import Looked
+            looked = Looked()
+        drawn = 0
+        focus = FocusReports(win)
+        stop = StopKey(win, focus)
+        given_back.append(focus)
         while True:
-            now = time.time()
-            if now - last_side > 1.0:
-                model.refresh_side()
-                last_side = now
-            # Only while the reader is at the bottom: see poll_events.
-            model.poll_events(tui.chat.follow)
-            tui.draw(win)
+            # A TURN THAT NOBODY WOULD SEE READS AND PAINTS NOTHING, and still
+            # waits for a key the same quarter of a second, so that somebody
+            # who attaches has the news as soon as they ever had it.
+            worth = looked is None or looked.due()
+            if looked is not None and looked.told_of_focus and not focus.on:
+                focus.ask()
+            if looked is not None and tui.dash is not None and tui.dash.scripts is not None:
+                tui.dash.scripts.rest(looked.away)          # they have a thread and a clock of their own
+                if tui.dash.scripts.revision != drawn:      # one that had never run did, for whoever reads the pane
+                    drawn = tui.dash.scripts.revision
+                    looked.soon()
+            if worth:
+                now = time.time()
+                if now - last_side > 1.0:
+                    model.refresh_side()
+                    last_side = now
+                # Only while the reader is at the bottom: see poll_events.
+                model.poll_events(tui.chat.follow)
+                tui.draw(win)
 
             # EVERYTHING WAITING, THEN ONE REDRAW. A wheel notch is three key
             # events and a spin is thirty; handling each with its own repaint
@@ -4010,15 +4355,28 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     return GONE
                 continue
             keys.came()
-            win.timeout(0)
+            win.timeout(0)                      # and so «what is waiting» below is asked, and not waited for
+            somebody = False
+            tui.together = False
             try:
                 while key != -1:
+                    if focus.on and (told := focus.read(key)) is not None:
+                        looked.focused(told)            # the terminal's word, and no key of a person's
+                        key = win.getch()
+                        continue
+                    somebody = True
+                    if stop.pressed(key):
+                        key = win.getch()
+                        continue
                     if key == 27:
                         # The tail of an escape sequence is not a command: an
                         # arrow key would otherwise scroll unbidden.
-                        tail = False
-                        while win.getch() != -1:
-                            tail = True
+                        tail = []
+                        while (more := win.getch()) != -1:
+                            if more == stop.key:            # in no sequence of a terminal's: it stops the program at the next turn
+                                curses.ungetch(more)
+                                break
+                            tail.append(more)
                         # A BARE Esc, with nothing behind it, is the person
                         # closing the composer. Only then: the first byte of
                         # a sequence must not throw their draft's view away.
@@ -4028,22 +4386,31 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                                          or tui.dash is not None and tui.dash.has_open()):
                             tui.handle(27)
                         break
-                    if key == curses.KEY_RESIZE:
-                        _on_resize(win)
-                    elif not tui.handle(key):
+                    if key == curses.KEY_RESIZE or key == curses.KEY_MOUSE and tui.dash is not None:
+                        if key == curses.KEY_RESIZE:
+                            _on_resize(win)
+                        key = win.getch()                   # what waited behind a new size or a click waited behind no key
+                        continue
+                    if not tui.handle(key):
                         return 0
-                    key = win.getch()
+                    key, tui.together = win.getch(), True       # it was waiting already: typed for somebody, or pasted
             except curses.error:
                 pass
             finally:
+                if looked is not None and somebody:
+                    looked.touched()
                 win.timeout(int(POLL_SECONDS * 1000))
 
+    given_back: list[FocusReports] = []
     _THEME_POLLING[0] = True
     try:
         ended = on_screen(loop)
         return say_gone("the dashboard was" if view == "dashboard" else "the viewer was") if ended == GONE else ended
     finally:
+        for one in given_back:
+            one.end()
         _THEME_POLLING[0] = False
+        give_back(named)
         if tui.composer is not None:
             tui.composer.finish()
         if tui.dash is not None and tui.dash.scripts is not None:
@@ -4052,8 +4419,9 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
             _dashboard_closed(model, tui.dash.recap if tui.dash is not None else None)
 
 
-#: Events the dashboard opens with.
-DASHBOARD_OPEN_WITH = 50
+#: Events the dashboard opens with. It was 50, and a goal's life is some twenty that CONVERSATION has no row for: what
+#: somebody had said before two of them was on no screen.
+DASHBOARD_OPEN_WITH = 200
 
 
 def _dashboard_recap(model):

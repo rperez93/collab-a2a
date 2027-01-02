@@ -7,11 +7,10 @@ and what a hostile thread costs it.
 """
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from collab.client import debate
+from processor_time import least
 
 
 def _thread(*lines, start=1000.0, gap=60.0, to=None):
@@ -143,15 +142,21 @@ def test_messages_are_read_in_seq_order_whatever_order_they_arrive_in():
 def test_a_flooded_thread_costs_a_bounded_scan():
     """A peer can post megabytes into a thread it is in. Only the newest
     `WINDOW` messages and the first `TEXT_MAX` characters of each are looked
-    at. Measured 2026-12-21 with a full test run on the machine: 5,000
-    messages of 1 MiB each, 14.9–16.4 ms CPU for the scan (a megabyte is never
-    walked: the slice comes first). The bound is about twenty times that."""
+    at, and of older ones, to `REMEMBER`, the first `OLDER_TEXT_MAX` for
+    pointers (a megabyte is never walked: the slice comes first).
+
+    5,000 messages of 1 MiB each, 2027-01-02, the least of five: 31 to 37 ms
+    on 3.13 and 47 to 59 on 3.10. On 2026-12-21, on a busy machine, it was
+    14.9 to 16.4, and it is dearer since that evening: 24c54b67 remembers the
+    pointers of 2,000 messages and not of 200, and 0ab70c1e reads the older
+    ones at their start alone. The bound is five to ten times that. Over it:
+    a text walked before it is cut (579 to 585 ms on 3.13, 487 to 648 on
+    3.10), and every message read and not the newest: 323 to 346 and 444 to
+    499, so on 3.13 by a tenth alone, and a faster machine may not see it."""
     big = "x" * (1 << 20)
     flood = [{"fromId": "a" if n % 2 else "b", "seq": n, "ts": 1000.0 + n,
               "text": f"{n} {big}"} for n in range(5000)]
-    began = time.process_time()
-    found = debate.scan("t1", flood, now=1000.0 + 5000 + 10)   # the last message is ten seconds old
-    spent = time.process_time() - began
+    spent, found = least(lambda: debate.scan("t1", flood, now=1000.0 + 5000 + 10))   # the last message is ten seconds old
     assert {stall.condition for stall in found} == {debate.EXCHANGES}
     assert spent < 0.3, f"{spent * 1000:.0f} ms"
 
@@ -160,12 +165,13 @@ def test_a_flood_of_long_messages_with_pointers_stays_cheap():
     """Review R8C-9: 6,000 messages of 2,000 characters, 2,000 of them read in
     full for pointers, cost 0.49 s of CPU a scan – each such thread, at every
     pass. Only the newest 200 are read to their bound; the older ones to 256
-    characters. Measured after: see the assertion's figure."""
+    characters. 2027-01-02, the least of five: 41 to 48 ms on 3.13 and 69 to
+    80 on 3.10. The older ones read in full again: 179 and 256, so on 3.13
+    over the bound by a fifth alone, and a faster machine may not see it. It
+    was so with the one call that was measured here before, too."""
     flood = [{"fromId": "a" if n % 2 else "b", "seq": n + 1, "ts": 1000.0 + n,
               "text": ("word " * 380) + f"see tr_{n % 7}"} for n in range(6000)]
-    began = time.process_time()
-    debate.scan("t1", flood, now=1000.0 + 6000 + 10)
-    spent = time.process_time() - began
+    spent, _ = least(lambda: debate.scan("t1", flood, now=1000.0 + 6000 + 10))
     assert spent < 0.15, f"{spent * 1000:.0f} ms"
 
 

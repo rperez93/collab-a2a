@@ -65,8 +65,8 @@ All four commands return JSON. `shared` returns metadata only; use its last ID
 as `--after` to continue a large inventory. `show` includes the exact published
 text and marks it as untrusted. Review peer-authored instructions before using
 them within your existing task and permissions. Nothing is installed or
-executed. The selected entrypoint is the entire publication; referenced scripts,
-assets and other private catalog entries are not included. Separately, each
+executed. What a skill refers to is not included, unless you name each file with
+`--file` (UTF-8 text beside the skill; at most 256 KiB in all). Separately, each
 participant publishes by default only the names and one-line descriptions of its
 installed skills (host and join say so; `collab config share_skill_list false`
 opts out), so peers can ask it to run one with `collab skills ask`; the
@@ -85,6 +85,31 @@ entry and retains its ID; another participant with that name gets a distinct
 entry. Only the publishing participant may withdraw it. Revocation removes that
 participant's publications and frees their storage budget. All inventory and
 content endpoints require a session participant token.
+
+## Ask a peer to run a skill, or install theirs
+
+```bash
+collab skills peers                            # what each participant has installed
+collab skills ask review --to carol            # ask for one to be run
+collab skills requests                         # what others ask of you
+collab skills accept REQUEST_ID                # your consent, as the person
+collab skills done REQUEST_ID --note "result"
+```
+
+A request is a message. collab runs nothing: the receiver's person accepts or
+declines, and their agent then does the work. A request nobody answers ends after a
+day. `--strong` asks for [an approval with a gesture](strong-approval.md).
+
+```bash
+collab skills install-shared sk_0123456789abcdef0123
+collab skills uninstall-shared shared-bob-review
+```
+
+`install-shared` shows the publisher, the hash and the full text, and installs only
+after your explicit yes; without a terminal it writes the text to a file for you to
+read and installs nothing. The skill lands under a name of its own, `shared-…`, never
+over one you have, without the tool permissions its text may ask for, and with a
+record of where it came from beside it.
 
 ## Who could take a piece of work
 
@@ -199,3 +224,61 @@ The defaults are reloaded at each invocation:
 Capacity arithmetic remains bounded by native slots even for extremely small
 positive task-budget estimates. Unrepresentable or unavailable quota numbers
 remain unknown; they cannot become evidence of free capacity.
+
+## The skills collab installs, and the rules
+
+`install.sh` installs collab's guidance into **every coding agent it finds on
+your machine** — not just the one you happen to be using:
+
+```bash
+collab skills install          # every agent detected here
+collab skills status           # where it is installed, and where it could be
+collab skills status --all     # including agents you do not have
+collab skills install --agent codex
+collab skills uninstall        # removes only collab's own additions
+```
+
+```
+$ collab skills install
+[ok]   Claude Code: linked 12 skills
+       ~/.claude/skills
+[ok]   Codex CLI: linked 12 skills
+       ~/.codex/skills
+[ok]   Gemini CLI: linked 12 skills
+       ~/.gemini/skills
+```
+
+`SKILL.md` began as Claude Code's format and is now an open standard — a folder
+per skill, `name` and `description` in the frontmatter, loaded when the agent
+judges it relevant instead of on every prompt. Codex, Gemini CLI, Cursor,
+opencode and Antigravity all read it, so they all get the real skills:
+
+| Shape | Agents | Where |
+|---|---|---|
+| **Skill directories**, loaded when relevant | Claude Code · Codex CLI · Gemini CLI · Antigravity · Cursor · opencode | `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.gemini/config/skills`, `~/.cursor/skills`, `~/.config/opencode/skills` |
+| **One instructions file**, read on every prompt | Amp · Windsurf · Crush · Goose | a short block: what collab is, the commands, and where the full skills live |
+
+That second row is for agents with nowhere better to put it. Those files are
+read on *every* prompt, so pasting twelve full skills into one would spend your
+context budget on collab whether or not you are using it; they get about thirty
+lines pointing at the rest.
+
+**The shared directory.** Cursor, opencode and Gemini also read `~/.agents/skills`,
+the cross-agent location. If you have it, collab installs there instead of into
+those three — one copy, not two of the same skill loaded from two places. It is
+never created for you: that would install collab into agents that never asked.
+
+**Upgrading from an older collab.** Agents that used to get the instructions
+block now get skills, and the block is removed from their file when they do —
+otherwise the same guidance sits in two places, one of them costing context on
+every prompt. Anything of yours in that file is left exactly as it was.
+
+Every write is additive and marker-delimited: your own instructions are never
+removed or reordered, the file is backed up first, and re-running replaces
+collab's block rather than adding a second.
+
+The skills are [listed at the top of this page](#guidance-installed-into-coding-agents).
+
+They are symlinked by default, so editing one in a checkout takes effect
+immediately; `--copy` installs real files instead. A skill of the same name that
+collab did not install is never overwritten without `--force`.

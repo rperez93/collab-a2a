@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 
 NAUGHTY = '''
@@ -69,6 +71,18 @@ def test_it_brings_its_own_and_that_one_answers(tmp_path):
 
 def test_here_too_the_home_is_not_the_runners():
     assert Path.home() == Path(os.environ["TESTS_HOME"]) != Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def test_a_tmux_of_a_test_starts_however_long_the_name_of_the_runs_folder_is(tmp_path):
+    """One file's nine tests that start a tmux failed in two runs whose folder had a longer name than the others (`conftest.py`)."""
+    if not shutil.which("tmux"):
+        pytest.skip("needs tmux")
+    long = tmp_path / ("a-folder-named-after-its-run-" + "x" * 60)
+    long.mkdir()
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(HERE / "test_a_wake_is_rearmed_only_on_an_agent.py"),
+                           "-k", "could_not_be_read or own_process"], env={**os.environ, "TMUX_TMPDIR": str(long)}, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and "2 passed" in done.stdout, done.stdout[-2000:]
+    assert not list(long.iterdir())
 
 
 def test_a_test_that_would_write_there_writes_elsewhere_and_one_that_starts_a_model_fails(tmp_path):

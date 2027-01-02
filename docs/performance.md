@@ -247,11 +247,14 @@ a dozen times over.
 |---|---|---|
 | Dashboard, idle CPU | 0.36–0.47% of a core | 1% |
 | … with a scene at two frames a second | 0.53–0.60% | 1% |
-| … with nobody attached to its tmux session | 0.37–0.43% | the plan: nothing |
+| … with nobody attached to its tmux session | 0.06%; 0.50% in 2.5.0 beside it | the plan: nothing; 0.2%, chosen |
+| … behind another window, tmux's `focus-events` on | 0.13%; with it off 0.51%, as one in view beside it | none |
 | … with six panels of one's own, every 30 s, their scripts included | 0.93–1.03% | 2%, chosen |
 | Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
-| Each daemon, resident, reviewing, in its first minutes | 50.7–51.1 MiB (about 53 MB) | 60 MB |
+| Each daemon, resident, reviewing, in its first minutes | 45.9–46.6 MiB (about 49 MB), read again on 2026-12-27 | 60 MB |
+| … with a thousand requests waiting | 36.3 MiB, beside 33.3 for a new one with none; at most 43.5 while they go | 60 MB |
+| A new member's first replay, 10,000 and 20,000 messages of 0.6 KB (2026-12-27, load 7) | 27 s and 56 s, its listener's processor 8.4 and 19.2 s; in 2.5.1, 10,000 took 70 s and 50 s | none |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
 | Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
@@ -259,9 +262,19 @@ a dozen times over.
 | The hub, eight messages a second to eight listeners | 4.7–5.2% of a core, no growth | 10%, chosen |
 | The proxy, the same messages sent through it | 1.7–1.8% of a core, 46 MiB | 4%, 60 MiB, chosen |
 
-**A dashboard that nobody looks at does not cost nothing**, as the plan has it: the
-viewer does not ask whether anybody is attached, and your own panels go on running.
-Close it with `q` if you do not need it.
+Those two rows are one run of 610 s, five dashboards at once on a machine at rest (load 0.1–0.5, 2026-12-27).
+On a busy one, load 26, the first read 0.08% beside 0.68%.
+
+**A dashboard that nobody is attached to costs next to nothing**, not quite the
+plan's nothing. When its tmux session has no client it reads and paints once a minute, and again two seconds later for the answers it
+asked for, starts no script of your own panels again, and has the news on the screen as soon as you attach. If you
+come from another session of the same tmux it can take five seconds, or a key.
+A layout that is said elsewhere (`collab layout "…"`) is drawn at once all the same.
+
+**Behind another window** of a session that you are attached to it rests as well – not in tmux's control mode (iTerm2's
+`tmux -CC`), which shows all windows at once – if your tmux tells its panes of the focus: `set -g focus-events on` in your `tmux.conf`. **The saving there needs that
+option**: it is off unless you set it, and Collab neither sets it nor asks you to. With it off, and
+outside tmux, a dashboard cannot tell that nobody sees it, goes on as if in view, and costs what one in view does. Close it with `q` if you do not need it.
 
 With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04% before
 that change and has not been read so since,
@@ -323,12 +336,15 @@ was 48.5 to 48.9 MiB there, 200 seconds after the handoff, against 56.3 to 56.6.
 What is believed is the same: 9,590 inputs, forged ones and keys made to deceive among them, had one answer from both
 (`benchmarks/ed25519_paths.py`). Eight listeners at work after a handoff, over hours, were not measured with this.
 
-**Two listeners it does not reach.** One runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
+**One listener it does not reach** runs on a Python that has its OpenSSL built in and lets nobody else ask it: uv's own builds do, so a
 `uv tool install` may bring it. Those of Homebrew, Debian, Ubuntu and pyenv can be asked, and answered rightly where they were; of Alpine's it was only seen
 that the functions are there. Not tried: a whole listener on a real uv Python or with musl, macOS, Windows, a system held to FIPS, and other libraries in OpenSSL's
-place (LibreSSL, BoringSSL, AWS-LC, OpenSSL 1.1.1). What does not answer rightly about a known signature is not used there. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`. The other is
-the listener of the machine that keeps the session's copy (`collab standby`): it loads the hub's side of a copy, and stood at 62 to 63 MiB
-from the moment it became the standby, before any handoff (one session of eight, 2.5.0).
+place (LibreSSL, BoringSSL, AWS-LC, OpenSSL 1.1.1). What does not answer rightly about a known signature is not used there. Such a listener loads the library as before and says so in its log, in `collab status` and in `collab check --verbose`.
+
+**The listener of the machine that keeps the session's copy** (`collab standby`) stays under it as well. In 2.5.0 it made the rounds of the copy itself, which left
+`cryptography` and the heaps of its threads behind: 49.4 MiB before it became the standby, 61.2 five minutes later. A round is a process of its own now, which
+ends with it (`collab.standby_round`): 46.4 before and 48.7 after two rounds. That process holds about 40 MiB for as long as a round lasts, which is in no
+listener's 60 MB and is said here for that reason; starting it costs some 0.13 s of processor time, at most once a minute: while the host has something new or there is no whole copy yet, and every six hours.
 
 **A listener's first start** from files that are not compiled yet, after an install or a pull, left it larger for as
 long as it ran: 63.8 MiB after two minutes, 61.7 behind a `collab host`, which compiles a part before, and both are over
@@ -351,8 +367,8 @@ of 2.4.4 held 48.6. About 3.5 MiB of the difference to 2.4.4 remain, spread over
 run, 0.29–0.31 in the slimmed one. The unmended listeners show it too, between their steps. At that slope the highest of
 the slimmed ones would come to the bound some 14 hours after the run's end, about 22 after its start: that is arithmetic
 and not measured, and in the last two hours the rise was half as fast. Half of it lies outside the C library's heaps,
-whatever that library is told. Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
-rule written for it.
+whatever that library is told. That was so in these runs of eight hours at the most; in the later days at work about nine tenths of the rise lay in those heaps ([below](#30--what-a-listener-and-a-hub-hold)). Where it comes from is not known: an hour's trial with fewer heaps could not tell, by the
+rule written for it. Longer ones with a single heap did tell what that saves, and it is in 3.0; it does not end the rise.
 
 **The dashboard and the hub were not changed.** The dashboard took three steps of 1.7 to 1.8 MiB in the first run, one
 in the second and one in the third; it met its bound of 45 MiB each time, with 43.5 MiB, 41.9 MiB and 41.8 MiB at most.
@@ -378,6 +394,216 @@ does in two hours, and has to stay under 60 MB without one of the steps above, w
 with messages, connections or real time it does not see, the slow rise among it: in nineteen hours of beats two listeners rose by 0.02 and 0.03 MiB an
 hour of their clock, where those at work rose by 0.29 to 0.31. That is what the runs of hours are for, and
 `benchmarks/growth.py run … --handoff-at 40` takes a session through a handoff in them.
+
+## Between two hosts
+
+Containers on one computer, joined by a network that `tc netem` slowed ([what that shows and what it does
+not](two-hosts.md#what-was-seen-between-two-hosts)). One run each, on a machine that other work kept busy: orders of size, no
+bounds. Reproduce with `benchmarks/hosts/stories.py away | handoff | restored | slow FOLDER`.
+
+| | |
+|---|---:|
+| A member's link cut in silence, until the host shows it offline: left to TCP | 945 s |
+| The same with 45 s for an acknowledgement (Linux) | 49 s |
+| `collab handoff`, no delay | 2.6 s |
+| `collab handoff`, 100 ms each way, 0.5 % loss, 4 Mbit/s | 16 s |
+| A standby's first copy over that link, with one file of 6 MB | 141 s |
+| A restored host, from reaching its successor to letting go | 3.4 s |
+
+At 300 ms each way, 1 % loss and 1 Mbit/s, `collab standby sync` failed on its deadline twice and was done at the third
+time, with 11 of its 14 blocks kept from before. No handoff was run over that link.
+
+## 3.0 – what the proof of the host costs
+
+A member asks its host to prove itself, and to say where its protected entrance is, before anything goes to a plain address on the network.
+Measured on 28 December 2026 over a network of its own on one Linux machine, at a load of 5 to 6: three pairs by turns, 15 joins by a plain link and 15 commands in each run, medians,
+without the start of a listener.
+
+| | before | with it |
+|---|---|---|
+| A join | 414 · 378 · 351 ms | 410 · 382 · 398 ms |
+| A command, `collab who` | 238 · 249 · 237 ms | 257 · 254 · 232 ms |
+
+At most a twentieth of a second more for a join, and at most 20 ms for a command. In two of three comparisons a join took no longer that could be told.
+
+**The check that the host is the session's own** adds one small request to each command: 6 to 8 ms, since the host signs its answer and the member verifies it, where it was 0.5 to 1.7 ms before it was signed.
+Measured on 28 December 2026 with Python 3.10 to 3.13, at a load of 15 to 52; 1.3 to 1.5 ms of it are the member's own processor.
+
+## 3.0 – what the list of members costs
+
+A listener asks for the list of members every 3 seconds and is sent it whole: with 500 members and 8 listeners that is 4.7 MiB and 6 to 7 seconds of
+the hub's processor a minute, with 9 members 1 MiB and about 1.1 seconds. The hub could answer «unchanged», and in a session at work it never does: three
+fields change by themselves, when each listener last reported among them. It is so in 2.5.1 too.
+
+Measured on 28 December 2026 with a hub and 8 listeners on a network of their own on one Linux machine, over two idle minutes each, one run each, at a load of 4 to 10. The 500
+members were made up, and their rows pack well; real ones may weigh more.
+
+| A minute | 9 members | 500 members |
+|---|---|---|
+| The hub's processor | 1.07–1.18 s | 6.1–6.9 s |
+| One listener's processor | 0.43–0.48 s | 0.85–0.96 s |
+| On the wire, all eight listeners together | 1.0 MiB | 4.7 MiB |
+
+*Reckoned and not measured:* the cost grows with the number of members and with the number of listeners. A session of several hundred members who all listen was not run,
+and should not be expected to work on one core.
+
+## 3.0 – what a listener and a hub hold
+
+**At rest a listener holds as much as one of 2.5.1. At work it holds more, and its memory goes on rising slowly.** The bound is 60 MB, which is 57.22 MiB. What was measured of it, on one machine under Python 3.13, with eight agents at work for a day:
+
+- **With one heap for all of a listener's threads, as 3.0 has it: held for the day in the one run that was made, by 0.3 MiB.** The highest of seven stood at 56.95. It was still rising, by 0.13 MiB an hour in the last six hours. Nothing was shown beyond a day; by reckoning it passes the bound some hours after that.
+- **Without it, in two runs: held for the first twelve hours, and not for the day.** Three and four of seven ended over it, at 57.7 and 58.0 at the most.
+
+What it is that gathers in a listener's heap was not found. The figures stand below, under «Three days at work» and after it.
+
+The listener of a guest without messages, after some 2,400 beats, in MiB:
+
+| Python | 2.5.1, whole | 3.0, whole | its own memory | room to 57.2 |
+|---|---|---|---|---|
+| 3.10.14 | 46.9 | 46.8 | 33.7 | 10.4 |
+| 3.11.18 | 50.4 | 50.4 | 36.4 | 6.8 |
+| 3.12.3 | 51.5 | 51.3 | 37.8 | 5.9; count on 5 for one at work, where a table of Python's still doubles |
+| 3.13.18 | 49.9 | 50.2 | 35.3 | 7.0 |
+
+**Before it was made to load less** it held about 0.9 MiB more than one of 2.5.1 from its start. Both versions side by side on one Linux machine, their time made to run 15 times as fast, three listeners each, 28 December 2026, in MiB:
+
+| | 2.5.1 | 3.0 |
+|---|---|---|
+| Quiet for six hours, first and last | 49.3 → 49.8 | 50.1 → 50.7 |
+| Messages, wakes and tasks for five hours, first and last | 50.3 → 51.2 | 50.6 → 51.7 |
+| Cut off from the hub thirty times, more than before | 2.8 | 2.0 |
+
+**In a session of eight at work,** in real time and with a handoff at minute 40, in MiB. This was measured on `ee113858`, before a guest's listener was made to load less. A listener may have 60 MB, which is 57.2:
+
+| After seven and a half hours | 2.5.1 | 3.0 |
+|---|---|---|
+| Seven listeners | 55.2–56.6, none over | 56.6–57.7, **two over** |
+| … the median | 55.6 | 56.9 |
+| Their rise an hour, own memory, hours 1 to 3, 3 to 6 and 6 to 7.5, medians | 0.51, 0.34, 0.24 | 0.60, 0.54, 0.21 |
+| The listener of the standby that became the host | **61.1** | **58.1** |
+
+Two of seven were over the 57.2 then; at the end of that day all of them were. They passed it after about six and a half and seven and a half
+hours, by 0.43 and 0.03 MiB. That of the former standby was over it from four and a half hours after the start.
+
+After the sixth hour the listeners of both versions slow down, to the same pace. What is left between them is a level, 1.3 MiB in the median, and steps: four of the eight of 3.0 had each taken one of 0.62 to 0.69 MiB, and one of the eight of 2.5.1 one of 0.52.
+**A step is Python's own memory for small objects.** It takes that in pieces of 1,024 KiB; one that was there and a quarter full fills up at once, and stays. Each of the four of 3.0 that had not stepped still held such a piece, so their step was still to come, once, about 0.7 MiB each. By the end of the day the eight had taken seven steps between them. One was caught whole later in that run: a piece that had stood at 272 KiB went to 964 within one minute, and nothing else changed. In 2.5.1 the pieces filled little by little. What sets a step off is not known. One run each, beside different loads. This was measured on `ee113858`.
+
+**What a listener took for every status, and takes no longer.** Every three seconds it read the last 500 events of its inbox whole, twice, and held both copies at once, to look for skill requests that wait for the person. 2.5.1 does the same. One status, with 620 messages in the inbox, on Python 3.13:
+
+| | 2.5.1 | 3.0 |
+|---|---|---|
+| Held at once | 1.30 MiB | under 0.01 MiB |
+| Processor | 9.3 ms | 0.45 ms |
+
+After the same work a listener holds 0.5 to 1.0 MiB less with this, at each reading, and most of that is in the memory in which the steps are. That it is a cause of the steps is likely, in part, and not shown: no step was reproduced. **This did not keep a listener at work
+under the bound for a day,** as the run below shows, which has both mends in it.
+
+**A listener that only hears messages rises as one of 2.5.1 does, and stands 1.1 MiB higher.** Small sessions, in real time, without agents at work; a listener's own memory, its rise in MiB an hour, the mean of two:
+
+| | | Hours 1 to 3 | Hours 3 to 5 | Hours 1 to 5 | Hours 5 to 8 |
+|---|---|---|---|---|---|
+| A message every 30 seconds | 3.0 | 0.26 | 0.26 | 0.25 | 0.09 |
+| | 2.5.1 | 0.19 | 0.25 | 0.22 | 0.11 |
+| The same, with a small SQLite cache | 3.0 | 0.25 | 0.24 | 0.25 | 0.05 |
+| | 2.5.1 | 0.14 | 0.22 | 0.19 | 0.03 |
+| No message | 3.0 | 0.18 | 0.10 | 0.13 | 0.06 |
+| | 2.5.1 | 0.23 | 0.05 | 0.12 | 0.04 |
+
+In eight hours a listener of 3.0 rose as one of 2.5.1 does, about 0.25 MiB an hour with a message each half minute, slowing to 0.1 after five hours; it stood 1.1 MiB higher: 36.2 against 35.1 at one hour, 37.5 against 36.3 at eight. By a rule written before the trial, a difference under 0.10 is not called one. None of the eight took a step.
+The trial ran on `ee113858`, before a guest's listener was made to load less, and says nothing of a newer head.
+
+**In short, on `ee113858`: a listener of 3.0 stands about 1 MiB higher than one of 2.5.1, and from the sixth hour on both rise alike, by about 0.2 MiB an hour.** In the session of eight at work, with the steps counted out; own memory, the rise in MiB an hour, the median of seven listeners, one run each:
+
+| | Hours 1 to 3 | Hours 3 to 6 | Hours 6 to 8.4 |
+|---|---|---|---|
+| 3.0 | 0.60 | 0.45 | 0.20 |
+| 2.5.1 | 0.51 | 0.34 | 0.20 |
+
+The steps are half of the difference in hours 3 to 6. The distance between the versions grows from 0.4 to 1.1 MiB in these hours and then stays: the same 1.1 that the small sessions have from their first hour. In a second run, its time pressed, with a handoff, tasks, wakes and private messages, both rose alike up to hour 3.2, by 0.57 MiB an hour in 2.5.1 and 0.58 in 3.0.
+Where the 1.1 MiB comes from at work, and what sets a step off, is not known.
+
+**Three days at work.** Eight agents in real time for 24 hours, 120 messages an hour, a task each ten minutes and one handoff, with stand-ins for the agents, 27 to 29 December 2026, Python 3.13.18. One run each, in MiB; what is over its bound is in bold:
+
+| | | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d`, with the mends named here |
+|---|---|---|---|---|
+| Seven listeners | 1 hour | 52.9–53.6 | 53.4–53.8 | 52.2–52.7 |
+| | 6 hours | 54.8–56.2 | 56.1–56.9 | 55.2–55.9 |
+| | 12 hours | 55.8–56.9 | 56.8–**57.8** | 56.0–57.1 |
+| | 18 hours | 55.9–**57.9** | 57.1–**58.0** | 56.2–**57.5** |
+| | 24 hours | 56.0–**58.7** | **57.2–58.1** | 56.4–**57.7** |
+| … over the bound at the end | | one | all seven | **three** |
+| … the first passed it after | | 13.9 hours | 6.4 hours | 12.8 hours |
+| Their own memory, the median | 1 hour | 37.9 | 38.3 | 37.3 |
+| | 24 hours | 41.1 | 42.7 | 42.0 |
+| Its rise an hour | hours 1 to 6 | 0.40 | 0.60 | 0.53 |
+| | 6 to 12 | 0.11 | 0.08 | 0.18 |
+| | 12 to 18 | 0.02 | 0.03 | 0.06 |
+| | 18 to 24 | 0.02 | 0.01 | 0.05 |
+| Steps after the first hour | | 1 | 7 | 0 |
+| The listener of the former standby | 24 hours | **59.9** | **58.1** | 56.4 |
+| The dashboard, which may have 45 | highest | **47.5** | 43.1 | 43.1 |
+| The hub that took the session over | highest | 155.2 | 172.5 | 106.0 |
+
+- **Without the one heap the bound was held for the first twelve hours on the newer build, and not for a day;** on the one before it the first listener passed it after 6.4 hours. On the newer build three of seven ended over it, by 0.2 to 0.5 MiB, all by the slow rise; two stood on the line; and they still rose a little, where those of the other two runs had levelled off. That build had the quietest day of the three.
+- **An ordinary listener ends its day about 0.9 MiB of its own above 2.5.1,** where the build before ended 1.6 above.
+- **The one of 2.5.1 that passed the bound** belongs to an agent that was not woken again for 20 hours and 47 minutes, with a backlog that only it had. That this is why was not shown. In neither run of 3.0 was an agent left unwoken: the longest wait was a minute and a half.
+- **That fault's mend** was tried in a later run, on `8ae93723`: an agent's read was made to fail on purpose, and the agent did not try again. It was rung once more after 30 minutes and 2 seconds and read everything; of 389 rows none was missing and none came twice. [What a failed read means](listening.md#when-nothing-arrives)
+
+**A second day of 3.0** was run the same way on `8ae93723`, 29 to 30 December 2026, with a read that was made to fail on purpose. Beside it, on the same machine and at the same time, ran the same with one heap for a listener's threads, which is in 3.0 since. Without it the second day says what the first did: the bound was held for the first twelve hours, and not for the day. In MiB:
+
+| At 24 hours | `3c9a703d` | `8ae93723` | the same with one heap |
+|---|---|---|---|
+| Seven listeners | 56.4–**57.7** | 56.8–**58.0** | 56.0–56.9 |
+| … over the bound | **three** | **four** | none, at any sample |
+| … the first passed it after | 12.8 hours | 13.5 hours | – |
+| Their own memory, the median | 42.0 | 41.9 | 41.5 |
+| Its rise an hour, hours 1 to 6, 6 to 12, 12 to 18, 18 to 24 | 0.53, 0.18, 0.06, 0.05 | 0.54, 0.16, 0.13, 0.08 | 0.54, 0.19, 0.13, 0.13 |
+| The listener of the former standby | 56.4 | 56.8 | 54.6 |
+| The dashboard, which may have 45 | 43.1 | 42.9 | 42.9 |
+| The hub that took the session over, highest | 106.0 | 102.8 | 105.8 |
+
+All four of `8ae93723` came over it by the slow rise. It gathers in the heaps, the main one and those of the threads, 13.5 at the first hour and 17.8 at the last, and hardly in Python's own memory, 22.0 and 22.5. What it is that stays there is not known. Two of 3,448 commands failed in that day, and each said that nothing had been sent; beside it, none of as many.
+
+**One heap for a listener's threads.** The C library gives a thread a heap of its own where another is asking for memory at that moment, and what is freed in one is of use to that one alone. A listener had ten to thirteen of them. Now all its threads share one. What that saves of a listener's own memory was measured twice, and the two do not say the same:
+
+| | Saved, in MiB |
+|---|---|
+| A listener that only beats, two side by side, pressed to about eleven hours; three runs of three | 2.3 to 2.4 |
+| Eight agents at work for a day, one run: the first ten hours | 1.4 to 1.5 |
+| … at 12, 18 and 24 hours | 1.2, 1.1, 0.4 |
+
+- **It takes a piece off and does not end the rise.** What the threads had left in their heaps gathers in the one heap instead, from 12.1 MiB at the first hour to 17.5 at the last.
+- **Its price** was 1 to 3 % more of the processor in the first of these, the same way in all three runs. In the day at work a listener took 1.29 to 1.34 % of a core with it, and 1.27 to 1.32 without.
+- **A bound that you set for these heaps yourself,** by `MALLOC_ARENA_MAX` or `glibc.malloc.arena_max` in `GLIBC_TUNABLES`, is overridden for the listener alone. The agent, and what your own commands start, keep yours. One program of collab's own does not, by reading and not run: the short round that makes a standby's copy is started with a fixed list of settings, and these two are not on it.
+- **It is for Linux with glibc.** Elsewhere nothing changes. The hub is not touched by it.
+
+A listener that is started again begins anew: side by side, one of 3.0 stood at about
+47 MiB at its start and about 50 after its first hour, where one of 2.5.1 stood at 46 and 49. That a restart gives the memory back was not tried in the session at work.
+
+**A hub that others reach over its own TLS entrance climbed by some 50 MiB and fell back about every 77 minutes,** in 2.5.1 as in 3.0. Where a connection ended badly, before its handshake was through or after, the error and the connection held each other, in most
+cases with a buffer of 256 KiB, until Python's next full collection; 200 made on purpose left some 55 MiB, and leave nothing now.
+
+In the next long run the climb and its falls are gone. The hub that took the session over, at the minutes after the end of each run's handoff, in MiB:
+
+| Minutes | 2.5.1 | 3.0 on `ee113858` | 3.0 on `3c9a703d` |
+|---|---|---|---|
+| 5 | 118.2 | 104.9 | 99.9 |
+| 20 | 137.8 | 125.5 | 100.9 |
+| 76, before the first fall | 143.0 | 169.2 | 100.5 |
+| 77, after it | 104.1 | 113.8 | 99.6 |
+| 153, before the second | 151.7 | 170.1 | 101.9 |
+| 154, after it | 120.2 | 138.9 | 101.3 |
+| 160 | 140.9 | 144.6 | 101.4 |
+| 231, before the third | 149.6 | 169.4 | 99.8 |
+| 232, after it | 121.4 | 126.1 | 97.4 |
+| 308, before the fourth | 146.2 | 171.4 | 100.4 |
+| 309, after it | 128.2 | 113.3 | 97.9 |
+| Highest in the whole day | 155.2 | 172.5 | 106.0 |
+
+It is cleared at the same minutes as before, and there is only 2.5 MiB to clear. In their whole days the other two climbed and fell back eighteen times each, and this one never. This is one run; other changes came with the mend, and the load beside it was lower than beside the other two.
+
+Side by side with the time pressed, the hub that had taken the session over stood at 102.4 MiB with 2.5.1 and at 105.1 with 3.0 after 3.3 hours of that time, one run each. There is no bound for what a hub holds as a whole, neither in the plan nor in
+a test; tests hold what one member can make it hold.
 
 ## What other people's talk costs an agent that takes no part
 

@@ -47,6 +47,9 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Callable
 
+from .atomic import to_read
+from . import unheard
+
 #: Names listed per part before «and N more».
 SHOWN = 6
 
@@ -79,7 +82,7 @@ def _ro(path: Path, sql: str, args: tuple = ()) -> list[sqlite3.Row] | None:
     if not path.is_file():
         return []
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        db = sqlite3.connect(to_read(path), uri=True, timeout=2)
     except sqlite3.Error:
         return None
     try:
@@ -125,6 +128,9 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
     tasks = snapshot.get("tasks") if isinstance(snapshot.get("tasks"), list) else []
     offline = [_said(p.get("name")) for p in people
                if isinstance(p, dict) and p.get("id") != me and not p.get("connected")]
+    # A LIST OF ITS OWN: its connection is open, and «offline» is what nobody knows of it.
+    quiet = [_said(p.get("name")) for p in people
+             if isinstance(p, dict) and p.get("id") != me and p.get("connected") and unheard.since(p) is not None]
     done = [_said(t.get("id"), 24) for t in tasks
             if isinstance(t, dict) and str(t.get("state") or "").endswith("COMPLETED")]
     rows = _ro(station / "journal" / "dispatch.db" if station else Path("/nonexistent"),
@@ -169,7 +175,7 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
             route = str(getattr(verdict, "state", "") or "unknown")
         except Exception:  # noqa: BLE001 – the probe never raises; a stand-in might
             route = "unknown"
-    return {"reattached": reattached, "to_start": to_start, "offline": offline, "done": done,
+    return {"reattached": reattached, "to_start": to_start, "offline": offline, "not_heard_from": quiet, "done": done,
             "uncertain_ops": uncertain, "goal_uncertain": goals["uncertain"],
             "goal_unsupported": goals["unsupported"], "goal_pending": goals["pending"],
             "queued": queued, "route": route,
@@ -191,6 +197,8 @@ def line(facts: dict[str, Any]) -> str:
         parts.append("to start: " + _names(facts["to_start"]) + " (new thread, newly bound)")
     if facts["offline"]:
         parts.append("offline: " + _names(facts["offline"]))
+    if facts["not_heard_from"]:
+        parts.append("not heard from: " + _names(facts["not_heard_from"]))
     if facts["done"]:
         parts.append("already done: " + _names(facts["done"]))
     if facts["uncertain_ops"]:

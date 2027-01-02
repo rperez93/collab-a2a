@@ -125,7 +125,7 @@ def arm(seconds: float | None = None) -> bool:
         # `cancel_dump_traceback_later`, so `disarm` is what closes it and a
         # process that arms and disarms repeatedly does not leak descriptors —
         # measured at a constant four over fifty cycles.
-        handle = open(path, "a", buffering=1, encoding="utf-8")
+        handle = open(path, "a", buffering=1, encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o666 if os.environ.get("COLLAB_CONFIG") else 0o600))
         handle.write(_banner(limit))
         faulthandler.dump_traceback_later(limit, exit=True, file=handle)
     except Exception:                                         # noqa: BLE001

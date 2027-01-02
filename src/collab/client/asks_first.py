@@ -97,7 +97,7 @@ class _Proof:
         # for the whole address together.
         self.known, self.judged = known, HostProof(session, known, token, base=base)
         self.path = self.judged.asked("/identity")
-        if self.judged.unread:
+        if self.judged.unread or self.judged.pinned:
             raise NotShown(self.judged.why)
 
     def refused(self, status: int) -> str:
@@ -215,7 +215,7 @@ class _Asks:
         """A new question for each connection: an answer that was read on the way is no answer to the next."""
         from ..compatibility import in_the_open
         known = self.known() if self.known is not None else None
-        asked = (getattr(known, "key", "") or getattr(known, "unread", "")) and in_the_open(base)
+        asked = (getattr(known, "key", "") or getattr(known, "unread", "") or getattr(known, "pinned", False)) and in_the_open(base)
         return _Proof(session, known, (self.token() or "") if self.token is not None else "", base) if asked else None
 
     def _was_shown(self, base: str) -> Callable[[Any], None]:

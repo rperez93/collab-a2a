@@ -90,6 +90,16 @@ class BackendError(RuntimeError):
         self.uncertain = uncertain
 
 
+class NoWindow(BackendError):
+    """There is no place left to open a window in: the tmux session a person handed over has ended, or its server has.
+    Known, never guessed: a server that only did not answer in time is a `BackendError` like any other."""
+
+
+class Unplaced(BackendError):
+    """The window that was handed over has gone, and nobody noted which session it was in. NOT `NoWindow`: that session may
+    well stand, so nothing is started and nobody enrolled, but the machine is not taken off offer for it."""
+
+
 @dataclass(frozen=True)
 class WindowIdentity:
     backend: str
@@ -267,7 +277,7 @@ def backend_for(context, *, session: str, **options) -> TerminalBackend:
     """The backend a terminal context calls for.
 
     Only a verified tmux context automates. Ghostty contexts report
-    ``automation`` False until a Ghostty backend is prototyped, so they get
+    ``automation`` False (tabs there are held back), so they get
     the in-place backend. ``options`` go to the tmux backend (``executable``,
     ``timeout``, ``max_bytes``).
     """

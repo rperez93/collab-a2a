@@ -76,7 +76,7 @@ Older hubs without ETags continue returning complete rosters. Finite roster
 responses negotiate gzip; SSE chat and file streams are not buffered for it.
 A roster older than `participant_stale_after` (30 seconds) becomes unknown even
 if the chat connection is still live. Working/idle is the last reported
-activity, distinct from online/offline connectivity. No reported activity means
+activity, distinct from [connectivity](concepts.md#online-not-heard-from-offline). No reported activity means
 unknown, not idle.
 
 | Agent | Quota detected automatically | Supported source (adapter or report) | What remains unknown |
@@ -115,7 +115,9 @@ Account quota percentages describe allowance windows. They are not money or
 per-agent token budgets, and must not be summed across participants sharing an
 account. Context is one model window; it cannot be added across children.
 
-The conversation worker publishes its own attempts, completed processing turns,
+The conversation worker publishes two counts. `attempts` is how often its model was called, a call that failed included: the
+panel's «model calls», and what its hourly budget counts. `turns` is how many steps it has made through its inbox, also those that called no
+model because nothing in them was for it to answer: the panel's «inbox steps». It also publishes its
 pending decisions, health and available provider-envelope usage. It is not a
 coding subagent. Known positive pending counts are visible beneath collapsed participant
 headings. Only an explicit worker status `reported_at` dates that alert;

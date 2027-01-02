@@ -379,7 +379,140 @@ def test_a_file_collected_while_it_is_copied_is_missing_and_not_an_error(pair):
     assert done.state.missing == ["f_one"] and pair.replica.path.exists()
 
 
+def test_the_host_knows_which_of_the_files_it_sent_are_damaged_there(pair):
+    """By the bytes as they went out, in one part and in many. One of another size, one that went out whole and one that nobody asked for are not among them."""
+    for name, raw in (("f_small", b"a" * 100), ("f_large", os.urandom(BLOCK * 3 + 17)), ("f_full", os.urandom(BLOCK * 2)), ("f_whole", os.urandom(BLOCK * 2 + 1)), ("f_short", b"b" * 200)):
+        pair.share(name, raw)
+    wire = pair.wire()
+    for name in ("f_small", "f_large", "f_full"):
+        raw = bytearray((pair.files / name).read_bytes())
+        raw[-1] ^= 1
+        (pair.files / name).write_bytes(raw)
+    (pair.files / "f_short").write_bytes(b"b" * 199)           # since the list was made; the next has it as lost
+    assert wire.snapshot.damaged == {}, "nothing was sent yet"
+    done = pair.round(wire)
+    assert wire.snapshot.damaged == dict.fromkeys(("f_small", "f_large", "f_full"), ("wrong_bytes", "")) == done.damaged and set(done.state.owed) == {*done.damaged, "f_short"}
+    assert pair.round().state.lost == ["f_short"]
+    # ASKED FOR OUT OF ORDER, nothing is known: a digest over parts that are missing would call any file damaged.
+    other = pair.wire().snapshot
+    for part in (1, 2, 3, 0, 2, 3, 0, 0, 1, 1):
+        other.file_part("f_large", part)
+    for file_id, part in (("f_whole", 0), ("f_large", 1), ("f_whole", 1), ("f_large", 2), ("f_whole", 2), ("f_large", 3)):
+        other.file_part(file_id, part)
+    assert other.damaged == {}
+    for part in range(4):
+        other.file_part("f_large", part)
+    assert set(other.damaged) == {"f_large"}
+
+
+@pytest.mark.parametrize("why, code", [("EIO", "unreadable"), ("EISDIR", "unreadable"), ("ESTALE", "unreadable"), ("EPROTO", "unreadable"),
+                                       ("EACCES", "not_allowed"), ("EPERM", "not_allowed"), ("ENOENT", "gone"),
+                                       ("EMFILE", "busy"), ("ENFILE", "busy"), ("ENOMEM", "busy"), ("EAGAIN", "busy")])
+def test_only_what_is_the_files_own_fault_makes_it_damaged(pair, monkeypatch, why, code):
+    """A HUB THAT IS OUT OF DESCRIPTORS reads the same file a moment later: called damaged, it would have been taken out by its owner. In the second of three parts. And what the copy has it keeps.
+    EVERY OTHER ERROR IS THE FILE'S, named here or not (ESTALE, a network disk): one that was on no list ended each round for good, and the good file behind it never came."""
+    import builtins
+    import errno
+    pair.share("f_had", b"had" * 50)
+    assert pair.round().state.ready
+    pair.share("f_a", os.urandom(BLOCK * 3))
+    pair.share("f_behind", b"behind" * 20)
+    wire, asked, real = pair.wire(), [], open
+
+    def fails(path, *args, **kw):
+        if str(path) == str(pair.files / "f_a"):
+            asked.append(path)
+            if len(asked) == 2:
+                raise OSError(getattr(errno, why), os.strerror(getattr(errno, why)))
+        return real(path, *args, **kw)
+    monkeypatch.setattr(builtins, "open", fails)
+    if code == "busy":                                          # the round ends, and the same line works later
+        with _refused("busy"):
+            pair.round(wire)
+        assert wire.snapshot.damaged == {}
+    else:
+        done = pair.round(wire)
+        hurt = {} if code == "gone" else {"f_a": (code, os.strerror(getattr(errno, why)))}
+        assert done.state.owed == ["f_a"] and done.damaged == hurt == wire.snapshot.damaged
+        assert (pair.replica.files / "f_behind").exists(), "and the round goes on to the rest"
+    assert (pair.replica.files / "f_had").read_bytes() == b"had" * 50
+    assert pair.round().state.ready
+
+
+def test_a_folder_that_cannot_be_entered_is_one_trouble_and_loses_no_file(pair):
+    """EACH FILE IN IT COUNTED AS «no longer there», so the copy was called as whole as it could be, and a handoff left them all behind. Only a file that is not
+    there is lost. With nothing shared the folder is nobody's trouble."""
+    if os.geteuid() == 0:
+        pytest.skip("whoever runs this enters any folder")
+    pair.files.chmod(0o600)
+    try:
+        assert pair.round().state.ready, "nothing is shared"
+        pair.files.chmod(0o700)
+        pair.share("f_a", b"a" * 100)
+        pair.files.chmod(0o600)
+        with pytest.raises(ReplicaError, match="Permission denied", check=lambda e: e.code == "files_unreachable"):
+            pair.wire()
+        pair.files.chmod(0o700)
+        wire = pair.wire()
+        pair.files.chmod(0o600)                                 # between the list and the read
+        with _refused("files_unreachable"):
+            pair.round(wire)
+        assert wire.snapshot.damaged == {}, "the file is not to blame"
+    finally:
+        pair.files.chmod(0o700)
+    # AN OUTER DISK THAT IS AWAY: the folder is not there at all.
+    wire = pair.wire()
+    away = pair.files.rename(pair.home / "away")
+    for asks in (pair.wire, lambda: pair.round(wire)):
+        with pytest.raises(ReplicaError, match="is not there – is its disk", check=lambda e: e.code == "files_unreachable"):
+            asks()
+    away.rename(pair.files)
+    assert pair.round().state.ready
+
+
+def test_a_file_whose_size_cannot_be_asked_is_not_lost(pair, monkeypatch):
+    """The `stat` for the list failed, for whatever reason, and it was «no longer there». Its own read says what is wrong."""
+    import errno
+    from pathlib import Path
+    pair.share("f_a", b"a" * 100)
+    real = Path.stat
+    with monkeypatch.context() as now:
+        def fails(self, **kw):
+            if self == pair.files / "f_a":
+                raise OSError(errno.EIO, "Input/output error")
+            return real(self, **kw)
+        now.setattr(Path, "stat", fails)
+        wire = pair.wire()
+    assert [f["state"] for f in wire.snapshot.manifest["files"]] == ["present"]
+    (pair.files / "f_a").unlink()
+    assert [f["state"] for f in pair.wire().snapshot.manifest["files"]] == ["missing"]
+
+
 # --- what it costs ---------------------------------------------------------------------------------
+
+def test_the_digest_of_what_is_sent_costs_little_and_holds_nothing(pair, monkeypatch):
+    """0.6 s of processor for a GIGABYTE that is sent, beside 0.8 for reading and sealing it, and no memory (2026-12-29, 500 MB). Once for each file: what
+    the standby has is not sent again."""
+    import resource
+    raw = os.urandom(10_000_000)
+    for n in range(8):
+        pair.share(f"f_{n}", raw)
+
+    def sent():
+        snapshot = pair.wire().snapshot
+        before = resource.getrusage(resource.RUSAGE_SELF)
+        began = time.monotonic()
+        for n in range(8):
+            for part in range(-(-len(raw) // BLOCK)):
+                snapshot.file_part(f"f_{n}", part)
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, time.monotonic() - began, (after.ru_maxrss - before.ru_maxrss) / 1024
+    processor, wall, resident = sent()
+    with monkeypatch.context() as as_it_was:
+        as_it_was.setattr(replica.Snapshot, "_weigh", lambda *a: None)
+        plain, _, _ = sent()
+    print(f"\n80 MB sent: {processor:.3f} s of processor, {plain:.3f} without; {wall:.3f} s; {resident:.1f} MiB more at the most")
+    assert processor - plain < 1.0 and resident < 16                # twenty times 0.05 s; eight files of 10 MB would be 76 MiB
 
 def test_a_full_disk_is_said_before_anything_is_written(pair, monkeypatch):
     pair.say()

@@ -85,20 +85,26 @@ def test_a_hub_stopped_by_a_signal_is_not_revived(cfg, monkeypatch):
 def test_a_hub_that_stops_because_its_agent_has_gone_is_not_revived_in_a_cycle(cfg, monkeypatch):
     """The cycle: the hub stops itself when its agent has gone; a daemon that
     outlives it revived it; that hub stopped again after its grace; and so on.
-    Its own stop is now recorded as `owner_gone` and ends the cycle at one."""
+    Its own stop is now recorded as `owner_gone` and ends the cycle at one.
+
+    THE AGENT GOES WHEN THE HUB HAS BEEN SEEN TO SERVE, and not three seconds
+    after its process began, as it was: a hub that took three seconds longer to
+    start, on a machine with a load of 20, had stopped before anybody could ask
+    it, and the test said «the hub did not come up» (2026-12-28)."""
+    gone = os.path.join(cfg.home, "the-agent-has-gone")
     script = (
         "h.follow_agent_enabled = lambda: True\n"
-        "import time\n"
-        "began = time.monotonic()\n"
+        "import os\n"
         "class Gone:\n"
         "    grace = 1\n"
-        "    def look(self, *a, **k): return 'gone' if time.monotonic() - began > 3 else 'following'\n"
+        "    def look(self, *a, **k): return 'gone' if os.path.exists(%r) else 'following'\n"
         "    def waiting(self): return 0\n"
         "init = h.RegistryHeartbeat.__init__\n"
         "def fast(self, *a, **k):\n"
         "    init(self, *a, **k); self.following = Gone(); self.interval = 0.2\n"
-        "h.RegistryHeartbeat.__init__ = fast\n")
+        "h.RegistryHeartbeat.__init__ = fast\n") % gone
     hub = _hub(cfg, script)
+    open(gone, "w").close()
     assert hub.wait(timeout=30) == 0, "the hub did not stop itself"
     stopped = HubConfig.load(cfg.session_id, cfg.home).stopped
     assert stopped and stopped["why"] == "owner_gone"

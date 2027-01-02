@@ -62,6 +62,11 @@ LIMITS = {
     "reasoning_input_tokens_per_hour": 1440 * 8000, "reasoning_output_tokens_per_hour": 1440 * 1000,
 }
 
+#: How much of a refusal is printed, or kept with a launch's outcome (`orchestration_schema`, `launch.status`).
+REFUSAL_CHARS = 200
+#: Of a pause, wherever it is refused: here, and by a machine that decides for itself.
+PAUSED = "new work is paused – `collab unpause` lifts it, or `p` on the dashboard; what is under way goes on"
+
 #: Operation kinds that START work. A pause stops these and nothing else:
 #: «Pause stops new assignments; running work continues» (4.5) — so reports,
 #: cancellations, recovery and statuses still flow while paused.
@@ -269,7 +274,8 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     env = narrowest(*layers)
     src = env["sources"]
     if env["paused"] and kind in STARTS_WORK:
-        return Verdict(False, "paused", "new work is paused; running work continues",
+        # `collab unpause` lifts the session's own pause, and not one that a machine or a participant has set for itself.
+        return Verdict(False, "paused", PAUSED if src.get("paused") == "session policy" else "new work is paused; running work continues",
                        src.get("paused", ""))
     if env["kinds"] is not None and kind not in env["kinds"]:
         return Verdict(False, "kind_not_permitted", f"{kind} is not permitted here",
@@ -341,14 +347,15 @@ PAUSES_PER_PARTICIPANT = 3
 PAUSE_FLIP_WINDOW = 600
 
 
-def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> dict[str, Any]:
+def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "", meant_ms: int | None = None) -> dict[str, Any]:
     """`assignments.pause` / `resume`: a NEW session-policy revision with
     `paused` set, written on the operation's own connection inside its
     transaction (S2.11). A new revision, not an edit, so work queued under the
     earlier one meets `stale_policy` and is checked again before it runs; a
     pause stops new work (`STARTS_WORK`) while reports, cancellations and
     verification go on. Asking for the state the session is already in
-    changes nothing and says so."""
+    changes nothing and says so. `meant_ms`: a resume that means one pause,
+    by the time it was made; another that stands is left as it is."""
     import json as _json
     row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
     body = _json.loads(row["body"] or "{}") if row else {}
@@ -361,7 +368,12 @@ def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> d
         doc = dict(body.get("policy") or DEFAULT_SESSION_POLICY)
     if bool(doc.get("paused")) == paused:
         return {"result": "already_paused" if paused else "already_running",
-                "policy_revision": int(row["revision"]) if row else 0}
+                "policy_revision": int(row["revision"]) if row else 0,
+                **({"at": found["at"]} if paused and (found := _pause_record(db)) else {})}
+    if not paused and meant_ms is not None and row and not unreadable(body):
+        stands = _pause_record(db) or {"at": row["set_at"]}
+        if round(float(stands["at"]) * 1000) != meant_ms:
+            return {"result": "another_pause", "policy_revision": int(row["revision"])}
     # A BOUND ON PAUSING, PER PARTICIPANT, AND NONE ON RESUMING.
     #
     # Each pause or resume is a new policy revision, and every operation
@@ -418,31 +430,16 @@ def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> d
                              # sees restarts work its pauser stopped on purpose.
                              "pause": {"paused": paused, "by": by_id, "at": now,
                                        "reason": reason}})))
-    return {"result": "paused" if paused else "resumed", "policy_revision": revision}
+    return {"result": "paused" if paused else "resumed", "policy_revision": revision, **({"at": now} if paused else {})}
 
 
-def pause_state(store) -> dict[str, Any] | None:
-    """Who paused the session, when and why — or None while it runs.
-
-    Read off the newest revision that carries a pause record, so a later
-    revision that changes something else (a mode change keeps `paused`) does
-    not lose the attribution. A session paused through an approved policy
-    edit rather than `assignments.pause` has no record: its author and time
-    are the revision's, with no reason."""
+def _pause_record(db) -> dict[str, Any] | None:
+    """The record of the pause that stands, from the newest revision that carries one; None where it has none."""
     import json as _json
-    current = store.policy()
-    if current.mode != "legacy" and unreadable(current.extra):
-        return {"by": "", "at": current.set_at, "reason": "policy unreadable",
-                "policy_revision": current.revision}
-    doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
-    if current.mode == "legacy" or not (doc or {}).get("paused"):
-        return None
-    with store._lock:
-        # BOUNDED (review L2): read on every snapshot, for every reader. The
-        # pause began within the last few hundred revisions or the flip bound
-        # was never in force; past that, the current revision answers.
-        rows = store._db.execute("SELECT revision, set_by, set_at, body FROM session_policy"
-                                 " ORDER BY revision DESC LIMIT 256").fetchall()
+    # BOUNDED (review L2): read on every snapshot, for every reader. The
+    # pause began within the last few hundred revisions or the flip bound
+    # was never in force; past that, the current revision answers.
+    rows = db.execute("SELECT revision, body FROM session_policy ORDER BY revision DESC LIMIT 256").fetchall()
     for row in rows:
         try:
             body = _json.loads(row["body"] or "{}")
@@ -456,5 +453,46 @@ def pause_state(store) -> dict[str, Any] | None:
                     "reason": record.get("reason", ""), "policy_revision": int(row["revision"])}
         if not ((body.get("policy") or {}).get("paused")):
             break  # the pause began at the revision after this one
+    return None
+
+
+def said_of_the_pause(store) -> str:
+    """Why nothing new begins, for whoever asked for something: what lifts it, whose pause it is, and their reason.
+
+    ONE SENTENCE, WRITTEN BY THE HUB, which knows all three as it refuses. «new work is paused; running work continues»
+    named none, and of all the commands that begin something only `collab goal` found the rest by itself. NOTHING CUTS IT:
+    whoever prints or keeps a refusal takes at most `REFUSAL_CHARS` of it, the code before it among them, and it is made to fit,
+    whatever is in the name and the reason. And what lifts it stands before anybody's words."""
+    from ..names import label, words
+    found, said = pause_state(store) or {}, PAUSED
+    room = REFUSAL_CHARS - len("paused: ")
+    if (by := store.participant_by_id(found["by"]) if found.get("by") else None) is not None:
+        who = label(by.name)
+        # A name of 63 quotation marks is 129 characters as it is shown.
+        said += f" · by {who if len(who) <= 66 else label(by.name[:30] + '…')}"
+    if reason := words(found.get("reason"), max(room - len(said) - len(": “”"), 8)):
+        said += f": {reason}"
+    return said
+
+
+def pause_state(store) -> dict[str, Any] | None:
+    """Who paused the session, when and why — or None while it runs.
+
+    Read off the newest revision that carries a pause record, so a later
+    revision that changes something else (a mode change keeps `paused`) does
+    not lose the attribution. A session paused through an approved policy
+    edit rather than `assignments.pause` has no record: its author and time
+    are the revision's, with no reason."""
+    current = store.policy()
+    if current.mode != "legacy" and unreadable(current.extra):
+        return {"by": "", "at": current.set_at, "reason": "policy unreadable",
+                "policy_revision": current.revision}
+    doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
+    if current.mode == "legacy" or not (doc or {}).get("paused"):
+        return None
+    with store._lock:
+        found = _pause_record(store._db)
+    if found is not None:
+        return found
     return {"by": current.set_by, "at": current.set_at, "reason": "",
             "policy_revision": current.revision}

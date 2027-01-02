@@ -6,6 +6,8 @@ the database, and would leave one person with a team on one machine with nobody 
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -67,7 +69,7 @@ def test_only_one_that_the_launch_brought_is_marked(team, case, extra):
 
 
 def test_nobody_says_of_themselves_whose_agent_they_are(team):
-    r = team.client.post(f"{V1}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": team.invite, "name": "eve", "hello": {
+    r = team.client.post(f"{V1}/join", json={**OUR_JOIN, "invite": team.invite, "name": "eve", "hello": {
         "agent_kind": "codex", "machine_id": HERE, "launched": {"host": True, "by": "p", "on": "p"}, "host": True}})
     assert r.status_code == 200 and "eve" not in _marks(team)
 

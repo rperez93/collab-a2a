@@ -93,6 +93,17 @@ def _all_whole(folder):
     return len(found)
 
 
+#: MiB by which a first start may stand above one that had nothing to compile. Seen: 0.4 at the most, in 24 runs.
+NOTHING = 1.0
+#: MiB that compiling has to cost, or this has no question any more. MEASURED on 29 December 2026, whole, three runs on each Python, between a listener that compiled and one
+#: that did not: 0.9 to 1.1 on 3.10.14, 2.2 to 2.4 on 3.11.18 (2.1 by another hand), 5.3 to 5.4 on 3.12.3, 4.6 to 4.7 on 3.13.18. It was 7 to 11 the day before, when each
+#: thread still had a heap of its own (`daemon_main.give_large_blocks_back`), and 9 to 15 before a guest's listener stopped loading the hub's store.
+COMPILING = 3.0 if sys.version_info >= (3, 12) else 1.5
+#: NOT ASKED OF 3.10: with one heap what compiling leaves there is used again, and the rest lies inside the 1.0 that is allowed. That a first start stands where a second does
+#: is asked of every Python. To be asked of 3.10 again if a first start there stands higher than this once more: the figures are printed.
+COSTS = sys.version_info >= (3, 11)
+
+
 @linux
 def test_it_stands_where_one_stands_that_had_nothing_to_compile(live_server, package, tmp_path):
     """THREE LISTENERS, a dozen seconds after their start. `MARK` in its environment is what a listener has that was started
@@ -121,8 +132,8 @@ def test_it_stands_where_one_stands_that_had_nothing_to_compile(live_server, pac
     print("whole and own MiB: compiling {:.2f} {:.2f}, first start {:.2f} {:.2f}, second {:.2f} {:.2f};".format(*before, *now, *compiled),
           f"live after {slow:.2f}, {took:.2f} and {quick:.2f} s")
     for of in (0, 1):
-        assert now[of] < compiled[of] + 1.0
-        assert before[of] > compiled[of] + 8.0, "compiling costs nothing any more: there is nothing left to do here"
+        assert now[of] < compiled[of] + NOTHING
+        assert not COSTS or before[of] > compiled[of] + COMPILING, "compiling costs nothing any more: there is nothing left to do here"
 
 
 @linux

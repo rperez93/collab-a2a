@@ -7,6 +7,8 @@ scrubbed and quoted, never as text that could pass for collab's own.
 """
 from __future__ import annotations
 
+from this_version import OUR_JOIN
+
 import argparse
 
 import httpx
@@ -20,7 +22,7 @@ from collab.config import SessionProfile
 def _join(base, invite, name):
     with httpx.Client(base_url=base) as http:
         r = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": invite, "name": name,
+            **OUR_JOIN, "invite": invite, "name": name,
             "hello": {"orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()

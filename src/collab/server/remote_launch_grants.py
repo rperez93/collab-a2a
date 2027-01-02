@@ -97,17 +97,20 @@ def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dic
         authority = f"lets other machines start agents on this one: {raw['mode']}"
     else:
         op_id, digest = raw.get("op_id"), raw.get("digest")
-        row = db.execute("SELECT o.executor_id, o.machine_id, o.seq, p.name FROM operations o LEFT JOIN participants p ON"
-                         " p.id=o.issuer_id WHERE o.op_id=? AND o.kind='launch.request' AND o.expires_at>?",
+        row = db.execute("SELECT o.executor_id, o.machine_id, o.seq, p.name, e.ts FROM operations o LEFT JOIN participants p ON"
+                         " p.id=o.issuer_id LEFT JOIN events e ON e.seq=o.seq WHERE o.op_id=? AND o.kind='launch.request' AND o.expires_at>?",
                          (str(op_id), time.time())).fetchone()
         if row is None or row["executor_id"] != user.id or row["machine_id"] != machine:
             raise Refused(409, "not_waiting", "no request with that id waits for this machine")
+        if op_id in _over(db, user.id, time.time()):
+            raise Refused(409, "not_waiting", "that request has ended: whoever asked took it back, or it was carried out")
         if not isinstance(digest, str) or not _DIGEST.match(digest):
             raise Refused(400, "bad_digest", "the digest of what this machine would start")
         starts, recorded = _starts(db, row["seq"])
         if recorded != digest:
             raise Refused(409, "another_request", "that is not the digest of the request with that id")
-        what = {"op_id": op_id, "digest": digest, "starts": starts,
+        # WHEN, and not how long ago: the same words have to come out again as the yes is used.
+        what = {"op_id": op_id, "digest": digest, "starts": starts, "asked_at": row["ts"],
                 "asked_by": f"{row['name'] or 'somebody who has left'} (the hub's word)"}
         authority = "starts one agent on this machine, once"
     return {"subject": SUBJECT, "destination": f"machine {machine_label(machine)}", "authority": authority,
@@ -138,7 +141,17 @@ def current(db: sqlite3.Connection, participant_id: str, now: float) -> dict[str
     return {"participant": participant_id, "machine": row["machine_id"] if row else "", "mode": row["mode"] if row else "off",
             "approved": {r["op_id"]: r["digest"] for r in db.execute(
                 "SELECT op_id, digest FROM remote_launch_yes WHERE participant_id=? AND at>?", (participant_id, now - YES_LIVES))}
-            if row and row["mode"] == "ask" else {}}
+            if row and row["mode"] == "ask" else {}, **({"over": over} if row and (over := _over(db, participant_id, now)) else {})}
+
+
+def _over(db: sqlite3.Connection, participant_id: str, now: float) -> list[str]:
+    """The launches this participant was given that have ended before their time – taken back by whoever asked, above all.
+    Its station starts none of them, whatever yes comes late (Q13)."""
+    from .remote_launch import RANK
+    return [r["op_id"] for r in db.execute(
+        "SELECT o.op_id FROM operations o JOIN request_states s ON s.op_id=o.op_id WHERE o.kind='launch.request'"
+        " AND o.executor_id=? AND o.issuer_id<>o.executor_id AND o.expires_at>? AND s.rank>=? ORDER BY o.expires_at DESC LIMIT 200",
+        (participant_id, now, RANK["joined"]))]
 
 
 def _also_report(db: sqlite3.Connection, machine: str, but: str) -> list[str]:

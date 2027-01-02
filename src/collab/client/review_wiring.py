@@ -24,13 +24,11 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import review_rule
+from .. import review_rule, unheard
 from ..protocol import KIND_CHAT, KIND_OP
-from ..rendezvous import lowest_by_party
 from . import capabilities, checkpoints, debate, review_loop
 from .followup import Person
 
@@ -108,10 +106,15 @@ class ReviewWiring:
         self._listed_at: float | None = None        # monotonic
         self._threads: "OrderedDict[str, _Thread]" = OrderedDict()
         self._chars = 0
+        #: Who put a thread's debate to somebody, and who asked for an answer (`review_loop.View`): the last of each, as many as there are threads.
+        self._openers: "OrderedDict[str, str]" = OrderedDict()
+        self._askers: "OrderedDict[tuple[str, int], str]" = OrderedDict()
+        self._raisers: "OrderedDict[tuple[str, str, int], str]" = OrderedDict()
         self._left = 0
         self._cut = False               # more goals are open than were read
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
         self._members: tuple = ()
+        self._quiet: frozenset = frozenset()        # as the last view had them (`review_loop.View`)
         #: Participants the hub said were removed, as the last view had them.
         self._removed: frozenset = frozenset()
         #: The hub's wall clock less ours, from the last answer that named it.
@@ -156,18 +159,11 @@ class ReviewWiring:
     def note_clock(self, headers: Any, body: Any, wall: float) -> None:
         """The hub's time, from a roster read. A goal's times are the hub's, and a
         machine ten minutes out would call every goal stalled, or none.
-        `server_time` when the answer has it; else the Date header, whose
-        second is exact enough for bounds of minutes."""
+        `server_time`, of an answer that has it, AND NEVER THE `Date` HEADER: through the shared proxy there are two, which
+        read as one gave a time that was off by this machine's hours from Greenwich. «Unchanged» leaves what is known."""
         served = body.get("server_time") if isinstance(body, dict) else None
         if isinstance(served, (int, float)) and not isinstance(served, bool) and served > 0:
             self.offset = float(served) - wall
-            return
-        try:
-            told = parsedate_to_datetime(str(headers.get("date") or "")).timestamp()
-        except (TypeError, ValueError, AttributeError, OverflowError):
-            return
-        if abs(told - wall - self.offset) > 2.0:        # else the finer one stands
-            self.offset = told - wall
 
     # -- what comes over the feed ----------------------------------------------------
 
@@ -175,11 +171,14 @@ class ReviewWiring:
         """At start: the threads the inbox knows of. Blocking."""
         for env in inbox.before(inbox.last_seq() + 1, BACKLOG, only=KIND_CHAT):
             self.note(env)
+        for env in inbox.before(inbox.last_seq() + 1, BACKLOG, only=KIND_OP):
+            self._note_step(env)
 
     def note(self, env: Any) -> None:
         """One event. Cheap: it runs on the loop, for every event there is."""
         if env.kind == KIND_OP:
             self._note_goal(env.body if isinstance(env.body, dict) else {})
+            self._note_step(env)
         elif env.kind == KIND_CHAT and env.thread and env.sender_id and env.seq:
             self._note_message(env)
 
@@ -202,6 +201,38 @@ class ReviewWiring:
             self._moved.move_to_end(goal_id)
             while len(self._moved) > MAX_GOALS:
                 self._moved.popitem(last=False)
+
+    def _note_step(self, env: Any) -> None:
+        """A debate was put to somebody, an answer asked for, or the hub told of a goal or of an answer that is waited for: by whom. OF A DEBATE one thread of the open room is meant, and the operation names no room: the
+        message it was read from has to be one of that thread's here, or a thread of the same name in another room had its opener."""
+        body = env.body if isinstance(env.body, dict) else {}
+        op, outcome = body.get("op"), body.get("outcome")
+        said = op.get("body") if isinstance(op, dict) else None
+        if not env.sender_id or not isinstance(said, dict) or not isinstance(outcome, dict):
+            return
+        with self._lock:
+            if op.get("kind") == "dispute.open" and isinstance(thread := said.get("thread"), str):
+                kept = self._threads.get(thread)
+                if outcome.get("result") != "opened" or kept is None or all(m["seq"] != said.get("seq") for m in kept.messages):
+                    return
+                held, key = self._openers, thread
+            elif (op.get("kind") == "followup.sent" and said.get("subject_kind") == "thread" and said.get("condition") == debate.UNANSWERED
+                  and isinstance(said.get("subject"), str) and type(said.get("evidence_revision")) is int):
+                held, key = self._askers, (said["subject"], said["evidence_revision"])
+                kept = next((t for label, t in self._threads.items() if review_loop.thread_subject(label) == key[0]), None)
+            elif (op.get("kind") == "review.finding" and (said.get("subject_kind"), said.get("condition")) in (("goal", "goal_unheld"), ("thread", debate.UNANSWERED))
+                  and isinstance(said.get("subject"), str) and type(said.get("evidence_revision")) is int):
+                # THESE TWO AND NOTHING ELSE that is the matter with it. Any finding counted, and the last: what the holder's reviewer had found before the
+                # release came to the hub after it, and the goal was that one's for everybody. The line of the person who had been told was gone.
+                held, key, kept = self._raisers, (said["subject_kind"], said["subject"], said["evidence_revision"]), None
+            else:
+                return
+            held[key] = env.sender_id
+            held.move_to_end(key)
+            while len(held) > (MAX_GOALS if held is self._raisers else MAX_THREADS):
+                held.popitem(last=False)
+            if kept is not None:
+                kept.looked = False                     # whoever else had found it reads it again, and has it no more
 
     def _note_message(self, env: Any) -> None:
         # NOT A DIRECT MESSAGE. Two people's private thread has no reviewer who
@@ -258,12 +289,12 @@ class ReviewWiring:
 
     def _concerns_us(self, goal: dict[str, Any], mine: Iterable[str], reviewers: list[str]) -> bool:
         """Is this goal ours to watch, AS `one_pass` WILL ASK IT: its holder is
-        one we review; or nobody holds it, or whoever did is gone, and the hash
-        falls on us? Where the two differed, a goal the pass gives us could move
+        one we review; or nobody holds it, or whoever did is gone, and we
+        are to look after it? Where the two differed, a goal the pass gives us could move
         without holding the pass up, and be judged by its old record."""
         holder = self._holder(goal)
-        return holder in mine if holder else lowest_by_party(
-            reviewers, review_loop.party_of(self._members[0] if self._members else ()), str(goal.get("id") or "")) == self.me
+        return holder in mine if holder else review_loop.finder(
+            self._raisers, reviewers, review_loop.party_of(self._members[0] if self._members else ()), goal) == self.me
 
     def _holder(self, goal: dict[str, Any]) -> str:
         """Who holds this goal and is still in the session; "" for nobody."""
@@ -386,12 +417,14 @@ class ReviewWiring:
         roster_rev = snapshot.get("roster_rev")
         complete = bool(live and members and isinstance(roster_rev, int)
                         and cache["roster_rev"] >= roster_rev)
-        moved = (members, mode, orchestrator) != self._members
+        quiet = frozenset(p["id"] for p in people if unheard.since(p) is not None)
+        moved = (members, mode, orchestrator) != self._members or quiet != self._quiet
+        self._quiet = quiet
         self._members = (members, mode, orchestrator)
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
-                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted)
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted, unheard.since(p))
                           for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]
@@ -431,10 +464,12 @@ class ReviewWiring:
             first = {label: self._threads[label].first_seq for label in due}
             cited = {label: frozenset(self._threads[label].cited) for label in due if self._threads[label].cited}
             moved = {label: self._threads[label].moved for label in due if self._threads[label].moved}
+            openers, askers, raisers = dict(self._openers), dict(self._askers), dict(self._raisers)
         return review_loop.View(
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
             threads=threads, first_seqs=first, cited=cited, moved=moved, removed=self._removed,
+            openers=openers, askers=askers, raisers=raisers, quiet=quiet,
             complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,

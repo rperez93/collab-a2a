@@ -38,9 +38,24 @@ MEANS = {
 }
 
 
+ALLOWED = {"ask": "allowed once you approve each request", "allow": "allowed"}
+
 #: Said where nothing here can open a window.
 NOTHING_YET = ("BUT NOTHING CAN START HERE YET: {why}. Until that is put right, whoever asks is answered `unavailable`. "
                "Type `collab remote-launch {mode}` again inside tmux")
+
+
+#: The station has a terminal, and it has ended since.
+GONE = "the tmux session its station opened windows in has ended, or is not known any more"
+
+
+def _window_gone(session: str) -> bool:
+    """Asked of the station, which looks now and keeps what it finds. One from an older build does not know the question."""
+    from .client.station_ipc import StationClient, StationError
+    try:
+        return StationClient.connect(session)._call("window").get("gone") is True
+    except (StationError, OSError, AttributeError):
+        return False
 
 
 def _station(session: str) -> str:
@@ -56,7 +71,7 @@ def _station(session: str) -> str:
     try:
         # WITHOUT A TERMINAL NONE IS BEGUN: it could open nothing, and would stand there as though it could.
         # One that runs already may have a terminal from before.
-        client = StationClient.ensure(session, terminal=_as_data(context)) if can else StationClient.connect(session)
+        client = StationClient.ensure(session, terminal=_as_data(context), offers=True) if can else StationClient.connect(session)
         terminal = client.status().get("terminal")
     except (StationError, OSError) as error:                # the setting stands already: said, and no traceback
         if can:
@@ -64,7 +79,7 @@ def _station(session: str) -> str:
         return "no station runs, and " + (f"this terminal could not be told for certain ({unclear})" if unclear else
                                           "this command is not typed in a terminal that can open a window for one")
     if isinstance(terminal, dict) and terminal.get("automation"):
-        return ""
+        return GONE if _window_gone(session) else ""
     return "the station that runs has no terminal in which it could open a window"
 
 
@@ -72,9 +87,9 @@ LIMIT = ("this keeps a program from opening the machine to OTHERS without your k
          "your participant's token, can still start agents here itself, without collab")
 
 
-#: Said before the approval too. A member's capabilities are every member's to read, `station` among them, and no page
-#: and no line told the owner so.
-SEEN = "every member of this session can read that this machine takes launches, and whether you approve each one"
+#: Said before the approval too: the hub serves `station` to whoever may ask for a launch (`server/capabilities.py`).
+SEEN = ("whoever may ask for a launch in this session can read that this machine takes them, and whether you approve each "
+        "one: every member, or the orchestrator alone where there is one")
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
@@ -100,11 +115,32 @@ def _asked_for(row: dict[str, Any]) -> str:
 #: What `off` does not do, said to whoever turns it off.
 BEGUN = ". One that is being started already is not stopped: close its window for that"
 
+#: Characters of the brief that are shown: what is wanted, in a line or three. The whole is in the conversation.
+BRIEF_SHOWN = 300
+
 NEXT = {
     "no_approval_surface": "",
     "another_machine": "run it on that machine, once its listener has joined",
     "not_waiting": "`collab remote-launch` lists the requests that wait",
 }
+
+
+def _age(asked_at: Any) -> str:
+    """How long ago, by this machine's clock; a request lives an hour at most."""
+    minutes = int((time.time() - asked_at) // 60) if type(asked_at) in (int, float) else -1
+    return "" if minutes < 0 else "asked just now" if minutes < 1 else f"asked {minutes} min ago"
+
+
+def _words(profile: Any, row: dict[str, Any]) -> str:
+    """The brief, read from the inbox to be shown and kept nowhere: the queue and the station never have it."""
+    from .client.inbox import Inbox
+    try:
+        inbox = Inbox(profile.dir)
+        found = inbox.after(int(row["seq"]) - 1, 1)
+        said = found[0].body["op"]["body"].get("brief") if found and found[0].body["op"]["op_id"] == row["op_id"] else ""
+    except Exception:                                         # noqa: BLE001 – it is shown where it can be read
+        return ""
+    return " ".join(said.split())[:BRIEF_SHOWN] if isinstance(said, str) else ""
 
 
 def _slot_of(payload: dict[str, Any]) -> str:
@@ -157,7 +193,8 @@ def run(args: Any, profile: Any) -> int:
     now, found = remote.setting(session), remote.asking(profile)
     if action == "show":
         if as_json:
-            print(json.dumps({**{k: now[k] for k in ("mode", "participant")}, "yours": bool(remote.published(profile)),
+            print(json.dumps({**{k: now[k] for k in ("mode", "participant")}, "yours": bool(remote.believed(profile)),
+                              **({"window": False} if now["mode"] != "off" and _window_gone(session) else {}),
                               "waiting": found}))
             return 0
         print(f"remote launches: {now['mode']}  ·  {MEANS[now['mode']]}")
@@ -169,13 +206,18 @@ def run(args: Any, profile: Any) -> int:
             print(c.dim("  the hub could not be asked for your approval just now; while it cannot, nothing starts for another machine"))
         if now["mode"] != "off" and remote.no_station(session):
             print(c.dim(f"  no station runs here, so NOTHING STARTS: type `collab remote-launch {now['mode']}` inside tmux to begin one"))
+        elif now["mode"] != "off" and _window_gone(session):
+            print(c.dim(f"  {ALLOWED[now['mode']]}, but there is no window to start in: {GONE}. "
+                        f"Type `collab remote-launch {now['mode']}` inside tmux to give it one"))
         names = _names(profile)
         if now["mode"] != "off" and now["participant"] != profile.participant_id:
             print(c.dim(scrub(f"  carried out by {names.get(now['participant']) or now['participant']}, not by this participant")))
         for row in found:
-            print(scrub(f"  {names.get(row['issuer']) or row['issuer']} asks for {_asked_for(row)}, "
+            print(scrub(f"  {names.get(row['issuer']) or row['issuer']} asks for {_asked_for(row)}, {_age(row['asked_at'])}, "
                         f"{max(0, int((row['expires_at'] - time.time()) // 60))} min left  ·  "
                         f"collab remote-launch approve {row['op_id']}"))
+            if words := _words(profile, row):
+                print(c.dim(scrub(f"    their words for it, which nobody has checked: «{words}»")))
         return 0
     if action == "off":
         # THE FILE FIRST: from here on nothing starts, whatever becomes of the rest.
@@ -211,12 +253,19 @@ def run(args: Any, profile: Any) -> int:
         with c._client(profile) as hub:
             if action == "approve":
                 op, digest = row["op"], schema.digest(row["op"])
+                about = next(r for r in found if r["op_id"] == args.op)
+                say(_age(about["asked_at"]))
+                if words := _words(profile, about):
+                    say(f"their words for it, which nobody has checked: «{words}»")
                 # WHAT IT STARTS IS THE HUB'S TO SAY, from the request it recorded, and it is held here to the
                 # one queued on this machine: neither side can put other words before the person.
                 _granted(hub, profile, {"machine": peers.machine_id(), "op_id": op["op_id"], "digest": digest}, say,
                          starts=_asked_for(op["body"]))
                 if not remote.approve(session, op["op_id"], digest):
                     return answer("changed", "not approved: this machine no longer asks; look again with `collab remote-launch`", 1)
+                if _window_gone(session):
+                    return answer("approved", f"approved, but there is no window to start it in: {GONE}. "
+                                              f"Type `collab remote-launch {now['mode']}` inside tmux, and have it asked for again", 1)
                 return answer("approved", "approved; the listener starts it within seconds")
             standing = hub.remote_launch() if now["mode"] == action else {}
             if (now["mode"] == action and now["participant"] == profile.participant_id

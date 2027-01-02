@@ -23,10 +23,11 @@ WAITS = 15.0
 SAYS_EVERY, ASKS_EVERY = 4.0, 1.0
 
 
-def status_line(snapshot: dict[str, Any], now: float | None = None) -> str:
-    """`collab status`'s line, in HEALTH's words; "" for a guest, or a hub that checks nothing."""
+def status_line(snapshot: dict[str, Any], now: float | None = None, status: dict[str, Any] | None = None) -> str:
+    """`collab status`'s line, in HEALTH's words; "" for a guest, a hub that checks nothing, or a session with no public address to
+    check, by the listener's own `status`."""
     from .panels.health import _route
-    found = _route(SimpleNamespace(snapshot=snapshot, now=time.time() if now is None else now))
+    found = _route(SimpleNamespace(snapshot=snapshot, status=status, now=time.time() if now is None else now))
     return found[0].replace("verified ", "verified from the host ", 1).replace(" (the hub's own check)", "") if found else ""
 
 

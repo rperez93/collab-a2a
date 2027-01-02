@@ -19,7 +19,7 @@ def test_a_partial_profile_cannot_fall_back_to_another_agents_route_state(monkey
         profile.dir = directory
     monkeypatch.setattr(routes.os, "open", lambda *a, **k: pytest.fail("no private route file exists"))
     assert routes.load(profile) == {}
-    assert routes.generation(profile) == (profile.url, profile.token, None, None)
+    assert routes.generation(profile) == (profile.url, profile.token, None, None, False), "and no entrance is known of it"
 
 
 def announce(tmp_path, monkeypatch, session_id, local_url, *, public="https://original.invalid", invite="invite"):

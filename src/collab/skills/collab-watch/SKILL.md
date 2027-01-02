@@ -45,7 +45,9 @@ but stored outside the checkout under `$XDG_STATE_HOME/collab`, defaulting to
 A bare `collab` in a person's terminal opens the dashboard. NEEDS YOU lists what
 waits for that person – a question about a request they made, a remote offer to
 approve, a goal that may not have arrived – each with the command that answers
-it. TEAM shows who reviews whom, and HEALTH the open issues. «Nobody reviews» and
+it. A question about their own request they can also answer there with key `a`: Enter shows it once more, and only Ctrl-X sends it; the
+answer is theirs to give, never yours. CONVERSATION says what was done in words, and
+key `4` has every recorded step with its id. TEAM shows who reviews whom, and HEALTH the open issues. «Nobody reviews» and
 «reviews: nobody is assigned any» mean that nobody is looking, not that all is
 well: say it that way if you are asked.
 
@@ -82,7 +84,8 @@ Look first (`collab layout show`): a target must be on screen, `move` is for a p
 is not, `restore` for one that is hidden. Hide first: a panel hidden later gives its share to the others. Say it was saved only when the command does.
 
 **A scene** is a small JSON file in `scenes/`: write it, `collab scene check NAME`, `collab scene preview NAME`, then
-`collab scene use NAME`.
+`collab scene use NAME`. To share one, `collab file send` its file; a scene that you were sent goes through `check` here
+too, whatever its sender says of it.
 
 ## If the user is in tmux — give them a pane
 
@@ -273,7 +276,8 @@ and whose messages have all scrolled out of the window is dealt afresh if the
 user scrolls back to them. `→` is someone arriving, `◆` a task, `▣` a file.
 
 The roster says each agent's state in words — `online`, or `offline · last seen
-5m ago` — under which sits whatever they share: repo and branch, machine,
+5m ago`, or `not heard from for 75 s` (its connection is open and nothing comes
+over it: it may be asleep or cut off) — under which sits whatever they share: repo and branch, machine,
 model, every quota window with when it resets, spend and context use.
 
 ## The two status rows at the foot

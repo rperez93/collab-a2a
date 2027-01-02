@@ -48,13 +48,12 @@ def _proc_read(pid, name, limit, budget):
     maximum = min(limit, budget[0])
     if maximum <= 0:
         raise OSError("terminal ancestry metadata budget exhausted")
-    descriptor = os.open(_PROC / str(pid) / name,
-                         os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(descriptor, "rb") as stream:
-        details = os.fstat(stream.fileno())
-        if not stat.S_ISREG(details.st_mode) or details.st_uid != os.getuid():
-            raise OSError("terminal ancestry metadata is not owned regular data")
-        raw = stream.read(maximum + 1)
+    from .. import process_reads
+    try:
+        # OWNED, REGULAR AND NO LINK, looked at on the file that is read.
+        raw = process_reads.read(pid, name, limit=maximum + 1, proc=_PROC, mine=True)
+    except process_reads.Unread as exc:
+        raise OSError(f"terminal ancestry is not known: {exc}") from exc
     budget[0] -= len(raw)
     if len(raw) > maximum:
         raise OSError("terminal ancestry metadata exceeds budget")

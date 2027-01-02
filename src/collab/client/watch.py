@@ -7,7 +7,6 @@ person can leave open in a pane and follow while two agents work.
 
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import shutil
@@ -22,6 +21,7 @@ from ..protocol import (
     local_clock,
     KIND_ACTIVITY,
     KIND_CHAT,
+    KIND_EXCERPT,
     KIND_FILE,
     KIND_HELLO,
     KIND_OP,
@@ -29,12 +29,15 @@ from ..protocol import (
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
+    named_in,
     op_line,
+    excerpt_line,
     project_line,
     task_line,
 )
 from .inbox import Inbox
 from ..terminal_text import display_label, display_text, hub_lines
+from ..private_dirs import private_touch
 
 RESET = "\033[0m"
 DIM = "\033[2m"
@@ -55,6 +58,7 @@ KIND_MARK = {
     # rather than a task action is that a reader wants to tell them apart.
     KIND_PROJECT: "▤",
     KIND_FILE: "▣",
+    KIND_EXCERPT: "❝",
     # THE HUB SPEAKING FOR ITSELF. It fell through to a blank and read as
     # though a participant had said it, which is the one thing a `system` line
     # must not do — found by the test that holds these maps to `ALL_KINDS`,
@@ -89,8 +93,8 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
     if env.kind == KIND_SYSTEM:
         # This label belongs to the server kind, never to a sender's name or
         # SECURITY-looking prose. Every physical line retains the label.
-        return "\n".join(hub_lines(env.text or env.body, width))
-    mark = KIND_MARK.get(env.kind, " ")
+        return "\n".join(hub_lines(env.words() or env.body, width))
+    mark = " ".join(filter(None, (KIND_MARK.get(env.kind, " "), env.mark())))
     when = _paint(display_label(_clock(env.ts)), DIM)
     speaker = display_label(env.sender or "?")
     label = speaker + (" (you)" if me and speaker == me else "")
@@ -129,8 +133,11 @@ def format_event(env: Envelope, *, me: str | None = None, width: int = 80) -> st
         return f"{when} {who} {mark} {_paint(line, BOLD if _color_enabled() else '')}"
 
     if env.kind == KIND_OP:
-        line = display_label(op_line(env.body))
+        line = display_label(op_line(env.body, named_in(env)))
         return f"{when} {who} {mark} {_paint(line, DIM if _color_enabled() else '')}"
+
+    if env.kind == KIND_EXCERPT:
+        return f"{when} {who} {mark} {_paint(display_label(excerpt_line(env.body)), BOLD if _color_enabled() else '')}"
 
     if env.kind == KIND_PROJECT:
         line = display_label(project_line(env.body))
@@ -167,6 +174,10 @@ def header(profile: SessionProfile, width: int) -> str:
     return _paint(f"┌{title}{bar}┐", DIM)
 
 
+#: Of a line past `whole_records.LINE_MOST`, once each.
+TOO_LONG = "a line of this session's record was too long to be shown here: `collab recv` has every message"
+
+
 def watch(profile: SessionProfile, *, follow: bool = True, limit: int = 200) -> int:
     """Print the transcript so far, then keep printing as it grows."""
     inbox = Inbox(profile.dir)
@@ -182,18 +193,17 @@ def watch(profile: SessionProfile, *, follow: bool = True, limit: int = 200) -> 
     print(_paint("─" * width, DIM))
     print(_paint("  watching for new messages — Ctrl-C to stop", DIM))
 
-    path = inbox.jsonl
-    path.touch(exist_ok=True)
-    with path.open("r", encoding="utf-8") as fh:
-        fh.seek(0, os.SEEK_END)
+    from .whole_records import Records
+    private_touch(inbox.jsonl)
+    with Records(inbox.jsonl) as records:
+        told = 0
         while True:
-            line = fh.readline()
-            if not line:
+            env = records.take()
+            if records.dropped > told:
+                told = records.dropped
+                print(_paint("  " + TOO_LONG, DIM), flush=True)
+            if env is None:
                 time.sleep(0.3)
-                continue
-            try:
-                env = Envelope.from_dict(json.loads(line))
-            except ValueError:
                 continue
             print(format_event(env, me=profile.name, width=width), flush=True)
 

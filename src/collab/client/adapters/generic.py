@@ -15,6 +15,11 @@ class Pane:
 
     own_goal = False
 
+    def history(self, cli: str) -> str:
+        """What can be read of its conversation: NOTHING, for every kind there is (S2.8). No program was asked in what form it
+        keeps one, and a format read from a guess is the fault that measuring them is for. Ask the agent for the fact."""
+        return f"history: not available ({cli})"
+
     def read(self, words: list[str]) -> dict[str, Any] | None:
         """`--target PANE --expect-pid N --expect-command NAME`."""
         if len(words) == 6 and words[1] and words[2] == "--expect-pid" and str(words[3]).isdigit() \

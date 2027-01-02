@@ -519,13 +519,13 @@ def test_the_hubs_clock_decides_how_old_a_goal_is(tmp_path):
     wall = 1000.0 + 3600                                     # ours is an hour ahead
     wiring.read_list(lambda: {"goals": [_record("g_1")], "served_at": 1060.0}, lambda: 59.0, lambda: wall)
     assert wiring.run(snapshot, live=True, now=60.0, wall=wall).findings == ()
-    wiring.note_clock({"date": "Thu, 01 Jan 1970 01:00:00 GMT"}, None, wall)      # a 304: no body
+    wiring.note_clock({}, {"server_time": 3600.0}, wall)
     assert wiring.offset == 3600.0 - wall
     assert [f.condition for f in wiring.run(snapshot, live=True, now=61.0, wall=wall).findings] == ["no_evidence"]
-    wiring.note_clock({"date": "Thu, 01 Jan 1970 01:00:01 GMT"}, None, wall)
-    assert wiring.offset == 3600.0 - wall, "a second's rounding moved the clock"
-    wiring.note_clock({"date": "nonsense"}, None, wall)
-    assert wiring.offset == 3600.0 - wall
+    # A 304 HAS NO BODY, and its `Date` is anybody's on the way: through the shared proxy there are two. HELD UNTIL NOW: that the header is taken, to two seconds.
+    for date in ("Thu, 01 Jan 1970 06:00:00 GMT", "Thu, 01 Jan 1970 01:00:00 GMT, Thu, 01 Jan 1970 01:00:01 GMT", "nonsense"):
+        wiring.note_clock({"date": date}, None, wall)
+        assert wiring.offset == 3600.0 - wall
 
 
 def _say(seq, who, text, thread="t", room="general", at=1000.0, **extra):

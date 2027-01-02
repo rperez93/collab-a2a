@@ -421,13 +421,13 @@ def test_hub_json_is_written_whole_or_not_at_all(tmp_path, monkeypatch):
     final = cfg.dir / "hub.json"
 
     written: list[str] = []
-    real = s.Path.write_text
-    monkeypatch.setattr(s.Path, "write_text",
-                        lambda self, *a, **k: (written.append(self.name),
-                                               real(self, *a, **k))[1])
+    real = s.private_text
+    monkeypatch.setattr(s, "private_text",
+                        lambda path, *a, **k: (written.append(path.name),
+                                               real(path, *a, **k))[1])
     cfg.invite = "two"
     cfg.save()
-    assert final.name not in written, "the live file was written in place"
+    assert written and final.name not in written, "the live file was written in place"
     assert json.loads(final.read_text())["invite"] == "two"
 
     # A write that cannot be completed leaves the record it replaces untouched.

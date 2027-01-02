@@ -56,7 +56,7 @@ BLOCKERS = ("holder_blocked", "holder_stopped", "holder_unreachable", "goal_unhe
 
 #: Why an action is worth nothing now. CLOSED: it is what the log says.
 CODES = ("ok", "not_allowed", "subject_gone", "revision_moved", "evidence_moved", "stage_changed", "promised",
-         "holder_changed", "target_gone", "not_a_candidate")
+         "holder_changed", "target_gone", "target_not_heard_from", "not_a_candidate")
 
 Key = tuple[str, str, int]
 
@@ -113,7 +113,9 @@ def _said(case: Case) -> dict[str, Any]:
                      "stage": goal.get("stage") or "", "holder": goal.get("holder") or "",
                      "objective": whole(scrub(words)[:OBJECTIVE_MAX]) if isinstance(words, str) else ""},
             "condition": found.condition, "evidence_revision": found.evidence_revision, "why": case.why,
-            "evidence": evidence[-EVIDENCE_MAX:], "candidates": list(case.candidates[:CANDIDATES_MAX]),
+            "evidence": evidence[-EVIDENCE_MAX:],
+            # HOW OLD ITS EVIDENCE WAS when it arrived, where it waited out a cut on its holder's machine.
+            **({"report_waited_s": report["held_s"]} if type(report.get("held_s")) is int and report["held_s"] > 0 else {}), "candidates": list(case.candidates[:CANDIDATES_MAX]),
             # NO REVISION OF A TASK. Its is the time it last changed, a number with a fraction,
             # and an action's is an integer: a model that was shown one gave it back, as it
             # should, and the contract refused every handoff there could be (found by the
@@ -233,7 +235,10 @@ def revalidate(action: Mapping[str, Any], cases: Iterable[Case], after: State) -
     if to not in named:
         return "not_a_candidate"
     person = after.people.get(to)
-    return "ok" if person is not None and not person.removed and person.present is not False else "target_gone"
+    if person is None or person.removed or person.present is False:
+        return "target_gone"
+    # ITS HOLDER IS STILL ASKED (`followup._whom`); somebody new is not given it while nothing comes from them.
+    return "target_not_heard_from" if person.unheard is not None and to != case.goal.get("holder") else "ok"
 
 
 class Queue:

@@ -1,0 +1,225 @@
+{
+ "clip": false,
+ "hide": 50,
+ "person": [
+  {
+   "pause": 1
+  },
+  {
+   "type": "collab"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "Enter\\] start"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "online: 3 of 3|agents online 3.3"
+  },
+  {
+   "see": "id, customer and total"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "ask": "collab config watch_roster_size 70",
+   "for": ""
+  },
+  {
+   "ask": "/opt/py/bin/python -c \"from PIL import Image, ImageDraw as D; i = Image.new('RGB', (640, 400), '#16324f'); d = D.Draw(i); d.ellipse((400, 40, 520, 160), fill='#f2c14e'); d.polygon([(0, 400), (180, 170), (380, 400)], fill='#2a7f62'); d.polygon([(220, 400), (450, 210), (640, 400)], fill='#8c2f39'); i.save('/home/demo/hills.png')\"",
+   "for": ""
+  },
+  {
+   "at": 51
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "key": "1"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "key": "Down"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.5
+  },
+  {
+   "see": "[1-9] model calls?|attempts [1-9]"
+  },
+  {
+   "pause": 1
+  },
+  {
+   "picture": "worker-telemetry"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "ask": "collab config watch_background_image /home/demo/hills.png",
+   "for": ""
+  },
+  {
+   "ask": "collab config watch_background image",
+   "for": ""
+  },
+  {
+   "ask": "collab config watch_background_dim 60",
+   "for": ""
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "picture": "theme-image"
+  },
+  {
+   "key": "q"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "type": "clear"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "pause": 0.8
+  },
+  {
+   "ask": "collab config watch_background --unset",
+   "for": ""
+  },
+  {
+   "ask": "collab config watch_roster_size 35",
+   "for": ""
+  },
+  {
+   "ask": "collab theme matrix",
+   "for": ""
+  },
+  {
+   "type": "collab watch"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "see": "PARTICIPANTS"
+  },
+  {
+   "pause": 1.5
+  },
+  {
+   "picture": "theme-matrix-compact"
+  },
+  {
+   "key": "q"
+  }
+ ],
+ "claude-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"claude-opus-5-6\", \"context_pct\": 41, \"cost_usd\": 1.24, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 42}, \"seven_day\": {\"used_pct\": 12}}}'"
+   },
+   {
+    "wait": 1,
+    "say": "Joined. Taking the export."
+   },
+   {
+    "run": "collab worker start --scope 'answer questions about the CSV export'"
+   },
+   {
+    "run": "collab working \"the CSV export of invoices\""
+   },
+   {
+    "run": "collab send \"I take the CSV export.\""
+   }
+  ],
+  "worker": {
+   "reply": "id, customer and total, in that order.",
+   "to": "codex-1",
+   "summary": "codex-1 asked for the columns of the CSV export."
+  }
+ },
+ "codex-1": {
+  "start": [
+   {
+    "run": "collab stats --report '{\"model\": \"gpt-6-astra\", \"context_pct\": 22, \"cost_usd\": 0.4, \"tokens_in\": 184000, \"tokens_out\": 12500, \"quotas\": {\"five_hour\": {\"used_pct\": 18}, \"seven_day\": {\"used_pct\": 32}}}'"
+   },
+   {
+    "run": "collab working \"the totals test\""
+   },
+   {
+    "wait": 9,
+    "run": "collab send --to claude-1 \"Which columns will the CSV have?\""
+   },
+   {
+    "watch": "collab recv --json --limit 50",
+    "for": "id, customer and total"
+   },
+   {
+    "run": "collab send \"claude-1 says: id, customer and total. The test follows.\""
+   }
+  ]
+ }
+}

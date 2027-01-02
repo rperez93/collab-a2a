@@ -34,6 +34,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Iterator
+from ..private_dirs import private_open, private_text
 
 SETTING, QUEUE = "remote-launch.json", "remote-launches.json"
 MODES = ("off", "ask", "allow")
@@ -42,6 +43,8 @@ MODES = ("off", "ask", "allow")
 #: minute from a participant, and a request lives an hour at most.
 KEPT = 200
 PAGE = 200
+
+OVER = "whoever asked for it took it back, or it has ended"
 
 #: Seconds a request that may start waits for a station here. One that is just starting answers well
 #: within it; where none runs, whoever asked heard nothing until the request ended, five minutes by default.
@@ -53,7 +56,7 @@ def _file(path: Path) -> Iterator[dict[str, Any]]:
     """The document, written back whole if it changed, under a lock: the command and the daemon
     both write it. A file that cannot be read is an empty one, which permits nothing."""
     from ..atomic import discard, scratch
-    with path.with_name(path.name + ".lock").open("a") as lock:
+    with private_open(path.with_name(path.name + ".lock"), "a") as lock:
         with contextlib.suppress(ImportError, OSError):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -64,8 +67,7 @@ def _file(path: Path) -> Iterator[dict[str, Any]]:
             return
         tmp = scratch(path)
         try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.chmod(0o600)
+            private_text(tmp, json.dumps(data), encoding="utf-8")
             tmp.replace(path)
         finally:
             discard(tmp)
@@ -182,14 +184,54 @@ def _believed(found: dict[str, Any], shown: dict[str, Any] | None) -> str:
     return found["mode"] if shown is not None and shown.get("mode") == found["mode"] else "off"
 
 
+def no_window(session_id: str) -> bool:
+    """Has this machine's station found that the terminal it was given is gone? Its own note, in the file it keeps the
+    terminal in, so it ends as its owner types `collab remote-launch ask` or `allow` inside tmux again; a terminal that
+    another command handed over since is `held`, and ends nothing. Asks nobody."""
+    from .station_ipc import station_dir
+    try:
+        found = _read(station_dir(session_id, create=False) / "terminal.json")
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return found.get("gone") is True or found.get("held") is True
+
+
+def off_offer(session_id: str) -> str:
+    """The mode its owner set, where this machine is off offer all the same for want of a window; else "". For whatever
+    shows it to them: the machine was off offer, and `collab status` and the dashboard had no word of it. Asks nobody."""
+    mode = setting(session_id)["mode"]
+    return mode if mode != "off" and no_window(session_id) else ""
+
+
+def for_status(profile: Any, *, waits: bool) -> dict[str, Any]:
+    """For `status.json`, from which the dashboard draws: the requests that wait for a yes, and that this machine is off offer."""
+    out: dict[str, Any] = {}
+    if waits and (asked := asking(profile)):
+        out["remote_launches"] = asked[:8]
+    if mode := off_offer(str(profile.session_id)):
+        out["launch_off_offer"] = mode
+    return out
+
+
+#: What is said of that. The command to type goes with it.
+OFF_OFFER = "other machines can start nothing here: the tmux session for it has ended"
+
+
 def published(profile: Any) -> str:
-    """What this participant's capability document says: "" for all but the one it was given to. Blocking."""
+    """What this participant's capability document says of it: "" for all but the one it was given to, and for a machine
+    that has no window left to start in. ON OFFER ALL THE SAME, it was the one the hub chose, for one request after
+    another that could only fail there. Blocking."""
+    return "" if no_window(str(profile.session_id)) else believed(profile)
+
+
+def believed(profile: Any) -> str:
+    """What the setting and the owner's yes come to for this participant: "" for all but the one it was given to. Blocking."""
     session_id = str(profile.session_id)
     found = setting(session_id)
     if found["mode"] == "off" or found["participant"] != profile.participant_id:
         return ""
-    believed = _believed(found, proof(session_id, kept=PROOF_KEPT))
-    return believed if believed != "off" else ""
+    mode = _believed(found, proof(session_id, kept=PROOF_KEPT))
+    return mode if mode != "off" else ""
 
 
 def admits(session_id: str, op: dict[str, Any], shown: dict[str, Any] | None) -> str:
@@ -203,6 +245,10 @@ def admits(session_id: str, op: dict[str, Any], shown: dict[str, Any] | None) ->
     if _believed(found, shown) == "off":
         return ("this machine's setting says so, but no approval by its owner's enrolled key stands for it: "
                 "`collab remote-launch ask` or `allow` asks for one")
+    if op["op_id"] in (shown.get("over") or ()):
+        # A YES MAY COME AN HOUR AFTER IT WAS ASKED FOR, and whoever asked may have changed their mind. Read with the
+        # owner's record, as it starts: what the queue here has heard of may be behind.
+        return OVER
     if found["mode"] == "allow":
         return ""
     digest = schema.digest(op)
@@ -241,10 +287,23 @@ def note(profile: Any, inbox: Any) -> None:
                 if for_us(profile, env) and (op := _asked(profile, env)) and op["op_id"] not in rows:
                     rows[op["op_id"]] = {"op": op, "issuer": str(env.body.get("issuer") or ""), "seq": at,
                                          "until": station_forward.expires_at(env, op), "state": "waiting"}
+                elif (of := _taken_back(profile, env)) in rows:
+                    rows[of]["state"] = "done"              # nobody is asked for a yes to it any more
         over = sorted(rows, key=lambda k: (rows[k]["state"] == "waiting", rows[k]["seq"]))
         for op_id in over[:max(0, len(over) - KEPT)]:
             del rows[op_id]
         data.update(seq=at, rows=rows)
+
+
+def _taken_back(profile: Any, env: Any) -> str:
+    """The launch this event ends by the word of whoever ASKED for it, or by the hub's; "" for any other event. The hub
+    takes a status from nobody but the two parties, so one that is not ours is the asker's."""
+    body = env.body if isinstance(env.body, dict) else {}
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    said = op.get("body") if isinstance(op.get("body"), dict) else {}
+    ends = op.get("kind") == "launch.status" and body.get("issuer") != profile.participant_id and said.get("state") in (
+        "failed", "unavailable", "needs_local_action")
+    return said["of"] if ends and isinstance(said.get("of"), str) else ""
 
 
 def _asked(profile: Any, env: Any) -> dict[str, Any] | None:
@@ -282,7 +341,8 @@ def asking(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
     if found["mode"] != "ask" or found["participant"] != profile.participant_id:
         return []
     return [{"op_id": r["op"]["op_id"], "issuer": r["issuer"], "slot": r["op"]["body"].get("slot", ""),
-             "agent_kind": r["op"]["body"].get("agent_kind", ""), "expires_at": r["until"]}
+             "agent_kind": r["op"]["body"].get("agent_kind", ""), "expires_at": r["until"],
+             "asked_at": r["until"] - r["op"]["ttl_seconds"], "seq": r["seq"]}
             for r in waiting(profile) if r["until"] > now
             and found["approved"].get(r["op"]["op_id"]) != schema.digest(r["op"])]
 
@@ -377,5 +437,5 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             data["rows"] = rows
 
 
-__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "no_station", "note", "pass_once", "proof", "published", "set_mode",
+__all__ = ["MODES", "admits", "approve", "asking", "begin", "believed", "for_status", "for_us", "no_station", "no_window", "note", "off_offer", "pass_once", "proof", "published", "set_mode",
            "setting", "waiting"]

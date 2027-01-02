@@ -51,7 +51,7 @@ caller that sees ``stop`` must ask the person, not fall back.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -64,7 +64,7 @@ from typing import Callable, Mapping
 from .tmux_context import Target
 
 #: What ``--terminal`` accepts. ``auto`` is the absence of an override.
-OVERRIDES = ("tmux", "ghostty", "none")
+OVERRIDES = ("tmux", "none")
 BACKENDS = ("tmux", "ghostty", "none")
 
 #: The rows of the table, by name. Tests and the launcher's log key on these.
@@ -107,6 +107,8 @@ class TerminalContext:
     stop: bool = False
     socket: str | None = None
     pane: str | None = None
+    #: The tmux session that pane is in (`tmux_backend.PLACE`), out of the answer that proved it.
+    place: dict | None = field(default=None, compare=False)
 
     @property
     def in_place(self) -> bool:
@@ -121,7 +123,7 @@ class TerminalContext:
         """
         return {"backend": self.backend, "decision": self.decision, "reason": self.reason,
                 "automation": self.automation, "stop": self.stop,
-                "socket": self.socket, "pane": self.pane}
+                "socket": self.socket, "pane": self.pane, **({"place": self.place} if self.place else {})}
 
     @classmethod
     def from_dict(cls, data: Mapping) -> "TerminalContext":
@@ -149,8 +151,9 @@ class TerminalContext:
                 raise ValueError("a tmux context needs an absolute socket and a pane id")
         if stop and automation:
             raise ValueError("a context cannot both stop and automate")
+        from .tmux_backend import place_of
         return cls(backend, decision, reason, automation=automation, stop=stop,
-                   socket=socket, pane=pane)
+                   socket=socket, pane=pane, place=place_of(data.get("place")))
 
 
 def _ssh(env: Mapping[str, str]) -> bool:
@@ -191,22 +194,24 @@ def _tmux(env, detect_tmux, verify_tmux, *, why: str):
             return _stop("conflict", "TMUX is set but this terminal's pane could not be found "
                                      "on its server; refusing to guess which pane is yours")
         return None
-    ok, detail = verify_tmux(target)
+    ok, detail, *place = verify_tmux(target)
     if not ok:
         source = "TMUX names" if claimed else "the tty scan found"
         return _stop("conflict", f"{source} pane {target.pane} on {target.socket}, but {detail}; "
                                  "refusing to guess which pane is yours")
     return TerminalContext("tmux", "tmux", f"tmux pane {target.pane} on {target.socket} "
                                            f"verified ({detail}){why}",
-                           automation=True, socket=target.socket, pane=target.pane)
+                           automation=True, socket=target.socket, pane=target.pane,
+                           place=place[0] if place else None)
 
 
 def _ghostty(env, platform, ghostty_above):
     """Ghostty, when the variable is backed by a Ghostty process above us.
 
-    Neither row claims automation. The plan lists every Ghostty operation as
-    «needs prototype» (macOS) or «unverified» (Linux); until a backend proves
-    one, the honest answer is «Ghostty, in place», with attach instructions.
+    Neither row claims automation. A backend for Linux was built and is held
+    back: a new tab takes the keyboard, and a key or a paste could reach an
+    agent (docs/watch-panel.md, «What Ghostty allows»). macOS is not built. So
+    the honest answer is «Ghostty, in place», with attach instructions.
     """
     if not _ghostty_named(env):
         return None
@@ -236,7 +241,7 @@ def decide(override: str | None = None, *,
            ghostty_above: Callable[[], bool | None] | None = None) -> TerminalContext:
     """Apply the decision table to this caller.
 
-    ``override`` is the ``--terminal`` value (``tmux``, ``ghostty``, ``none``,
+    ``override`` is the ``--terminal`` value (``tmux``, ``none``,
     or None/``auto`` for no override). An override chooses among backends the
     checks can prove; it never replaces the proof. Inject ``env``,
     ``platform`` and the three probes to test without a terminal.
@@ -258,18 +263,6 @@ def decide(override: str | None = None, *,
         # Doing nothing needs no proof: no window opens, no pane is touched.
         return TerminalContext("none", "override-none",
                                "--terminal none: the dashboard stays in place")
-
-    if override == "ghostty":
-        # The checks run regardless. SSH first: a forwarded TERM_PROGRAM names
-        # the laptop's terminal, which a remote shell must never drive.
-        if remote:
-            return _stop("override-refused", "--terminal ghostty refused: this shell is over SSH, "
-                                             "and the local terminal is never driven from a remote one")
-        found = _ghostty(env, platform, ghostty_above)
-        if found is None or found.backend != "ghostty":
-            detail = found.reason if found is not None else "this terminal is not Ghostty"
-            return _stop("override-refused", f"--terminal ghostty refused: {detail}")
-        return found
 
     tmux = _tmux(env, detect_tmux, verify_tmux,
                  why=" over SSH" if remote else (" inside Ghostty" if _ghostty_named(env) else ""))
@@ -332,7 +325,7 @@ def _ancestor_pids(deadline: float) -> list[int]:
 
 
 def verify_tmux_pane(target: Target, *, run=None, tty: str | None = None,
-                     ancestors: list[int] | None = None) -> tuple[bool, str]:
+                     ancestors: list[int] | None = None) -> tuple[bool, str] | tuple[bool, str, dict]:
     """Is ``target`` a live pane on its socket, and is it the caller's?
 
     Asked of ``list-panes -a`` and matched on an exact row, never on a return
@@ -341,35 +334,44 @@ def verify_tmux_pane(target: Target, *, run=None, tty: str | None = None,
     when its tty is the caller's tty, or when its process is one of the
     caller's ancestors – the second covers a coding agent whose tool shell
     has no terminal of its own.
+
+    AND WHERE IT IS, in the same answer, for the station: which session that
+    pane belongs to was asked by the station afterwards, and a tmux slow for
+    that one moment left it unknown for good. A pane that two sessions show is
+    listed once for each, by name; `TMUX` says which of them it was made in.
     """
+    from .tmux_backend import PLACE, WHERE, place_of
     run = run or _tmux_run
     try:
-        response = run(["tmux", "-S", target.socket, "list-panes", "-a", "-F",
-                        "#{pane_id}\t#{pane_tty}\t#{pane_pid}"])
+        response = run(["tmux", "-u", "-S", target.socket, "list-panes", "-a", "-F",
+                        "#{pane_id}\t#{pane_tty}\t#{pane_pid}\t" + WHERE.partition("\t")[2]])
     except (OSError, subprocess.SubprocessError):
         return False, "its server did not answer within its bounds"
     if response.returncode:
         return False, "its server refused the query"
-    row = None
+    row, rows = None, []
     for line in response.stdout.splitlines():
         if len(line) > TMUX_MAX_LINE:
             return False, "its server returned a malformed pane list"
         fields = line.split("\t")
-        if len(fields) == 3 and fields[0] == target.pane:
-            row = fields
-            break
+        if len(fields) in (3, 6) and fields[0] == target.pane:
+            rows.append(fields)
+    inherited = os.environ.get("TMUX", "").rsplit(",", 2)
+    made_in = f"${inherited[2]}" if len(inherited) == 3 and inherited[0] == target.socket else None
+    row = next((r for r in rows if r[3:4] == [made_in]), None) or next(iter(rows), None)
     if row is None:
         return False, "the server has no such pane"
-    _pane, pane_tty, pane_pid = row
+    pane_tty, pane_pid = row[1:3]
+    place = filter(None, [place_of(dict(zip(PLACE, row[3:])))])         # none from a tmux that does not say
     if tty is None:
         from .tmux_context import own_tty
         tty = own_tty()
     if tty and pane_tty == tty:
-        return True, "pane tty matches the caller's"
+        return True, "pane tty matches the caller's", *place
     if ancestors is None:
         ancestors = _ancestor_pids(time.monotonic() + ANCESTRY_SECONDS)
     if pane_pid.isdecimal() and int(pane_pid) in ancestors:
-        return True, "pane process is the caller's ancestor"
+        return True, "pane process is the caller's ancestor", *place
     return False, "that pane is neither the caller's tty nor its ancestor"
 
 
@@ -379,9 +381,11 @@ def _process_name(pid: int) -> str:
 
 
 def _ps_parent_and_name(pid: int) -> tuple[int, str]:
-    from ..source_command import run
-    response = run("exec " + shlex.join(["ps", "-o", "ppid=,comm=", "-p", str(pid)]),
-                   timeout=.5, max_bytes=4096)
+    from .. import process_reads
+    try:
+        response = process_reads.ps("-o", "ppid=,comm=", "-p", str(pid), within=.5, most=4096)
+    except process_reads.Unread as exc:
+        raise OSError(str(exc)) from exc
     parent, _, name = response.stdout.strip().partition(" ")
     return int(parent), name.strip()
 

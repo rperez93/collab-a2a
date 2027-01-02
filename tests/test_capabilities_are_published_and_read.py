@@ -9,6 +9,8 @@ leaving its skill entry out while `share_skill_list` is off.
 """
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import httpx
 import pytest
 
@@ -21,7 +23,7 @@ from collab.config import SessionProfile
 def _join(base, invite, name):
     with httpx.Client(base_url=base) as http:
         r = http.post("/ext/collab/v1/join", json={
-            "protocol_major": 2, "version": "2.0.0", "invite": invite, "name": name,
+            **OUR_JOIN, "invite": invite, "name": name,
             "hello": {"orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()
@@ -99,7 +101,7 @@ def test_after_the_first_read_only_what_moved_is_read_and_a_removal_is_seen(
 
     with httpx.Client() as http:
         r = http.post(f"{base}/ext/collab/v1/revoke", json={"name": "leaver"},
-                      headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+                      headers={**OUR_HEADERS,
                                "Authorization": f"Bearer {live_server['host_token']}"})
     assert r.status_code == 200, r.text
     with Counting(base, reader_join["token"]) as hub:
@@ -183,7 +185,7 @@ def test_an_agent_whose_cli_is_not_recognised_says_its_skills_are_not_known(
     profile = _profile(tmp_path, base, _join(base, live_server["invite"], "worker"), "worker")
     capabilities.publish(profile, force=True)
     httpx.post(f"{base}/ext/collab/v1/stats", timeout=10, headers={
-        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {profile.token}"},
+        **OUR_HEADERS, "Authorization": f"Bearer {profile.token}"},
         json={"skills": skills.installed_list()}).raise_for_status()
     from collab.client.hub_client import HubClient
     with HubClient(base, profile.token) as hub:

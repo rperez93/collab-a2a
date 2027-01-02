@@ -18,6 +18,8 @@ included. That is the last group.
 
 from __future__ import annotations
 
+from this_version import OUR_HEADERS, OUR_JOIN
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -28,13 +30,13 @@ TASKS = "/ext/collab/v1/tasks"
 
 
 def _headers(token: str) -> dict[str, str]:
-    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+    return {**OUR_HEADERS,
             "Authorization": f"Bearer {token}"}
 
 
 def _join(client, session, name: str) -> dict:
     r = client.post("/ext/collab/v1/join", json={
-        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        **OUR_JOIN, "invite": session["invite"],
         "name": name, "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
     assert r.status_code == 200, r.text
     return r.json()

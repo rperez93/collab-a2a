@@ -120,6 +120,10 @@ def station(tmp_path, monkeypatch):
 
     monkeypatch.setattr(station_mod, "_enrol", fake_enrol)
     monkeypatch.setattr(station_mod, "_arm_wake", lambda *a, **k: None)
+    # NO LISTENER IS BEGUN FOR A STAND-IN. A member launched a second time is given its listener again, and two real
+    # `collab.daemon_main` outlived every run of this file.
+    st.begun = []
+    monkeypatch.setattr("collab.client.onboard.spawn_daemon", lambda profile, follow: st.begun.append(profile.participant_id))
     st.fake = backend
     st.enrolled = enrolled
     yield st
@@ -281,6 +285,7 @@ def test_tried_again_after_it_joined_and_before_its_thread_was_bound_it_is_the_s
     again = _execute(station, _launch({"slot": "builder"}))
     assert (again["state"], again["participant_id"]) == ("joined", "p_builder")
     assert len(station.enrolled) == 1 and len(station.fake.opened) == 1
+    assert station.begun == ["p_builder"], "its listener again, and the stand-in's: a real one outlived the run"
 
 
 def test_an_agent_found_running_after_a_crash_has_its_wake_armed_then(station, monkeypatch):
@@ -288,7 +293,7 @@ def test_an_agent_found_running_after_a_crash_has_its_wake_armed_then(station, m
     running», and it had no thread a goal could be typed into, for as long as it ran."""
     armed, dying = [], [True]
 
-    def arm(st, profile, identity):
+    def arm(st, profile, identity, *launched):
         if dying:
             raise RuntimeError("it died here")
         armed.append((profile.participant_id, identity.pane, identity.pid))
@@ -703,10 +708,10 @@ def test_the_terminal_is_remembered_across_a_restart_and_never_replaced_by_none(
     blind; a «none» verdict never replaces a drivable terminal."""
     st = station_mod.Station("s_term")
     assert st.set_terminal(TMUX_A)[1] == "recorded"
-    assert st.set_terminal(NONE)[0] == TMUX_A
-    assert st.set_terminal(None)[0] == TMUX_A
+    assert st.set_terminal(NONE)[0].items() >= TMUX_A.items()
+    assert st.set_terminal(None)[0].items() >= TMUX_A.items()
     again = station_mod.Station("s_term")
-    assert again._load_terminal() == TMUX_A
+    assert again._load_terminal() == st.terminal
 
 
 def test_a_second_terminal_does_not_take_over_while_the_first_holds_live_slots(station):
@@ -719,9 +724,9 @@ def test_a_second_terminal_does_not_take_over_while_the_first_holds_live_slots(s
         station.slots.put("builder", {"started_by": "station", "stamp": stamp_for(child.pid).encode(),
                                       "window": {"backend": "tmux", "socket": TMUX_A["socket"]}})
         kept, why = station.set_terminal(TMUX_B)
-        assert kept == TMUX_A and "builder" in why
+        assert kept.items() >= TMUX_A.items() and "builder" in why
         child.kill(); child.wait()
-        assert station.set_terminal(TMUX_B)[0] == TMUX_B
+        assert station.set_terminal(TMUX_B)[0].items() >= TMUX_B.items()
     finally:
         if child.poll() is None:
             child.kill(); child.wait()

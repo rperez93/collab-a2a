@@ -30,7 +30,7 @@ from typing import Any
 
 from .config import global_config_path
 from .lockfile import process_alive
-from .private_dirs import private_folder
+from .private_dirs import private_folder, private_text
 
 #: A record is stale once its process is gone or it stops being refreshed.
 STALE_AFTER = 90.0
@@ -325,10 +325,8 @@ def announce(*, session_id: str, name: str, role: str, url: str, repo: str,
     )
     path = _record_path(session_id, peer.pid)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(peer), indent=2))
+    private_text(tmp, json.dumps(asdict(peer), indent=2))
     tmp.replace(path)
-    # It can carry a live invite, so keep it to this user.
-    os.chmod(path, 0o600)
     return path
 
 
