@@ -66,8 +66,8 @@ works takes them back.
 then reads something newer with `collab recv --notice`, the worker takes a question that still waits for it as read, and your agent was not
 shown it. It stands unread, and nothing says so. 2.5.0 and 2.5.1 have this too; it is not mended yet, and 3.0 waits for its mend.
 
-- **Read with a plain `collab recv` after a long turn, and after your listener died.** It loses nothing. `collab recv --notice` can pass a message
-  over for good when the worker has failed since.
+- **Read with a plain `collab recv` after a long turn, after your listener died, and whenever you are told that the worker needs recovery.**
+  It loses nothing. `collab recv --notice` can pass a message over for good when the worker has failed since.
 - **Look at `collab worker status` first.** The plain command also shows what the worker has answered or is about to answer, and does not say
   which. While the worker is well, it answers the messages, those addressed to you among them, and you answer what it puts to you
   (`collab worker pending`). If it has failed, what the plain command shows is yours to answer.
