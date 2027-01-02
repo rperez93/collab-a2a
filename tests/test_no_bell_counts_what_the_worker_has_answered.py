@@ -10,6 +10,7 @@ nothing answered is shown; from its first one on the command shows all that is u
 """
 from __future__ import annotations
 
+import gc
 import json
 import time
 
@@ -203,19 +204,39 @@ def test_what_the_worker_answers_after_the_bell_is_shown_as_it_always_was(sessio
 @pytest.mark.parametrize("stretches", [5_000, 50_000])
 def test_a_list_that_nothing_shortens_is_looked_up_in_a_moment_and_printed_nowhere(session, stretches, capsys):
     """NO BOUND, AND NAMED. MEASURED at 32, 5,000 and 50,000: the record 20, 96 and 852 KiB; one look 0.2, 1.5 and 16 ms; a listener at rest 1.7 % of a core with no
-    list, then 3.0 % and 15.6 %. 50,000 are twenty days of a worker that fails and comes back every 35 s. `collab worker status` had four lines for each."""
+    list, then 3.0 % and 15.6 %. 50,000 are twenty days of a worker that fails and comes back every 35 s. `collab worker status` had four lines for each.
+
+    THE LOOK IS HELD AGAINST DECODING THE SAME RECORD, measured beside it, so that no machine and no Python moves the bound: a look is that and little more, 0.8 to
+    2.0 times of it on 3.10, 3.11 and 3.13 (on 3.10, the slowest, 7 to 10 ms at 50,000). Four are allowed, and a look five times as dear is red. The record's own size
+    is held beside it. 501 messages asked about took 0.2 to 0.5 ms; the list walked from its beginning for each of them is over the ten allowed at 5,000 already."""
+    def least(call):
+        """The least of five calls in seconds, and what the last gave back. THIS THREAD'S TIME ALONE, WITH THE COLLECTOR HELD OFF: a full collection looks at every object
+        that the process holds, after some thousand tests too, and falls into whichever call makes the one that is too many; and a process's time is that of all its
+        threads. The same word for word in `test_half_a_line_of_the_record_is_no_line_yet`: no module of their own yet, so that two files change and no other."""
+        spent, answer, collects = [], None, gc.isenabled()
+        gc.disable()
+        try:
+            for _ in range(5):
+                began = time.thread_time()
+                answer = call()
+                spent.append(time.thread_time() - began)
+        finally:
+            if collects:
+                gc.enable()
+        return min(spent), answer
+
     store, end = session.store, 2 * stretches
     plain = len(json.dumps(store.status(), indent=2).splitlines())
     with store._db() as db:
         store._save(db, {**store._state(db), "cursor": end, "agents": [[n, n] for n in range(1, end, 2)]})
-    began = time.process_time()
-    state = store.snapshot()
-    look = time.process_time() - began
-    asks, began = store.leaves_to_the_agent(), time.process_time()
-    found = [seq for seq in range(end - 500, end + 1) if asks(seq, False)]
-    took = time.process_time() - began
+    look, state = least(store.snapshot)
+    with store._db() as db:
+        record = db.execute("SELECT data FROM state").fetchone()[0]
+    decoded, _ = least(lambda: json.loads(record))
+    asks = store.leaves_to_the_agent()
+    took, found = least(lambda: [seq for seq in range(end - 500, end + 1) if asks(seq, False)])
     assert len(state["agents"]) == stretches and found == list(range(end - 499, end, 2)) and not asks(0, False)
-    assert look < 0.3 and took < 0.05, (look, took)
+    assert look < 4 * decoded and took < 0.01, (look, decoded, took)
     size = sum(path.stat().st_size for path in store.path.parent.glob(store.path.name + "*"))
     assert size < 2 * 1024 * 1024, size
     shown = store.status()

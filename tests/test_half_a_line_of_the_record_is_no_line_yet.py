@@ -5,6 +5,7 @@ for a line: the message was shown to nobody, and the wake stayed silent, since s
 screen too. Counted on 2.5.0, 2.5.1 and 3.0 (2027-01-01). THE WRITE IS SPLIT HERE ON PURPOSE, and each follower is the real command."""
 from __future__ import annotations
 
+import gc
 import json
 import os
 import resource
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -345,13 +347,34 @@ def test_a_line_past_the_bound_holds_nothing_back_and_grows_in_no_memory(tmp_pat
 
 
 def test_a_half_without_an_end_costs_a_follower_nothing(tmp_path):
+    """TWO MEASURES. One read of the file for each look, which no machine moves. And the time, 1 to 3 ms for 2,000 looks on 3.10, 3.11 and 3.13: decoding the half again with
+    each is over the twenty allowed, and the half second that was allowed let it through."""
+    def least(call):
+        """The least of five calls in seconds, and what the last gave back. THIS THREAD'S TIME ALONE, WITH THE COLLECTOR HELD OFF: a full collection looks at every object
+        that the process holds, after some thousand tests too, and falls into whichever call makes the one that is too many; and a process's time is that of all its
+        threads. The same word for word in `test_no_bell_counts_what_the_worker_has_answered`: no module of their own yet, so that two files change and no other."""
+        spent, answer, collects = [], None, gc.isenabled()
+        gc.disable()
+        try:
+            for _ in range(5):
+                began = time.thread_time()
+                answer = call()
+                spent.append(time.thread_time() - began)
+        finally:
+            if collects:
+                gc.enable()
+        return min(spent), answer
+
     path = tmp_path / "r"
     path.write_bytes(line(1, "one") + line(2, "y" * 20_000)[:-5])
     with W.Records(path) as records:
-        began = time.process_time()
-        for _ in range(2_000):                               # eight minutes of looks
-            assert records.take() is None
-        assert time.process_time() - began < 0.5
+        file, asked, found = records._file, [], []
+        records._file = SimpleNamespace(read=lambda much: asked.append(much) or file.read(much), close=file.close)
+        found.extend(filter(None, (records.take() for _ in range(2_000))))
+        assert len(asked) <= 2_001                          # the first look has the half, and then nothing more
+        records._file = file
+        spent, _ = least(lambda: found.extend(filter(None, (records.take() for _ in range(2_000)))))     # eight minutes of looks, five times
+        assert found == [] and spent < 0.02, spent
 
 
 def test_the_beginning_of_a_line_is_looked_for_no_longer_than_it_is_worth():
