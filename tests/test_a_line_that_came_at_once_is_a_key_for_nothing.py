@@ -459,6 +459,7 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
         # OR THE PROGRAM ITSELF STOOD STILL, which its record says: by its clock the letters were a hand's then (2027-01-02, at a load of 15).
         return (one.did() == [] and one.proc.poll() is None and one.last()["text"] is None and one.last()["notice"] == SAID,
                 max(late, one.last().get("stood", 0) - stood))
+    again = []
     for line in (["quit it"], ["m", .005, "y words\rgo on\r"], ["m", .025, "y words\rgo on\r"], ["m", .1, "y words\rgo on\r"],
                  ["m", .025, *slowly("y words\rgo on\r")], [":", .025, "hide health\r"], ["?", .025, "who did it\r"], ["a", .025, "ll is well"],
                  ["q", .005, "uit what you do"], ["s", .005, "top please"], ["c", .005, "ome here"], ["p", .005, "lease stop"],
@@ -469,6 +470,9 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
             if nothing or late < .005:
                 break
             one = screen(frame)             # THIS MACHINE WAS LATE, and 25 ms apart they are a hand's: asked again, five times at the most
+            again.append("".join(part for part in line if isinstance(part, str)))
+        # FOR THREE LINES OF THEM, and it is printed: a fault that comes now and then, and holds the program up as it comes, was asked away.
+        assert len(set(again)) <= 3, (again, "a machine so late says nothing of these lines, or the program makes itself late")
         assert nothing, (line, late, one.did(), one.last(), "and the Enter behind it leaves the notice standing")
     for line in (["\x1bmy hello\rgo on\r"], ["quit it"]):
         assert typed(line, held=True)[0], (line, "by a viewer that stood still meanwhile", one.did(), one.last())
@@ -476,6 +480,7 @@ def test_a_line_whose_first_letter_is_read_by_itself_does_nothing(screen, frame)
     assert typed(["quit it"])[0], ("by a viewer that stood still before it", one.did(), one.last())
     one.paints()
     assert one.key("j")["notice"] == ""
+    print(f"\nasked again: {len(again)} times, {again}")
 
 
 @pytest.mark.parametrize("frame", [0.0, 0.03], ids=["as it paints", "each frame 30 ms longer"])
@@ -517,6 +522,8 @@ def test_a_line_cut_in_two_is_one_behind_a_frame_that_takes_long(screen):
             one.type(.3)
             if frames > 1:
                 break                       # one behind the first letter, one behind the rest: it was cut, and else it is asked again
+        else:
+            raise AssertionError((line, "both parts were read as one, five times: nothing was asked of a line cut in two"))
     one.key(":")
     one.type(.4)
     one.held_up()
@@ -572,16 +579,20 @@ def test_no_words_typed_or_pasted_pause_or_lift_anything_on_a_real_terminal(scre
 def test_a_persons_own_key_acts_and_waits_twenty_milliseconds_for_it(screen):
     """MEASURED on 2026-12-27, at a load of 20: from the key to what it does 20.2 to 20.3 ms, ten times. And on a screen that is slow, a new size, a report of the focus, a wheel notch or a
     click beside it makes no line of it: each of them came at once with the key, and the key was dropped."""
-    one, took = screen(), []
+    one, took, its = screen(), [], []
     for _ in range(10):
+        stood = one.last().get("stood", 0)
         said = one.key(":")
         took.append(said["at"] - said["sent"])
+        its.append(took[-1] - (said["stood"] - stood))      # without what the program itself was late
         one.type(.3)
         one.shuts()
         one.type(.1)
     print(f"\nkey to act: {min(took) * 1e3:.1f} to {max(took) * 1e3:.1f} ms, median {statistics.median(took) * 1e3:.1f}")
-    # NEVER SOONER, and as soon as that where the machine is not late itself: the quickest of ten says what the rule takes, and the slowest what the machine did.
-    assert answering.APART_S * .9 <= min(took) < .15, took
+    # NEVER SOONER, in any of the ten; and no later than that in the middle of them, without the time this process stood still. By the quickest of ten
+    # a dashboard that let nine keys wait for 0.3 s was green.
+    assert answering.APART_S * .9 <= min(took), took
+    assert statistics.median(its) < .15, (took, its)
     wheel, click = "\x1b[<64;10;10M", "\x1b[<0;10;10M\x1b[<0;10;10m"
     acts = 0
     for beside in (["c", (39, 119)], [(40, 120), "c"], ["c", wheel], [click, .1, "c"], ["c", "\x1b[I"]):
