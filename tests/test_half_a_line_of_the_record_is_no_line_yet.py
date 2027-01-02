@@ -111,7 +111,9 @@ class Followers:
                 self.screens[name] = Screen(self.root, code, own)
         listening = [name for name in self.running if name != "plain watch"]
         there = self.root / "collab" / "sessions" / "s_test" / "watchers"
-        assert true_within(lambda: len(list(there.glob("*"))) == len(listening) if listening else True, 30), self.said("full")
+        # BY THEIR NUMBERS: a monitor has its registration there, and beside it a file that says which collab it is. Counted as files, two followers were four, and nobody
+        # was ever there: eight tests waited their thirty seconds in vain.
+        assert true_within(lambda: len([one for one in there.glob("*") if one.name.isdecimal()]) == len(listening) if listening else True, 30), self.said("full")
         assert "plain watch" not in self.running or true_within(lambda: "watching for new" in self.said("plain watch"), 30), self.said("plain watch")
         for one in self.screens.values():
             one.up()
