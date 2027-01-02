@@ -291,7 +291,8 @@ class Pty:
         self.proc = subprocess.Popen([sys.executable, "world.py", str(frame)], cwd=root, env=env, stdin=theirs, stdout=theirs, stderr=theirs,
                                      start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
         os.close(theirs)
-        threading.Thread(target=self._drain, daemon=True).start()
+        self.reader = threading.Thread(target=self._drain, daemon=True)
+        self.reader.start()
         self.until(lambda: b"NEEDS YOU" in self.seen)
         time.sleep(.5)
 
@@ -389,6 +390,10 @@ class Pty:
         if self.proc.poll() is None:
             self.proc.kill()
         self.proc.wait(10)
+        # ITS READER FIRST, which ends with the program. THE NUMBER IS GIVEN TO THE NEXT TERMINAL AT ONCE, and a reader that was late read on there: the next test
+        # saw half a screen, waited 30 s for the rest and was red, once in forty runs of this file (2027-01-02).
+        self.reader.join(10)
+        assert not self.reader.is_alive(), "somebody else still has its terminal"
         os.close(self.fd)
 
 
