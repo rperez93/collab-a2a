@@ -133,17 +133,22 @@ def test_which_key_sends_can_be_read_at_any_width(world, width, name, words):
     assert width < 60 or foot.startswith(f"to {name}"), foot
 
 
-def test_in_a_real_terminal_an_enter_and_a_ctrl_x_in_one_write_send_nothing_and_the_next_ctrl_x_does(screen):
-    """A slow connection hands them over together, though they were pressed apart. The question had not been in sight: it stands, and is answered then."""
+@pytest.mark.parametrize("busy", [False, True], ids=["at once", "it stood still for 30 ms between them"])
+def test_in_a_real_terminal_an_enter_and_a_ctrl_x_in_one_write_send_nothing_and_the_next_ctrl_x_does(screen, busy):
+    """A slow connection hands them over together, though they were pressed apart. The question had not been in sight: it stands, and is answered then.
+    Where the program stood still between them for longer than `APART_S` the time says nothing, and only that the Ctrl-X was waiting does: without it the answer went, 10 of 10."""
     one = screen()
+    if busy:
+        (one.root / "busy").touch()
     one.key("a")
     one.typed(.4, *slowly("keep it", .06)[:-1])
     one.type(.3)
     assert b"Ctrl-X: yes" not in one.seen
     one.type("\r\x18")
-    one.until(lambda: one.last()["key"] == 24 and b"Ctrl-X: yes" in one.seen)
+    one.until(lambda: one.last()["key"] == 24)
     one.type(.3)
     assert one.did() == [] and one.last()["text"] == "keep it", one.did()
+    one.until(lambda: b"Ctrl-X: yes" in one.seen)
     one.type("\x18")
     one.until(one.did, 20)
     one.type(.3)

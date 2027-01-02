@@ -157,6 +157,8 @@ tui.Tui.draw = drawn
 hand = tui.Tui.handle
 def handled(self, key):
     stays = hand(self, key)
+    if key in (10, 13) and os.path.exists("busy"):          # the program stands still behind an Enter, longer than two keys may be apart
+        time.sleep(.03)
     typed.append(key)
     note("key", key=key, at=time.monotonic(), notice=self.dash.notice, text=self.dash.prompt if self.dash.prompt is not None else
          self.composer.text if self.composer is not None and self.composer.is_open else None)
