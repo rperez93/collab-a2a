@@ -91,7 +91,7 @@ def test_everything_that_250_kept_is_there_under_3x_and_under_250_again(two):
     was = {**_seen(alice, old, VIEWS), **_seen(alice, old, LIVE)}
     assert was["team"] and "secret" in was["rooms"] and "mine" in was["theme"], was
     bob.ok(old, "daemon", "stop")
-    alice.ok(old, "kill")
+    alice.kills(old)
     shapes = {who.home.name: shape(who.home) for who in (alice, bob)}
     settings = (alice.home / "c" / "config.json").read_bytes()
 
@@ -108,7 +108,7 @@ def test_everything_that_250_kept_is_there_under_3x_and_under_250_again(two):
     heard = until(lambda: (t := bob.run(three, "recv", "--limit", "50").stdout) and "for bob, on 3.x" in t and t)
     assert "to everybody" in heard and "to you alone" in heard, "what 2.5.0 had left unread was still unread"
     bob.ok(three, "daemon", "stop")
-    alice.ok(three, "kill")
+    alice.kills(three)
     wrong = [w for who in (alice, bob) for w in unreadable_by_250(shapes[who.home.name], shape(who.home))]
     assert wrong == [], "\n".join(wrong)
 

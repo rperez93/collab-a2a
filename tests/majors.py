@@ -102,6 +102,16 @@ class Person:
     def status(self, tree: Path) -> dict:
         return json.loads(self.ok(tree, "status", "--json"))
 
+    def kills(self, tree: Path) -> None:
+        """`collab kill`, AND THE HOME AT REST. The command writes the stop down, signals the hub and the listener and waits for neither, by design: whoever brings the
+        session back waits for the hub to end. Whoever reads the stores themselves has to wait too. In 90 kills the hub still lived each time as the command ended, and the
+        listener in 14, with a journal of `worker.db` there in 5: it was listed here, and gone when it was opened (GitHub, 2027-01-01)."""
+        theirs = {(pid, began) for path in (self.home / "state").rglob("sessions/s_*/*.*") if path.name in ("daemon.pid", "hub.json")
+                  for pid in [_pid_in(path)] if pid and (began := _began(pid))}
+        assert theirs, "nobody of this home runs: there is nothing to kill"
+        self.ok(tree, "kill")
+        until(lambda: not any(_began(pid) == began for pid, began in theirs))
+
     def over(self, *trees: Path) -> None:
         """End what this home still runs, by collab's own commands: they check whose process it is."""
         for tree in trees:
@@ -146,6 +156,30 @@ class Recorder:
     def close(self):
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
+
+
+def _pid_in(path: Path) -> int:
+    """Whom `daemon.pid` or `hub.json` names; 0 for nobody."""
+    try:
+        text = path.read_text()
+        return int(json.loads(text)["pid"] if path.suffix == ".json" else text.split()[0])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return 0
+
+
+def _began(pid: int) -> str:
+    """When this process began; "" once it has ended. WITH ITS LAST THREAD: the first one may be over, and another still at a file."""
+    if not Path("/proc/self/stat").exists():                # macOS: that it is there is all that is asked
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return ""
+        return "some time"
+    try:
+        words = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        return "" if words[0] in "ZX" and len(os.listdir(f"/proc/{pid}/task")) < 2 else words[19]
+    except OSError:
+        return ""
 
 
 def until(what, seconds: float = 30.0):
